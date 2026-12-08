@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BodyHandshake (om-body/0-alpha)",
+  "type": "object",
+  "required": [
+    "type",
+    "protocol_version",
+    "body_id",
+    "display_name",
+    "supported_action_modes"
+  ],
+  "properties": {
+    "type": { "const": "body.handshake" },
+    "protocol_version": { "const": "om-body/0-alpha" },
+    "body_id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$" },
+    "display_name": { "type": "string", "minLength": 1 },
+    "kind_label": { "type": "string" },
+    "description": { "type": "string" },
+    "supported_action_modes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "enum": ["discrete_choice", "structured_command", "action_chunk"] }
+    },
+    "action_space_spec": {
+      "type": "object",
+      "required": ["action_space_id", "dt_ms", "horizon", "dimensions"],
+      "properties": {
+        "action_space_id": { "type": "string", "minLength": 1 },
+        "coordinate_frame": { "type": "string" },
+        "dt_ms": { "type": "integer", "minimum": 1 },
+        "horizon": { "type": "integer", "minimum": 1 },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "unit", "min", "max"],
+            "properties": {
+              "name": { "type": "string" },
+              "unit": { "type": "string" },
+              "min": { "type": "number" },
+              "max": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "media_streams": { "type": "array" },
+    "decision_axes": { "type": "array" },
+    "escalation_codes": { "type": "array", "items": { "type": "string" } },
+    "domain_tools": { "type": "array" },
+    "skills": { "type": "array" },
+    "require_safety_unlock": { "type": "boolean" },
+    "watchdog_ms": { "type": "integer", "minimum": 1 },
+    "max_rate_hz": { "type": "integer", "minimum": 1 }
+  }
+}

@@ -1,0 +1,49 @@
+# `om-body/0-alpha` Wire Protocol Reference
+
+Language-agnostic quick reference for implementing an external **O-Machine Body Adapter** in any language (Python, TypeScript, Java Minecraft Fabric Mod, C# Terraria tModLoader, C++ ROS 2, Rust).
+
+Authoritative Rust source: `o-machine/extensions/embodied/src/contract.rs` and `src/body/transport/frame.rs`.
+
+## 1. Transports & Authentication
+
+| Transport | Direction | Framing | Best For |
+| --- | --- | --- | --- |
+| **`reverse-ws`** (Primary) | Body dials `ws://<host>:9470/v1/body` with `Authorization: Bearer <token>` | Text JSON + Binary `OMBF` v1 | Game clients behind NAT, physical robots, remote simulators, browser apps |
+| **`stdio`** | `oms-ext-embodied` spawns Body subprocess | Line-delimited NDJSON (inline base64 media fallback) | Local scripts, `uvx`/`npx` one-line managed Bodies |
+| **`forward-ws`** | `oms-ext-embodied` dials `ws://<lan-body-url>` | Text JSON + Binary `OMBF` v1 | Always-on LAN simulator/robot servers |
+
+## 2. Six Atomic JSON Envelopes (`type`-tagged)
+
+### Body -> `oms-ext-embodied`
+1. `body.handshake` — First message after connect. Declares `protocol_version: "om-body/0-alpha"`, `body_id`, `display_name`, `supported_action_modes` (`discrete_choice` / `structured_command` / `action_chunk`), optional `action_space_spec`, `media_streams`, `decision_axes`, `escalation_codes`, `domain_tools` (each `params_schema` MUST declare `"additionalProperties": false`), `skills` (`name` matching `^[a-z0-9]+(-[a-z0-9]+)*$`), `require_safety_unlock`, and `max_rate_hz`.
+2. `body.perception` — Same-tick atomic observation: `{ type: "body.perception", sequence, timestamp_ms, summary_text, state, tensors[], frames[], cues[], active_execution?, options[] }`.
+3. `body.sense_result` — `{ type: "body.sense_result", request_id, perception }` replying to `body.sense`.
+4. `body.execute_ack` — `{ type: "body.execute_ack", sequence, status: "accepted"|"stale_dropped"|"safety_rejected", reason? }`.
+5. `body.tool_progress` / `body.tool_result` — Progress & multimodal parts (`{ kind: "text"|"media"|"json", ... }`, `is_error`) for `body.invoke_tool`.
+6. `body.event` — Asynchronous hard events (`event_kind`: `emergency`, `alert`, `execution_stuck`, `human_takeover`, `safety_lock_changed`).
+7. `body.pong` — `{ type: "body.pong", timestamp_ms }` echoing `body.ping`.
+
+### `oms-ext-embodied` -> Body
+1. `body.handshake_ack` / `body.handshake_error`
+2. `body.sense` — `{ type: "body.sense", request_id, include_media, stream_ids[] }`
+3. `body.execute` — `{ type: "body.execute", directive_revision, sequence, valid_until_ms, payload: { mode: "discrete"|"action_chunk", ... } }`
+4. `body.stop` — `{ type: "body.stop", mode: "soft_pause"|"emergency_hold", directive_revision, reason }`
+5. `body.invoke_tool` / `body.tool_cancel`
+6. `body.ping` — `{ type: "body.ping", timestamp_ms }`
+
+## 3. Zero-Base64 Binary Media Frame (`OMBF` v1)
+
+Send binary WebSocket frames **before** the referencing `body.perception` / `body.sense_result` / `body.tool_result` JSON envelope:
+
+```text
+Offset  Size  Field
+0..4    4 B   magic       = ASCII "OMBF" (0x4F 0x4D 0x42 0x46)
+4       1 B   version     = 1 (uint8)
+5       1 B   media_kind  = 1=Image, 2=Audio, 3=PointCloud, 4=Depth, 255=Custom
+6..8    2 B   header_len  = big-endian uint16 (byte length of header_json)
+8..8+H  H B   header_json = UTF-8 JSON MediaFrameHeader:
+                            { frame_id, stream_id, sequence, timestamp_ms, mime, width?, height? }
+8+H..   N B   payload     = raw binary media bytes (JPEG/PNG/WebP/etc., <= 8 MiB)
+```
+
+Canonical byte vector: [vectors/ombf_sample.json](vectors/ombf_sample.json).

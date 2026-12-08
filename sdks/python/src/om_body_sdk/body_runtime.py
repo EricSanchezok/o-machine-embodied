@@ -1,0 +1,421 @@
+"""Unified `om-body/0-alpha` Body Adapter runtime supporting `reverse-ws` and `stdio` transports."""
+
+from __future__ import annotations
+
+import abc
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import os
+import sys
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import websockets
+from websockets.asyncio.client import ClientConnection
+
+from om_body_sdk.contract import (
+    BodyEvent,
+    BodyExecuteAck,
+    BodyExecuteCommand,
+    BodyExecuteStatus,
+    BodyHandshake,
+    BodyHandshakeAck,
+    BodyInvokeToolCommand,
+    BodyPerceptionFrame,
+    BodySenseRequest,
+    BodyStopCommand,
+    BodyToolCancelCommand,
+    BodyToolPart,
+    BodyToolResult,
+    MediaFrameRef,
+)
+from om_body_sdk.ombf import MediaFrameHeader, MediaKindByte, encode_ombf_frame
+
+logger = logging.getLogger(__name__)
+
+
+def unix_now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+@dataclass(frozen=True, slots=True)
+class BinaryMediaAttachment:
+    """Raw binary frame sent ahead of a referencing perception/sense/tool envelope."""
+
+    frame_id: str
+    stream_id: str
+    sequence: int
+    timestamp_ms: int
+    mime: str
+    payload: bytes
+    media_kind: MediaKindByte = MediaKindByte.IMAGE
+    width: int | None = None
+    height: int | None = None
+
+    def to_ref(self, *, inline_base64: bool) -> MediaFrameRef:
+        return MediaFrameRef(
+            frame_id=self.frame_id,
+            stream_id=self.stream_id,
+            mime=self.mime,
+            width=self.width,
+            height=self.height,
+            data_base64=(base64.b64encode(self.payload).decode("ascii") if inline_base64 else None),
+        )
+
+    def to_ombf_bytes(self) -> bytes:
+        hdr = MediaFrameHeader(
+            frame_id=self.frame_id,
+            stream_id=self.stream_id,
+            sequence=self.sequence,
+            timestamp_ms=self.timestamp_ms,
+            mime=self.mime,
+            width=self.width,
+            height=self.height,
+        )
+        return encode_ombf_frame(self.media_kind, hdr, self.payload)
+
+
+class BodySessionHandle:
+    """Thread-safe outbound handle passed to a `BodyAdapter` for emitting perceptions and events."""
+
+    def __init__(self, *, supports_binary: bool) -> None:
+        self.supports_binary = supports_binary
+        self._queue: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=256)
+
+    async def send_json(self, envelope: dict[str, Any]) -> None:
+        text = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False)
+        await self._queue.put(text)
+
+    async def send_media(self, attachment: BinaryMediaAttachment) -> MediaFrameRef:
+        if self.supports_binary:
+            await self._queue.put(attachment.to_ombf_bytes())
+            return attachment.to_ref(inline_base64=False)
+        return attachment.to_ref(inline_base64=True)
+
+    async def emit_perception(
+        self,
+        frame: BodyPerceptionFrame,
+        attachments: list[BinaryMediaAttachment] | None = None,
+    ) -> None:
+        refs = list(frame.frames)
+        for att in attachments or ():
+            refs.append(await self.send_media(att))
+        outbound = frame.model_copy(update={"frames": refs})
+        await self.send_json(outbound.to_wire_dict())
+
+    async def emit_event(
+        self,
+        event: BodyEvent,
+        attachment: BinaryMediaAttachment | None = None,
+    ) -> None:
+        if attachment is not None:
+            ref = await self.send_media(attachment)
+            event = event.model_copy(update={"frame_id": ref.frame_id})
+        await self.send_json(event.to_wire_dict())
+
+    async def emit_tool_progress(self, call_id: str, message: str | None = None) -> None:
+        payload: dict[str, Any] = {"type": "body.tool_progress", "call_id": call_id}
+        if message is not None:
+            payload["message"] = message
+        await self.send_json(payload)
+
+    async def next_outbound(self) -> str | bytes:
+        return await self._queue.get()
+
+
+class BodyAdapter(abc.ABC):
+    """Abstract base class implemented by every Python O-Machine Body Adapter."""
+
+    @abc.abstractmethod
+    def build_handshake(self) -> BodyHandshake:
+        """Returns the `body.handshake` declaration sent immediately on connect."""
+
+    async def on_connected(
+        self,
+        ack: BodyHandshakeAck,
+        session: BodySessionHandle,
+    ) -> None:
+        """Called once `body.handshake_ack` succeeds."""
+        _ = (ack, session)
+
+    async def on_disconnected(self, reason: str) -> None:
+        """Called when transport drops; S0 actuation should pause safely."""
+        _ = reason
+
+    @abc.abstractmethod
+    async def on_execute(self, cmd: BodyExecuteCommand) -> BodyExecuteAck:
+        """Handles a System-1 Cerebellum `body.execute` command."""
+
+    @abc.abstractmethod
+    async def on_stop(self, cmd: BodyStopCommand) -> None:
+        """Handles `body.stop` (`soft_pause` or `emergency_hold`) immediately."""
+
+    @abc.abstractmethod
+    async def on_sense(
+        self,
+        req: BodySenseRequest,
+    ) -> tuple[BodyPerceptionFrame, list[BinaryMediaAttachment]]:
+        """Handles pull-based `body.sense` snapshot requests."""
+
+    async def on_invoke_tool(
+        self,
+        cmd: BodyInvokeToolCommand,
+        session: BodySessionHandle,
+    ) -> tuple[BodyToolResult, list[BinaryMediaAttachment]]:
+        """Handles a System-2 domain tool invocation (`body.invoke_tool`)."""
+        _ = session
+        return (
+            BodyToolResult(
+                call_id=cmd.call_id,
+                parts=[BodyToolPart.text_part(f"unknown domain tool '{cmd.tool_name}'")],
+                is_error=True,
+            ),
+            [],
+        )
+
+    async def on_tool_cancel(self, cmd: BodyToolCancelCommand) -> None:
+        """Handles cooperative cancellation of an in-flight `body.invoke_tool`."""
+        _ = cmd
+
+    async def run_background(
+        self,
+        ack: BodyHandshakeAck,
+        session: BodySessionHandle,
+        stop_event: asyncio.Event,
+    ) -> None:
+        """Optional background task (e.g. perception push loop) cancelled on disconnect."""
+        _ = (ack, session)
+        await stop_event.wait()
+
+
+async def _dispatch_outbound_message(
+    adapter: BodyAdapter,
+    session: BodySessionHandle,
+    raw: dict[str, Any],
+) -> None:
+    msg_type = raw.get("type")
+    if msg_type == "body.ping":
+        await session.send_json({"type": "body.pong", "timestamp_ms": raw.get("timestamp_ms", 0)})
+    elif msg_type == "body.execute":
+        cmd = BodyExecuteCommand.model_validate(raw)
+        if cmd.valid_until_ms > 0 and unix_now_ms() > cmd.valid_until_ms:
+            ack = BodyExecuteAck(
+                sequence=cmd.sequence,
+                status=BodyExecuteStatus.STALE_DROPPED,
+                reason="valid_until_ms expired",
+            )
+        else:
+            ack = await adapter.on_execute(cmd)
+        await session.send_json(ack.to_wire_dict())
+    elif msg_type == "body.stop":
+        cmd = BodyStopCommand.model_validate(raw)
+        await adapter.on_stop(cmd)
+    elif msg_type == "body.sense":
+        req = BodySenseRequest.model_validate(raw)
+        frame, attachments = await adapter.on_sense(req)
+        refs = list(frame.frames)
+        for att in attachments:
+            refs.append(await session.send_media(att))
+        perception = frame.model_copy(update={"frames": refs})
+        await session.send_json(
+            {
+                "type": "body.sense_result",
+                "request_id": req.request_id,
+                "perception": perception.model_dump(mode="json", exclude_none=True),
+            }
+        )
+    elif msg_type == "body.invoke_tool":
+        cmd = BodyInvokeToolCommand.model_validate(raw)
+        try:
+            result, attachments = await adapter.on_invoke_tool(cmd, session)
+            for att in attachments:
+                await session.send_media(att)
+        except Exception as err:
+            logger.exception("domain tool '%s' raised unhandled error", cmd.tool_name)
+            result = BodyToolResult(
+                call_id=cmd.call_id,
+                parts=[BodyToolPart.text_part(f"domain tool failed: {err}")],
+                is_error=True,
+            )
+        await session.send_json(result.to_wire_dict())
+    elif msg_type == "body.tool_cancel":
+        cmd = BodyToolCancelCommand.model_validate(raw)
+        await adapter.on_tool_cancel(cmd)
+    else:
+        logger.debug("ignoring unknown outbound message type: %s", msg_type)
+
+
+class ReverseWsClient:
+    """Outbound-dialing `ReverseWsTransport` client connecting into `oms-ext-embodied`."""
+
+    def __init__(
+        self,
+        adapter: BodyAdapter,
+        ws_url: str,
+        bearer_token: str,
+        *,
+        reconnect: bool = True,
+        max_backoff_secs: float = 10.0,
+    ) -> None:
+        self.adapter = adapter
+        self.ws_url = ws_url
+        self.bearer_token = bearer_token
+        self.reconnect = reconnect
+        self.max_backoff_secs = max_backoff_secs
+
+    async def run(self, stop_event: asyncio.Event | None = None) -> None:
+        stop = stop_event or asyncio.Event()
+        backoff = 0.5
+        while not stop.is_set():
+            try:
+                await self._run_single_session(stop)
+                backoff = 0.5
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                logger.warning("ReverseWsClient disconnected (%s); retrying in %.1fs", err, backoff)
+            if not self.reconnect or stop.is_set():
+                break
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=backoff)
+            backoff = min(backoff * 2.0, self.max_backoff_secs)
+
+    async def _run_single_session(self, stop: asyncio.Event) -> None:
+        headers = {"Authorization": f"Bearer {self.bearer_token}"}
+        async with websockets.connect(
+            self.ws_url,
+            additional_headers=headers,
+            max_size=16 * 1024 * 1024,
+            ping_interval=None,
+        ) as ws:
+            handshake = self.adapter.build_handshake()
+            await ws.send(
+                json.dumps(handshake.to_wire_dict(), separators=(",", ":"), ensure_ascii=False)
+            )
+            raw_ack = await asyncio.wait_for(ws.recv(), timeout=10.0)
+            if not isinstance(raw_ack, str):
+                raise RuntimeError("expected JSON text handshake_ack frame")
+            ack_doc = json.loads(raw_ack)
+            if ack_doc.get("type") == "body.handshake_error":
+                raise RuntimeError(
+                    f"handshake rejected ({ack_doc.get('code')}): {ack_doc.get('message')}"
+                )
+            if ack_doc.get("type") != "body.handshake_ack":
+                raise RuntimeError(f"unexpected handshake reply: {ack_doc.get('type')}")
+
+            ack = BodyHandshakeAck.model_validate(ack_doc)
+            session = BodySessionHandle(supports_binary=True)
+            session_stop = asyncio.Event()
+            await self.adapter.on_connected(ack, session)
+
+            writer_task = asyncio.create_task(self._writer_loop(ws, session, session_stop))
+            bg_task = asyncio.create_task(self.adapter.run_background(ack, session, session_stop))
+            in_flight_tools: set[asyncio.Task[Any]] = set()
+            reason = "connection closed"
+            try:
+                async for message in ws:
+                    if stop.is_set():
+                        reason = "shutdown requested"
+                        break
+                    if isinstance(message, str):
+                        doc = json.loads(message)
+                        if doc.get("type") == "body.invoke_tool":
+                            task = asyncio.create_task(
+                                _dispatch_outbound_message(self.adapter, session, doc)
+                            )
+                            in_flight_tools.add(task)
+                            task.add_done_callback(in_flight_tools.discard)
+                        else:
+                            await _dispatch_outbound_message(self.adapter, session, doc)
+            finally:
+                session_stop.set()
+                writer_task.cancel()
+                bg_task.cancel()
+                for t in list(in_flight_tools):
+                    t.cancel()
+                await asyncio.gather(writer_task, bg_task, *in_flight_tools, return_exceptions=True)
+                await self.adapter.on_disconnected(reason)
+
+    async def _writer_loop(
+        self,
+        ws: ClientConnection,
+        session: BodySessionHandle,
+        stop: asyncio.Event,
+    ) -> None:
+        while not stop.is_set():
+            item = await session.next_outbound()
+            await ws.send(item)
+
+
+class StdioRunner:
+    """Line-delimited NDJSON `StdioTransport` runner for `oms-ext-embodied` managed subprocesses."""
+
+    def __init__(self, adapter: BodyAdapter) -> None:
+        self.adapter = adapter
+
+    async def run(self, stop_event: asyncio.Event | None = None) -> None:
+        stop = stop_event or asyncio.Event()
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader()
+        protocol = asyncio.StreamReaderProtocol(reader)
+        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+
+        def write_line(text: str) -> None:
+            sys.stdout.write(text + "\n")
+            sys.stdout.flush()
+
+        handshake = self.adapter.build_handshake()
+        write_line(json.dumps(handshake.to_wire_dict(), separators=(",", ":"), ensure_ascii=False))
+
+        raw_line = await asyncio.wait_for(reader.readline(), timeout=10.0)
+        if not raw_line:
+            raise RuntimeError("EOF before body.handshake_ack")
+        ack_doc = json.loads(raw_line.decode("utf-8"))
+        if ack_doc.get("type") != "body.handshake_ack":
+            raise RuntimeError(f"handshake rejected: {ack_doc}")
+        ack = BodyHandshakeAck.model_validate(ack_doc)
+
+        session = BodySessionHandle(supports_binary=False)
+        session_stop = asyncio.Event()
+        await self.adapter.on_connected(ack, session)
+
+        async def writer_loop() -> None:
+            while not session_stop.is_set():
+                item = await session.next_outbound()
+                if isinstance(item, str):
+                    write_line(item)
+
+        writer_task = asyncio.create_task(writer_loop())
+        bg_task = asyncio.create_task(self.adapter.run_background(ack, session, session_stop))
+        try:
+            while not stop.is_set():
+                line = await reader.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8").strip()
+                if not text:
+                    continue
+                doc = json.loads(text)
+                await _dispatch_outbound_message(self.adapter, session, doc)
+        finally:
+            session_stop.set()
+            writer_task.cancel()
+            bg_task.cancel()
+            await asyncio.gather(writer_task, bg_task, return_exceptions=True)
+            await self.adapter.on_disconnected("stdio EOF")
+
+
+def resolve_bearer_token(token: str | None, token_env: str | None) -> str:
+    """Resolves a Body Bearer token from `--token-env` (preferred) or `--token`."""
+    if token_env:
+        val = os.environ.get(token_env, "").strip()
+        if not val:
+            raise RuntimeError(f"environment variable '{token_env}' is not set or empty")
+        return val
+    if token and token.strip():
+        return token.strip()
+    raise RuntimeError("reverse-ws transport requires --token-env <VAR> or --token <TOKEN>")

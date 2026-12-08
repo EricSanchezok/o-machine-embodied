@@ -1,0 +1,16 @@
+{
+  "description": "Canonical OMBF v1 test vector matching o-machine/extensions/embodied/src/body/transport/frame.rs",
+  "magic": "OMBF",
+  "version": 1,
+  "media_kind": 1,
+  "header": {
+    "frame_id": "vec_1",
+    "stream_id": "agentview",
+    "sequence": 1,
+    "timestamp_ms": 1796746000000,
+    "mime": "image/jpeg",
+    "width": 256,
+    "height": 256
+  },
+  "payload_hex": "ffd8ffe000104a4649460001ffd9"
+}

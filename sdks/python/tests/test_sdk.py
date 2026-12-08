@@ -1,0 +1,368 @@
+"""Unit and loopback protocol tests for `om-body-sdk`."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import websockets
+from PIL import Image
+from websockets.asyncio.server import ServerConnection
+
+from om_body_sdk import (
+    ActionChunkPolicy,
+    ActionChunkStepRequest,
+    ActionChunkStepResponse,
+    ActionDimensionSpec,
+    ActionMode,
+    ActionSpaceSpec,
+    BinaryMediaAttachment,
+    BodyAdapter,
+    BodyExecuteAck,
+    BodyExecuteCommand,
+    BodyExecuteStatus,
+    BodyHandshake,
+    BodyInvokeToolCommand,
+    BodyPerceptionFrame,
+    BodySenseRequest,
+    BodySessionHandle,
+    BodySkillSpec,
+    BodyStopCommand,
+    BodyToolPart,
+    BodyToolResult,
+    CapabilitySpec,
+    DualBrainHudState,
+    DualBrainVideoRecorder,
+    MediaFrameHeader,
+    MediaKindByte,
+    MediaStreamSpec,
+    ReverseWsClient,
+    create_action_chunk_app,
+    decode_ombf_frame,
+    encode_ombf_frame,
+    unix_now_ms,
+    validate_handshake,
+)
+
+
+def test_ombf_canonical_vector_round_trip() -> None:
+    vec_path = Path(__file__).resolve().parents[3] / "protocol" / "vectors" / "ombf_sample.json"
+    vec = json.loads(vec_path.read_text(encoding="utf-8"))
+    header = MediaFrameHeader.model_validate(vec["header"])
+    payload = bytes.fromhex(vec["payload_hex"])
+
+    encoded = encode_ombf_frame(MediaKindByte(vec["media_kind"]), header, payload)
+    assert encoded[:4] == b"OMBF"
+    assert encoded[4] == 1
+    assert encoded[5] == 1
+
+    decoded = decode_ombf_frame(encoded)
+    assert decoded.media_kind == MediaKindByte.IMAGE
+    assert decoded.header == header
+    assert decoded.payload == payload
+
+    with pytest.raises(ValueError, match="invalid OMBF magic"):
+        decode_ombf_frame(b"NOPE\x01\x01\x00\x02{}")
+
+
+def test_conformance_validator_enforces_schema_and_skill_rules() -> None:
+    valid = BodyHandshake(
+        body_id="arm_01",
+        display_name="Test Arm",
+        supported_action_modes=[ActionMode.ACTION_CHUNK],
+        action_space_spec=ActionSpaceSpec(
+            action_space_id="arm_7dof",
+            dt_ms=50,
+            horizon=20,
+            dimensions=[ActionDimensionSpec(name="dx", unit="m", min=-1.0, max=1.0)],
+        ),
+        domain_tools=[
+            CapabilitySpec(
+                name="reset_scene",
+                description="Reset simulation scene",
+                params_schema={"type": "object", "properties": {}, "additionalProperties": False},
+            )
+        ],
+        skills=[BodySkillSpec(name="arm-ops", description="Guide", content="Use safely.")],
+    )
+    assert validate_handshake(valid) == []
+
+    bad = valid.model_copy(
+        update={
+            "action_space_spec": None,
+            "domain_tools": [
+                CapabilitySpec(
+                    name="unsafe_tool",
+                    description="Missing additionalProperties",
+                    params_schema={"type": "object", "properties": {}},
+                )
+            ],
+            "skills": [BodySkillSpec(name="Bad_Name", description="x", content="")],
+        }
+    )
+    errs = validate_handshake(bad)
+    assert any("action_space_spec" in e for e in errs)
+    assert any("additionalProperties" in e for e in errs)
+    assert any("Bad_Name" in e for e in errs)
+
+
+class _DummyBody(BodyAdapter):
+    def __init__(self) -> None:
+        self.executed: list[BodyExecuteCommand] = []
+        self.stopped: list[BodyStopCommand] = []
+
+    def build_handshake(self) -> BodyHandshake:
+        return BodyHandshake(
+            body_id="dummy_body",
+            display_name="Dummy Loopback Body",
+            supported_action_modes=[ActionMode.DISCRETE_CHOICE],
+            media_streams=[
+                MediaStreamSpec(
+                    stream_id="front",
+                    media_kind="image",
+                    mime="image/jpeg",
+                    width=16,
+                    height=16,
+                )
+            ],
+            domain_tools=[
+                CapabilitySpec(
+                    name="echo_tool",
+                    description="Echo text",
+                    params_schema={
+                        "type": "object",
+                        "properties": {"msg": {"type": "string"}},
+                        "required": ["msg"],
+                        "additionalProperties": False,
+                    },
+                )
+            ],
+        )
+
+    async def on_execute(self, cmd: BodyExecuteCommand) -> BodyExecuteAck:
+        self.executed.append(cmd)
+        return BodyExecuteAck(sequence=cmd.sequence, status=BodyExecuteStatus.ACCEPTED)
+
+    async def on_stop(self, cmd: BodyStopCommand) -> None:
+        self.stopped.append(cmd)
+
+    async def on_sense(
+        self,
+        req: BodySenseRequest,
+    ) -> tuple[BodyPerceptionFrame, list[BinaryMediaAttachment]]:
+        _ = req
+        att = BinaryMediaAttachment(
+            frame_id="f_sense_1",
+            stream_id="front",
+            sequence=1,
+            timestamp_ms=unix_now_ms(),
+            mime="image/jpeg",
+            payload=b"\xff\xd8\xff\xd9",
+            width=16,
+            height=16,
+        )
+        frame = BodyPerceptionFrame(sequence=1, timestamp_ms=unix_now_ms(), summary_text="ok")
+        return frame, [att]
+
+    async def on_invoke_tool(
+        self,
+        cmd: BodyInvokeToolCommand,
+        session: BodySessionHandle,
+    ) -> tuple[BodyToolResult, list[BinaryMediaAttachment]]:
+        await session.emit_tool_progress(cmd.call_id, "working")
+        return (
+            BodyToolResult(
+                call_id=cmd.call_id,
+                parts=[BodyToolPart.text_part(f"echo:{cmd.args.get('msg')}")],
+            ),
+            [],
+        )
+
+
+async def test_reverse_ws_client_full_loopback() -> None:
+    received_auth: list[str | None] = []
+    received_binary: list[bytes] = []
+    received_json: list[dict[str, object]] = []
+    done = asyncio.Event()
+
+    async def handler(ws: ServerConnection) -> None:
+        received_auth.append(ws.request.headers.get("Authorization"))
+        hs_raw = await ws.recv()
+        assert isinstance(hs_raw, str)
+        hs = json.loads(hs_raw)
+        assert hs["type"] == "body.handshake"
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "body.handshake_ack",
+                    "protocol_version": "om-body/0-alpha",
+                    "body_id": "dummy_body",
+                    "negotiated_media_streams": ["front"],
+                    "negotiated_max_rate_hz": 10,
+                    "heartbeat_ms": 5000,
+                }
+            )
+        )
+
+        # 1. Valid execute + expired execute
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "body.execute",
+                    "directive_revision": 1,
+                    "sequence": 1,
+                    "valid_until_ms": unix_now_ms() + 10_000,
+                    "payload": {"mode": "discrete", "option_id": "go"},
+                }
+            )
+        )
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "body.execute",
+                    "directive_revision": 1,
+                    "sequence": 2,
+                    "valid_until_ms": 1,
+                    "payload": {"mode": "discrete", "option_id": "stale"},
+                }
+            )
+        )
+        # 2. Sense with binary OMBF frame + tool call + ping + stop
+        await ws.send(json.dumps({"type": "body.sense", "request_id": "s1", "include_media": True}))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "body.invoke_tool",
+                    "call_id": "t1",
+                    "tool_name": "echo_tool",
+                    "args": {"msg": "hi"},
+                    "timeout_ms": 5000,
+                }
+            )
+        )
+        await ws.send(json.dumps({"type": "body.ping", "timestamp_ms": 12345}))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "body.stop",
+                    "mode": "soft_pause",
+                    "directive_revision": 2,
+                    "reason": "test done",
+                }
+            )
+        )
+
+        while len(received_json) < 6 or len(received_binary) < 1:
+            msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
+            if isinstance(msg, bytes):
+                received_binary.append(msg)
+            else:
+                received_json.append(json.loads(msg))
+        done.set()
+
+    body = _DummyBody()
+    stop = asyncio.Event()
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = ReverseWsClient(
+            body, f"ws://127.0.0.1:{port}/v1/body", "tok_secret", reconnect=False
+        )
+        task = asyncio.create_task(client.run(stop))
+        await asyncio.wait_for(done.wait(), timeout=5.0)
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert received_auth == ["Bearer tok_secret"]
+    assert len(body.executed) == 1
+    assert body.executed[0].sequence == 1
+    assert len(body.stopped) == 1
+    assert decode_ombf_frame(received_binary[0]).header.frame_id == "f_sense_1"
+    types = [m["type"] for m in received_json]
+    assert "body.execute_ack" in types
+    assert "body.sense_result" in types
+    assert "body.tool_result" in types
+    assert "body.pong" in types
+
+
+class _DummyPolicy(ActionChunkPolicy):
+    def __init__(self) -> None:
+        self.reset_sessions: list[str] = []
+
+    def predict_chunk(self, req: ActionChunkStepRequest) -> ActionChunkStepResponse:
+        return ActionChunkStepResponse(
+            chunk_id=f"chk_{req.step_sequence}",
+            dt_ms=req.chunk_spec.dt_ms,
+            action_space_id=req.chunk_spec.action_space_id,
+            steps=[[0.1] * 7 for _ in range(3)],
+            stop_probability=0.05,
+        )
+
+    def reset_session(self, session_id: str) -> None:
+        self.reset_sessions.append(session_id)
+
+    def health_metadata(self) -> dict[str, object]:
+        return {"device": "cpu", "model": "dummy"}
+
+
+async def test_action_chunk_fastapi_shell() -> None:
+    policy = _DummyPolicy()
+    app = create_action_chunk_app(policy)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        h = await client.get("/health")
+        assert h.status_code == 200
+        assert h.json()["ok"] is True
+
+        step_resp = await client.post(
+            "/step",
+            json={
+                "request_id": "r1",
+                "session_id": "s1",
+                "body_id": "libero_kitchen",
+                "directive_revision": 1,
+                "step_sequence": 1,
+                "directive": {"intent": "pick up the black bowl"},
+                "perception": {"sequence": 1, "timestamp_ms": 1000},
+                "chunk_spec": {
+                    "action_space_id": "libero_7dof_ee",
+                    "dt_ms": 50,
+                    "horizon": 3,
+                },
+            },
+        )
+        assert step_resp.status_code == 200
+        assert len(step_resp.json()["steps"]) == 3
+
+        rst = await client.post("/reset", json={"session_id": "s1"})
+        assert rst.status_code == 200
+        assert policy.reset_sessions == ["s1"]
+
+
+def test_dual_brain_video_recorder_produces_mp4(tmp_path: Path) -> None:
+    out_mp4 = tmp_path / "sample.mp4"
+    key_png = tmp_path / "key.png"
+    rec = DualBrainVideoRecorder(out_mp4, fps=10)
+    primary = Image.new("RGB", (256, 256), (40, 90, 140))
+    wrist = Image.new("RGB", (256, 256), (120, 60, 40))
+    hud = DualBrainHudState(
+        task_name="kitchen_bowl",
+        brain_directive="pick up the black bowl and place it on the plate",
+        directive_revision=2,
+        chunk_id="chk_1",
+        cerebellum_latency_ms=145,
+        chunk_step_idx=5,
+        chunk_len=20,
+        sim_step=12,
+        gripper_state="closed",
+        status_badge="ACTIVE",
+    )
+    for i in range(5):
+        rec.write_frame(primary, wrist, hud, save_keyframe_path=key_png if i == 0 else None)
+    rec.close()
+
+    assert out_mp4.exists() and out_mp4.stat().st_size > 1000
+    assert key_png.exists() and key_png.stat().st_size > 1000
