@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "om-body-template"
+version = "0.1.0"
+description = "Canonical 5-file Python starter template for an O-Machine om-body/0-alpha Body Adapter"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["om-body-sdk"]
+
+[project.scripts]
+om-body-template = "template_body.main:main"
+
+[tool.uv.sources]
+om-body-sdk = { path = "../../sdks/python", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/template_body"]
