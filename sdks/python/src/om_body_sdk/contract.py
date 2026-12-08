@@ -276,6 +276,8 @@ class BodyEvent(BaseModel):
         "safety_lock_changed",
     ]
     code: str | None = None
+    urgency: Literal["low", "normal", "high", "urgent"] | None = None
+    halt_cerebellum: bool | None = None
     summary: str | None = None
     frame_id: str | None = None
     action_id: str | None = None

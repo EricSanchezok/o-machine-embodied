@@ -243,9 +243,10 @@ class LiberoKitchenAdapter(BodyAdapter):
         )
         self._active_chunk_id = payload.chunk_id
 
+        # Execute directly on the main thread so macOS OpenGL (`MUJOCO_GL=cgl`) never crosses
+        # thread boundaries from the thread that created the OffScreenRenderEnv context.
         async with self._world_lock:
-            _, succeeded, reached_limit = await asyncio.to_thread(
-                self.world.execute_action_chunk,
+            _, succeeded, reached_limit = self.world.execute_action_chunk(
                 chunk_id=payload.chunk_id,
                 steps=payload.steps,
                 directive_revision=cmd.directive_revision,
@@ -276,10 +277,13 @@ class LiberoKitchenAdapter(BodyAdapter):
             await self._emit_fresh_perception()
             if succeeded and not self._notified_success:
                 self._notified_success = True
+                self._active_chunk_id = None
                 await session.emit_event(
                     BodyEvent(
                         event_kind="alert",
                         code="subtask_succeeded",
+                        urgency="high",
+                        halt_cerebellum=True,
                         summary=(
                             f"LIBERO task succeeded at step {status['sim_step']}! "
                             f"Task: {status['canonical_instruction']} "
@@ -290,11 +294,18 @@ class LiberoKitchenAdapter(BodyAdapter):
                 )
             elif reached_limit and not self._notified_stuck:
                 self._notified_stuck = True
+                self._active_chunk_id = None
                 await session.emit_event(
                     BodyEvent(
-                        event_kind="execution_stuck",
-                        action_id=payload.chunk_id,
-                        elapsed_ms=status["sim_step"] * 50,
+                        event_kind="alert",
+                        code="execution_stuck",
+                        urgency="high",
+                        halt_cerebellum=True,
+                        summary=(
+                            f"LIBERO reached step limit {status['sim_step']}/{status['max_episode_steps']} "
+                            f"without check_success() on task: {status['canonical_instruction']} "
+                            f"(video: {status['video_path']})"
+                        ),
                     ),
                     attachment=frame_for_event,
                 )
@@ -319,9 +330,9 @@ class LiberoKitchenAdapter(BodyAdapter):
         session: BodySessionHandle,
     ) -> tuple[BodyToolResult, list[BinaryMediaAttachment]]:
         await session.emit_tool_progress(cmd.call_id, f"running {cmd.tool_name}...")
+        # Run directly on the main thread to preserve macOS CGL OpenGL context thread affinity.
         async with self._world_lock:
-            parts, is_error = await asyncio.to_thread(
-                handle_domain_tool,
+            parts, is_error = handle_domain_tool(
                 self.world,
                 cmd.tool_name,
                 cmd.args,
@@ -341,11 +352,15 @@ class LiberoKitchenAdapter(BodyAdapter):
         stop_event: asyncio.Event,
     ) -> None:
         _ = (ack, session)
-        # Gentle 1 Hz keepalive perception when idle so BeforeInfer always sees live telemetry.
+        # Gentle 1 Hz keepalive perception when idle so BeforeInfer always sees live telemetry
+        # without injecting redundant frames mid-trajectory while a chunk is executing.
         while not stop_event.is_set():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop_event.wait(), timeout=1.0)
             if stop_event.is_set():
                 break
-            if time.monotonic() - self._last_perception_sent_at >= 1.0:
+            if (
+                self._active_chunk_id is None
+                and time.monotonic() - self._last_perception_sent_at >= 1.0
+            ):
                 await self._emit_fresh_perception()

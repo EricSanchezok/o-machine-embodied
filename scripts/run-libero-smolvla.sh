@@ -5,7 +5,7 @@ set -euo pipefail
 # Household Kitchen Body Adapter against a running O-Machine (`oms`) instance.
 #
 # Required environment variable:
-#   OM_BODY_TOKEN  - Scoped Bearer token minted by `om embodied body token libero_kitchen`
+#   OM_BODY_TOKEN  - Scoped Bearer token minted by `om embodied body token-create libero_kitchen --json`
 #
 # Optional environment variables:
 #   OM_WS_URL          - Reverse-WS endpoint (default: ws://127.0.0.1:9470/v1/body)

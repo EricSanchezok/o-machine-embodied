@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import signal
 from pathlib import Path
 
 from om_body_sdk import ReverseWsClient, StdioRunner, resolve_bearer_token
@@ -54,12 +55,20 @@ def main() -> None:
         chunk_horizon=args.chunk_horizon,
     )
 
+    # Convert SIGTERM into clean SystemExit so `finally: world.close()` always finalizes MP4s.
+    def _handle_sigterm(_signum: int, _frame: object) -> None:
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+
     try:
         if args.transport == "stdio":
             asyncio.run(StdioRunner(adapter).run())
         else:
             token = resolve_bearer_token(args.token, args.token_env)
             asyncio.run(ReverseWsClient(adapter, args.ws_url, token).run())
+    except KeyboardInterrupt:
+        pass
     finally:
         world.close()
 

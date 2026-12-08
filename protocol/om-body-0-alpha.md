@@ -20,7 +20,7 @@ Authoritative Rust source: `o-machine/extensions/embodied/src/contract.rs` and `
 3. `body.sense_result` — `{ type: "body.sense_result", request_id, perception }` replying to `body.sense`.
 4. `body.execute_ack` — `{ type: "body.execute_ack", sequence, status: "accepted"|"stale_dropped"|"safety_rejected", reason? }`.
 5. `body.tool_progress` / `body.tool_result` — Progress & multimodal parts (`{ kind: "text"|"media"|"json", ... }`, `is_error`) for `body.invoke_tool`.
-6. `body.event` — Asynchronous hard events (`event_kind`: `emergency`, `alert`, `execution_stuck`, `human_takeover`, `safety_lock_changed`).
+6. `body.event` — Asynchronous hard events (`event_kind`: `emergency`, `alert` [supports `urgency` and optional `halt_cerebellum: bool` to soft-pause `CerebellumActive -> ReadyIdle` without entering `EmergencyHold`], `execution_stuck`, `human_takeover`, `safety_lock_changed`).
 7. `body.pong` — `{ type: "body.pong", timestamp_ms }` echoing `body.ping`.
 
 ### `oms-ext-embodied` -> Body

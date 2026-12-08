@@ -56,7 +56,7 @@ Prerequisites:
 3. **Connect the LIBERO 3D Household Kitchen Body over Reverse-WS**:
 
    ```sh
-   export OM_BODY_TOKEN="$(om embodied body token libero_kitchen)"
+   export OM_BODY_TOKEN="$(om embodied body token-create libero_kitchen --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
    UV_LINK_MODE=copy uv run --directory bodies/libero-kitchen om-body-libero-kitchen \
      --transport reverse-ws \
      --ws-url ws://127.0.0.1:9470/v1/body \

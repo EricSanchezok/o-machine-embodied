@@ -108,9 +108,14 @@ class SmolVlaActionChunkPolicy(ActionChunkPolicy):
         self._chunk_seq += 1
         self._last_latency_ms = int((time.perf_counter() - t0) * 1000)
         logger.info(
-            "smolvla step=%d rev=%d chunk=%s horizon=%d latency=%dms intent=%r",
+            "smolvla step=%d rev=%d pseq=%d frames=%s state=%s chunk=%s horizon=%d latency=%dms intent=%r",
             req.step_sequence,
             req.directive_revision,
+            req.perception.sequence,
+            [(f.stream_id, len(f.data_base64)) for f in req.perception.frames],
+            [round(x, 3) for x in req.perception.tensors[0].values[:3]]
+            if req.perception.tensors
+            else [],
             f"smol_{self._chunk_seq}",
             len(steps),
             self._last_latency_ms,

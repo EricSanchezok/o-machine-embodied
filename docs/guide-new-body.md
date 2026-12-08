@@ -68,7 +68,7 @@ Register the body in your O-Machine instance, mint a scoped Bearer token, and la
 
 ```sh
 om embodied body add my_robot --cerebellum my_cerebellum --max-rate-hz 10
-export OM_BODY_TOKEN="$(om embodied body token my_robot)"
+export OM_BODY_TOKEN="$(om embodied body token-create my_robot --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
 UV_LINK_MODE=copy uv run --directory bodies/my-robot om-body-my-robot \
   --transport reverse-ws \
   --ws-url ws://127.0.0.1:9470/v1/body \
