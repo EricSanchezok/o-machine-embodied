@@ -32,6 +32,8 @@ jobs:
         uses: astral-sh/setup-uv@v5
       - name: Lint (ruff)
         run: uvx ruff check sdks bodies cerebellums && uvx ruff format --check sdks bodies cerebellums
+      - name: Install ffmpeg for video recorder tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Tests (om-body-sdk)
         run: uv run --directory sdks/python pytest -v
       - name: Conformance (template-python)
