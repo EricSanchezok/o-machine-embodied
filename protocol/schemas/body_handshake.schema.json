@@ -12,7 +12,7 @@
   "properties": {
     "type": { "const": "body.handshake" },
     "protocol_version": { "const": "om-body/0-alpha" },
-    "body_id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$" },
+    "body_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9._-]+$" },
     "display_name": { "type": "string", "minLength": 1 },
     "kind_label": { "type": "string" },
     "description": { "type": "string" },
@@ -21,6 +21,7 @@
       "minItems": 1,
       "items": { "enum": ["discrete_choice", "structured_command", "action_chunk"] }
     },
+    "observation_schema": { "type": "object" },
     "action_space_spec": {
       "type": "object",
       "required": ["action_space_id", "dt_ms", "horizon", "dimensions"],
@@ -36,7 +37,7 @@
             "type": "object",
             "required": ["name", "unit", "min", "max"],
             "properties": {
-              "name": { "type": "string" },
+              "name": { "type": "string", "minLength": 1 },
               "unit": { "type": "string" },
               "min": { "type": "number" },
               "max": { "type": "number" }
@@ -45,13 +46,83 @@
         }
       }
     },
-    "media_streams": { "type": "array" },
-    "decision_axes": { "type": "array" },
-    "escalation_codes": { "type": "array", "items": { "type": "string" } },
-    "domain_tools": { "type": "array" },
-    "skills": { "type": "array" },
+    "directive_params_schema": { "type": "object" },
+    "media_streams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stream_id", "media_kind", "mime"],
+        "properties": {
+          "stream_id": { "type": "string", "minLength": 1 },
+          "media_kind": { "type": "string", "minLength": 1 },
+          "mime": { "type": "string", "minLength": 1 },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 },
+          "max_rate_hz": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "decision_axes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "instructions", "choices"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "instructions": { "type": "string", "minLength": 1 },
+          "choices": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      }
+    },
+    "escalation_codes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "domain_tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "description", "params_schema"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_-]+$" },
+          "description": { "type": "string", "minLength": 1 },
+          "params_schema": {
+            "type": "object",
+            "required": ["additionalProperties"],
+            "properties": {
+              "additionalProperties": { "const": false }
+            }
+          },
+          "locks": { "type": "array", "items": { "type": "string" } },
+          "interrupt_policy": { "enum": ["cancel", "atomic"] }
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "description", "content"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+          "description": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "content": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "require_safety_unlock": { "type": "boolean" },
     "watchdog_ms": { "type": "integer", "minimum": 1 },
+    "hysteresis_hint": {
+      "type": "object",
+      "properties": {
+        "switch_margin": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "min_commit_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
     "max_rate_hz": { "type": "integer", "minimum": 1 }
   }
 }

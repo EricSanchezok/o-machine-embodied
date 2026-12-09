@@ -1,0 +1,16 @@
+# Protocol & Package Compatibility Matrix
+
+This file tracks wire compatibility between `o-machine`'s `om-ext-embodied` extension and the SDKs, Bodies, and Cerebellums maintained in `o-machine-embodied`.
+
+| Component | Version / Tag | Wire Protocol | Binary Media | Max Media Frame | Cerebellum Protocols Supported |
+| --- | --- | --- | --- | --- | --- |
+| `o-machine` (`om-ext-embodied`) | `v0.1.0-alpha.2+` (`embodied@1.0`) | `om-body/0-alpha` | `OMBF v1` | `16 MiB` | `djev_evaluate` (TypeSafe SystemOne / OpenRouter Decisions / Local), `open_ai_chat`, `action_chunk`, `http_custom` |
+| `sdks/python` (`om-body-sdk`) | `0.1.0` | `om-body/0-alpha` | `OMBF v1` | `16 MiB` | `action_chunk` FastAPI shell (`[cerebellum]`) |
+| `sdks/typescript` (`@omachine/body-sdk`) | `0.1.0` | `om-body/0-alpha` | `OMBF v1` | `16 MiB` | Body client SDK (`ReverseWsClient`, `StdioTransport`) |
+| `bodies/libero-kitchen` | `0.1.0` | `om-body/0-alpha` | `OMBF v1` | `16 MiB` | Pairs with `action_chunk` (e.g., `cerebellums/smolvla`) |
+| `bodies/minecraft` (`@omachine/body-minecraft`) | `0.1.0` | `om-body/0-alpha` | `OMBF v1` | `16 MiB` | Pairs with `djev_evaluate` (TypeSafe `jev-latest`) or `open_ai_chat` |
+
+## Versioning Guarantees
+
+- **`om-body/0-alpha`**: Additive optional JSON fields are backwards-compatible; breaking envelope or OMBF header changes increment the protocol version string (`om-body/0-beta`, `om-body/1`).
+- **Golden vectors**: Every SDK (Python, TypeScript, and future C#/Java/Rust SDKs) MUST pass byte-level tests against [vectors/ombf_sample.json](vectors/ombf_sample.json), [vectors/handshake_sample.json](vectors/handshake_sample.json), and [vectors/perception_sample.json](vectors/perception_sample.json).

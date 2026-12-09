@@ -1,0 +1,43 @@
+{
+  "type": "body.perception",
+  "sequence": 42,
+  "timestamp_ms": 1796746000500,
+  "summary_text": "Minecraft Overworld day | pos=(12, 64, -8) hp=20/20 food=20/20 | nearby oak_log x4 | inventory oak_log=3",
+  "state": {
+    "connected": true,
+    "health": 20,
+    "food": 20,
+    "pos": { "x": 12, "y": 64, "z": -8 }
+  },
+  "tensors": [],
+  "frames": [],
+  "cues": [
+    {
+      "source": "minecraft_chat",
+      "text": "<Steve> Can you gather oak logs?",
+      "age_ms": 400
+    }
+  ],
+  "active_execution": {
+    "action_id": "chop_nearest_tree",
+    "elapsed_ms": 950,
+    "interruptible": true,
+    "stalled": false
+  },
+  "options": [
+    {
+      "id": "chop_nearest_tree",
+      "label": "Chop the nearest oak tree (4 blocks away)",
+      "tags": ["gather", "wood"],
+      "interruptible": true,
+      "preempt_hysteresis": false
+    },
+    {
+      "id": "hold_position",
+      "label": "Stop moving and hold current position",
+      "tags": ["idle"],
+      "interruptible": true,
+      "preempt_hysteresis": false
+    }
+  ]
+}

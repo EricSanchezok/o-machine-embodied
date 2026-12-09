@@ -29,7 +29,7 @@ Putting all reference adapters into one shared virtual environment or bundling s
 Chosen option: **Option 1** — organize `o-machine-embodied` into four orthogonal layers:
 
 1. **`protocol/`**: Language-agnostic `om-body/0-alpha` & Cerebellum HTTP specs, JSON Schemas, and `OMBF` v1 binary test vectors.
-2. **`sdks/python/` (`om-body-sdk`)**: Pure protocol SDK (`websockets`, `pydantic`, `fastapi`, `uvicorn`, `pillow`, `httpx` only — zero `torch`/`mujoco`/`robosuite`/`lerobot`/`mlx`), providing `BodyAdapter`, `ReverseWsClient`, `StdioRunner`, `OMBF` v1 codec, `ActionChunkPolicy` FastAPI server shell, `VideoFrameRecorder`, and the `om-body-check` conformance validator. Symmetric `sdks/typescript/` landing zone reserved for future browser/Node bridges.
+2. **`sdks/python/` (`om-body-sdk`)**: Pure protocol SDK (core dependencies strictly `websockets` + `pydantic`, with optional `[cerebellum]` extras for FastAPI/Uvicorn/httpx and `[media]` extras for Pillow — zero `torch`/`mujoco`/`robosuite`/`lerobot`/`mlx`), providing `BodyAdapter`, `ReverseWsClient`, `StdioRunner`, `OMBF` v1 codec, `ActionChunkPolicy` FastAPI server shell, `DualBrainVideoRecorder`, and the `om-body-check` conformance validator. Symmetric **`sdks/typescript/` (`@omachine/body-sdk`)** (`ws` + `zod` only) powers Node/Mineflayer and browser adapters.
 3. **`bodies/*`**: One directory per Body Adapter with independent `pyproject.toml` and symmetrical 5-file skeleton (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`), starting with `bodies/template-python/` (blank starter) and `bodies/libero-kitchen/` (flagship MuJoCo LIBERO 3D household robot).
 4. **`cerebellums/*`**: One directory per remote Cerebellum server with independent `pyproject.toml` and symmetrical 4-file skeleton (`main.py`, `policy.py`, `preprocess.py`, `config.py`), starting with `cerebellums/template-python/` and `cerebellums/smolvla/` (`HuggingFaceVLA/smolvla_libero`).
 
@@ -41,8 +41,8 @@ Chosen option: **Option 1** — organize `o-machine-embodied` into four orthogon
 
 ### Negative Consequences
 
-- Wire protocol updates to `o-machine/extensions/embodied/src/contract.rs` must be mirrored into `sdks/python/src/om_body_sdk/contract.py` and `protocol/` in a coordinated commit, mitigated by shared `OMBF` test vectors and `om-body-check`.
-- Running both `bodies/libero-kitchen` and `cerebellums/smolvla` locally manages two lightweight `uv` virtual environments instead of one, automated via `scripts/run-libero-smolvla.sh`.
+- Wire protocol updates to `o-machine/extensions/embodied/src/contract/mod.rs` must be mirrored into `sdks/python/src/om_body_sdk/contract.py`, `sdks/typescript/src/contract.ts`, and `protocol/` in a coordinated commit, mitigated by shared golden vectors (`protocol/vectors/`) and conformance checks.
+- Running both `bodies/libero-kitchen` and `cerebellums/smolvla` locally manages two lightweight `uv` virtual environments instead of one, automated via `bodies/libero-kitchen/scripts/run-libero-smolvla.sh`.
 
 ## Pros and Cons of the Options
 
@@ -59,11 +59,11 @@ Chosen option: **Option 1** — organize `o-machine-embodied` into four orthogon
 ### Option 3: House Python/JS/3D adapters directly inside `o-machine`
 
 - Good, because Rust and Python contract changes land in one commit.
-- Bad, because it violates `o-machine`'s Spec 0023 non-goals, pollutes Rust CI and repository boundaries with multi-language toolchains, and requires repository extraction before public ecosystem release.
+- Bad, because it violates `o-machine`'s Spec 0025 non-goals, pollutes Rust CI and repository boundaries with multi-language toolchains, and requires repository extraction before public ecosystem release.
 
 ## Links
 
-- O-Machine governing ADR & Spec: `o-machine` ADR 0022 (`docs/decisions/0022-embodied-extension-architecture.md`) & Spec 0023 (`docs/specs/0023-embodied-extension.md`)
+- O-Machine governing ADR & Spec: `o-machine` ADR 0025 (`docs/decisions/0025-embodied-extension-architecture.md`) & Spec 0025 (`docs/specs/0025-embodied-extension.md`)
 - External references:
   - Hugging Face LeRobot & SmolVLA (`arXiv:2506.01844`, `HuggingFaceVLA/smolvla_libero`): https://huggingface.co/HuggingFaceVLA/smolvla_libero
   - LIBERO lifelong robot learning benchmark (`robosuite` / `MuJoCo`): https://github.com/Lifelong-Robot-Learning/LIBERO

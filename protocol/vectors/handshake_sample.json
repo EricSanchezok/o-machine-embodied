@@ -1,0 +1,65 @@
+{
+  "type": "body.handshake",
+  "protocol_version": "om-body/0-alpha",
+  "body_id": "mc_survival",
+  "display_name": "Minecraft Survival Avatar",
+  "kind_label": "game_avatar",
+  "description": "Mineflayer survival Body supporting Lobby -> Server dynamic connection and discrete tactical actions.",
+  "supported_action_modes": ["discrete_choice"],
+  "media_streams": [
+    {
+      "stream_id": "pov_rgb",
+      "media_kind": "image",
+      "mime": "image/jpeg",
+      "width": 640,
+      "height": 360,
+      "max_rate_hz": 2
+    }
+  ],
+  "decision_axes": [
+    {
+      "name": "combat_stance",
+      "instructions": "Select tactical risk posture for nearby mobs.",
+      "choices": {
+        "defensive": "Avoid combat unless cornered",
+        "aggressive": "Engage nearby hostiles actively"
+      }
+    }
+  ],
+  "escalation_codes": [
+    "subtask_succeeded",
+    "low_health_danger",
+    "inventory_full",
+    "stuck"
+  ],
+  "domain_tools": [
+    {
+      "name": "join_server",
+      "description": "Connect the Minecraft Body to a target server.",
+      "params_schema": {
+        "type": "object",
+        "required": ["host"],
+        "properties": {
+          "host": { "type": "string", "minLength": 1 },
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        },
+        "additionalProperties": false
+      },
+      "interrupt_policy": "cancel"
+    }
+  ],
+  "skills": [
+    {
+      "name": "minecraft-ops",
+      "description": "Operational runbook for driving the Minecraft survival Body safely.",
+      "content": "# Minecraft Ops\nAlways call join_server before setting harvesting directives."
+    }
+  ],
+  "require_safety_unlock": false,
+  "watchdog_ms": 15000,
+  "hysteresis_hint": {
+    "switch_margin": 0.15,
+    "min_commit_ms": 1500
+  },
+  "max_rate_hz": 2
+}

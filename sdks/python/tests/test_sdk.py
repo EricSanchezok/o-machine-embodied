@@ -68,6 +68,22 @@ def test_ombf_canonical_vector_round_trip() -> None:
         decode_ombf_frame(b"NOPE\x01\x01\x00\x02{}")
 
 
+def test_handshake_and_perception_golden_vectors() -> None:
+    vectors_dir = Path(__file__).resolve().parents[3] / "protocol" / "vectors"
+    hs_raw = json.loads((vectors_dir / "handshake_sample.json").read_text(encoding="utf-8"))
+    assert hs_raw["type"] == "body.handshake"
+    hs = BodyHandshake.model_validate(hs_raw)
+    assert validate_handshake(hs) == []
+    assert hs.to_wire_dict()["type"] == "body.handshake"
+
+    perc_raw = json.loads((vectors_dir / "perception_sample.json").read_text(encoding="utf-8"))
+    assert perc_raw["type"] == "body.perception"
+    perc = BodyPerceptionFrame.model_validate(perc_raw)
+    assert perc.sequence == 42
+    assert len(perc.options) == 2
+    assert perc.to_wire_dict()["type"] == "body.perception"
+
+
 def test_conformance_validator_enforces_schema_and_skill_rules() -> None:
     valid = BodyHandshake(
         body_id="arm_01",

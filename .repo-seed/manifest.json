@@ -64,7 +64,8 @@
       "path": "docs/architecture.md",
       "sha256": "ab33939124071765c46a856edc5cbd6f15f42d36702022437270010562eed338",
       "category": "docs",
-      "capability": "baseline"
+      "capability": "baseline",
+      "userModified": true
     },
     {
       "path": "docs/development.md",
@@ -258,7 +259,8 @@
       "sha256": "0a69112bd58bcdc6bdb986b9a6c797326bdb7814b0100f9bc6b90b3874d25765",
       "category": "github",
       "extension": "ci",
-      "capability": "ci"
+      "capability": "ci",
+      "userModified": true
     },
     {
       "path": "CODEOWNERS",

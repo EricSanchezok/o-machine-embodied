@@ -9,7 +9,7 @@ description = "Canonical blank Python starter for an O-Machine remote action_chu
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
-dependencies = ["om-body-sdk"]
+dependencies = ["om-body-sdk[cerebellum]"]
 
 [project.scripts]
 om-cerebellum-template = "template_cerebellum.main:main"

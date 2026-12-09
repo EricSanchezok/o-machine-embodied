@@ -17,11 +17,11 @@ set -euo pipefail
 #   LIBERO_TASK_ID     - Initial LIBERO task index (default: 0)
 #   LIBERO_RECORD_DIR  - Optional directory for HUD-annotated MP4 episode recordings
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 export UV_LINK_MODE="${UV_LINK_MODE:-copy}"
 
 if [[ -z "${OM_BODY_TOKEN:-}" ]]; then
-  echo "error: OM_BODY_TOKEN must be set (run: export OM_BODY_TOKEN=\"\$(om embodied body token libero_kitchen)\")" >&2
+  echo "error: OM_BODY_TOKEN must be set (run: export OM_BODY_TOKEN=\"\$(om embodied body token-create libero_kitchen --json)\")" >&2
   exit 1
 fi
 

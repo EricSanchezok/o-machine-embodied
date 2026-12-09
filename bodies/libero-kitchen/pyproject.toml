@@ -13,7 +13,7 @@ dependencies = [
     "hf-libero>=0.1.5",
     "mujoco>=3.0.0,<3.9.0",
     "numpy>=1.26.0,<2.0.0",
-    "om-body-sdk",
+    "om-body-sdk[media]",
     "robosuite==1.4.0",
 ]
 

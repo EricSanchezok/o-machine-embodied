@@ -7,7 +7,7 @@ Byte-for-byte compatible with `o-machine/extensions/embodied/src/body/transport/
     [5]      media_kind  = MediaKindByte (uint8)
     [6..8]   header_len  = big-endian uint16
     [8..8+H] header_json = UTF-8 JSON MediaFrameHeader
-    [8+H..]  payload     = raw binary bytes (<= 8 MiB)
+    [8+H..]  payload     = raw binary bytes (<= 16 MiB)
 """
 
 from __future__ import annotations

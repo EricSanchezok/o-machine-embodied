@@ -8,28 +8,29 @@ This document is the ordered map of the repository: composition, modules, seams,
 
 ```text
 o-machine-embodied/
-├── protocol/                  # Language-agnostic om-body/0-alpha & Cerebellum HTTP specs, JSON Schemas, OMBF byte vectors
+├── protocol/                  # Language-agnostic om-body/0-alpha & Cerebellum HTTP specs, JSON Schemas, golden vectors, compatibility matrix
 ├── sdks/
-│   ├── python/                # `om-body-sdk`: zero-ML/zero-sim Python protocol SDK (ReverseWs, Stdio, OMBF v1, ActionChunk FastAPI shell, VideoFrameRecorder, om-body-check)
-│   └── typescript/            # Symmetric TypeScript SDK landing zone for browser Three.js & Node/Mineflayer Body adapters
-├── bodies/                    # Isolated external Body Adapters (one directory = one independent pyproject/manifest)
-│   ├── template-python/       # Canonical 5-file blank starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`)
-│   └── libero-kitchen/        # Flagship 3D household kitchen/study MuJoCo LIBERO robot arm with dual OMBF cameras & HUD MP4 recorder
+│   ├── python/                # `om-body-sdk`: core `pydantic`+`websockets` SDK + optional `[cerebellum]`/`[media]` extras
+│   └── typescript/            # `@omachine/body-sdk`: core `ws`+`zod` TypeScript SDK for Node/Mineflayer & browser adapters
+├── bodies/                    # Isolated external Body Adapters (one directory = one independent manifest)
+│   ├── template-python/       # Canonical 5-file Python starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`)
+│   ├── libero-kitchen/        # Flagship 3D household kitchen MuJoCo LIBERO robot arm with dual OMBF cameras & launch scripts
+│   └── minecraft/             # Flagship survival Minecraft Body (`@omachine/body-minecraft`, Mineflayer + AuthMe + PaperMC Docker)
 ├── cerebellums/               # Isolated remote API-first System-1 Cerebellum inference servers
 │   ├── template-python/       # Canonical 3-file blank HTTP policy server (`main.py`, `policy.py`, `config.py`)
 │   └── smolvla/               # Lightweight 450M SmolVLA (`HuggingFaceVLA/smolvla_libero`) ActionChunk HTTP server (Apple Silicon MPS / CUDA / CPU)
 ├── docs/                      # Governance docs, MADR decisions, Specs, Postmortems, and developer guides (`guide-new-body.md`, `guide-new-cerebellum.md`, `dual-brain-patterns.md`)
-└── scripts/                   # Repo-seed deterministic gates and local launch orchestration (`run-libero-smolvla.sh`)
+└── scripts/                   # Pure repo-seed deterministic governance gates (no demo-specific launch scripts)
 ```
 
 ## Seams and boundaries
 
-1. **Zero-heavy-dependency SDK boundary**: `sdks/python` (`om-body-sdk`) depends strictly on lightweight networking, Pydantic validation, FastAPI/Uvicorn, and Pillow. It never imports `torch`, `mujoco`, `robosuite`, `lerobot`, or `mlx`.
-2. **Per-adapter dependency isolation**: Every directory under `bodies/*` and `cerebellums/*` owns its own `pyproject.toml` (or language manifest) referencing `sdks/python` by path during local development, preventing version conflicts across simulators, game mods, robot hardware drivers, and VLA runtimes.
+1. **Zero-heavy-dependency SDK boundary**: `sdks/python` (`om-body-sdk`) requires only `pydantic` and `websockets` by default (with optional `[cerebellum]` and `[media]` extras), and `sdks/typescript` (`@omachine/body-sdk`) requires only `ws` and `zod`. Neither SDK ever imports ML, simulator, or game runtime dependencies (`torch`, `mujoco`, `mineflayer`, etc.).
+2. **Per-adapter dependency isolation**: Every directory under `bodies/*` and `cerebellums/*` owns its own `pyproject.toml` or `package.json` referencing its language SDK by local path during workspace development, preventing version conflicts across simulators, game bridges, robot hardware drivers, and VLA runtimes.
 3. **Symmetric Body and Cerebellum skeletons**:
-   - Every Python Body exposes `main.py` (CLI + `--transport reverse-ws|stdio`), `adapter.py` (`BodyAdapter` protocol bridge), `world.py` (System-0 local physics/hardware loop & safety watchdog), `tools.py` (strict `"additionalProperties": false` System-2 domain tools), and `SKILL.md` (synced automatically to O-Machine via `body.handshake.skills`).
+   - Every Body Adapter isolates protocol bridging (`adapter`), System-0 local loop/safety watchdog (`world`/`tactics`), strict `"additionalProperties": false` System-2 domain tools (`tools`), CLI transport bootstrap (`main`), and operational runbook (`SKILL.md`, synced automatically via `body.handshake.skills`).
    - Every Python Cerebellum exposes `main.py` (CLI + uvicorn), `policy.py` (`ActionChunkPolicy` / `CerebellumPolicy`), `preprocess.py` (optional vision/state/RTC transform), and `config.py` (device resolution & model settings).
-4. **Protocol compatibility with `o-machine`**: Wire types in `sdks/python/src/om_body_sdk/contract.py` and `ombf.py` mirror `o-machine/extensions/embodied/src/{contract.rs, body/transport/frame.rs, cerebellum/driver/action_chunk.rs}` 1:1.
+4. **Protocol compatibility with `o-machine`**: Wire types in `sdks/python/src/om_body_sdk/contract.py`, `sdks/typescript/src/contract.ts`, and `ombf` codecs mirror `o-machine/extensions/embodied/src/{contract/mod.rs, body/transport/frame.rs, cerebellum/driver/}` 1:1 and are tracked in [protocol/compatibility.md](../protocol/compatibility.md).
 
 ## Conventions
 

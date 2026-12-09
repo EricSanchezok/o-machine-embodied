@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BodyPerceptionFrame (om-body/0-alpha)",
+  "type": "object",
+  "required": [
+    "type",
+    "sequence",
+    "timestamp_ms",
+    "summary_text"
+  ],
+  "properties": {
+    "type": { "const": "body.perception" },
+    "sequence": { "type": "integer", "minimum": 0 },
+    "timestamp_ms": { "type": "integer" },
+    "summary_text": { "type": "string" },
+    "state": {},
+    "tensors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "shape", "values"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "shape": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+          "values": { "type": "array", "items": { "type": "number" } }
+        }
+      }
+    },
+    "frames": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["frame_id", "stream_id", "mime"],
+        "properties": {
+          "frame_id": { "type": "string", "minLength": 1 },
+          "stream_id": { "type": "string", "minLength": 1 },
+          "mime": { "type": "string", "minLength": 1 },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 },
+          "data_base64": { "type": "string" }
+        }
+      }
+    },
+    "cues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source", "text"],
+        "properties": {
+          "source": { "type": "string", "minLength": 1 },
+          "text": { "type": "string" },
+          "age_ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "active_execution": {
+      "type": "object",
+      "required": ["action_id", "elapsed_ms"],
+      "properties": {
+        "action_id": { "type": "string", "minLength": 1 },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "progress": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "interruptible": { "type": "boolean" },
+        "stalled": { "type": "boolean" }
+      }
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "target_ref": { "type": "string" },
+          "interruptible": { "type": "boolean" },
+          "preempt_hysteresis": { "type": "boolean" },
+          "estimated_duration_ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

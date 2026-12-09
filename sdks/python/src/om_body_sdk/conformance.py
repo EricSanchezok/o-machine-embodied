@@ -14,13 +14,13 @@ from om_body_sdk.contract import (
 )
 from om_body_sdk.ombf import MediaFrameHeader, MediaKindByte, decode_ombf_frame, encode_ombf_frame
 
-_BODY_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_BODY_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
 def validate_handshake(handshake: BodyHandshake) -> list[str]:
-    """Validates a `BodyHandshake` against `oms-ext-embodied` server rules.
+    """Statically validates a `BodyHandshake` against `oms-ext-embodied` server rules.
 
     Returns a list of human-readable errors (empty list means 100% compliant).
     """
@@ -30,10 +30,19 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
             f"protocol_version must be '{BODY_PROTOCOL_VERSION}', "
             f"got '{handshake.protocol_version}'"
         )
-    if not _BODY_ID_RE.match(handshake.body_id):
+    body_id = handshake.body_id.strip()
+    if (
+        not _BODY_ID_RE.match(body_id)
+        or body_id.lower() == "none"
+        or body_id.startswith(".")
+        or body_id.endswith(".")
+        or ".." in body_id
+    ):
         errors.append(f"invalid body_id '{handshake.body_id}'")
     if not handshake.display_name.strip():
         errors.append("display_name must not be empty")
+    if handshake.max_rate_hz < 1:
+        errors.append(f"max_rate_hz must be >= 1, got {handshake.max_rate_hz}")
     if not handshake.supported_action_modes:
         errors.append("supported_action_modes must contain at least one mode")
 
@@ -78,6 +87,16 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
             errors.append(f"skill '{skill.name}' description exceeds 1024 chars")
         if not skill.content.strip():
             errors.append(f"skill '{skill.name}' content must not be empty")
+
+    seen_axes: set[str] = set()
+    for axis in handshake.decision_axes:
+        if not axis.name.strip():
+            errors.append("decision_axis name must not be empty")
+        if axis.name in seen_axes:
+            errors.append(f"duplicate decision_axis name '{axis.name}'")
+        seen_axes.add(axis.name)
+        if not axis.choices:
+            errors.append(f"decision_axis '{axis.name}' must declare at least one choice")
 
     seen_streams: set[str] = set()
     for stream in handshake.media_streams:

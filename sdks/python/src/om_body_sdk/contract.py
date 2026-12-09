@@ -1,6 +1,6 @@
 """1:1 wire contract models for O-Machine `om-body/0-alpha` and remote Cerebellum APIs.
 
-Mirrors `o-machine/extensions/embodied/src/contract.rs` and
+Mirrors `o-machine/extensions/embodied/src/contract/mod.rs` and
 `o-machine/extensions/embodied/src/cerebellum/driver/action_chunk.rs`.
 """
 
@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 BODY_PROTOCOL_VERSION = "om-body/0-alpha"
-MAX_MEDIA_FRAME_BYTES = 8 * 1024 * 1024
+MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024
 
 
 class ActionMode(str, Enum):

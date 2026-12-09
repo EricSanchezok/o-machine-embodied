@@ -4,13 +4,13 @@
 
 ## The three-tier control hierarchy
 
-O-Machine's embodied runtime separates cognition, reactive visuomotor control, and physical actuation into three decoupled tiers:
+O-Machine's embodied runtime separates cognition, reactive visuomotor/tactical control, and physical actuation into three decoupled tiers:
 
 | Tier | Component | Cadence | Primary Responsibility |
 | --- | --- | --- | --- |
-| **System 2 (Brain)** | O-Machine Specialist Bot LLM (`oms`) | 0.1–1 Hz (event-driven) | Understands user intent, plans multi-step subgoals, inspects visual frames, calls coarse environment tools, updates the active directive, and handles recovery or escalation. |
-| **System 1 (Cerebellum)** | Remote HTTP policy (`cerebellums/*` or multimodal LLM) | 2–20 Hz (continuous ticks) | Translates the current Brain directive + live sensor frames + proprioception into atomic actions or multi-step `ActionChunk` trajectories. |
-| **System 0 (Body)** | External Body Adapter (`bodies/*`) | 20–200 Hz (local loop) | Steps physics or hardware actuators, streams `OMBF` camera frames, enforces safety limits and stale-command watchdogs, and raises `body.event` alerts. |
+| **System 2 (Brain)** | O-Machine Specialist Bot LLM (`oms`) | 0.1–1 Hz (event-driven) | Understands user intent, plans multi-step subgoals, inspects visual frames, calls coarse environment tools (`body.invoke_tool`), updates the active directive, and handles recovery or escalation. |
+| **System 1 (Cerebellum)** | Remote HTTP policy (`djev_evaluate`, `open_ai_chat`, or `action_chunk`) | 1–20 Hz (continuous ticks) | Translates the current Brain directive + live sensor frames + state into discrete tactical choices or multi-step `ActionChunk` trajectories. |
+| **System 0 (Body)** | External Body Adapter (`bodies/*`) | 20–200 Hz (local loop) | Steps physics, pathfinding, or hardware actuators, streams `OMBF` camera frames, enforces safety limits and stale-command watchdogs, and raises `body.event` alerts. |
 
 ## Pattern 1: Vision-Language-Action (VLA) `action_chunk` manipulation
 
@@ -22,23 +22,40 @@ Best suited for continuous robotic arms, mobile manipulators, and 3D physics ben
 4. The Body interpolates and executes each 7-DoF step locally in MuJoCo while discarding stale chunks whenever `directive_revision` changes.
 5. As soon as the Body detects `subtask_succeeded` (or a safety/stall alert), it pushes a high-urgency `body.event` alert that wakes the Brain immediately to verify visually and transition to the next subgoal.
 
-## Pattern 2: OpenAI-compatible VLM Cerebellum for discrete/game worlds
+## Pattern 2: Parallel Discrete Decision (`djev_evaluate` / TypeSafe `Jev`) for real-time games
 
-Best suited for sandbox games (Minecraft, Terraria, Factorio), web arenas, or mobile rovers where actions are discrete semantic primitives (`move_to`, `mine_block`, `craft`, `interact`) rather than continuous joint deltas:
+Best suited for sandbox and action games (Minecraft, Terraria, Factorio, mobile rovers) where System 0 exposes rich local skills (`pathfinder`, `collectblock`, `pvp`) as physically valid `options[]` each tick:
 
-1. Register a fast multimodal model (`--protocol openai-compatible`) as the Cerebellum.
-2. Declare a compact, strict JSON `action_schema` in `body.handshake` covering atomic navigation/interaction verbs.
-3. Reserve System-2 Brain turns for long-horizon quest planning, inventory synthesis, multi-agent coordination, and error recovery, while letting the Cerebellum close short perception-action loops without inflating the Brain's conversation history.
+1. Register TypeSafe AI's official SystemOne endpoint (or a self-hosted `NanoJev` / `DJev-serve` server):
+   ```sh
+   om embodied cerebellum add typesafe_jev \
+     --protocol djev-evaluate \
+     --url https://api.typesafe.ai/v1/systemone \
+     --model jev-latest \
+     --api-key-env TYPESAFE_API_KEY \
+     --timeout-ms 5000
+   ```
+2. Declare `supported_action_modes: ["discrete_choice"]`, Body-specific `decision_axes[]` (e.g., `combat_stance`, `movement_pace`), and `escalation_codes[]` in `body.handshake`.
+3. Each perception tick (`body.perception`), the Body proposes only currently valid `options[]` (`chop_nearest_tree`, `flee_danger`, `eat_food`, ...). `DjevDriver` evaluates `action`, every `decision_axis`, and `escalation` in a single parallel forward pass with calibrated probabilities (`top1_probability`, `normalized_entropy`), feeding `oms-ext-embodied`'s hysteresis and three-gate `EscalationGate`.
+4. Reserve System-2 `domain_tools` (`body.invoke_tool`) for strategic or multi-step operations (`join_server`, `craft_item`, `build_structure`, `manage_chest`) that temporarily pause normal S1 output while keeping urgent emergency interrupts active.
 
-## Pattern 3: Direct Brain-to-Body (no Cerebellum)
+## Pattern 3: Fast OpenAI-compatible structured JSON (`open_ai_chat`)
+
+When an environment needs free-form JSON `params` alongside discrete choices (`structured_command`), or when operating in regions/deployments without a `djev_evaluate` endpoint:
+
+1. Register a fast OpenAI-compatible chat endpoint (`--protocol openai-chat`, e.g., DeepSeek, Groq, Cerebras, vLLM, or Gemini Flash-Lite) with `--reasoning-effort off`.
+2. Declare `supported_action_modes: ["structured_command", "discrete_choice"]` in `body.handshake`.
+3. `OpenAiChatDriver` returns validated `{ selected_option_id, axis_choices, params, confidence, escalation }` JSON objects per tick.
+
+## Pattern 4: Direct Brain-to-Body (no Cerebellum)
 
 Best suited for slow, purely turn-based, or coarse-API environments where every decision warrants full System-2 reasoning:
 
-- Register the Body without `--cerebellum` (or attach without calling `set_directive`).
-- The Brain operates solely via `observe(...)` and the Body's domain `tools` (`body.tool_call`), retaining full auditability, `SKILL.md` guidance, and operator `stop` controls.
+- Register the Body with `--brain-only` (or bind `--cerebellum none`).
+- The Brain operates solely via `observe(...)` and the Body's `domain_tools` (`body.invoke_tool`), retaining full auditability, `SKILL.md` guidance, and operator `stop` controls.
 
 ## Safety and ownership invariants
 
-- **Never put safety stops in System 2 alone**: Every Body Adapter must implement an independent System-0 watchdog (`world.py`) that stops actuators if `oms-ext-embodied` disconnects or stops sending valid chunks.
-- **Directive revision fencing**: Both `ActionChunk` policies and Body Adapters check `directive_revision` so in-flight motor chunks from an older directive never execute after `stop` or a new `set_directive`.
-- **Event-driven Brain wakeups**: Do not poll `observe()` in a tight loop from the Brain; rely on Body `body.event` alerts (`subtask_succeeded`, `episode_timeout`, `safety_stop`) to wake System 2 only at meaningful state transitions.
+- **Never put safety stops in System 2 alone**: Every Body Adapter must implement an independent System-0 watchdog that stops actuators/pathfinding if `oms-ext-embodied` disconnects or stops sending valid commands.
+- **Directive revision fencing**: Both Cerebellum policies and Body Adapters check `directive_revision` so in-flight commands from an older directive never execute after `stop` or a new `set_directive`.
+- **Event-driven Brain wakeups**: Do not poll `observe()` in a tight loop from the Brain; rely on Body `body.event` alerts (`subtask_succeeded`, `low_health_danger`, `stuck`, `safety_stop`) and Cerebellum escalations to wake System 2 only at meaningful state transitions.

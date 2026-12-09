@@ -1,8 +1,8 @@
 # `om-body/0-alpha` Wire Protocol Reference
 
-Language-agnostic quick reference for implementing an external **O-Machine Body Adapter** in any language (Python, TypeScript, Java Minecraft Fabric Mod, C# Terraria tModLoader, C++ ROS 2, Rust).
+Language-agnostic reference for implementing an external **O-Machine Body Adapter** in any language (Python, TypeScript/Node, Java Minecraft Fabric Mod, C# Terraria tModLoader, C++ ROS 2, Rust).
 
-Authoritative Rust source: `o-machine/extensions/embodied/src/contract.rs` and `src/body/transport/frame.rs`.
+Authoritative Rust source: `o-machine/extensions/embodied/src/contract/mod.rs` and `src/body/transport/frame.rs`.
 
 ## 1. Transports & Authentication
 
@@ -15,8 +15,9 @@ Authoritative Rust source: `o-machine/extensions/embodied/src/contract.rs` and `
 ## 2. Six Atomic JSON Envelopes (`type`-tagged)
 
 ### Body -> `oms-ext-embodied`
-1. `body.handshake` — First message after connect. Declares `protocol_version: "om-body/0-alpha"`, `body_id`, `display_name`, `supported_action_modes` (`discrete_choice` / `structured_command` / `action_chunk`), optional `action_space_spec`, `media_streams`, `decision_axes`, `escalation_codes`, `domain_tools` (each `params_schema` MUST declare `"additionalProperties": false`), `skills` (`name` matching `^[a-z0-9]+(-[a-z0-9]+)*$`), `require_safety_unlock`, and `max_rate_hz`.
+1. `body.handshake` — First message after connect. Declares `protocol_version: "om-body/0-alpha"`, `body_id` (`1..=64` ASCII `[a-zA-Z0-9._-]`, not `"none"`), `display_name`, `supported_action_modes` (`discrete_choice` / `structured_command` / `action_chunk`), optional `action_space_spec`, `observation_schema`, `directive_params_schema`, `media_streams`, `decision_axes`, `escalation_codes`, `domain_tools` (each `params_schema` MUST declare `"additionalProperties": false`), `skills` (`name` matching `^[a-z0-9]+(-[a-z0-9]+)*$`), `require_safety_unlock`, optional `watchdog_ms`, optional `hysteresis_hint`, and `max_rate_hz`.
 2. `body.perception` — Same-tick atomic observation: `{ type: "body.perception", sequence, timestamp_ms, summary_text, state, tensors[], frames[], cues[], active_execution?, options[] }`.
+   - **Lobby / empty `options[]` behavior**: In `discrete_choice` mode, if a Body is temporarily in a lobby, menu, or scene transition and emits `options: []`, `oms-ext-embodied` cleanly skips remote Cerebellum invocation for that tick without recording `StepFailed` or tripping the circuit breaker.
 3. `body.sense_result` — `{ type: "body.sense_result", request_id, perception }` replying to `body.sense`.
 4. `body.execute_ack` — `{ type: "body.execute_ack", sequence, status: "accepted"|"stale_dropped"|"safety_rejected", reason? }`.
 5. `body.tool_progress` / `body.tool_result` — Progress & multimodal parts (`{ kind: "text"|"media"|"json", ... }`, `is_error`) for `body.invoke_tool`.
@@ -43,7 +44,11 @@ Offset  Size  Field
 6..8    2 B   header_len  = big-endian uint16 (byte length of header_json)
 8..8+H  H B   header_json = UTF-8 JSON MediaFrameHeader:
                             { frame_id, stream_id, sequence, timestamp_ms, mime, width?, height? }
-8+H..   N B   payload     = raw binary media bytes (JPEG/PNG/WebP/etc., <= 8 MiB)
+8+H..   N B   payload     = raw binary media bytes (JPEG/PNG/WebP/etc., <= 16 MiB)
 ```
 
-Canonical byte vector: [vectors/ombf_sample.json](vectors/ombf_sample.json).
+Canonical schemas & test vectors:
+- Handshake schema: [schemas/body_handshake.schema.json](schemas/body_handshake.schema.json)
+- Perception schema: [schemas/body_perception.schema.json](schemas/body_perception.schema.json)
+- Golden vectors: [vectors/ombf_sample.json](vectors/ombf_sample.json), [vectors/handshake_sample.json](vectors/handshake_sample.json), [vectors/perception_sample.json](vectors/perception_sample.json)
+- Compatibility matrix: [compatibility.md](compatibility.md)

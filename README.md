@@ -1,84 +1,71 @@
 # o-machine-embodied
 
-Official embodied ecosystem companion repository for [O-Machine](https://github.com/EricSanchezok/o-machine): language-agnostic `om-body/0-alpha` and Cerebellum HTTP protocol specs, a zero-ML Python SDK (`om-body-sdk`), blank starter templates, and flagship open-source 3D household robotics demos powered by dual-brain coordination (**System-2 Brain LLM** + **System-1 VLA Cerebellum** + **System-0 Body Adapter**).
+Official embodied ecosystem companion repository for [O-Machine](https://github.com/EricSanchezok/o-machine) (`om-ext-embodied`): language-agnostic `om-body/0-alpha` and Cerebellum HTTP specifications, lightweight Python & TypeScript SDKs, blank starter templates, and flagship multi-domain Body Adapters & Cerebellum servers powered by dual-brain coordination (**System-2 Brain LLM** + **System-1 Cerebellum** + **System-0 Body Adapter**).
 
-## Repository layout
+## Multi-Domain Catalog
 
-```text
-o-machine-embodied/
-├── protocol/                  # Wire specs (om-body/0-alpha, cerebellum-http-v1), JSON Schemas, OMBF test vectors
-├── sdks/
-│   ├── python/                # `om-body-sdk`: zero-ML Python SDK (ReverseWs, Stdio, OMBF v1, FastAPI shell, VideoFrameRecorder, om-body-check)
-│   └── typescript/            # Symmetric TypeScript SDK landing zone (browser Three.js & Node/Mineflayer adapters)
-├── bodies/                    # Independent Body Adapters (isolated pyproject.toml per body)
-│   ├── template-python/       # Canonical 5-file blank starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`)
-│   └── libero-kitchen/        # Flagship 3D household kitchen/study MuJoCo LIBERO Franka Panda arm with dual OMBF cameras & MP4 HUD recorder
-├── cerebellums/               # Independent remote System-1 Cerebellum HTTP servers
-│   ├── template-python/       # Canonical 3-file blank ActionChunk policy starter (`main.py`, `policy.py`, `config.py`)
-│   └── smolvla/               # Open-source 450M SmolVLA (`HuggingFaceVLA/smolvla_libero`) HTTP server (Apple Silicon MPS / CUDA / CPU)
-├── docs/                      # Architecture map, MADR decisions, contributor workflow, and adapter guides
-└── scripts/                   # Deterministic repo-seed gates and local launch helpers
+| Category | Package / Path | Language | Action Mode & Typical Cerebellum | Status |
+| --- | --- | --- | --- | --- |
+| **Protocol** | [protocol/](protocol/om-body-0-alpha.md) | JSON / Binary (`OMBF v1`) | `om-body/0-alpha`, `cerebellum-http-v1`, JSON Schemas, golden vectors, [compatibility matrix](protocol/compatibility.md) | Active |
+| **Python SDK** | [sdks/python/](sdks/python/README.md) (`om-body-sdk`) | Python 3.10+ | Core `pydantic` + `websockets`; optional `[cerebellum]` & `[media]` extras | Active |
+| **TypeScript SDK** | [sdks/typescript/](sdks/typescript/README.md) (`@omachine/body-sdk`) | TypeScript / Node 20+ | Core `ws` + `zod`; `ReverseWsClient`, `StdioTransport`, `OMBF v1`, `om-body-check` | Active |
+| **Body — Robotics (3D)** | [bodies/libero-kitchen/](bodies/libero-kitchen/README.md) | Python (`MuJoCo` / `LIBERO`) | `action_chunk` + dual `OMBF` cameras (`cerebellums/smolvla`) | Flagship |
+| **Body — Games (Sandbox)** | `bodies/minecraft/` (`@omachine/body-minecraft`) | TypeScript (`Mineflayer`) | `discrete_choice` + TypeSafe `Jev` (`djev-evaluate`) + AuthMe / Offline / MSA login | Flagship |
+| **Body — Template** | [bodies/template-python/](bodies/template-python/README.md) | Python | Canonical 5-file blank starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`) | Starter |
+| **Cerebellum — VLA** | [cerebellums/smolvla/](cerebellums/smolvla/README.md) | Python (`450M SmolVLA`) | Remote `action_chunk` HTTP server (Apple Silicon MPS / CUDA / CPU) | Flagship |
+| **Cerebellum — Template** | [cerebellums/template-python/](cerebellums/template-python/README.md) | Python | Canonical 3-file blank `action_chunk` HTTP policy starter | Starter |
+
+See [docs/architecture.md](docs/architecture.md) for module boundaries and [docs/decisions/0004-isolated-multi-adapter-sdk-architecture.md](docs/decisions/0004-isolated-multi-adapter-sdk-architecture.md) for why every Body and Cerebellum maintains an isolated dependency manifest.
+
+## Quick start A: 3D Household Robotics (LIBERO Kitchen + SmolVLA 450M)
+
+Prerequisites: running `oms` with `om-ext-embodied` installed (`ws_listen_addr` enabled, default `127.0.0.1:9470`), `uv` >= 0.6, Python 3.11, and optional `ffmpeg`.
+
+```sh
+# 1. Start the remote SmolVLA 450M System-1 Cerebellum (auto-detects mps / cuda / cpu)
+UV_LINK_MODE=copy uv run --directory cerebellums/smolvla om-cerebellum-smolvla --host 127.0.0.1 --port 8765
+
+# 2. Register Cerebellum & Body in O-Machine
+om embodied cerebellum add smolvla_libero \
+  --protocol action-chunk --url http://127.0.0.1:8765 \
+  --model HuggingFaceVLA/smolvla_libero --vision --stateful \
+  --action-space-id libero_7dof_ee --timeout-ms 5000
+om embodied cerebellum test smolvla_libero
+om embodied body add libero_kitchen --cerebellum smolvla_libero --max-rate-hz 10
+
+# 3. Mint token & launch LIBERO Kitchen Body (or use bodies/libero-kitchen/scripts/run-libero-smolvla.sh)
+export OM_BODY_TOKEN="$(om embodied body token-create libero_kitchen --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
+UV_LINK_MODE=copy uv run --directory bodies/libero-kitchen om-body-libero-kitchen \
+  --transport reverse-ws --ws-url ws://127.0.0.1:9470/v1/body \
+  --body-id libero_kitchen --token-env OM_BODY_TOKEN --record-dir ./recordings
+
+# 4. Command via O-Machine Foreground
+om ask "Inspect the kitchen robot's cameras, pick up the black bowl between the plate and the ramekin and place it on the plate, confirm visually that it succeeded, and then tidy up."
 ```
 
-See [docs/architecture.md](docs/architecture.md) for module seams and [docs/decisions/0004-isolated-multi-adapter-sdk-architecture.md](docs/decisions/0004-isolated-multi-adapter-sdk-architecture.md) for why every Body and Cerebellum maintains an isolated dependency tree.
+## Quick start B: Game Embodiment (Minecraft + TypeSafe `Jev`)
 
-## Quick start: LIBERO 3D Kitchen + SmolVLA 450M + O-Machine
+```sh
+# 1. Register TypeSafe AI SystemOne (`jev-latest`) as a discrete_choice Cerebellum
+export TYPESAFE_API_KEY="<your-typesafe-api-key>"
+om embodied cerebellum add typesafe_jev \
+  --protocol djev-evaluate \
+  --url https://api.typesafe.ai/v1/systemone \
+  --model jev-latest \
+  --api-key-env TYPESAFE_API_KEY \
+  --timeout-ms 5000
+om embodied cerebellum test typesafe_jev
 
-Prerequisites:
-- An `oms` server running with the `embodied` extension installed (`om-ext-embodied`) and `ws_listen_addr` enabled (default `127.0.0.1:9470`).
-- `uv` >= 0.6 and Python 3.11 (for `torch` / `lerobot` / `mujoco` / `hf-libero` wheels).
-- `ffmpeg` (optional, for annotated multi-panel `.mp4` recordings).
-
-1. **Start the remote SmolVLA 450M System-1 Cerebellum** (auto-detects Apple Silicon `mps`, `cuda`, or `cpu`; weights cache in `~/.cache/huggingface`):
-
-   ```sh
-   UV_LINK_MODE=copy uv run --directory cerebellums/smolvla om-cerebellum-smolvla \
-     --host 127.0.0.1 \
-     --port 8765
-   ```
-
-2. **Register the Cerebellum and Body in O-Machine**:
-
-   ```sh
-   om embodied cerebellum add smolvla_libero \
-     --protocol action-chunk \
-     --url http://127.0.0.1:8765 \
-     --model HuggingFaceVLA/smolvla_libero \
-     --vision \
-     --stateful \
-     --action-space-id libero_7dof_ee \
-     --timeout-ms 5000
-
-   om embodied cerebellum test smolvla_libero
-   om embodied body add libero_kitchen --cerebellum smolvla_libero --max-rate-hz 10
-   ```
-
-3. **Connect the LIBERO 3D Household Kitchen Body over Reverse-WS**:
-
-   ```sh
-   export OM_BODY_TOKEN="$(om embodied body token-create libero_kitchen --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
-   UV_LINK_MODE=copy uv run --directory bodies/libero-kitchen om-body-libero-kitchen \
-     --transport reverse-ws \
-     --ws-url ws://127.0.0.1:9470/v1/body \
-     --body-id libero_kitchen \
-     --token-env OM_BODY_TOKEN \
-     --record-dir ./recordings
-   ```
-
-   Or launch both local processes together with [scripts/run-libero-smolvla.sh](scripts/run-libero-smolvla.sh).
-
-4. **Command the dual-brain agent in natural language**:
-
-   ```sh
-   om ask "Inspect the kitchen robot's cameras, pick up the black bowl between the plate and the ramekin and place it on the plate, confirm visually that it succeeded, and then tidy up."
-   ```
+# 2. Register the Minecraft Body and connect it in Lobby mode (connects to servers dynamically via Brain tools)
+om embodied body add minecraft --cerebellum typesafe_jev --max-rate-hz 2
+```
 
 ## Building your own Body or Cerebellum
 
 - **Add a new simulator, game mod (Minecraft / Terraria), or real robot**: [docs/guide-new-body.md](docs/guide-new-body.md) and [bodies/template-python/](bodies/template-python/README.md).
 - **Wrap a new VLA, diffusion, RL, or heuristic motor policy**: [docs/guide-new-cerebellum.md](docs/guide-new-cerebellum.md) and [cerebellums/template-python/](cerebellums/template-python/README.md).
-- **Understand Brain / Cerebellum / Body coordination patterns**: [docs/dual-brain-patterns.md](docs/dual-brain-patterns.md).
-- **Wire specifications**: [protocol/om-body-0-alpha.md](protocol/om-body-0-alpha.md) and [protocol/cerebellum-http-v1.md](protocol/cerebellum-http-v1.md).
+- **Dual-Brain coordination patterns**: [docs/dual-brain-patterns.md](docs/dual-brain-patterns.md).
+- **Wire specifications & compatibility**: [protocol/om-body-0-alpha.md](protocol/om-body-0-alpha.md), [protocol/cerebellum-http-v1.md](protocol/cerebellum-http-v1.md), and [protocol/compatibility.md](protocol/compatibility.md).
 
 ## Verification & quality gates
 
