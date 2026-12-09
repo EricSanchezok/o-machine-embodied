@@ -52,3 +52,23 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+
+  body-minecraft:
+    name: Minecraft Body Adapter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build @omachine/body-sdk
+        working-directory: sdks/typescript
+        run: npm ci && npm run build
+      - name: Install, typecheck, test, conformance, build (@omachine/body-minecraft)
+        working-directory: bodies/minecraft
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run check
+          npm run build

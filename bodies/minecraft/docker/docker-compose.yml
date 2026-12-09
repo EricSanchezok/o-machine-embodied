@@ -1,0 +1,37 @@
+services:
+  papermc:
+    image: itzg/minecraft-server:java21
+    container_name: omachine-papermc-1214
+    ports:
+      - "127.0.0.1:25565:25565"
+      - "127.0.0.1:25575:25575"
+    environment:
+      EULA: "TRUE"
+      TYPE: "PAPER"
+      VERSION: "1.21.4"
+      ONLINE_MODE: "FALSE"
+      MODE: "survival"
+      DIFFICULTY: "normal"
+      SPAWN_PROTECTION: "0"
+      ALLOW_FLIGHT: "FALSE"
+      MAX_PLAYERS: "10"
+      MEMORY: "2G"
+      VIEW_DISTANCE: "8"
+      SIMULATION_DISTANCE: "6"
+      ENABLE_RCON: "true"
+      RCON_PORT: "25575"
+      RCON_PASSWORD: "${MC_RCON_PASSWORD:-omachine_rcon}"
+      MODRINTH_PROJECTS: "authmereloaded"
+      SEED: "${MC_SEED:-405291084}"
+      MOTD: "O-Machine Embodied Survival Test Server (Paper 1.21.4 + AuthMe)"
+    volumes:
+      - omachine_mc_data:/data
+    healthcheck:
+      test: ["CMD", "mc-health"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+
+volumes:
+  omachine_mc_data:

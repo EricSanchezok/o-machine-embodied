@@ -10,7 +10,7 @@ Official embodied ecosystem companion repository for [O-Machine](https://github.
 | **Python SDK** | [sdks/python/](sdks/python/README.md) (`om-body-sdk`) | Python 3.10+ | Core `pydantic` + `websockets`; optional `[cerebellum]` & `[media]` extras | Active |
 | **TypeScript SDK** | [sdks/typescript/](sdks/typescript/README.md) (`@omachine/body-sdk`) | TypeScript / Node 20+ | Core `ws` + `zod`; `ReverseWsClient`, `StdioTransport`, `OMBF v1`, `om-body-check` | Active |
 | **Body — Robotics (3D)** | [bodies/libero-kitchen/](bodies/libero-kitchen/README.md) | Python (`MuJoCo` / `LIBERO`) | `action_chunk` + dual `OMBF` cameras (`cerebellums/smolvla`) | Flagship |
-| **Body — Games (Sandbox)** | `bodies/minecraft/` (`@omachine/body-minecraft`) | TypeScript (`Mineflayer`) | `discrete_choice` + TypeSafe `Jev` (`djev-evaluate`) + AuthMe / Offline / MSA login | Flagship |
+| **Body — Games (Sandbox)** | [bodies/minecraft/](bodies/minecraft/README.md) (`@omachine/body-minecraft`) | TypeScript (`Mineflayer`) | `discrete_choice` + TypeSafe `Jev` (`djev-evaluate`) + AuthMe / Offline / MSA login | Flagship |
 | **Body — Template** | [bodies/template-python/](bodies/template-python/README.md) | Python | Canonical 5-file blank starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`) | Starter |
 | **Cerebellum — VLA** | [cerebellums/smolvla/](cerebellums/smolvla/README.md) | Python (`450M SmolVLA`) | Remote `action_chunk` HTTP server (Apple Silicon MPS / CUDA / CPU) | Flagship |
 | **Cerebellum — Template** | [cerebellums/template-python/](cerebellums/template-python/README.md) | Python | Canonical 3-file blank `action_chunk` HTTP policy starter | Starter |
