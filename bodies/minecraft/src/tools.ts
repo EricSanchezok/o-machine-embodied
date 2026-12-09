@@ -767,7 +767,7 @@ async function tryPlaceBlockAt(
 
   if (overlapsSelf) {
     const stepOut = new Vec3(targetPos.x + 2, targetPos.y, targetPos.z + 2);
-    await gotoWithCancel(bot, new goals.GoalNearXZ(stepOut.x, stepOut.z, 1), cancel, 6_000).catch(
+    await gotoWithCancel(bot, new goals.GoalNearXZ(stepOut.x, stepOut.z, 1), cancel, 3_000).catch(
       () => {},
     );
   } else if (dist > 4.2) {
@@ -775,7 +775,7 @@ async function tryPlaceBlockAt(
       bot,
       new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 3),
       cancel,
-      8_000,
+      3_500,
     ).catch(() => {});
   }
 
@@ -977,10 +977,11 @@ async function buildStructureSurvival(
 
   await progress(`Building ${kind} centered at (${cx}, ${groundY + 1}, ${cz}) (${plan.length} planned blocks)...`);
 
+  const buildDeadlineMs = Date.now() + 45_000;
   // Two passes allow roof/upper blocks to connect once adjacent supports exist.
   const remaining: Vec3[] = [];
   for (let i = 0; i < plan.length; i++) {
-    if (cancel.isCancelled) break;
+    if (cancel.isCancelled || Date.now() > buildDeadlineMs) break;
     const target = plan[i]!;
     const mat = pickBuildingBlockName(bot, preferredMaterial);
     if (!mat) break;
@@ -995,7 +996,7 @@ async function buildStructureSurvival(
     if (ok) {
       placedCount += 1;
       placedCoords.push({ x: target.x, y: target.y, z: target.z, block: mat });
-      if (placedCount % 8 === 0) {
+      if (placedCount % 6 === 0) {
         await progress(`Building ${kind}: placed ${placedCount}/${plan.length} blocks...`);
       }
     } else {
@@ -1004,7 +1005,7 @@ async function buildStructureSurvival(
   }
 
   for (const target of remaining) {
-    if (cancel.isCancelled) break;
+    if (cancel.isCancelled || Date.now() > buildDeadlineMs) break;
     const mat = pickBuildingBlockName(bot, preferredMaterial);
     if (!mat) break;
     const ok = await tryPlaceBlockAt(bot, target, mat, cancel);
