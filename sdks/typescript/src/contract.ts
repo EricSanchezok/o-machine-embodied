@@ -1,0 +1,445 @@
+/**
+ * 1:1 wire contract schemas and types for O-Machine `om-body/0-alpha`.
+ *
+ * Mirrors `o-machine/extensions/embodied/src/contract/mod.rs` and
+ * `protocol/schemas/{body_handshake,body_perception}.schema.json`.
+ */
+
+import { z } from "zod";
+
+export const BODY_PROTOCOL_VERSION = "om-body/0-alpha" as const;
+export const MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB
+
+export const ActionModeSchema = z.enum([
+  "discrete_choice",
+  "structured_command",
+  "action_chunk",
+]);
+export type ActionMode = z.infer<typeof ActionModeSchema>;
+
+export const InterruptPolicySchema = z.enum(["cancel", "atomic"]);
+export type InterruptPolicy = z.infer<typeof InterruptPolicySchema>;
+
+export const BodyExecuteStatusSchema = z.enum([
+  "accepted",
+  "stale_dropped",
+  "safety_rejected",
+]);
+export type BodyExecuteStatus = z.infer<typeof BodyExecuteStatusSchema>;
+
+export const BodyStopModeSchema = z.enum(["soft_pause", "emergency_hold"]);
+export type BodyStopMode = z.infer<typeof BodyStopModeSchema>;
+
+export const EscalationUrgencySchema = z.enum(["normal", "high", "urgent"]);
+export type EscalationUrgency = z.infer<typeof EscalationUrgencySchema>;
+
+export const NamedTensorSchema = z.object({
+  name: z.string().min(1),
+  shape: z.array(z.number().int().nonnegative()),
+  values: z.array(z.number()),
+});
+export type NamedTensor = z.infer<typeof NamedTensorSchema>;
+
+export const SensoryCueSchema = z.object({
+  source: z.string().min(1),
+  text: z.string(),
+  age_ms: z.number().int().nonnegative().default(0),
+});
+export type SensoryCue = z.infer<typeof SensoryCueSchema>;
+
+export const ActiveExecutionSchema = z.object({
+  action_id: z.string().min(1),
+  elapsed_ms: z.number().int().nonnegative().default(0),
+  progress: z.number().min(0).max(1).optional(),
+  interruptible: z.boolean().default(true),
+  stalled: z.boolean().default(false),
+});
+export type ActiveExecution = z.infer<typeof ActiveExecutionSchema>;
+
+export const DiscreteOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  tags: z.array(z.string()).optional(),
+  target_ref: z.string().optional(),
+  interruptible: z.boolean().default(true),
+  preempt_hysteresis: z.boolean().default(false),
+  estimated_duration_ms: z.number().int().nonnegative().optional(),
+});
+export type DiscreteOption = z.infer<typeof DiscreteOptionSchema>;
+
+export const DecisionAxisSpecSchema = z.object({
+  name: z.string().min(1),
+  instructions: z.string().min(1),
+  choices: z.record(z.string(), z.string()),
+});
+export type DecisionAxisSpec = z.infer<typeof DecisionAxisSpecSchema>;
+
+export const ActionDimensionSpecSchema = z.object({
+  name: z.string().min(1),
+  unit: z.string(),
+  min: z.number(),
+  max: z.number(),
+});
+export type ActionDimensionSpec = z.infer<typeof ActionDimensionSpecSchema>;
+
+export const ActionSpaceSpecSchema = z.object({
+  action_space_id: z.string().min(1),
+  coordinate_frame: z.string().optional(),
+  dt_ms: z.number().int().positive(),
+  horizon: z.number().int().positive(),
+  dimensions: z.array(ActionDimensionSpecSchema).min(1),
+});
+export type ActionSpaceSpec = z.infer<typeof ActionSpaceSpecSchema>;
+
+export const MediaStreamSpecSchema = z.object({
+  stream_id: z.string().min(1),
+  media_kind: z.string().min(1),
+  mime: z.string().min(1),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  max_rate_hz: z.number().int().positive().default(5),
+});
+export type MediaStreamSpec = z.infer<typeof MediaStreamSpecSchema>;
+
+export const CapabilitySpecSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().min(1),
+  params_schema: z.record(z.string(), z.unknown()),
+  locks: z.array(z.string()).optional(),
+  interrupt_policy: InterruptPolicySchema.default("cancel"),
+});
+export type CapabilitySpec = z.infer<typeof CapabilitySpecSchema>;
+
+export const BodySkillSpecSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().min(1),
+  content: z.string().min(1),
+});
+export type BodySkillSpec = z.infer<typeof BodySkillSpecSchema>;
+
+export const HysteresisHintSchema = z.object({
+  switch_margin: z.number().min(0).max(1).optional(),
+  min_commit_ms: z.number().int().nonnegative().optional(),
+});
+export type HysteresisHint = z.infer<typeof HysteresisHintSchema>;
+
+export const BodyHandshakeSchema = z.object({
+  protocol_version: z.string().default(BODY_PROTOCOL_VERSION),
+  body_id: z.string().min(1),
+  display_name: z.string().min(1),
+  kind_label: z.string().optional(),
+  description: z.string().optional(),
+  supported_action_modes: z.array(ActionModeSchema).min(1),
+  observation_schema: z.record(z.string(), z.unknown()).optional(),
+  action_space_spec: ActionSpaceSpecSchema.optional(),
+  directive_params_schema: z.record(z.string(), z.unknown()).optional(),
+  media_streams: z.array(MediaStreamSpecSchema).default([]),
+  decision_axes: z.array(DecisionAxisSpecSchema).default([]),
+  escalation_codes: z.array(z.string()).default([]),
+  domain_tools: z.array(CapabilitySpecSchema).default([]),
+  skills: z.array(BodySkillSpecSchema).default([]),
+  require_safety_unlock: z.boolean().default(false),
+  watchdog_ms: z.number().int().positive().optional(),
+  hysteresis_hint: HysteresisHintSchema.optional(),
+  max_rate_hz: z.number().int().positive().default(10),
+});
+export type BodyHandshake = z.input<typeof BodyHandshakeSchema>;
+export type ParsedBodyHandshake = z.infer<typeof BodyHandshakeSchema>;
+
+export const BodyHandshakeAckSchema = z.object({
+  protocol_version: z.string(),
+  body_id: z.string(),
+  negotiated_media_streams: z.array(z.string()).default([]),
+  negotiated_max_rate_hz: z.number().int().positive().default(10),
+  heartbeat_ms: z.number().int().positive().default(5000),
+});
+export type BodyHandshakeAck = z.infer<typeof BodyHandshakeAckSchema>;
+
+export const MediaFrameRefSchema = z.object({
+  frame_id: z.string().min(1),
+  stream_id: z.string().min(1),
+  mime: z.string().min(1),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  data_base64: z.string().optional(),
+});
+export type MediaFrameRef = z.infer<typeof MediaFrameRefSchema>;
+
+export const BodyPerceptionFrameSchema = z.object({
+  sequence: z.number().int().nonnegative(),
+  timestamp_ms: z.number().int(),
+  summary_text: z.string(),
+  state: z.unknown().default({}),
+  tensors: z.array(NamedTensorSchema).default([]),
+  frames: z.array(MediaFrameRefSchema).default([]),
+  cues: z.array(SensoryCueSchema).default([]),
+  active_execution: ActiveExecutionSchema.optional(),
+  options: z.array(DiscreteOptionSchema).default([]),
+});
+export type BodyPerceptionFrame = z.input<typeof BodyPerceptionFrameSchema>;
+export type ParsedBodyPerceptionFrame = z.infer<typeof BodyPerceptionFrameSchema>;
+
+export const BodyExecuteDiscretePayloadSchema = z.object({
+  mode: z.literal("discrete"),
+  option_id: z.string().min(1),
+  axis_choices: z.record(z.string(), z.string()).default({}),
+  params: z.record(z.string(), z.unknown()).default({}),
+});
+export type BodyExecuteDiscretePayload = z.infer<typeof BodyExecuteDiscretePayloadSchema>;
+
+export const BodyExecuteActionChunkPayloadSchema = z.object({
+  mode: z.literal("action_chunk"),
+  chunk_id: z.string().min(1),
+  dt_ms: z.number().int().positive(),
+  action_space_id: z.string().min(1),
+  steps: z.array(z.array(z.number())),
+});
+export type BodyExecuteActionChunkPayload = z.infer<typeof BodyExecuteActionChunkPayloadSchema>;
+
+export const BodyExecuteCommandSchema = z.object({
+  directive_revision: z.number().int().nonnegative(),
+  sequence: z.number().int().nonnegative(),
+  valid_until_ms: z.number().int(),
+  payload: z.discriminatedUnion("mode", [
+    BodyExecuteDiscretePayloadSchema,
+    BodyExecuteActionChunkPayloadSchema,
+  ]),
+});
+export type BodyExecuteCommand = z.infer<typeof BodyExecuteCommandSchema>;
+
+export const BodyExecuteAckSchema = z.object({
+  sequence: z.number().int().nonnegative(),
+  status: BodyExecuteStatusSchema,
+  reason: z.string().optional(),
+});
+export type BodyExecuteAck = z.infer<typeof BodyExecuteAckSchema>;
+
+export const BodyStopCommandSchema = z.object({
+  mode: BodyStopModeSchema,
+  directive_revision: z.number().int().nonnegative(),
+  reason: z.string(),
+});
+export type BodyStopCommand = z.infer<typeof BodyStopCommandSchema>;
+
+export const BodySenseRequestSchema = z.object({
+  request_id: z.string().min(1),
+  include_media: z.boolean().default(false),
+  stream_ids: z.array(z.string()).default([]),
+});
+export type BodySenseRequest = z.infer<typeof BodySenseRequestSchema>;
+
+export const BodyInvokeToolCommandSchema = z.object({
+  call_id: z.string().min(1),
+  tool_name: z.string().min(1),
+  args: z.record(z.string(), z.unknown()).default({}),
+  timeout_ms: z.number().int().positive().default(60_000),
+});
+export type BodyInvokeToolCommand = z.infer<typeof BodyInvokeToolCommandSchema>;
+
+export const BodyToolCancelCommandSchema = z.object({
+  call_id: z.string().min(1),
+  reason: z.string(),
+});
+export type BodyToolCancelCommand = z.infer<typeof BodyToolCancelCommandSchema>;
+
+export const BodyToolPartSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({ kind: z.literal("media"), frame: MediaFrameRefSchema }),
+  z.object({ kind: z.literal("json"), value: z.unknown() }),
+]);
+export type BodyToolPart = z.infer<typeof BodyToolPartSchema>;
+
+export const BodyToolResultSchema = z.object({
+  call_id: z.string().min(1),
+  parts: z.array(BodyToolPartSchema).default([]),
+  is_error: z.boolean().default(false),
+});
+export type BodyToolResult = z.input<typeof BodyToolResultSchema>;
+
+export const BodyEventSchema = z.discriminatedUnion("event_kind", [
+  z.object({
+    event_kind: z.literal("emergency"),
+    code: z.string().min(1),
+    summary: z.string(),
+    frame_id: z.string().optional(),
+  }),
+  z.object({
+    event_kind: z.literal("alert"),
+    code: z.string().min(1),
+    urgency: EscalationUrgencySchema.default("normal"),
+    halt_cerebellum: z.boolean().default(false),
+    summary: z.string(),
+    frame_id: z.string().optional(),
+  }),
+  z.object({
+    event_kind: z.literal("human_takeover"),
+    active: z.boolean(),
+    holder: z.string().optional(),
+  }),
+  z.object({
+    event_kind: z.literal("safety_lock_changed"),
+    locked: z.boolean(),
+    reason: z.string(),
+  }),
+  z.object({
+    event_kind: z.literal("execution_stuck"),
+    action_id: z.string().min(1),
+    elapsed_ms: z.number().int().nonnegative(),
+  }),
+]);
+export type BodyEvent = z.input<typeof BodyEventSchema>;
+
+export function textPart(text: string): BodyToolPart {
+  return { kind: "text", text };
+}
+
+export function jsonPart(value: unknown): BodyToolPart {
+  return { kind: "json", value };
+}
+
+export function mediaPart(frame: MediaFrameRef): BodyToolPart {
+  return { kind: "media", frame };
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function toHandshakeWire(handshake: BodyHandshake): Record<string, unknown> {
+  const parsed = BodyHandshakeSchema.parse(handshake);
+  return { type: "body.handshake", ...stripUndefined(parsed) };
+}
+
+export function toPerceptionWire(frame: BodyPerceptionFrame): Record<string, unknown> {
+  const parsed = BodyPerceptionFrameSchema.parse(frame);
+  return { type: "body.perception", ...stripUndefined(parsed) };
+}
+
+export function toExecuteAckWire(ack: BodyExecuteAck): Record<string, unknown> {
+  const parsed = BodyExecuteAckSchema.parse(ack);
+  return { type: "body.execute_ack", ...stripUndefined(parsed) };
+}
+
+export function toToolResultWire(result: BodyToolResult): Record<string, unknown> {
+  const parsed = BodyToolResultSchema.parse(result);
+  return { type: "body.tool_result", ...stripUndefined(parsed) };
+}
+
+export function toEventWire(event: BodyEvent): Record<string, unknown> {
+  const parsed = BodyEventSchema.parse(event);
+  return { type: "body.event", ...stripUndefined(parsed) };
+}
+
+const BODY_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * Statically validates a `BodyHandshake` against `oms-ext-embodied` server rules.
+ * Returns an empty array when 100% compliant.
+ */
+export function validateHandshake(raw: BodyHandshake): string[] {
+  const parsedRes = BodyHandshakeSchema.safeParse(raw);
+  if (!parsedRes.success) {
+    return parsedRes.error.issues.map(
+      (i) => `${i.path.join(".") || "handshake"}: ${i.message}`,
+    );
+  }
+  const hs = parsedRes.data;
+  const errors: string[] = [];
+
+  if (hs.protocol_version !== BODY_PROTOCOL_VERSION) {
+    errors.push(
+      `protocol_version must be '${BODY_PROTOCOL_VERSION}', got '${hs.protocol_version}'`,
+    );
+  }
+  const bodyId = hs.body_id.trim();
+  if (
+    !BODY_ID_RE.test(bodyId) ||
+    bodyId.toLowerCase() === "none" ||
+    bodyId.startsWith(".") ||
+    bodyId.endsWith(".") ||
+    bodyId.includes("..")
+  ) {
+    errors.push(`invalid body_id '${hs.body_id}'`);
+  }
+  if (!hs.display_name.trim()) {
+    errors.push("display_name must not be empty");
+  }
+  if (hs.max_rate_hz < 1) {
+    errors.push(`max_rate_hz must be >= 1, got ${hs.max_rate_hz}`);
+  }
+  if (hs.supported_action_modes.includes("action_chunk")) {
+    if (!hs.action_space_spec) {
+      errors.push("action_space_spec is required when supporting action_chunk");
+    } else {
+      for (const dim of hs.action_space_spec.dimensions) {
+        if (dim.min >= dim.max) {
+          errors.push(`dimension '${dim.name}' has invalid bounds min=${dim.min} >= max=${dim.max}`);
+        }
+      }
+    }
+  }
+
+  const seenTools = new Set<string>();
+  for (const tool of hs.domain_tools) {
+    if (!TOOL_NAME_RE.test(tool.name)) {
+      errors.push(`invalid domain_tool name '${tool.name}'`);
+    }
+    if (seenTools.has(tool.name)) {
+      errors.push(`duplicate domain_tool name '${tool.name}'`);
+    }
+    seenTools.add(tool.name);
+    if (tool.params_schema["additionalProperties"] !== false) {
+      errors.push(
+        `domain_tool '${tool.name}' params_schema must declare "additionalProperties": false`,
+      );
+    }
+  }
+
+  const seenSkills = new Set<string>();
+  for (const skill of hs.skills) {
+    if (!SKILL_NAME_RE.test(skill.name)) {
+      errors.push(
+        `invalid skill name '${skill.name}' (expected lowercase kebab-case [a-z0-9-])`,
+      );
+    }
+    if (seenSkills.has(skill.name)) {
+      errors.push(`duplicate skill name '${skill.name}'`);
+    }
+    seenSkills.add(skill.name);
+    if (skill.description.length > 1024) {
+      errors.push(`skill '${skill.name}' description exceeds 1024 chars`);
+    }
+    if (!skill.content.trim()) {
+      errors.push(`skill '${skill.name}' content must not be empty`);
+    }
+  }
+
+  const seenAxes = new Set<string>();
+  for (const axis of hs.decision_axes) {
+    if (seenAxes.has(axis.name)) {
+      errors.push(`duplicate decision_axis name '${axis.name}'`);
+    }
+    seenAxes.add(axis.name);
+    if (Object.keys(axis.choices).length === 0) {
+      errors.push(`decision_axis '${axis.name}' must declare at least one choice`);
+    }
+  }
+
+  const seenStreams = new Set<string>();
+  for (const stream of hs.media_streams) {
+    if (seenStreams.has(stream.stream_id)) {
+      errors.push(`duplicate media stream_id '${stream.stream_id}'`);
+    }
+    seenStreams.add(stream.stream_id);
+  }
+
+  return errors;
+}

@@ -1,0 +1,363 @@
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import { WebSocketServer } from "ws";
+
+import {
+  BodyAdapter,
+  type BodySessionHandle,
+  type SenseResponse,
+  type ToolCancelToken,
+  type ToolResponse,
+  unixNowMs,
+} from "../src/adapter.js";
+import {
+  type BodyExecuteAck,
+  type BodyExecuteCommand,
+  type BodyHandshake,
+  type BodyInvokeToolCommand,
+  type BodySenseRequest,
+  type BodyStopCommand,
+  textPart,
+} from "../src/contract.js";
+import { decodeOmbfFrame } from "../src/ombf.js";
+import { ReverseWsClient, StdioTransport } from "../src/transport.js";
+
+class DummyBody extends BodyAdapter {
+  executed: BodyExecuteCommand[] = [];
+  stopped: BodyStopCommand[] = [];
+  cancelledTools: string[] = [];
+
+  buildHandshake(): BodyHandshake {
+    return {
+      body_id: "dummy_ts_body",
+      display_name: "Dummy TS Body",
+      supported_action_modes: ["discrete_choice"],
+      media_streams: [
+        {
+          stream_id: "pov_rgb",
+          media_kind: "image",
+          mime: "image/jpeg",
+          width: 32,
+          height: 32,
+          max_rate_hz: 2,
+        },
+      ],
+      domain_tools: [
+        {
+          name: "echo_tool",
+          description: "Echo a message",
+          params_schema: {
+            type: "object",
+            properties: { msg: { type: "string" } },
+            required: ["msg"],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: "slow_tool",
+          description: "Wait until cancelled",
+          params_schema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+        },
+      ],
+    };
+  }
+
+  async onExecute(cmd: BodyExecuteCommand): Promise<BodyExecuteAck> {
+    this.executed.push(cmd);
+    return { sequence: cmd.sequence, status: "accepted" };
+  }
+
+  async onStop(cmd: BodyStopCommand): Promise<void> {
+    this.stopped.push(cmd);
+  }
+
+  async onSense(_req: BodySenseRequest): Promise<SenseResponse> {
+    const now = unixNowMs();
+    return {
+      perception: {
+        sequence: 1,
+        timestamp_ms: now,
+        summary_text: "ts sense ok",
+        state: { ready: true },
+      },
+      attachments: [
+        {
+          frameId: "f_ts_1",
+          streamId: "pov_rgb",
+          sequence: 1,
+          timestampMs: now,
+          mime: "image/jpeg",
+          payload: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+          width: 32,
+          height: 32,
+        },
+      ],
+    };
+  }
+
+  async onInvokeTool(
+    cmd: BodyInvokeToolCommand,
+    session: BodySessionHandle,
+    cancel: ToolCancelToken,
+  ): Promise<ToolResponse> {
+    if (cmd.tool_name === "slow_tool") {
+      await session.emitToolProgress(cmd.call_id, "waiting");
+      await new Promise<void>((resolve) => {
+        if (cancel.isCancelled) {
+          this.cancelledTools.push(cmd.call_id);
+          resolve();
+          return;
+        }
+        cancel.signal.addEventListener(
+          "abort",
+          () => {
+            this.cancelledTools.push(cmd.call_id);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      return {
+        result: {
+          call_id: cmd.call_id,
+          parts: [textPart(`cancelled:${cancel.reason ?? "aborted"}`)],
+          is_error: true,
+        },
+      };
+    }
+
+    await session.emitToolProgress(cmd.call_id, "working");
+    return {
+      result: {
+        call_id: cmd.call_id,
+        parts: [textPart(`echo:${String(cmd.args["msg"] ?? "")}`)],
+        is_error: false,
+      },
+    };
+  }
+}
+
+describe("ReverseWsClient & StdioTransport", () => {
+  it("completes full Reverse-WS loopback with Bearer auth, OMBF binary sense, staleness drop, and tool cancel", async () => {
+    const receivedAuth: (string | undefined)[] = [];
+    const receivedBinary: Buffer[] = [];
+    const receivedJson: Record<string, unknown>[] = [];
+
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const addr = wss.address();
+    if (typeof addr === "string" || !addr) {
+      throw new Error("unexpected ws address");
+    }
+
+    const donePromise = new Promise<void>((resolve, reject) => {
+      wss.on("connection", (ws, req) => {
+        receivedAuth.push(req.headers.authorization);
+        let sawHandshake = false;
+        let sentCancel = false;
+
+        ws.on("message", (data, isBinary) => {
+          if (isBinary) {
+            receivedBinary.push(Buffer.from(data as Buffer));
+            return;
+          }
+          const msg = JSON.parse(data.toString("utf8")) as Record<string, unknown>;
+          if (!sawHandshake && msg["type"] === "body.handshake") {
+            sawHandshake = true;
+            ws.send(
+              JSON.stringify({
+                type: "body.handshake_ack",
+                protocol_version: "om-body/0-alpha",
+                body_id: "dummy_ts_body",
+                negotiated_media_streams: ["pov_rgb"],
+                negotiated_max_rate_hz: 5,
+                heartbeat_ms: 5000,
+              }),
+            );
+
+            // Valid execute + expired execute + sense + echo_tool + slow_tool + ping + stop
+            ws.send(
+              JSON.stringify({
+                type: "body.execute",
+                directive_revision: 1,
+                sequence: 1,
+                valid_until_ms: unixNowMs() + 10_000,
+                payload: { mode: "discrete", option_id: "chop_tree" },
+              }),
+            );
+            ws.send(
+              JSON.stringify({
+                type: "body.execute",
+                directive_revision: 1,
+                sequence: 2,
+                valid_until_ms: 1,
+                payload: { mode: "discrete", option_id: "stale_opt" },
+              }),
+            );
+            ws.send(
+              JSON.stringify({
+                type: "body.sense",
+                request_id: "s1",
+                include_media: true,
+              }),
+            );
+            ws.send(
+              JSON.stringify({
+                type: "body.invoke_tool",
+                call_id: "t_echo",
+                tool_name: "echo_tool",
+                args: { msg: "hello" },
+                timeout_ms: 5000,
+              }),
+            );
+            ws.send(
+              JSON.stringify({
+                type: "body.invoke_tool",
+                call_id: "t_slow",
+                tool_name: "slow_tool",
+                args: {},
+                timeout_ms: 5000,
+              }),
+            );
+            ws.send(JSON.stringify({ type: "body.ping", timestamp_ms: 4242 }));
+            ws.send(
+              JSON.stringify({
+                type: "body.stop",
+                mode: "soft_pause",
+                directive_revision: 2,
+                reason: "done",
+              }),
+            );
+            return;
+          }
+
+          receivedJson.push(msg);
+
+          if (
+            !sentCancel &&
+            msg["type"] === "body.tool_progress" &&
+            msg["call_id"] === "t_slow"
+          ) {
+            sentCancel = true;
+            ws.send(
+              JSON.stringify({
+                type: "body.tool_cancel",
+                call_id: "t_slow",
+                reason: "emergency_preempt",
+              }),
+            );
+          }
+
+          const hasSlowResult = receivedJson.some(
+            (m) => m["type"] === "body.tool_result" && m["call_id"] === "t_slow",
+          );
+          const hasEchoResult = receivedJson.some(
+            (m) => m["type"] === "body.tool_result" && m["call_id"] === "t_echo",
+          );
+          const hasSense = receivedJson.some((m) => m["type"] === "body.sense_result");
+          const hasPong = receivedJson.some((m) => m["type"] === "body.pong");
+          const acks = receivedJson.filter((m) => m["type"] === "body.execute_ack");
+          if (
+            hasSlowResult &&
+            hasEchoResult &&
+            hasSense &&
+            hasPong &&
+            acks.length >= 2 &&
+            receivedBinary.length >= 1
+          ) {
+            resolve();
+          }
+        });
+
+        ws.on("error", reject);
+      });
+    });
+
+    const body = new DummyBody();
+    const abort = new AbortController();
+    const client = new ReverseWsClient(body, {
+      wsUrl: `ws://127.0.0.1:${addr.port}/v1/body`,
+      bearerToken: "tok_ts_secret",
+      reconnect: false,
+      logger: () => {},
+    });
+
+    const runPromise = client.run(abort.signal);
+    await donePromise;
+    abort.abort();
+    await runPromise;
+    await new Promise<void>((res) => wss.close(() => res()));
+
+    expect(receivedAuth).toEqual(["Bearer tok_ts_secret"]);
+    expect(body.executed).toHaveLength(1);
+    expect(body.executed[0]?.sequence).toBe(1);
+    expect(body.stopped).toHaveLength(1);
+    expect(body.cancelledTools).toEqual(["t_slow"]);
+
+    expect(receivedBinary).toHaveLength(1);
+    const decoded = decodeOmbfFrame(receivedBinary[0]!);
+    expect(decoded.header.frame_id).toBe("f_ts_1");
+
+    const staleAck = receivedJson.find(
+      (m) => m["type"] === "body.execute_ack" && m["sequence"] === 2,
+    );
+    expect(staleAck?.["status"]).toBe("stale_dropped");
+  });
+
+  it("supports StdioTransport with inline base64 media fallback", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines: Record<string, unknown>[] = [];
+    let buffer = "";
+    output.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      let idx = buffer.indexOf("\n");
+      while (idx >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (line) {
+          lines.push(JSON.parse(line) as Record<string, unknown>);
+        }
+        idx = buffer.indexOf("\n");
+      }
+    });
+
+    const body = new DummyBody();
+    const transport = new StdioTransport(body, {
+      input,
+      output,
+      logger: () => {},
+    });
+    const runPromise = transport.run();
+
+    // Feed handshake_ack + sense + EOF
+    input.write(
+      `${JSON.stringify({
+        type: "body.handshake_ack",
+        protocol_version: "om-body/0-alpha",
+        body_id: "dummy_ts_body",
+        negotiated_media_streams: ["pov_rgb"],
+        negotiated_max_rate_hz: 5,
+        heartbeat_ms: 5000,
+      })}\n`,
+    );
+    input.write(
+      `${JSON.stringify({ type: "body.sense", request_id: "stdio_s1", include_media: true })}\n`,
+    );
+    input.end();
+
+    await runPromise;
+
+    expect(lines[0]?.["type"]).toBe("body.handshake");
+    const senseRes = lines.find((l) => l["type"] === "body.sense_result") as
+      | { perception?: { frames?: Array<{ data_base64?: string }> } }
+      | undefined;
+    expect(senseRes?.perception?.frames?.[0]?.data_base64).toBe(
+      Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64"),
+    );
+  });
+});

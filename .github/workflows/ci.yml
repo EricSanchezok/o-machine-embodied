@@ -36,3 +36,19 @@ jobs:
         run: uv run --directory sdks/python pytest -v
       - name: Conformance (template-python)
         run: uv run --directory bodies/template-python om-body-check --module template_body.adapter
+
+  sdk-typescript:
+    name: TypeScript SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install, typecheck, test, build (@omachine/body-sdk)
+        working-directory: sdks/typescript
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
