@@ -354,7 +354,7 @@ export async function dispatchMinecraftTool(
               bot,
               new goals.GoalNear(block.position.x, block.position.y, block.position.z, 2),
               cancel,
-              15_000,
+              8_000,
             );
             const fresh = bot.blockAt(block.position);
             if (!fresh || !matcher(fresh.name)) continue;
@@ -366,9 +366,9 @@ export async function dispatchMinecraftTool(
               bot,
               new goals.GoalNear(block.position.x, block.position.y, block.position.z, 0.7),
               cancel,
-              5_000,
+              3_500,
             ).catch(() => {});
-            await sleep(250);
+            await sleep(200);
           } catch {
             // Try next candidate block if one is obstructed.
           }
@@ -592,7 +592,24 @@ async function craftItemSmart(
     const recipe = currentRecipes[0];
     if (!recipe) break;
     await bot.craft(recipe, 1, tableBlock ?? undefined);
+    // Allow PaperMC 1.21.4 container stateId & inventory updates to settle between
+    // consecutive crafts so remaining cursor stacks are never desynced or dropped.
+    await sleep(180);
+    if (bot.inventory.selectedItem) {
+      await bot
+        .putSelectedItemRange(
+          bot.inventory.inventoryStart,
+          bot.inventory.inventoryEnd,
+          bot.inventory,
+          null,
+        )
+        .catch(() => {});
+      await sleep(120);
+    }
     craftedBatches += 1;
+    if (craftedBatches % 4 === 0) {
+      await progress(`Crafted ${craftedBatches}/${count} batch(es) of '${itemName}'...`);
+    }
   }
 
   const totalInInventory = bot.inventory

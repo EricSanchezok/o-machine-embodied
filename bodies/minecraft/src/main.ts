@@ -12,6 +12,7 @@
  *   --first-person                   (use first-person camera in viewer instead of third-person)
  */
 
+import { existsSync, readFileSync } from "node:fs";
 import {
   resolveBearerToken,
   ReverseWsClient,
@@ -28,6 +29,7 @@ function parseArgs(argv: string[]): {
   profilesFile?: string;
   viewerPort?: number;
   firstPerson: boolean;
+  povImageFile?: string;
 } {
   let transport: "reverse-ws" | "stdio" = "reverse-ws";
   let wsUrl = process.env["OM_WS_URL"] ?? "ws://127.0.0.1:9470/v1/body";
@@ -36,6 +38,7 @@ function parseArgs(argv: string[]): {
   let profilesFile: string | undefined;
   let viewerPort: number | undefined;
   let firstPerson = false;
+  let povImageFile: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -80,6 +83,12 @@ function parseArgs(argv: string[]): {
       case "--first-person":
         firstPerson = true;
         break;
+      case "--pov-image-file":
+        if (next) {
+          povImageFile = next;
+          i++;
+        }
+        break;
       case "--help":
       case "-h":
         console.error(
@@ -89,7 +98,7 @@ function parseArgs(argv: string[]): {
     }
   }
 
-  return { transport, wsUrl, bodyId, tokenEnv, profilesFile, viewerPort, firstPerson };
+  return { transport, wsUrl, bodyId, tokenEnv, profilesFile, viewerPort, firstPerson, povImageFile };
 }
 
 async function main(): Promise<void> {
@@ -99,6 +108,13 @@ async function main(): Promise<void> {
     profilesFile: opts.profilesFile,
     viewerPort: opts.viewerPort,
     firstPerson: opts.firstPerson,
+    povCaptureFn: opts.povImageFile
+      ? async () => {
+          const p = opts.povImageFile!;
+          if (!existsSync(p)) return null;
+          return readFileSync(p);
+        }
+      : undefined,
   });
 
   const abort = new AbortController();
