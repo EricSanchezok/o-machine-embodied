@@ -6,6 +6,7 @@ Official embodied ecosystem companion repository for [O-Machine](https://github.
 
 | Category | Package / Path | Language | Action Mode & Typical Cerebellum | Status |
 | --- | --- | --- | --- | --- |
+| **Catalog Index** | [catalog.json](catalog.json) ([schema](protocol/schemas/catalog.schema.json)) | JSON | Client-ready Body & Cerebellum install presets mapped 1:1 to `embodied@1.0` RPCs | Active |
 | **Protocol** | [protocol/](protocol/om-body-0-alpha.md) | JSON / Binary (`OMBF v1`) | `om-body/0-alpha`, `cerebellum-http-v1`, JSON Schemas, golden vectors, [compatibility matrix](protocol/compatibility.md) | Active |
 | **Python SDK** | [sdks/python/](sdks/python/README.md) (`om-body-sdk`) | Python 3.10+ | Core `pydantic` + `websockets`; optional `[cerebellum]` & `[media]` extras | Active |
 | **TypeScript SDK** | [sdks/typescript/](sdks/typescript/README.md) (`@omachine/body-sdk`) | TypeScript / Node 20+ | Core `ws` + `zod`; `ReverseWsClient`, `StdioTransport`, `OMBF v1`, `om-body-check` | Active |
@@ -83,6 +84,7 @@ UV_LINK_MODE=copy uv run --directory sdks/python pytest -v
 UV_LINK_MODE=copy uv run --directory bodies/template-python om-body-check --module template_body.adapter
 UV_LINK_MODE=copy uvx ruff check sdks bodies cerebellums && UV_LINK_MODE=copy uvx ruff format --check sdks bodies cerebellums
 node scripts/run-gates.mjs
+node protocol/validate-catalog.mjs
 ```
 
 ## License

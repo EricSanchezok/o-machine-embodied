@@ -1,0 +1,322 @@
+{
+  "$schema": "./protocol/schemas/catalog.schema.json",
+  "schema_version": 1,
+  "protocol_version": "om-body/0-alpha",
+  "embodied_contract": "embodied@1.0",
+  "repository": "https://github.com/EricSanchezok/o-machine-embodied",
+  "bodies": [
+    {
+      "id": "minecraft",
+      "display_name": "Minecraft Companion",
+      "category": "game",
+      "tier": "flagship",
+      "summary": "Autonomous survival Minecraft partner with Mineflayer tactics, AuthMe/Offline/MSA login, live 3D visual snapshots, and System-2 building/crafting tools.",
+      "docs_path": "bodies/minecraft/README.md",
+      "package": {
+        "registry": "npm",
+        "name": "@omachine/body-minecraft",
+        "runtime": "node>=20"
+      },
+      "supported_action_modes": [
+        "discrete_choice"
+      ],
+      "recommended_cerebellum_ids": [
+        "typesafe_jev",
+        "openrouter_decisions",
+        "openai_chat_fast"
+      ],
+      "default_max_rate_hz": 5,
+      "require_safety_unlock": false,
+      "transports": [
+        {
+          "kind": "stdio",
+          "recommended": true,
+          "label": "Managed local subprocess (recommended)",
+          "requires_token": false,
+          "upsert_template": {
+            "transport": {
+              "kind": "stdio",
+              "command": "npx",
+              "args": [
+                "-y",
+                "@omachine/body-minecraft",
+                "--transport",
+                "stdio",
+                "--body-id",
+                "{{body_id}}"
+              ]
+            },
+            "max_rate_hz_override": 5
+          },
+          "source_dev_command": {
+            "command": "node",
+            "args": [
+              "bodies/minecraft/dist/main.js",
+              "--transport",
+              "stdio",
+              "--body-id",
+              "{{body_id}}"
+            ]
+          },
+          "optional_fields": [
+            {
+              "name": "viewer_port",
+              "label": "Local 3D viewer port",
+              "type": "integer",
+              "default": 3007,
+              "arg_flag": "--viewer-port",
+              "secret": false,
+              "description": "Optional localhost prismarine-viewer port used for 3D camera snapshots."
+            }
+          ]
+        },
+        {
+          "kind": "reverse_ws",
+          "recommended": false,
+          "label": "Remote / cloud-to-edge (Reverse WebSocket)",
+          "requires_token": true,
+          "upsert_template": {
+            "transport": {
+              "kind": "reverse_ws"
+            },
+            "max_rate_hz_override": 5
+          },
+          "remote_launch_command": "npx -y @omachine/body-minecraft --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OM_BODY_TOKEN"
+        }
+      ]
+    },
+    {
+      "id": "libero_kitchen",
+      "display_name": "LIBERO Kitchen Manipulator",
+      "category": "robotics",
+      "tier": "flagship",
+      "summary": "3D MuJoCo household kitchen tabletop manipulator with dual OMBF RGB cameras (overview + wrist) and 7-DoF continuous action chunks.",
+      "docs_path": "bodies/libero-kitchen/README.md",
+      "package": {
+        "registry": "pypi",
+        "name": "om-body-libero-kitchen",
+        "runtime": "python>=3.10,<3.12"
+      },
+      "supported_action_modes": [
+        "action_chunk"
+      ],
+      "action_space_id": "libero_7dof_ee",
+      "recommended_cerebellum_ids": [
+        "smolvla_libero"
+      ],
+      "default_max_rate_hz": 10,
+      "require_safety_unlock": false,
+      "transports": [
+        {
+          "kind": "reverse_ws",
+          "recommended": true,
+          "label": "Workstation / edge simulator (Reverse WebSocket)",
+          "requires_token": true,
+          "upsert_template": {
+            "transport": {
+              "kind": "reverse_ws"
+            },
+            "max_rate_hz_override": 10
+          },
+          "remote_launch_command": "uv run --directory bodies/libero-kitchen om-body-libero-kitchen --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OM_BODY_TOKEN"
+        },
+        {
+          "kind": "stdio",
+          "recommended": false,
+          "label": "Managed local subprocess (single machine)",
+          "requires_token": false,
+          "upsert_template": {
+            "transport": {
+              "kind": "stdio",
+              "command": "uv",
+              "args": [
+                "run",
+                "--directory",
+                "bodies/libero-kitchen",
+                "om-body-libero-kitchen",
+                "--transport",
+                "stdio",
+                "--body-id",
+                "{{body_id}}"
+              ]
+            },
+            "max_rate_hz_override": 10
+          }
+        }
+      ]
+    },
+    {
+      "id": "template_python",
+      "display_name": "Python Blank Body Starter",
+      "category": "template",
+      "tier": "starter",
+      "summary": "Canonical 5-file om-body/0-alpha Python starter template for building custom simulators, game bridges, or hardware robot adapters.",
+      "docs_path": "bodies/template-python/README.md",
+      "package": {
+        "registry": "source",
+        "name": "om-body-template-python",
+        "runtime": "python>=3.10"
+      },
+      "supported_action_modes": [
+        "discrete_choice"
+      ],
+      "recommended_cerebellum_ids": [
+        "typesafe_jev",
+        "openai_chat_fast"
+      ],
+      "default_max_rate_hz": 5,
+      "require_safety_unlock": false,
+      "transports": [
+        {
+          "kind": "stdio",
+          "recommended": true,
+          "label": "Managed local subprocess (recommended)",
+          "requires_token": false,
+          "upsert_template": {
+            "transport": {
+              "kind": "stdio",
+              "command": "uv",
+              "args": [
+                "run",
+                "--directory",
+                "bodies/template-python",
+                "om-body-template-python",
+                "--transport",
+                "stdio",
+                "--body-id",
+                "{{body_id}}"
+              ]
+            },
+            "max_rate_hz_override": 5
+          }
+        },
+        {
+          "kind": "reverse_ws",
+          "recommended": false,
+          "label": "Remote / edge process (Reverse WebSocket)",
+          "requires_token": true,
+          "upsert_template": {
+            "transport": {
+              "kind": "reverse_ws"
+            },
+            "max_rate_hz_override": 5
+          },
+          "remote_launch_command": "uv run --directory bodies/template-python om-body-template-python --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OM_BODY_TOKEN"
+        }
+      ]
+    }
+  ],
+  "cerebellums": [
+    {
+      "id": "typesafe_jev",
+      "display_name": "TypeSafe AI SystemOne (Jev)",
+      "tier": "flagship",
+      "hosting": "cloud_api",
+      "summary": "Sub-second discrete tactical decision model (`jev-latest`) via TypeSafe AI's official SystemOne API.",
+      "docs_path": "protocol/cerebellum-http-v1.md",
+      "auth": {
+        "required": true,
+        "kind": "api_key",
+        "env_hint": "TYPESAFE_API_KEY"
+      },
+      "upsert_template": {
+        "protocol": "djev_evaluate",
+        "endpoint": "https://api.typesafe.ai/v1/systemone",
+        "model": "jev-latest",
+        "supported_action_modes": [
+          "discrete_choice"
+        ],
+        "supports_vision": false,
+        "stateful_session": false,
+        "timeout_ms": 5000,
+        "extra": {
+          "dialect": "typesafe_systemone"
+        }
+      }
+    },
+    {
+      "id": "openrouter_decisions",
+      "display_name": "OpenRouter Decisions (Jev)",
+      "tier": "flagship",
+      "hosting": "cloud_api",
+      "summary": "Hosted Jev discrete decision endpoint routed through OpenRouter Decisions (`/api/alpha/decisions`).",
+      "docs_path": "protocol/cerebellum-http-v1.md",
+      "auth": {
+        "required": true,
+        "kind": "api_key",
+        "env_hint": "OPENROUTER_API_KEY"
+      },
+      "upsert_template": {
+        "protocol": "djev_evaluate",
+        "endpoint": "https://openrouter.ai/api/alpha/decisions",
+        "model": "~typesafe/jev-latest",
+        "supported_action_modes": [
+          "discrete_choice"
+        ],
+        "supports_vision": false,
+        "stateful_session": false,
+        "timeout_ms": 5000,
+        "extra": {
+          "dialect": "openrouter_decisions"
+        }
+      }
+    },
+    {
+      "id": "openai_chat_fast",
+      "display_name": "OpenAI-Compatible Fast LLM",
+      "tier": "flagship",
+      "hosting": "cloud_api",
+      "summary": "Any low-latency OpenAI-compatible `/chat/completions` endpoint (DeepSeek, OpenAI, vLLM, etc.) for discrete choice or structured commands.",
+      "docs_path": "protocol/cerebellum-http-v1.md",
+      "auth": {
+        "required": true,
+        "kind": "api_key",
+        "env_hint": "OPENAI_API_KEY"
+      },
+      "configurable_fields": [
+        "endpoint",
+        "model",
+        "reasoning_effort",
+        "supports_vision"
+      ],
+      "upsert_template": {
+        "protocol": "open_ai_chat",
+        "endpoint": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "supported_action_modes": [
+          "discrete_choice",
+          "structured_command"
+        ],
+        "supports_vision": false,
+        "stateful_session": false,
+        "timeout_ms": 8000,
+        "reasoning_effort": "off"
+      }
+    },
+    {
+      "id": "smolvla_libero",
+      "display_name": "SmolVLA 450M (LIBERO 7-DoF)",
+      "tier": "flagship",
+      "hosting": "self_hosted",
+      "summary": "Lightweight 450M Vision-Language-Action HTTP policy server running locally on Apple Silicon MPS, CUDA, or CPU.",
+      "docs_path": "cerebellums/smolvla/README.md",
+      "auth": {
+        "required": false,
+        "kind": "none"
+      },
+      "local_launch_command": "uv run --directory cerebellums/smolvla om-cerebellum-smolvla --host 127.0.0.1 --port 8765",
+      "upsert_template": {
+        "protocol": "action_chunk",
+        "endpoint": "http://127.0.0.1:8765",
+        "model": "HuggingFaceVLA/smolvla_libero",
+        "supported_action_modes": [
+          "action_chunk"
+        ],
+        "supports_vision": true,
+        "stateful_session": true,
+        "action_space_id": "libero_7dof_ee",
+        "timeout_ms": 5000
+      }
+    }
+  ]
+}

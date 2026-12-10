@@ -22,6 +22,8 @@ jobs:
           node-version: 22
       - name: Governance gates
         run: node scripts/run-gates.mjs
+      - name: Validate embodied catalog index
+        run: node protocol/validate-catalog.mjs
 
   sdk-python:
     name: Python SDK & Lint

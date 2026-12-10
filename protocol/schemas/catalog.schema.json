@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "O-Machine Embodied Catalog Index (v1)",
+  "description": "Official client-consumable preset catalog of Bodies and System-1 Cerebellums aligned 1:1 with O-Machine's embodied@1.0 Control Plane RPCs.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "protocol_version",
+    "embodied_contract",
+    "repository",
+    "bodies",
+    "cerebellums"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "protocol_version": { "const": "om-body/0-alpha" },
+    "embodied_contract": { "const": "embodied@1.0" },
+    "repository": { "type": "string", "format": "uri" },
+    "bodies": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "display_name",
+          "category",
+          "tier",
+          "summary",
+          "docs_path",
+          "package",
+          "supported_action_modes",
+          "recommended_cerebellum_ids",
+          "default_max_rate_hz",
+          "require_safety_unlock",
+          "transports"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9._-]+$" },
+          "display_name": { "type": "string", "minLength": 1 },
+          "category": { "enum": ["game", "robotics", "simulation", "template"] },
+          "tier": { "enum": ["flagship", "starter", "community"] },
+          "summary": { "type": "string", "minLength": 1 },
+          "docs_path": { "type": "string", "minLength": 1 },
+          "package": {
+            "type": "object",
+            "required": ["registry", "name", "runtime"],
+            "additionalProperties": false,
+            "properties": {
+              "registry": { "enum": ["npm", "pypi", "cargo", "source"] },
+              "name": { "type": "string", "minLength": 1 },
+              "runtime": { "type": "string", "minLength": 1 }
+            }
+          },
+          "supported_action_modes": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "enum": ["discrete_choice", "structured_command", "action_chunk"] }
+          },
+          "action_space_id": { "type": "string", "minLength": 1 },
+          "recommended_cerebellum_ids": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "default_max_rate_hz": { "type": "integer", "minimum": 1 },
+          "require_safety_unlock": { "type": "boolean" },
+          "transports": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["kind", "recommended", "label", "requires_token", "upsert_template"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "enum": ["stdio", "reverse_ws", "forward_ws"] },
+                "recommended": { "type": "boolean" },
+                "label": { "type": "string", "minLength": 1 },
+                "requires_token": { "type": "boolean" },
+                "upsert_template": {
+                  "type": "object",
+                  "required": ["transport"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "transport": {
+                      "type": "object",
+                      "required": ["kind"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": { "enum": ["stdio", "reverse_ws", "forward_ws"] },
+                        "command": { "type": "string", "minLength": 1 },
+                        "args": { "type": "array", "items": { "type": "string" } },
+                        "cwd": { "type": "string" },
+                        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+                        "url": { "type": "string", "minLength": 1 }
+                      }
+                    },
+                    "max_rate_hz_override": { "type": "integer", "minimum": 1 },
+                    "force_require_safety_unlock": { "type": "boolean" }
+                  }
+                },
+                "source_dev_command": {
+                  "type": "object",
+                  "required": ["command", "args"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": { "type": "string", "minLength": 1 },
+                    "args": { "type": "array", "items": { "type": "string" } }
+                  }
+                },
+                "remote_launch_command": { "type": "string", "minLength": 1 },
+                "optional_fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "label", "type", "secret", "description"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": { "type": "string", "minLength": 1 },
+                      "label": { "type": "string", "minLength": 1 },
+                      "type": { "enum": ["string", "integer", "boolean"] },
+                      "default": {},
+                      "arg_flag": { "type": "string", "minLength": 1 },
+                      "env_key": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                      "secret": { "type": "boolean" },
+                      "description": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "cerebellums": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "display_name",
+          "tier",
+          "hosting",
+          "summary",
+          "docs_path",
+          "auth",
+          "upsert_template"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9._-]+$" },
+          "display_name": { "type": "string", "minLength": 1 },
+          "tier": { "enum": ["flagship", "starter", "community"] },
+          "hosting": { "enum": ["cloud_api", "self_hosted"] },
+          "summary": { "type": "string", "minLength": 1 },
+          "docs_path": { "type": "string", "minLength": 1 },
+          "auth": {
+            "type": "object",
+            "required": ["required", "kind"],
+            "additionalProperties": false,
+            "properties": {
+              "required": { "type": "boolean" },
+              "kind": { "enum": ["api_key", "none"] },
+              "env_hint": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+            }
+          },
+          "configurable_fields": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "local_launch_command": { "type": "string", "minLength": 1 },
+          "upsert_template": {
+            "type": "object",
+            "required": ["protocol", "endpoint", "supported_action_modes"],
+            "additionalProperties": false,
+            "properties": {
+              "protocol": { "enum": ["djev_evaluate", "open_ai_chat", "action_chunk", "http_custom"] },
+              "endpoint": { "type": "string", "minLength": 1 },
+              "model": { "type": "string", "minLength": 1 },
+              "supported_action_modes": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "enum": ["discrete_choice", "structured_command", "action_chunk"] }
+              },
+              "supports_vision": { "type": "boolean" },
+              "stateful_session": { "type": "boolean" },
+              "action_space_id": { "type": "string", "minLength": 1 },
+              "observation_space_id": { "type": "string", "minLength": 1 },
+              "timeout_ms": { "type": "integer", "minimum": 50, "maximum": 60000 },
+              "max_tokens": { "type": "integer", "minimum": 1 },
+              "reasoning_effort": { "enum": ["off", "low", "medium", "high", "max"] },
+              "extra": { "type": "object" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
