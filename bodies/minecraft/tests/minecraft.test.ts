@@ -13,7 +13,12 @@ import { isDigSafe } from "../src/crafting.js";
 import { buildHandshake } from "../src/handshake.js";
 import { WorldMemory } from "../src/memory.js";
 import { buildPerceptionFrame, isNaturalTreeLog } from "../src/perception.js";
-import { computeAtmosphereState, computeLookAngles } from "../src/viewer.js";
+import {
+  computeAtmosphereState,
+  computeLookAngles,
+  computeOrbitPose,
+  dampCameraPose,
+} from "../src/viewer.js";
 import { resolveRequestedStreams } from "../src/vision.js";
 
 function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
@@ -191,6 +196,15 @@ describe("@omachine/body-minecraft v0.3", () => {
     const look = computeLookAngles({ x: 0, y: 10, z: 10 }, { x: 0, y: 0, z: 0 });
     expect(Math.abs(look.yaw)).toBeLessThan(0.01);
     expect(look.pitch).toBeLessThan(-0.7);
+
+    // Verify smooth aerial orbit progression & damped camera interpolation
+    const orbit0 = computeOrbitPose({ x: 10, y: 70, z: 10 }, 0);
+    const orbit5 = computeOrbitPose({ x: 10, y: 70, z: 10 }, 5);
+    expect(orbit0.showSelf).toBe(true);
+    expect(orbit5.eyePos.x).not.toBeCloseTo(orbit0.eyePos.x, 1);
+    const damped = dampCameraPose(orbit0, orbit5, 0.25);
+    expect(damped.eyePos.x).toBeGreaterThan(Math.min(orbit0.eyePos.x, orbit5.eyePos.x));
+    expect(damped.eyePos.x).toBeLessThan(Math.max(orbit0.eyePos.x, orbit5.eyePos.x));
   });
 
   it("emits empty options[] in Lobby state so oms-ext-embodied skips Cerebellum safely", () => {

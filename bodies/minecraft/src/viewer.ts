@@ -12,7 +12,7 @@ import type { Bot } from "mineflayer";
 
 const require = createRequire(import.meta.url);
 
-export type ViewerCameraMode = "first_person" | "overview" | "third_person";
+export type ViewerCameraMode = "first_person" | "overview" | "third_person" | "orbit_overview";
 
 export interface VirtualCameraPose {
   /** Desired world-space camera eye position (viewer subtracts 1.6 internally for Three.js). */
@@ -21,6 +21,12 @@ export interface VirtualCameraPose {
   pitch: number;
   /** Whether to render the companion's own player avatar mesh (false in first-person). */
   showSelf: boolean;
+}
+
+export interface OrbitCenter {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface AtmosphereState {
@@ -38,6 +44,8 @@ export interface ViewerHandle {
   readonly url: string;
   /** Instantly aims (or releases when `null`) a dedicated client socket's virtual camera. */
   setClientCamera(clientId: string, pose: VirtualCameraPose | null): boolean;
+  /** Switches a live viewer client's camera mode (e.g. first_person / third_person / orbit_overview). */
+  setClientMode(clientId: string | null, mode: ViewerCameraMode, orbitCenter?: OrbitCenter | null): number;
   /** Returns current sky/weather atmosphere state derived from the live Minecraft world. */
   getAtmosphere(): AtmosphereState;
   /** Returns true if a client with `clientId` is currently connected via Socket.IO. */
@@ -131,6 +139,64 @@ export function computeLookAngles(
   return {
     yaw: Math.atan2(-dx, -dz),
     pitch: Math.atan2(dy, horiz),
+  };
+}
+
+/**
+ * Computes a gentle slow-orbit elevated drone pose circling `center` at angular velocity
+ * `angularRadPerSec` (default ~0.11 rad/s ≈ 6.3°/s) for lively cinematic building/camp shots.
+ */
+export function computeOrbitPose(
+  center: { x: number; y: number; z: number },
+  elapsedSec: number,
+  radius = 12.5,
+  height = 8.5,
+  angularRadPerSec = 0.11,
+): VirtualCameraPose {
+  const angle = 0.65 + elapsedSec * angularRadPerSec;
+  const eyePos = {
+    x: center.x + Math.cos(angle) * radius,
+    y: center.y + height,
+    z: center.z + Math.sin(angle) * radius,
+  };
+  const target = { x: center.x, y: center.y + 1.5, z: center.z };
+  const angles = computeLookAngles(eyePos, target);
+  return {
+    eyePos,
+    yaw: angles.yaw,
+    pitch: angles.pitch,
+    showSelf: true,
+  };
+}
+
+/**
+ * Shortest-angle linear interpolation for smooth damped camera yaw transitions.
+ */
+export function lerpAngle(from: number, to: number, alpha: number): number {
+  let diff = (to - from) % (2 * Math.PI);
+  if (diff > Math.PI) diff -= 2 * Math.PI;
+  if (diff < -Math.PI) diff += 2 * Math.PI;
+  return from + diff * alpha;
+}
+
+/**
+ * Low-pass damps a camera pose toward `target` so F5 over-shoulder and drone cameras glide smoothly.
+ */
+export function dampCameraPose(
+  prev: VirtualCameraPose | null,
+  target: VirtualCameraPose,
+  alpha = 0.28,
+): VirtualCameraPose {
+  if (!prev) return target;
+  return {
+    eyePos: {
+      x: prev.eyePos.x + (target.eyePos.x - prev.eyePos.x) * alpha,
+      y: prev.eyePos.y + (target.eyePos.y - prev.eyePos.y) * alpha,
+      z: prev.eyePos.z + (target.eyePos.z - prev.eyePos.z) * alpha,
+    },
+    yaw: lerpAngle(prev.yaw, target.yaw, alpha),
+    pitch: prev.pitch + (target.pitch - prev.pitch) * alpha,
+    showSelf: target.showSelf,
   };
 }
 
@@ -288,6 +354,7 @@ export async function startPrismarineViewer(
   const express = require("express") as () => {
     (req: http.IncomingMessage, res: http.ServerResponse): void;
     get(path: string, handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): void;
+    post(path: string, handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): void;
   };
   const socketio = require("socket.io") as (
     server: http.Server,
@@ -326,6 +393,9 @@ export async function startPrismarineViewer(
     clientId: string;
     mode: ViewerCameraMode;
     override: VirtualCameraPose | null;
+    orbitCenter: OrbitCenter | null;
+    orbitStartedMs: number;
+    smoothedPose: VirtualCameraPose | null;
     selfAvatarVisible: boolean;
     emitCurrentPose: () => void;
   }
@@ -335,6 +405,29 @@ export async function startPrismarineViewer(
     const weather: AtmosphereState["weather"] =
       bot.thunderState > 0 ? "thunder" : bot.isRaining ? "rain" : "clear";
     return computeAtmosphereState(timeOfDay, weather);
+  };
+
+  const clients = new Map<string, ClientEntry>();
+  const setClientMode = (
+    targetClientId: string | null,
+    nextMode: ViewerCameraMode,
+    orbitCenter?: OrbitCenter | null,
+  ): number => {
+    let updated = 0;
+    for (const entry of clients.values()) {
+      // Never disturb VisionCapturer's dedicated `vision_cdp` socket unless explicitly targeted.
+      if (targetClientId === null && entry.clientId === "vision_cdp") continue;
+      if (targetClientId !== null && entry.clientId !== targetClientId) continue;
+      entry.mode = nextMode;
+      entry.orbitCenter = orbitCenter ?? null;
+      if (nextMode === "orbit_overview") {
+        entry.orbitStartedMs = Date.now();
+      }
+      entry.smoothedPose = null;
+      entry.emitCurrentPose();
+      updated += 1;
+    }
+    return updated;
   };
 
   const app = express();
@@ -353,12 +446,43 @@ export async function startPrismarineViewer(
     res.setHeader("Cache-Control", "no-store");
     res.end(JSON.stringify(getAtmosphere()));
   });
+  app.post("/api/camera-mode", (req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+          clientId?: string;
+          mode?: string;
+          orbitCenter?: OrbitCenter | null;
+        };
+        const m = body.mode;
+        if (
+          m !== "first_person" &&
+          m !== "third_person" &&
+          m !== "overview" &&
+          m !== "orbit_overview"
+        ) {
+          res.statusCode = 400;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ ok: false, error: "invalid mode" }));
+          return;
+        }
+        const count = setClientMode(body.clientId ?? null, m, body.orbitCenter ?? null);
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ ok: true, mode: m, updated: count }));
+      } catch {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ ok: false, error: "invalid json" }));
+      }
+    });
+  });
 
   setupRoutes(app, "");
 
   const server = http.createServer(app);
   const io = socketio(server, { path: "/socket.io" });
-  const clients = new Map<string, ClientEntry>();
 
   io.on("connection", (socket) => {
     if (!bot.entity) {
@@ -366,7 +490,7 @@ export async function startPrismarineViewer(
       return;
     }
 
-    // Parse optional ?camera=first_person|overview|third_person&clientId=... from Referer URL.
+    // Parse optional ?camera=first_person|overview|third_person|orbit_overview&clientId=...
     let mode: ViewerCameraMode = resolvedDefaultMode;
     let clientId = socket.id;
     const referer = socket.handshake?.headers?.["referer"];
@@ -374,7 +498,12 @@ export async function startPrismarineViewer(
       try {
         const parsed = new URL(referer);
         const cam = parsed.searchParams.get("camera");
-        if (cam === "first_person" || cam === "overview" || cam === "third_person") {
+        if (
+          cam === "first_person" ||
+          cam === "overview" ||
+          cam === "third_person" ||
+          cam === "orbit_overview"
+        ) {
           mode = cam;
         }
         const cid = parsed.searchParams.get("clientId")?.trim();
@@ -393,6 +522,9 @@ export async function startPrismarineViewer(
       clientId,
       mode,
       override: null,
+      orbitCenter: null,
+      orbitStartedMs: Date.now(),
+      smoothedPose: null,
       selfAvatarVisible: false,
       emitCurrentPose: () => {},
     };
@@ -437,6 +569,7 @@ export async function startPrismarineViewer(
       }
 
       if (entry.mode === "first_person") {
+        entry.smoothedPose = null;
         syncSelfAvatar(false);
         socket.emit("position", {
           pos: bot.entity.position,
@@ -445,7 +578,23 @@ export async function startPrismarineViewer(
           addMesh: false,
         });
       } else {
-        const pose = computeThirdPersonPose(bot, entry.mode);
+        const rawPose =
+          entry.mode === "orbit_overview"
+            ? computeOrbitPose(
+                entry.orbitCenter ?? {
+                  x: bot.entity.position.x,
+                  y: bot.entity.position.y,
+                  z: bot.entity.position.z,
+                },
+                (Date.now() - entry.orbitStartedMs) / 1000,
+              )
+            : computeThirdPersonPose(bot, entry.mode);
+        const pose = dampCameraPose(
+          entry.smoothedPose,
+          rawPose,
+          entry.mode === "orbit_overview" ? 0.35 : 0.24,
+        );
+        entry.smoothedPose = pose;
         syncSelfAvatar(pose.showSelf);
         socket.emit("position", {
           pos: {
@@ -465,7 +614,7 @@ export async function startPrismarineViewer(
     clients.set(clientId, entry);
 
     emitPosition();
-    const pollTimer = setInterval(emitPosition, 200);
+    const pollTimer = setInterval(emitPosition, 80);
     bot.on("move", emitPosition);
     worldView.listenToBot(bot);
 
@@ -499,6 +648,7 @@ export async function startPrismarineViewer(
       entry.emitCurrentPose();
       return true;
     },
+    setClientMode,
     getAtmosphere,
     hasClient(clientId: string): boolean {
       return clients.has(clientId);

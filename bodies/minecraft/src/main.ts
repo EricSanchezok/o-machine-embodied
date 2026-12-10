@@ -89,7 +89,12 @@ function parseArgs(argv: string[]): {
         }
         break;
       case "--camera":
-        if (next === "first_person" || next === "overview" || next === "third_person") {
+        if (
+          next === "first_person" ||
+          next === "overview" ||
+          next === "third_person" ||
+          next === "orbit_overview"
+        ) {
           defaultCamera = next;
           i++;
         }
