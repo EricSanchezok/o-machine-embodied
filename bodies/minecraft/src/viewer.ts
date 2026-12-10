@@ -1937,29 +1937,34 @@ export async function startPrismarineViewer(
     // Filter prismarine-viewer's broken collapsed mob meshes & Z-buffer-punching username Sprites
     // (rendered cleanly at 60 FPS in our browser Three.js layer instead).
     const suppressedEntityIds = new Set<number | string>();
-    const worldViewSocket = {
-      emit(event: string, data: unknown) {
-        if (event === "entity" && data && typeof data === "object") {
-          const rec = data as Record<string, unknown>;
-          const id = rec["id"] as number | string | undefined;
-          const name = typeof rec["name"] === "string" ? rec["name"].toLowerCase() : "";
-          if (id !== undefined && name && CUSTOM_MOB_TYPES.has(name)) {
-            suppressedEntityIds.add(id);
-            return;
-          }
-          if (id !== undefined && suppressedEntityIds.has(id)) {
-            if (rec["delete"]) suppressedEntityIds.delete(id);
-            return;
-          }
-          if (rec["username"] !== undefined) {
-            const { username: _omit, ...clean } = rec;
-            socket.emit(event, clean);
-            return;
-          }
+    const filteredEmit = (event: string, data: unknown) => {
+      if (event === "entity" && data && typeof data === "object") {
+        const rec = data as Record<string, unknown>;
+        const id = rec["id"] as number | string | undefined;
+        const name = typeof rec["name"] === "string" ? rec["name"].toLowerCase() : "";
+        if (id !== undefined && name && CUSTOM_MOB_TYPES.has(name)) {
+          suppressedEntityIds.add(id);
+          return;
         }
-        socket.emit(event, data);
-      },
+        if (id !== undefined && suppressedEntityIds.has(id)) {
+          if (rec["delete"]) suppressedEntityIds.delete(id);
+          return;
+        }
+        if (rec["username"] !== undefined) {
+          const { username: _omit, ...clean } = rec;
+          socket.emit(event, clean);
+          return;
+        }
+      }
+      socket.emit(event, data);
     };
+    const worldViewSocket = new Proxy(socket, {
+      get(target, prop, receiver) {
+        if (prop === "emit") return filteredEmit;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
     const worldView = new WorldView(bot.world, viewDistance, bot.entity.position, worldViewSocket);
     void worldView.init(bot.entity.position);
 
