@@ -502,7 +502,7 @@ function buildCustomIndexHtml(): string {
             gimbal.modeBlendRemaining = 0;
             camera.position.set(gimbal.curEye.x, gimbal.curEye.y, gimbal.curEye.z);
             camera.rotation.set(gimbal.curPitch, gimbal.curYaw, 0, 'ZYX');
-            camera.updateMatrixWorld(true);
+            camera.matrixWorldNeedsUpdate = true;
             return;
           }
 
@@ -570,7 +570,7 @@ function buildCustomIndexHtml(): string {
 
           camera.position.set(gimbal.curEye.x, gimbal.curEye.y, gimbal.curEye.z);
           camera.rotation.set(gimbal.curPitch, gimbal.curYaw, 0, 'ZYX');
-          camera.updateMatrixWorld(true);
+          camera.matrixWorldNeedsUpdate = true;
         }
 
         var threeVal;
@@ -581,13 +581,16 @@ function buildCustomIndexHtml(): string {
           set: function(v) {
             threeVal = v;
             try {
-              if (v && v.WebGLRenderer && v.WebGLRenderer.prototype && !v.WebGLRenderer.prototype.__omCinemaPatched) {
-                var origRender = v.WebGLRenderer.prototype.render;
-                v.WebGLRenderer.prototype.render = function(scene, camera) {
-                  applyGimbal(camera);
-                  return origRender.apply(this, arguments);
+              if (v && v.Object3D && v.Object3D.prototype && !v.Object3D.prototype.__omCinemaPatched) {
+                var origUpdate = v.Object3D.prototype.updateMatrixWorld;
+                v.Object3D.prototype.updateMatrixWorld = function() {
+                  if (this && this.isPerspectiveCamera && !this.__omInGimbal) {
+                    this.__omInGimbal = true;
+                    try { applyGimbal(this); } finally { this.__omInGimbal = false; }
+                  }
+                  return origUpdate.apply(this, arguments);
                 };
-                v.WebGLRenderer.prototype.__omCinemaPatched = true;
+                v.Object3D.prototype.__omCinemaPatched = true;
               }
             } catch (e) {}
           }

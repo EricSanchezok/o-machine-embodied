@@ -353,12 +353,26 @@ def verify_zero_decode_errors(mp4_path: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Edit silent 1x full showcase + scored promotional trailer.")
-    parser.add_argument("--clips-dir", required=True, help="Directory with raw 1x scene MP4 clips.")
-    parser.add_argument("--out-dir", required=True, help="Output directory for final MP4s.")
-    parser.add_argument("--manifest", required=True, help="JSON edit manifest for long archive & trailer.")
-    parser.add_argument("--music", default=None, help="Optional custom MP3/WAV soundtrack for trailer.")
-    parser.add_argument("--fps", type=int, default=30, help="Target CFR frame rate (default: 30).")
+    parser = argparse.ArgumentParser(
+        description="Edit silent 1x full showcase + scored promotional trailer."
+    )
+    parser.add_argument(
+        "--clips-dir", required=True, help="Directory with raw 1x scene MP4 clips."
+    )
+    parser.add_argument(
+        "--out-dir", required=True, help="Output directory for final MP4s."
+    )
+    parser.add_argument(
+        "--manifest",
+        required=True,
+        help="JSON edit manifest for long archive & trailer.",
+    )
+    parser.add_argument(
+        "--music", default=None, help="Optional custom MP3/WAV soundtrack for trailer."
+    )
+    parser.add_argument(
+        "--fps", type=int, default=30, help="Target CFR frame rate (default: 30)."
+    )
     args = parser.parse_args()
 
     chrome_bin = detect_chrome()
@@ -389,7 +403,9 @@ def main():
                 footer="Live 1× Real-Time Gameplay",
                 out_png=card_png,
             )
-            render_card_mp4(card_png, card_mp4, float(scene.get("card_dur", 1.5)), args.fps)
+            render_card_mp4(
+                card_png, card_mp4, float(scene.get("card_dur", 1.5)), args.fps
+            )
 
             segs = scene.get("segments") or [[0.0, probe_duration(raw)]]
             seg_files = []
@@ -414,7 +430,9 @@ def main():
             else:
                 concat_video_parts(seg_files, standalone)
             verify_zero_decode_errors(standalone)
-            print(f"[long] published silent 1x scene: {os.path.basename(standalone)} ({probe_duration(standalone):.1f}s)")
+            print(
+                f"[long] published silent 1x scene: {os.path.basename(standalone)} ({probe_duration(standalone):.1f}s)"
+            )
 
             long_parts.append(card_mp4)
             long_parts.append(standalone)
@@ -438,7 +456,7 @@ def main():
             verify_zero_decode_errors(long_out)
             print(
                 f"\n[LONG ARCHIVE READY] {long_out} "
-                f"({probe_duration(long_out):.1f}s, {os.path.getsize(long_out)/(1024*1024):.1f} MB, silent 1x @ {args.fps} FPS)\n"
+                f"({probe_duration(long_out):.1f}s, {os.path.getsize(long_out) / (1024 * 1024):.1f} MB, silent 1x @ {args.fps} FPS)\n"
             )
 
         # ------------------------------------------------------------------
@@ -462,7 +480,9 @@ def main():
                     compact=bool(item.get("compact", False)),
                 )
                 if not preview_card_copied:
-                    shutil.copy2(png, os.path.join(args.out_dir, "trailer_hook_card.png"))
+                    shutil.copy2(
+                        png, os.path.join(args.out_dir, "trailer_hook_card.png")
+                    )
                     preview_card_copied = True
                 render_card_mp4(png, mp4, float(item.get("duration", 1.3)), args.fps)
                 trailer_parts.append(mp4)
@@ -493,7 +513,9 @@ def main():
             trailer_video_only = os.path.join(work_dir, "trailer_video_only.mp4")
             concat_video_parts(trailer_parts, trailer_video_only)
             tr_dur = probe_duration(trailer_video_only)
-            print(f"\n[trailer] video cut duration: {tr_dur:.2f}s — rendering & mastering stereo soundtrack...")
+            print(
+                f"\n[trailer] video cut duration: {tr_dur:.2f}s — rendering & mastering stereo soundtrack..."
+            )
 
             master_wav = build_mastered_soundtrack(tr_dur, args.music, work_dir)
             trailer_out = os.path.join(args.out_dir, "omachine_minecraft_trailer.mp4")
@@ -531,7 +553,7 @@ def main():
             verify_zero_decode_errors(trailer_out)
             print(
                 f"\n[TRAILER READY] {trailer_out} "
-                f"({probe_duration(trailer_out):.1f}s, {os.path.getsize(trailer_out)/(1024*1024):.1f} MB, "
+                f"({probe_duration(trailer_out):.1f}s, {os.path.getsize(trailer_out) / (1024 * 1024):.1f} MB, "
                 f"stereo AAC 192k @ {args.fps} FPS)\n"
             )
     finally:
