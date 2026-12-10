@@ -53,6 +53,7 @@ export interface TacticalRuntime {
   blueprints: BlueprintManager;
   onActionFinished: (optionId: string, ok: boolean, detail: string) => void;
   onCue: (text: string) => void;
+  onGiftTossed?: () => void;
 }
 
 interface TacticalState {
@@ -419,7 +420,11 @@ export class MinecraftTactics {
       const amount = isSingleGear ? 1 : Math.max(1, Math.min(8, Math.ceil(total / 2)));
 
       await bot.toss(item.type, null, amount);
-      await sleep(350);
+      runtime.onGiftTossed?.();
+      // Step back briefly so we don't accidentally re-vacuum the item we just handed to our teammate!
+      bot.setControlState("back", true);
+      await sleep(380);
+      bot.setControlState("back", false);
       runtime.onCue(`Tossed ${amount}x ${itemName} to ${username}`);
       finish(true, `Gave ${amount}x ${itemName} to ${username}`);
       return;

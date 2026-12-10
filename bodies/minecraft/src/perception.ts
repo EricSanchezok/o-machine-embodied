@@ -155,6 +155,8 @@ export interface PerceptionContext {
   blueprints: BlueprintManager;
   activeExecution: ActiveExecution | null;
   recentCues: readonly ChatCueRecord[];
+  /** Timestamp of the most recent `give:<player>:<item>` toss (used to avoid immediately re-picking up gifted items). */
+  lastGiftTossAtMs?: number;
   redactor: SecretRedactor;
 }
 
@@ -727,6 +729,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
     nearbyBed: nearbyBed ? Math.round(nearbyBed.position.distanceTo(pos)) : null,
     nearbyChest: nearbyChest ? Math.round(nearbyChest.position.distanceTo(pos)) : null,
     memory: ctx.memory,
+    lastGiftTossAtMs: ctx.lastGiftTossAtMs,
     now,
   });
 
@@ -870,6 +873,7 @@ interface DynamicOptionsInput {
   nearbyBed: number | null;
   nearbyChest: number | null;
   memory: WorldMemory;
+  lastGiftTossAtMs?: number;
   now: number;
 }
 
@@ -977,7 +981,10 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
     });
   }
 
-  if (input.drops.length > 0) {
+  if (
+    input.drops.length > 0 &&
+    (!input.lastGiftTossAtMs || input.now - input.lastGiftTossAtMs > 6_000)
+  ) {
     const names = input.drops
       .slice(0, 3)
       .map((d) => `${d.item_name ?? "item"}@${d.distance_m}m`)
@@ -1027,7 +1034,7 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
   for (const c of input.craftableNow.slice(0, 4)) {
     pushIfAllowed({
       id: `craft:${c.item}`,
-      label: `Craft ${c.item} now (have ${c.haveCount}${c.needsTable ? ", uses crafting_table" : ""})`,
+      label: `Craft ${c.item} NOW (materials ready, have ${c.haveCount}${c.needsTable ? ", uses crafting_table" : ""})`,
       tags: ["craft"],
       interruptible: true,
       preempt_hysteresis: false,

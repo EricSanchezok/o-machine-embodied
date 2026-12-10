@@ -227,6 +227,23 @@ describe("@omachine/body-minecraft v0.2", () => {
     const players = state["players"] as Array<{ username: string; under_attack_by: string[] }>;
     expect(players[0]?.username).toBe("Eric");
     expect(players[0]?.under_attack_by.length).toBeGreaterThan(0);
+
+    // Suppress gather_drops for 6s immediately after gifting an item to a teammate.
+    const dropBot = createFakeBot({
+      entities: { 9: { id: 9, name: "item", position: new Vec3(1, 64, 0) } },
+    });
+    const afterGift = buildPerceptionFrame({
+      sequence: 8,
+      bot: dropBot,
+      serverLabel: "127.0.0.1:25565",
+      memory: new WorldMemory(),
+      blueprints: new BlueprintManager(),
+      activeExecution: null,
+      recentCues: [],
+      lastGiftTossAtMs: Date.now() - 1_000,
+      redactor: new SecretRedactor(),
+    });
+    expect(afterGift.options.map((o) => o.id)).not.toContain("gather_drops");
   });
 
   it("distinguishes wild tree logs from cabin log pillars touching planks and picks clear build sites", () => {

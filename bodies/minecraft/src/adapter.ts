@@ -92,6 +92,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private lastDirectiveRevision = 0;
   private lastCommandAtMs = 0;
   private lastLowHealthAlertMs = 0;
+  private lastGiftTossAtMs = 0;
   private lastPerceptionEmitMs = 0;
   private minPerceptionIntervalMs = 200;
   private activeSession: BodySessionHandle | null = null;
@@ -195,6 +196,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           void this.emitPerceptionIfReady();
         },
         onCue: (text) => this.pushCue(text),
+        onGiftTossed: () => {
+          this.lastGiftTossAtMs = unixNowMs();
+        },
       },
     );
 
@@ -219,6 +223,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       blueprints: this.blueprints,
       activeExecution: this.tactics.getActiveExecution(this.bot),
       recentCues: this.recentCues,
+      lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
     });
 
@@ -278,8 +283,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   ): Promise<void> {
     this.activeSession = session;
     const rateHz = Math.min(Math.max(1, ack.negotiated_max_rate_hz), 5);
-    this.minPerceptionIntervalMs = Math.max(180, Math.round(1000 / rateHz));
-    const connectedHeartbeatMs = Math.max(400, Math.round(1000 / Math.min(rateHz, 2.5)));
+    this.minPerceptionIntervalMs = Math.max(200, Math.round(1000 / rateHz));
+    // Steady periodic heartbeat stays gentle (~1.1 Hz) to avoid saturating remote cloud rate
+    // limits during calm walking, while event-driven completions still fire at up to 5 Hz!
+    const connectedHeartbeatMs = 900;
     const lobbyIntervalMs = 2_000;
 
     while (!stopSignal.aborted) {
@@ -326,6 +333,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       blueprints: this.blueprints,
       activeExecution: this.tactics.getActiveExecution(this.bot),
       recentCues: this.recentCues,
+      lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
     });
 
