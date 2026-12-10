@@ -17,7 +17,10 @@ import {
   computeAtmosphereState,
   computeLookAngles,
   computeOrbitPose,
+  computeThirdPersonPose,
   dampCameraPose,
+  expDampAlpha,
+  updateFollowCameraState,
 } from "../src/viewer.js";
 import { resolveRequestedStreams } from "../src/vision.js";
 
@@ -446,5 +449,45 @@ describe("@omachine/body-minecraft v0.3", () => {
     expect(String(ev["summary"])).toContain("跟着我走");
     expect(String(ev["summary"])).toContain("有怪帮我打");
     expect(String(ev["summary"])).not.toContain("TopSecret123");
+  });
+
+  it("decouples cinema follow-cam azimuth from rapid bot head-whip and damps boom smoothly", () => {
+    const fakeBot = createFakeBot({ pos: new Vec3(0, 64, 0) }) as Bot & {
+      __setBlock: (x: number, y: number, z: number, name: string) => void;
+    };
+    // Place birch leaves along the camera sightline — foliage must NOT trigger boom pull-in bounce.
+    fakeBot.__setBlock(0, 66, 2, "birch_leaves");
+    const poseLeaves = computeThirdPersonPose(fakeBot, "third_person", 0);
+    expect(poseLeaves.rawBoomFraction).toBe(1.0);
+
+    // Rapid 180° head snaps while harvesting/fighting within 4.5m must NOT swing follow azimuth.
+    let follow = {
+      azimuthYaw: -Math.PI / 2,
+      anchorPos: { x: 0, y: 64, z: 0 },
+      boomFraction: 1.0,
+      pinnedYaw: false,
+      distance: 4.8,
+      height: 2.6,
+    };
+    follow = updateFollowCameraState(follow, { x: 1.5, y: 64, z: 1.0 }, 1.0, 0.05);
+    expect(follow.azimuthYaw).toBeCloseTo(-Math.PI / 2, 6);
+
+    // Sustained travel > 4.5m gently steers azimuth toward travel direction (and pinnedYaw locks it).
+    const drifted = updateFollowCameraState(follow, { x: 0, y: 64, z: -8.0 }, 0.5, 0.5);
+    expect(Math.abs(drifted.azimuthYaw - -Math.PI / 2)).toBeGreaterThan(0.05);
+    expect(drifted.boomFraction).toBeLessThan(0.6); // fast shrink when wall enters
+
+    const pinned = updateFollowCameraState(
+      { ...follow, pinnedYaw: true },
+      { x: 0, y: 64, z: -12.0 },
+      1.0,
+      0.5,
+    );
+    expect(pinned.azimuthYaw).toBeCloseTo(-Math.PI / 2, 6);
+
+    // Frame-rate invariance: two 0.05s steps equal one 0.10s exponential step.
+    const a1 = expDampAlpha(0.05, 0.2);
+    const a2 = expDampAlpha(0.10, 0.2);
+    expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
   });
 });

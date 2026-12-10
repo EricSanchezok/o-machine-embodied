@@ -1,8 +1,9 @@
 /**
- * Zero-native-canvas live 3D WebGL `prismarine-viewer` HTTP + Socket.IO server
- * supporting per-client camera modes (`first_person`, `overview`, `third_person`),
- * instant in-process virtual camera overrides for on-demand multi-angle VLM vision,
- * and dynamic Minecraft sky/weather WebGL atmosphere without patching `node_modules`.
+ * Zero-native-canvas live 3D WebGL `prismarine-viewer` HTTP + Socket.IO + SSE server
+ * featuring a 60 FPS browser-side cinema camera gimbal (eliminating prismarine-viewer's
+ * overlapping TWEEN jitter and third-person head-whip), instant zero-lag virtual camera
+ * overrides for on-demand multi-angle VLM vision, and dynamic Minecraft sky/weather
+ * WebGL atmosphere without patching `node_modules`.
  */
 
 import http from "node:http";
@@ -29,6 +30,29 @@ export interface OrbitCenter {
   z: number;
 }
 
+export interface CameraModeOptions {
+  orbitCenter?: OrbitCenter | null;
+  orbitRadius?: number;
+  orbitHeight?: number;
+  orbitOmega?: number;
+  orbitStartAngle?: number;
+  /** Optional explicit scenic azimuth (radians, Mineflayer yaw) for rock-steady Cinema Follow Cam. */
+  followYaw?: number;
+  /** Optional custom follow-cam boom distance in meters (default 4.6). */
+  followDistance?: number;
+  /** Optional custom follow-cam elevation in meters (default 2.6). */
+  followHeight?: number;
+}
+
+export interface FollowCameraState {
+  azimuthYaw: number;
+  anchorPos: { x: number; y: number; z: number };
+  boomFraction: number;
+  pinnedYaw: boolean;
+  distance: number;
+  height: number;
+}
+
 export interface AtmosphereState {
   timePhase: "dawn" | "day" | "sunset" | "night";
   weather: "clear" | "rain" | "thunder";
@@ -45,12 +69,33 @@ export interface ViewerHandle {
   /** Instantly aims (or releases when `null`) a dedicated client socket's virtual camera. */
   setClientCamera(clientId: string, pose: VirtualCameraPose | null): boolean;
   /** Switches a live viewer client's camera mode (e.g. first_person / third_person / orbit_overview). */
-  setClientMode(clientId: string | null, mode: ViewerCameraMode, orbitCenter?: OrbitCenter | null): number;
+  setClientMode(
+    clientId: string | null,
+    mode: ViewerCameraMode,
+    orbitCenterOrOptions?: OrbitCenter | CameraModeOptions | null,
+  ): number;
   /** Returns current sky/weather atmosphere state derived from the live Minecraft world. */
   getAtmosphere(): AtmosphereState;
   /** Returns true if a client with `clientId` is currently connected via Socket.IO. */
   hasClient(clientId: string): boolean;
   close(): void;
+}
+
+interface CinemaTelemetryFrame {
+  mode: ViewerCameraMode | "override";
+  instant: boolean;
+  eyePos: { x: number; y: number; z: number };
+  lookAt?: { x: number; y: number; z: number };
+  yaw: number;
+  pitch: number;
+  orbit?: {
+    center: OrbitCenter;
+    radius: number;
+    height: number;
+    omega: number;
+    startAngle: number;
+    elapsedSec: number;
+  };
 }
 
 /**
@@ -144,16 +189,17 @@ export function computeLookAngles(
 
 /**
  * Computes a gentle slow-orbit elevated drone pose circling `center` at angular velocity
- * `angularRadPerSec` (default ~0.11 rad/s ≈ 6.3°/s) for lively cinematic building/camp shots.
+ * `angularRadPerSec` (default ~0.10 rad/s ≈ 5.7°/s) for cinematic building/camp shots.
  */
 export function computeOrbitPose(
   center: { x: number; y: number; z: number },
   elapsedSec: number,
   radius = 12.5,
-  height = 8.5,
-  angularRadPerSec = 0.11,
+  height = 8.0,
+  angularRadPerSec = 0.10,
+  startAngle = 0.65,
 ): VirtualCameraPose {
-  const angle = 0.65 + elapsedSec * angularRadPerSec;
+  const angle = startAngle + elapsedSec * angularRadPerSec;
   const eyePos = {
     x: center.x + Math.cos(angle) * radius,
     y: center.y + height,
@@ -180,7 +226,15 @@ export function lerpAngle(from: number, to: number, alpha: number): number {
 }
 
 /**
- * Low-pass damps a camera pose toward `target` so F5 over-shoulder and drone cameras glide smoothly.
+ * Frame-rate-independent exponential smoothing factor for time step `dtSec` and time constant `tauSec`.
+ */
+export function expDampAlpha(dtSec: number, tauSec: number): number {
+  if (tauSec <= 0 || dtSec <= 0) return 1;
+  return 1 - Math.exp(-dtSec / tauSec);
+}
+
+/**
+ * Low-pass damps a camera pose toward `target` (fixed alpha or dt-normalized when `dtSec` is given).
  */
 export function dampCameraPose(
   prev: VirtualCameraPose | null,
@@ -201,16 +255,64 @@ export function dampCameraPose(
 }
 
 /**
- * Computes an elevated diagonal overview or over-shoulder third-person virtual camera pose
- * while shortening the boom distance if solid blocks would obstruct the lens (e.g. indoors).
+ * Updates decoupled Cinema Follow Cam state so rapid 180° Mineflayer head-snaps (`bot.entity.yaw`)
+ * NEVER whip the third-person camera sideways. Only sustained displacement (> 4.5 m) gently drifts
+ * the camera azimuth behind the travel direction unless `pinnedYaw` is set.
+ */
+export function updateFollowCameraState(
+  state: FollowCameraState,
+  botPos: { x: number; y: number; z: number },
+  rawBoomFraction: number,
+  dtSec: number,
+): FollowCameraState {
+  let azimuthYaw = state.azimuthYaw;
+  let anchorPos = state.anchorPos;
+
+  if (!state.pinnedYaw) {
+    const dx = botPos.x - anchorPos.x;
+    const dz = botPos.z - anchorPos.z;
+    const moved = Math.hypot(dx, dz);
+    if (moved > 4.5) {
+      const travelYaw = Math.atan2(-dx, -dz);
+      azimuthYaw = lerpAngle(azimuthYaw, travelYaw, expDampAlpha(dtSec, 3.2));
+      // Slide anchor softly behind the companion so continuous walking stays aligned.
+      const shift = expDampAlpha(dtSec, 1.5);
+      anchorPos = {
+        x: anchorPos.x + dx * shift,
+        y: botPos.y,
+        z: anchorPos.z + dz * shift,
+      };
+    }
+  }
+
+  // Pull boom in smoothly if an obstacle appears; expand back gently to eliminate zoom bounce.
+  const boomTau = rawBoomFraction < state.boomFraction ? 0.14 : 0.65;
+  const boomFraction =
+    state.boomFraction + (rawBoomFraction - state.boomFraction) * expDampAlpha(dtSec, boomTau);
+
+  return {
+    ...state,
+    azimuthYaw,
+    anchorPos,
+    boomFraction,
+  };
+}
+
+/**
+ * Computes an elevated diagonal overview or cinema third-person virtual camera pose.
+ * When `overrideAzimuthYaw` is supplied (e.g. from `FollowCameraState`), camera orientation
+ * is decoupled from Mineflayer's rapid head-snaps for silky rock-steady follow framing.
  */
 export function computeThirdPersonPose(
   bot: Bot,
   mode: "overview" | "third_person",
-): VirtualCameraPose {
+  overrideAzimuthYaw?: number,
+  distanceOverride?: number,
+  heightOverride?: number,
+): VirtualCameraPose & { rawBoomFraction: number; lookAt: { x: number; y: number; z: number } } {
   const pos = bot.entity.position;
   const target = { x: pos.x, y: pos.y + 1.25, z: pos.z };
-  const yaw = bot.entity.yaw;
+  const yaw = overrideAzimuthYaw ?? bot.entity.yaw;
 
   // Forward horizontal unit vector in Mineflayer / Three.js: (-sin(yaw), -cos(yaw))
   const fx = -Math.sin(yaw);
@@ -224,26 +326,32 @@ export function computeThirdPersonPose(
   let desiredDz: number;
 
   if (mode === "overview") {
-    // Diagonal drone view slightly behind & right of avatar, elevated high for clear context.
-    desiredDx = -fx * 9.5 + rx * 5.0;
-    desiredDy = 9.5;
-    desiredDz = -fz * 9.5 + rz * 5.0;
+    const dist = distanceOverride ?? 9.5;
+    desiredDx = -fx * dist + rx * (dist * 0.52);
+    desiredDy = heightOverride ?? 9.5;
+    desiredDz = -fz * dist + rz * (dist * 0.52);
   } else {
-    // Classic Minecraft F5 over-shoulder third-person view.
-    desiredDx = -fx * 4.4 + rx * 0.6;
-    desiredDy = 2.4;
-    desiredDz = -fz * 4.4 + rz * 0.6;
+    const dist = distanceOverride ?? 4.8;
+    desiredDx = -fx * dist + rx * 0.65;
+    desiredDy = heightOverride ?? 2.6;
+    desiredDz = -fz * dist + rz * 0.65;
   }
 
-  // Pull camera closer if a solid ceiling or wall is in the way (prevents clipping inside blocks).
+  // Continuous obstruction probe (20 fine steps) ignoring leaves so tree canopies never cause lens bounce.
   let safeFraction = 1.0;
-  const steps = 10;
+  const steps = 20;
   for (let i = 1; i <= steps; i++) {
     const frac = i / steps;
     const probe = pos.offset(desiredDx * frac, 1.4 + desiredDy * frac, desiredDz * frac).floored();
     const blk = bot.blockAt(probe);
-    if (blk && blk.boundingBox === "block") {
-      safeFraction = Math.max(0.28, (i - 1) / steps);
+    if (
+      blk &&
+      blk.boundingBox === "block" &&
+      !blk.name.endsWith("_leaves") &&
+      blk.name !== "glass" &&
+      !blk.name.endsWith("_glass")
+    ) {
+      safeFraction = Math.max(0.32, (i - 1) / steps);
       break;
     }
   }
@@ -256,10 +364,18 @@ export function computeThirdPersonPose(
   const angles = computeLookAngles(eyePos, target);
   return {
     eyePos,
+    lookAt: target,
     yaw: angles.yaw,
     pitch: angles.pitch,
     showSelf: true,
+    rawBoomFraction: safeFraction,
   };
+}
+
+function isOrbitCenterOnly(
+  v: OrbitCenter | CameraModeOptions | null | undefined,
+): v is OrbitCenter {
+  return Boolean(v && typeof (v as OrbitCenter).x === "number" && typeof (v as OrbitCenter).z === "number");
 }
 
 function buildCustomIndexHtml(): string {
@@ -273,7 +389,18 @@ function buildCustomIndexHtml(): string {
       canvas { height: 100%; width: 100%; font-size: 0; margin: 0; padding: 0; transition: filter 0.35s ease; }
     </style>
     <script type="text/javascript">
-      // Hook WebGL clearColor before prismarine-viewer boots so hardcoded 'lightblue' sky
+      // Ensure every browser tab carries a unique clientId so SSE cinema stream & Socket.IO match 1:1.
+      (function ensureClientId() {
+        var params = new URLSearchParams(window.location.search || '');
+        if (!params.get('clientId')) {
+          params.set('clientId', 'tab_' + Math.random().toString(36).slice(2, 10));
+          var next = window.location.pathname + '?' + params.toString();
+          try { window.history.replaceState(null, '', next); } catch (e) {}
+        }
+        window.__omClientId = params.get('clientId');
+      })();
+
+      // Hook WebGL clearColor/clear before prismarine-viewer boots so hardcoded 'lightblue' sky
       // reflects true Minecraft dawn / day / sunset / night / storm atmosphere.
       window.__omSkyRgb = [0.53, 0.78, 0.98];
       window.__omApplyAtmosphere = function(state) {
@@ -310,18 +437,179 @@ function buildCustomIndexHtml(): string {
         if (typeof WebGLRenderingContext !== 'undefined') wrap(WebGLRenderingContext.prototype);
         if (typeof WebGL2RenderingContext !== 'undefined') wrap(WebGL2RenderingContext.prototype);
       })();
-      // Forward URL query params (?camera=...&clientId=...) into prismarine-viewer's Socket.IO handshake.
-      (function forwardQueryToSocketIo() {
-        var qs = window.location.search || '';
-        if (!qs) return;
-        var origFetch = window.fetch;
-        if (origFetch) {
-          window.fetch = function(input, init) {
-            return origFetch.call(this, input, init);
+
+      // 60 FPS Cinema Camera Gimbal: intercepts THREE.WebGLRenderer.prototype.render right before
+      // GPU rasterization, replacing prismarine-viewer's colliding 50ms TWEENs with dt-invariant
+      // exponential damping and mathematically jitter-free 60 FPS parametric drone orbits.
+      (function installCinemaGimbal() {
+        var gimbal = {
+          frame: null,
+          rxPerfMs: 0,
+          lastRenderMs: 0,
+          hasState: false,
+          curEye: { x: 0, y: 0, z: 0 },
+          curLook: { x: 0, y: 0, z: 0 },
+          curYaw: 0,
+          curPitch: 0,
+          lastMode: null,
+          modeBlendRemaining: 0
+        };
+        window.__omGimbal = gimbal;
+
+        function lerpAngleJs(from, to, alpha) {
+          var diff = (to - from) % (2 * Math.PI);
+          if (diff > Math.PI) diff -= 2 * Math.PI;
+          if (diff < -Math.PI) diff += 2 * Math.PI;
+          return from + diff * alpha;
+        }
+
+        function expK(dt, tau) {
+          if (tau <= 0 || dt <= 0) return 1;
+          return 1 - Math.exp(-dt / tau);
+        }
+
+        function lookAngles(eye, target) {
+          var dx = target.x - eye.x;
+          var dy = target.y - eye.y;
+          var dz = target.z - eye.z;
+          var horiz = Math.hypot(dx, dz) || 0.0001;
+          return { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, horiz) };
+        }
+
+        function applyGimbal(camera) {
+          var f = gimbal.frame;
+          if (!f || !camera) return;
+          var now = performance.now();
+          var dt = gimbal.lastRenderMs > 0 ? Math.min(0.1, Math.max(0.001, (now - gimbal.lastRenderMs) / 1000)) : 0.016;
+          gimbal.lastRenderMs = now;
+
+          // Instant snap for headless VLM snapshots (vision_cdp) or first frame.
+          if (f.instant || !gimbal.hasState) {
+            gimbal.curEye = { x: f.eyePos.x, y: f.eyePos.y, z: f.eyePos.z };
+            if (f.lookAt) {
+              gimbal.curLook = { x: f.lookAt.x, y: f.lookAt.y, z: f.lookAt.z };
+            } else {
+              gimbal.curLook = {
+                x: f.eyePos.x - Math.sin(f.yaw) * 4,
+                y: f.eyePos.y + Math.sin(f.pitch) * 4,
+                z: f.eyePos.z - Math.cos(f.yaw) * 4
+              };
+            }
+            gimbal.curYaw = f.yaw;
+            gimbal.curPitch = f.pitch;
+            gimbal.hasState = true;
+            gimbal.lastMode = f.mode;
+            gimbal.modeBlendRemaining = 0;
+            camera.position.set(gimbal.curEye.x, gimbal.curEye.y, gimbal.curEye.z);
+            camera.rotation.set(gimbal.curPitch, gimbal.curYaw, 0, 'ZYX');
+            camera.updateMatrixWorld(true);
+            return;
+          }
+
+          if (gimbal.lastMode && gimbal.lastMode !== f.mode) {
+            gimbal.modeBlendRemaining = 0.75;
+            gimbal.lastMode = f.mode;
+          }
+          if (gimbal.modeBlendRemaining > 0) {
+            gimbal.modeBlendRemaining = Math.max(0, gimbal.modeBlendRemaining - dt);
+          }
+
+          if (f.mode === 'orbit_overview' && f.orbit) {
+            // Exact 60 FPS continuous parametric circular orbit!
+            var sinceRx = (now - gimbal.rxPerfMs) / 1000;
+            var angle = f.orbit.startAngle + (f.orbit.elapsedSec + sinceRx) * f.orbit.omega;
+            var desiredEye = {
+              x: f.orbit.center.x + Math.cos(angle) * f.orbit.radius,
+              y: f.orbit.center.y + f.orbit.height,
+              z: f.orbit.center.z + Math.sin(angle) * f.orbit.radius
+            };
+            var desiredLook = {
+              x: f.orbit.center.x,
+              y: f.orbit.center.y + 1.5,
+              z: f.orbit.center.z
+            };
+            var kOrbit = gimbal.modeBlendRemaining > 0 ? expK(dt, 0.24) : expK(dt, 0.05);
+            gimbal.curEye.x += (desiredEye.x - gimbal.curEye.x) * kOrbit;
+            gimbal.curEye.y += (desiredEye.y - gimbal.curEye.y) * kOrbit;
+            gimbal.curEye.z += (desiredEye.z - gimbal.curEye.z) * kOrbit;
+            gimbal.curLook.x += (desiredLook.x - gimbal.curLook.x) * kOrbit;
+            gimbal.curLook.y += (desiredLook.y - gimbal.curLook.y) * kOrbit;
+            gimbal.curLook.z += (desiredLook.z - gimbal.curLook.z) * kOrbit;
+            var ang = lookAngles(gimbal.curEye, gimbal.curLook);
+            gimbal.curYaw = ang.yaw;
+            gimbal.curPitch = ang.pitch;
+          } else if (f.mode === 'third_person' || f.mode === 'overview') {
+            var kPos = expK(dt, 0.22);
+            var kLook = expK(dt, 0.14);
+            gimbal.curEye.x += (f.eyePos.x - gimbal.curEye.x) * kPos;
+            gimbal.curEye.y += (f.eyePos.y - gimbal.curEye.y) * kPos;
+            gimbal.curEye.z += (f.eyePos.z - gimbal.curEye.z) * kPos;
+            if (f.lookAt) {
+              gimbal.curLook.x += (f.lookAt.x - gimbal.curLook.x) * kLook;
+              gimbal.curLook.y += (f.lookAt.y - gimbal.curLook.y) * kLook;
+              gimbal.curLook.z += (f.lookAt.z - gimbal.curLook.z) * kLook;
+              var ang3 = lookAngles(gimbal.curEye, gimbal.curLook);
+              gimbal.curYaw = ang3.yaw;
+              gimbal.curPitch = ang3.pitch;
+            }
+          } else {
+            // Silky human-like first-person eye & look-pan damping at 60 FPS.
+            var kFpPos = expK(dt, 0.055);
+            var kFpRot = expK(dt, 0.095);
+            gimbal.curEye.x += (f.eyePos.x - gimbal.curEye.x) * kFpPos;
+            gimbal.curEye.y += (f.eyePos.y - gimbal.curEye.y) * kFpPos;
+            gimbal.curEye.z += (f.eyePos.z - gimbal.curEye.z) * kFpPos;
+            gimbal.curYaw = lerpAngleJs(gimbal.curYaw, f.yaw, kFpRot);
+            gimbal.curPitch += (f.pitch - gimbal.curPitch) * kFpRot;
+            gimbal.curLook = {
+              x: gimbal.curEye.x - Math.sin(gimbal.curYaw) * 4,
+              y: gimbal.curEye.y + Math.sin(gimbal.curPitch) * 4,
+              z: gimbal.curEye.z - Math.cos(gimbal.curYaw) * 4
+            };
+          }
+
+          camera.position.set(gimbal.curEye.x, gimbal.curEye.y, gimbal.curEye.z);
+          camera.rotation.set(gimbal.curPitch, gimbal.curYaw, 0, 'ZYX');
+          camera.updateMatrixWorld(true);
+        }
+
+        var threeVal;
+        Object.defineProperty(window, 'THREE', {
+          configurable: true,
+          enumerable: true,
+          get: function() { return threeVal; },
+          set: function(v) {
+            threeVal = v;
+            try {
+              if (v && v.WebGLRenderer && v.WebGLRenderer.prototype && !v.WebGLRenderer.prototype.__omCinemaPatched) {
+                var origRender = v.WebGLRenderer.prototype.render;
+                v.WebGLRenderer.prototype.render = function(scene, camera) {
+                  applyGimbal(camera);
+                  return origRender.apply(this, arguments);
+                };
+                v.WebGLRenderer.prototype.__omCinemaPatched = true;
+              }
+            } catch (e) {}
+          }
+        });
+
+        function connectCameraStream() {
+          var cid = encodeURIComponent(window.__omClientId || 'default');
+          var es = new EventSource('/api/camera-stream?clientId=' + cid);
+          es.onmessage = function(ev) {
+            try {
+              gimbal.frame = JSON.parse(ev.data);
+              gimbal.rxPerfMs = performance.now();
+            } catch (e) {}
+          };
+          es.onerror = function() {
+            try { es.close(); } catch (e) {}
+            setTimeout(connectCameraStream, 1000);
           };
         }
-        window.__omViewerQuery = qs;
+        window.addEventListener('DOMContentLoaded', connectCameraStream);
       })();
+
       function pollAtmosphere() {
         fetch('/api/atmosphere.json')
           .then(function(r) { return r.ok ? r.json() : null; })
@@ -394,10 +682,15 @@ export async function startPrismarineViewer(
     mode: ViewerCameraMode;
     override: VirtualCameraPose | null;
     orbitCenter: OrbitCenter | null;
+    orbitRadius: number;
+    orbitHeight: number;
+    orbitOmega: number;
+    orbitStartAngle: number;
     orbitStartedMs: number;
-    smoothedPose: VirtualCameraPose | null;
+    followState: FollowCameraState | null;
+    lastTickMs: number;
     selfAvatarVisible: boolean;
-    emitCurrentPose: () => void;
+    emitCurrentPose: (instantSnap?: boolean) => void;
   }
 
   const getAtmosphere = (): AtmosphereState => {
@@ -408,23 +701,62 @@ export async function startPrismarineViewer(
   };
 
   const clients = new Map<string, ClientEntry>();
+  const sseStreams = new Map<string, Set<http.ServerResponse>>();
+
+  const pushSseFrame = (clientId: string, frame: CinemaTelemetryFrame): void => {
+    const targets = sseStreams.get(clientId);
+    if (!targets || targets.size === 0) return;
+    const payload = `data: ${JSON.stringify(frame)}\n\n`;
+    for (const res of targets) {
+      try {
+        res.write(payload);
+      } catch {
+        targets.delete(res);
+      }
+    }
+  };
+
+  const initFollowState = (opts?: CameraModeOptions): FollowCameraState => {
+    const p = bot.entity?.position ?? { x: 0, y: 64, z: 0 };
+    const pinned = typeof opts?.followYaw === "number";
+    return {
+      azimuthYaw: pinned ? opts!.followYaw! : (bot.entity?.yaw ?? 0),
+      anchorPos: { x: p.x, y: p.y, z: p.z },
+      boomFraction: 1.0,
+      pinnedYaw: pinned,
+      distance: opts?.followDistance ?? 4.8,
+      height: opts?.followHeight ?? 2.6,
+    };
+  };
+
   const setClientMode = (
     targetClientId: string | null,
     nextMode: ViewerCameraMode,
-    orbitCenter?: OrbitCenter | null,
+    orbitCenterOrOptions?: OrbitCenter | CameraModeOptions | null,
   ): number => {
+    const opts: CameraModeOptions = isOrbitCenterOnly(orbitCenterOrOptions)
+      ? { orbitCenter: orbitCenterOrOptions }
+      : (orbitCenterOrOptions ?? {});
     let updated = 0;
     for (const entry of clients.values()) {
       // Never disturb VisionCapturer's dedicated `vision_cdp` socket unless explicitly targeted.
       if (targetClientId === null && entry.clientId === "vision_cdp") continue;
       if (targetClientId !== null && entry.clientId !== targetClientId) continue;
       entry.mode = nextMode;
-      entry.orbitCenter = orbitCenter ?? null;
+      entry.orbitCenter = opts.orbitCenter ?? null;
+      if (typeof opts.orbitRadius === "number") entry.orbitRadius = opts.orbitRadius;
+      if (typeof opts.orbitHeight === "number") entry.orbitHeight = opts.orbitHeight;
+      if (typeof opts.orbitOmega === "number") entry.orbitOmega = opts.orbitOmega;
+      if (typeof opts.orbitStartAngle === "number") entry.orbitStartAngle = opts.orbitStartAngle;
       if (nextMode === "orbit_overview") {
         entry.orbitStartedMs = Date.now();
       }
-      entry.smoothedPose = null;
-      entry.emitCurrentPose();
+      if (nextMode === "third_person" || nextMode === "overview") {
+        entry.followState = initFollowState(opts);
+      } else {
+        entry.followState = null;
+      }
+      entry.emitCurrentPose(false);
       updated += 1;
     }
     return updated;
@@ -446,6 +778,31 @@ export async function startPrismarineViewer(
     res.setHeader("Cache-Control", "no-store");
     res.end(JSON.stringify(getAtmosphere()));
   });
+  app.get("/api/camera-stream", (req, res) => {
+    const parsed = new URL(req.url ?? "/api/camera-stream", "http://127.0.0.1");
+    const cid = parsed.searchParams.get("clientId")?.trim() || "default";
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(": connected\n\n");
+    let set = sseStreams.get(cid);
+    if (!set) {
+      set = new Set();
+      sseStreams.set(cid, set);
+    }
+    set.add(res);
+    const existing = clients.get(cid);
+    if (existing) {
+      existing.emitCurrentPose(true);
+    }
+    req.on("close", () => {
+      set?.delete(res);
+      if (set && set.size === 0) sseStreams.delete(cid);
+    });
+  });
   app.post("/api/camera-mode", (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -455,6 +812,13 @@ export async function startPrismarineViewer(
           clientId?: string;
           mode?: string;
           orbitCenter?: OrbitCenter | null;
+          orbitRadius?: number;
+          orbitHeight?: number;
+          orbitOmega?: number;
+          orbitStartAngle?: number;
+          followYaw?: number;
+          followDistance?: number;
+          followHeight?: number;
         };
         const m = body.mode;
         if (
@@ -468,7 +832,16 @@ export async function startPrismarineViewer(
           res.end(JSON.stringify({ ok: false, error: "invalid mode" }));
           return;
         }
-        const count = setClientMode(body.clientId ?? null, m, body.orbitCenter ?? null);
+        const count = setClientMode(body.clientId ?? null, m, {
+          orbitCenter: body.orbitCenter ?? null,
+          orbitRadius: body.orbitRadius,
+          orbitHeight: body.orbitHeight,
+          orbitOmega: body.orbitOmega,
+          orbitStartAngle: body.orbitStartAngle,
+          followYaw: body.followYaw,
+          followDistance: body.followDistance,
+          followHeight: body.followHeight,
+        });
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify({ ok: true, mode: m, updated: count }));
       } catch {
@@ -490,7 +863,6 @@ export async function startPrismarineViewer(
       return;
     }
 
-    // Parse optional ?camera=first_person|overview|third_person|orbit_overview&clientId=...
     let mode: ViewerCameraMode = resolvedDefaultMode;
     let clientId = socket.id;
     const referer = socket.handshake?.headers?.["referer"];
@@ -523,11 +895,25 @@ export async function startPrismarineViewer(
       mode,
       override: null,
       orbitCenter: null,
+      orbitRadius: 12.5,
+      orbitHeight: 8.0,
+      orbitOmega: 0.10,
+      orbitStartAngle: 0.65,
       orbitStartedMs: Date.now(),
-      smoothedPose: null,
+      followState: mode === "third_person" || mode === "overview" ? initFollowState() : null,
+      lastTickMs: Date.now(),
       selfAvatarVisible: false,
       emitCurrentPose: () => {},
     };
+
+    // Emit one initial Socket.IO `position` frame so prismarine-viewer disposes OrbitControls once.
+    // Subsequent camera poses stream exclusively over SSE into our 60 FPS gimbal (zero TWEEN collisions!).
+    socket.emit("position", {
+      pos: bot.entity.position,
+      yaw: bot.entity.yaw,
+      pitch: bot.entity.pitch,
+      addMesh: false,
+    });
 
     const syncSelfAvatar = (showSelf: boolean) => {
       if (!bot.entity) return;
@@ -549,12 +935,24 @@ export async function startPrismarineViewer(
       }
     };
 
-    const emitPosition = () => {
+    const emitPosition = (instantSnap = false) => {
       if (!bot.entity) return;
+      const now = Date.now();
+      const dtSec = Math.min(0.25, Math.max(0.01, (now - entry.lastTickMs) / 1000));
+      entry.lastTickMs = now;
+
       if (entry.override) {
         syncSelfAvatar(entry.override.showSelf);
+        const frame: CinemaTelemetryFrame = {
+          mode: "override",
+          instant: true,
+          eyePos: entry.override.eyePos,
+          yaw: entry.override.yaw,
+          pitch: entry.override.pitch,
+        };
+        pushSseFrame(entry.clientId, frame);
+        // Fallback for clients without SSE open yet.
         socket.emit("position", {
-          // prismarine-viewer adds playerHeight (1.6) inside setFirstPersonCamera.
           pos: {
             x: entry.override.eyePos.x,
             y: entry.override.eyePos.y - 1.6,
@@ -568,43 +966,85 @@ export async function startPrismarineViewer(
         return;
       }
 
+      const pos = bot.entity.position;
       if (entry.mode === "first_person") {
-        entry.smoothedPose = null;
         syncSelfAvatar(false);
-        socket.emit("position", {
-          pos: bot.entity.position,
+        const eyePos = { x: pos.x, y: pos.y + 1.62, z: pos.z };
+        pushSseFrame(entry.clientId, {
+          mode: "first_person",
+          instant: instantSnap || entry.clientId === "vision_cdp",
+          eyePos,
           yaw: bot.entity.yaw,
           pitch: bot.entity.pitch,
-          addMesh: false,
         });
-      } else {
-        const rawPose =
-          entry.mode === "orbit_overview"
-            ? computeOrbitPose(
-                entry.orbitCenter ?? {
-                  x: bot.entity.position.x,
-                  y: bot.entity.position.y,
-                  z: bot.entity.position.z,
-                },
-                (Date.now() - entry.orbitStartedMs) / 1000,
-              )
-            : computeThirdPersonPose(bot, entry.mode);
-        const pose = dampCameraPose(
-          entry.smoothedPose,
-          rawPose,
-          entry.mode === "orbit_overview" ? 0.35 : 0.24,
+      } else if (entry.mode === "orbit_overview") {
+        const center = entry.orbitCenter ?? { x: pos.x, y: pos.y, z: pos.z };
+        const elapsedSec = (now - entry.orbitStartedMs) / 1000;
+        const pose = computeOrbitPose(
+          center,
+          elapsedSec,
+          entry.orbitRadius,
+          entry.orbitHeight,
+          entry.orbitOmega,
+          entry.orbitStartAngle,
         );
-        entry.smoothedPose = pose;
-        syncSelfAvatar(pose.showSelf);
-        socket.emit("position", {
-          pos: {
-            x: pose.eyePos.x,
-            y: pose.eyePos.y - 1.6,
-            z: pose.eyePos.z,
-          },
+        syncSelfAvatar(true);
+        pushSseFrame(entry.clientId, {
+          mode: "orbit_overview",
+          instant: instantSnap,
+          eyePos: pose.eyePos,
+          lookAt: { x: center.x, y: center.y + 1.5, z: center.z },
           yaw: pose.yaw,
           pitch: pose.pitch,
-          addMesh: false,
+          orbit: {
+            center,
+            radius: entry.orbitRadius,
+            height: entry.orbitHeight,
+            omega: entry.orbitOmega,
+            startAngle: entry.orbitStartAngle,
+            elapsedSec,
+          },
+        });
+      } else {
+        if (!entry.followState) {
+          entry.followState = initFollowState();
+        }
+        const raw = computeThirdPersonPose(
+          bot,
+          entry.mode,
+          entry.followState.azimuthYaw,
+          entry.mode === "third_person" ? entry.followState.distance : undefined,
+          entry.mode === "third_person" ? entry.followState.height : undefined,
+        );
+        entry.followState = updateFollowCameraState(
+          entry.followState,
+          pos,
+          raw.rawBoomFraction,
+          dtSec,
+        );
+        // Re-evaluate eyePos with smoothly damped boomFraction (zero zoom bounce!).
+        const fx = -Math.sin(entry.followState.azimuthYaw);
+        const fz = -Math.cos(entry.followState.azimuthYaw);
+        const rx = Math.cos(entry.followState.azimuthYaw);
+        const rz = -Math.sin(entry.followState.azimuthYaw);
+        const dist = entry.mode === "overview" ? 9.5 : entry.followState.distance;
+        const height = entry.mode === "overview" ? 9.5 : entry.followState.height;
+        const side = entry.mode === "overview" ? dist * 0.52 : 0.65;
+        const frac = entry.followState.boomFraction;
+        const smoothEye = {
+          x: pos.x + (-fx * dist + rx * side) * frac,
+          y: pos.y + 1.4 + height * frac,
+          z: pos.z + (-fz * dist + rz * side) * frac,
+        };
+        const smoothAngles = computeLookAngles(smoothEye, raw.lookAt);
+        syncSelfAvatar(true);
+        pushSseFrame(entry.clientId, {
+          mode: entry.mode,
+          instant: instantSnap || entry.clientId === "vision_cdp",
+          eyePos: smoothEye,
+          lookAt: raw.lookAt,
+          yaw: smoothAngles.yaw,
+          pitch: smoothAngles.pitch,
         });
       }
       worldView.updatePosition(bot.entity.position);
@@ -613,14 +1053,13 @@ export async function startPrismarineViewer(
     entry.emitCurrentPose = emitPosition;
     clients.set(clientId, entry);
 
-    emitPosition();
-    const pollTimer = setInterval(emitPosition, 80);
-    bot.on("move", emitPosition);
+    emitPosition(true);
+    // Single steady 20 Hz timer (50 ms) feeding the 60 FPS browser gimbal — zero dual-trigger fighting!
+    const pollTimer = setInterval(() => emitPosition(false), 50);
     worldView.listenToBot(bot);
 
     socket.on("disconnect", () => {
       clearInterval(pollTimer);
-      bot.removeListener("move", emitPosition);
       worldView.removeListenersFromBot(bot);
       if (clients.get(clientId)?.socket === socket) {
         clients.delete(clientId);
@@ -645,7 +1084,7 @@ export async function startPrismarineViewer(
       const entry = clients.get(clientId);
       if (!entry) return false;
       entry.override = pose;
-      entry.emitCurrentPose();
+      entry.emitCurrentPose(true);
       return true;
     },
     setClientMode,
@@ -654,6 +1093,16 @@ export async function startPrismarineViewer(
       return clients.has(clientId);
     },
     close() {
+      for (const set of sseStreams.values()) {
+        for (const res of set) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      sseStreams.clear();
       for (const entry of clients.values()) {
         try {
           entry.socket.disconnect(true);
