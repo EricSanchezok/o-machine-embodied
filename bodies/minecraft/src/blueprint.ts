@@ -451,7 +451,21 @@ export class BlueprintManager {
   private resolveGroundOrigin(bot: Bot, x: number, y: number | undefined, z: number): Vec3 {
     const rx = Math.round(x);
     const rz = Math.round(z);
-    if (y !== undefined) return new Vec3(rx, Math.round(y), rz);
+    if (y !== undefined) {
+      let ry = Math.round(y);
+      const cur = bot.blockAt(new Vec3(rx, ry, rz));
+      // Brain often supplies player feet Y (air directly above ground); snap down onto solid floor so dy=1 never floats.
+      if (cur && REPLACEABLE_BLOCKS.has(cur.name)) {
+        for (let drop = 1; drop <= 3; drop++) {
+          const below = bot.blockAt(new Vec3(rx, ry - drop, rz));
+          if (below && !REPLACEABLE_BLOCKS.has(below.name)) {
+            ry -= drop;
+            break;
+          }
+        }
+      }
+      return new Vec3(rx, ry, rz);
+    }
 
     const refY = Math.floor(bot.entity.position.y);
     for (let dy = 3; dy >= -4; dy--) {
