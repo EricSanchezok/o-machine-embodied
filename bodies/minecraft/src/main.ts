@@ -3,13 +3,16 @@
  * CLI entrypoint (`om-body-minecraft`) for `@omachine/body-minecraft`.
  *
  * Supports:
- *   --transport reverse-ws | stdio   (default: reverse-ws)
+ *   --transport reverse-ws | stdio          (default: reverse-ws)
  *   --ws-url <ws://host:9470/v1/body>
- *   --body-id <id>                   (default: minecraft)
- *   --token-env <ENV_VAR>            (default: OM_BODY_TOKEN)
+ *   --body-id <id>                          (default: minecraft)
+ *   --token-env <ENV_VAR>                   (default: OM_BODY_TOKEN)
  *   --profiles-file <path>
- *   --viewer-port <port>             (optional live 3D prismarine-viewer HTTP port)
- *   --first-person                   (use first-person camera in viewer instead of third-person)
+ *   --viewer-port <port>                    (optional live 3D prismarine-viewer HTTP port)
+ *   --camera first_person|overview|third_person
+ *   --first-person                          (shorthand for --camera first_person)
+ *   --no-vision                             (disable built-in lazy headless Chrome vision)
+ *   --chrome-bin <path>                     (explicit Chrome/Chromium path for built-in vision)
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -20,6 +23,7 @@ import {
 } from "@omachine/body-sdk";
 
 import { MinecraftBodyAdapter } from "./adapter.js";
+import type { ViewerCameraMode } from "./viewer.js";
 
 function parseArgs(argv: string[]): {
   transport: "reverse-ws" | "stdio";
@@ -28,7 +32,9 @@ function parseArgs(argv: string[]): {
   tokenEnv: string;
   profilesFile?: string;
   viewerPort?: number;
-  firstPerson: boolean;
+  defaultCamera: ViewerCameraMode;
+  enableVision: boolean;
+  chromeBin?: string;
   povImageFile?: string;
 } {
   let transport: "reverse-ws" | "stdio" = "reverse-ws";
@@ -37,7 +43,9 @@ function parseArgs(argv: string[]): {
   let tokenEnv = "OM_BODY_TOKEN";
   let profilesFile: string | undefined;
   let viewerPort: number | undefined;
-  let firstPerson = false;
+  let defaultCamera: ViewerCameraMode = "first_person";
+  let enableVision = true;
+  let chromeBin: string | undefined;
   let povImageFile: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
@@ -80,8 +88,23 @@ function parseArgs(argv: string[]): {
           i++;
         }
         break;
+      case "--camera":
+        if (next === "first_person" || next === "overview" || next === "third_person") {
+          defaultCamera = next;
+          i++;
+        }
+        break;
       case "--first-person":
-        firstPerson = true;
+        defaultCamera = "first_person";
+        break;
+      case "--no-vision":
+        enableVision = false;
+        break;
+      case "--chrome-bin":
+        if (next) {
+          chromeBin = next;
+          i++;
+        }
         break;
       case "--pov-image-file":
         if (next) {
@@ -92,13 +115,24 @@ function parseArgs(argv: string[]): {
       case "--help":
       case "-h":
         console.error(
-          "Usage: om-body-minecraft [--transport reverse-ws|stdio] [--ws-url URL] [--body-id ID] [--token-env ENV] [--profiles-file PATH] [--viewer-port PORT] [--first-person]",
+          "Usage: om-body-minecraft [--transport reverse-ws|stdio] [--ws-url URL] [--body-id ID] [--token-env ENV] [--profiles-file PATH] [--viewer-port PORT] [--camera first_person|overview|third_person] [--first-person] [--no-vision] [--chrome-bin PATH]",
         );
         process.exit(0);
     }
   }
 
-  return { transport, wsUrl, bodyId, tokenEnv, profilesFile, viewerPort, firstPerson, povImageFile };
+  return {
+    transport,
+    wsUrl,
+    bodyId,
+    tokenEnv,
+    profilesFile,
+    viewerPort,
+    defaultCamera,
+    enableVision,
+    chromeBin,
+    povImageFile,
+  };
 }
 
 async function main(): Promise<void> {
@@ -107,7 +141,9 @@ async function main(): Promise<void> {
     bodyId: opts.bodyId,
     profilesFile: opts.profilesFile,
     viewerPort: opts.viewerPort,
-    firstPerson: opts.firstPerson,
+    defaultCamera: opts.defaultCamera,
+    enableVision: opts.enableVision,
+    chromeBin: opts.chromeBin,
     povCaptureFn: opts.povImageFile
       ? async () => {
           const p = opts.povImageFile!;
@@ -119,18 +155,17 @@ async function main(): Promise<void> {
 
   const abort = new AbortController();
   const shutdown = () => {
-    if (!abort.signal.aborted) {
-      console.error("[om-body-minecraft] Shutting down cleanly...");
-      abort.abort();
-      void adapter.leaveServer("shutdown");
-    }
+    abort.abort();
+    void adapter.leaveServer("process shutdown").finally(() => {
+      process.exit(0);
+    });
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
   if (opts.transport === "stdio") {
-    const stdio = new StdioTransport(adapter);
-    await stdio.run(abort.signal);
+    const transport = new StdioTransport(adapter);
+    await transport.run(abort.signal);
     return;
   }
 
@@ -138,12 +173,11 @@ async function main(): Promise<void> {
   const client = new ReverseWsClient(adapter, {
     wsUrl: opts.wsUrl,
     bearerToken,
-    reconnect: true,
   });
   await client.run(abort.signal);
 }
 
 void main().catch((err) => {
-  console.error(`[om-body-minecraft] Fatal error: ${err instanceof Error ? err.message : String(err)}`);
+  console.error("[om-body-minecraft] Fatal error:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

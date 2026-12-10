@@ -1,21 +1,25 @@
 # `bodies/minecraft` (`@omachine/body-minecraft`)
 
-Jev-native multiplayer Minecraft Java Edition companion Body Adapter for O-Machine (`om-body/0-alpha`), built on `@omachine/body-sdk` and Mineflayer.
+Visually grounded, Jev-native multiplayer Minecraft Java Edition companion Body Adapter for O-Machine (`om-body/0-alpha`), built on `@omachine/body-sdk` and Mineflayer.
 
 ## Architecture (Clean 3-Layer Split)
 
-- **System-2 Brain (DeepSeek / Frontier LLM) — 6 Instant Non-Blocking Tools**:
+- **System-2 Brain (Multimodal Frontier LLM) — 6 Instant Non-Blocking Tools + On-Demand Multi-Angle Vision**:
   - `join_server` / `leave_server` / `server_status` (Offline LAN, AuthMe silent `/register`+`/login`, `0600` saved profiles, Microsoft Device Code Flow)
-  - `chat` (natural in-game conversation with players)
+  - `chat` (natural in-game conversation, shared scenery appreciation, architectural critique, and proactive warnings)
   - `pin_waypoint` (instant named coordinate pin for spoken remote locations)
-  - `design_blueprint` (instant preset or custom voxel blueprint registration on clear open ground)
-  - All physical gameplay is steered by **pure natural-language `set_directive(intent)`** — zero blocking world tools that pause the Cerebellum!
+  - `design_blueprint` (instant preset or custom voxel blueprint registration on clear open ground, with cozy interior torch finishing)
+  - **Built-in Zero-Idle-CPU Vision** (`observe(include_media=true, stream_ids=[...])`, zero new tools):
+    - `pov_first_person` *(default when `stream_ids` omitted)*: true avatar eye-level first-person POV with live Minecraft dawn/day/sunset/night/storm sky atmosphere.
+    - `pov_overview`: elevated diagonal third-person drone view (auto-shortened indoors, rendering the companion's own avatar).
+    - `pov_surround`: single-image **360° 2×2 labeled mosaic (`FRONT` / `RIGHT` / `BACK` / `LEFT`)** captured via instant virtual camera angles without moving the in-game body.
+  - All physical gameplay is steered by **pure natural-language `set_directive(intent)`**.
 - **System-1 Cerebellum (TypeSafe `Jev`, up to 5 Hz Event-Driven) — Dynamic Legal Option Space**:
-  - Rich 8-dimension semantic perception (vitals/gear/durability/light/biome/time, live `players[]` with `under_attack_by`, `threats[]`, `drops[]`, `nearby_structures`, 8-compass `headings`, live `craftable_now`/`smeltable_now`, `active_blueprint`, `landmarks`, `recent_outcomes`).
-  - Per-tick curated legal options: `follow:<player>` (zero-stutter `GoalFollow`), `protect:<player>`, `give:<player>:<item>`, `travel_to:<landmark>`, `attack:<mob>`, `flee_danger`, `eat:<food>`, `sleep:bed`, `place_torch`, `equip_best_gear`, `gather_drops`, `mine:<block>`, `hunt:<animal>`, `craft:<item>`, `smelt:<input>`, `build_next:<blueprint>` (interruptible 4-block bursts), `store_surplus_chest`, `explore:<dir>`, `hold_position`.
+  - Rich semantic perception: vitals/gear/bow/light/biome/scenery/time, live `players[]` with `looking_at` gaze + `is_sneaking` + `under_attack_by`, `threats[]`, `drops[]`, `nearby_structures`, `mature_crops_nearby`, 8-compass `headings`, live `craftable_now`/`smeltable_now`, `active_blueprint`, `landmarks`, chest ledger, and `recent_outcomes`.
+  - Per-tick legal options: `follow:<player>`, `look_with:<player>`, `protect:<player>`, `give:<player>:<item>`, `farm_crops` (harvest + replant), `place_station:<bed|furnace|crafting_table|chest>`, `fetch_from_chest:<item>`, `store_surplus_chest`, `travel_to:<landmark>`, `attack:<mob>` (ranged bow or sword+shield), `flee_danger`, `eat:<food>`, `sleep:bed`, `place_torch`, `equip_best_gear`, `gather_drops`, `mine:<block>`, `dig_to_stone` (lava/gravel-safe stepped shaft), `hunt:<animal>`, `craft:<item>`, `smelt:<input>`, `build_next:<blueprint>`, `explore:<dir>`, `hold_position`.
 - **System-0 Local Spinal Reflexes (4 Hz / 250 ms) + Bidirectional Chat Bridge**:
-  - Instant local escape from lava, drowning, and point-blank creepers (`< 5.5 m`), plus auto-equipping superior armor/shields picked up from players.
-  - Incoming player chat/whispers coalesce over `1.2 s` and wake the Brain via non-halting `player_request_*` alerts (`halt_cerebellum: false`) so Jev keeps moving and defending while the Brain replies.
+  - Instant local escape from lava, drowning, point-blank creepers (`< 5.5 m`), pit/hole self-unstuck recovery, and auto-equipping superior picked-up armor/shields.
+  - Incoming player chat/whispers coalesce over `1.2 s` and wake the Brain via non-halting `player_request_*` alerts (`halt_cerebellum: false`); `entityHurt` and `playerCollect` surface immediate teammate injury and gift attribution cues.
 
 ## Quick Start with Docker PaperMC 1.21.4 + AuthMe
 
@@ -42,8 +46,16 @@ node dist/main.js \
   --ws-url ws://127.0.0.1:9470/v1/body \
   --body-id minecraft \
   --token-env OM_BODY_TOKEN \
-  --viewer-port 3007
+  --viewer-port 3007 \
+  --camera first_person
 ```
+
+Live browser camera URLs while connected:
+- First-person POV: `http://127.0.0.1:3007/?camera=first_person`
+- Elevated overview: `http://127.0.0.1:3007/?camera=overview`
+- Over-shoulder F5: `http://127.0.0.1:3007/?camera=third_person`
+
+Pass `--no-vision` on minimal headless hosts without Chrome/Chromium, or `--chrome-bin /path/to/chrome` (`OMACHINE_MC_CHROME_BIN`) to specify a browser binary.
 
 ## Verify Offline
 

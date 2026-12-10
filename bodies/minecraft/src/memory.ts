@@ -2,8 +2,9 @@
  * Compact per-session world memory for `@omachine/body-minecraft`.
  *
  * Tracks named landmarks (spawn, shelter, Brain-pinned waypoints, last-seen player positions,
- * death recovery coordinates), recent System-1 action outcomes, and a short-term failure tabu
- * so TypeSafe Jev avoids repeating unreachable actions.
+ * death recovery coordinates, placed stations), a short-lived ChestLedger for base supply
+ * logistics, recent System-1 action outcomes, and a short-term failure tabu so TypeSafe Jev
+ * avoids repeating unreachable actions.
  */
 
 import { unixNowMs } from "@omachine/body-sdk";
@@ -14,6 +15,13 @@ export interface LandmarkRecord {
   pos: Vec3;
   kind: "spawn" | "shelter" | "waypoint" | "player_last_seen" | "death" | "station";
   note?: string;
+  updatedAtMs: number;
+}
+
+export interface ChestRecord {
+  key: string;
+  pos: Vec3;
+  items: Record<string, number>;
   updatedAtMs: number;
 }
 
@@ -31,14 +39,18 @@ interface FailureTracker {
 
 const MAX_OUTCOMES = 8;
 const TABU_DURATION_MS = 20_000;
+const CHEST_TTL_MS = 10 * 60_000;
+const MAX_CHESTS = 8;
 
 export class WorldMemory {
   private readonly landmarks = new Map<string, LandmarkRecord>();
+  private readonly chests = new Map<string, ChestRecord>();
   private readonly outcomes: ActionOutcomeRecord[] = [];
   private readonly failures = new Map<string, FailureTracker>();
 
   reset(): void {
     this.landmarks.clear();
+    this.chests.clear();
     this.outcomes.length = 0;
     this.failures.clear();
   }
@@ -79,6 +91,43 @@ export class WorldMemory {
 
   recordPlayerSeen(username: string, pos: Vec3): void {
     this.setLandmark(`player_${username}`, pos, "player_last_seen", `Last seen ${username}`);
+  }
+
+  /**
+   * Records observed item counts inside a chest/barrel at `pos` for team supply retrieval.
+   */
+  recordChestContents(pos: Vec3, items: Record<string, number>): void {
+    const floored = pos.floored();
+    const key = `${floored.x},${floored.y},${floored.z}`;
+    this.chests.set(key, {
+      key,
+      pos: floored,
+      items: { ...items },
+      updatedAtMs: unixNowMs(),
+    });
+    if (this.chests.size > MAX_CHESTS) {
+      const oldest = [...this.chests.values()].sort((a, b) => a.updatedAtMs - b.updatedAtMs)[0];
+      if (oldest) this.chests.delete(oldest.key);
+    }
+  }
+
+  listKnownChests(nowMs = unixNowMs()): ChestRecord[] {
+    const active: ChestRecord[] = [];
+    for (const [key, rec] of this.chests.entries()) {
+      if (nowMs - rec.updatedAtMs > CHEST_TTL_MS) {
+        this.chests.delete(key);
+      } else {
+        active.push(rec);
+      }
+    }
+    return active.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  findChestWithItem(itemName: string, origin: Vec3, maxDist = 28): ChestRecord | null {
+    const candidates = this.listKnownChests()
+      .filter((c) => (c.items[itemName] ?? 0) > 0 && c.pos.distanceTo(origin) <= maxDist)
+      .sort((a, b) => a.pos.distanceTo(origin) - b.pos.distanceTo(origin));
+    return candidates[0] ?? null;
   }
 
   recordOutcome(optionId: string, ok: boolean, detail: string): void {

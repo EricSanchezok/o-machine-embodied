@@ -152,16 +152,32 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     display_name: "Minecraft Companion Avatar",
     kind_label: "game_avatar",
     description:
-      "Jev-native multiplayer Minecraft Java companion with rich 8-dimension world perception, bidirectional player chat, smooth GoalFollow/combat/item handovers, incremental blueprints, and 4 Hz local survival reflexes.",
+      "Jev-native multiplayer Minecraft Java companion with rich 8-dimension world perception, biome & teammate gaze awareness, built-in multi-angle vision (first-person, overview, 360-degree surround), bidirectional player chat, smooth co-op survival/farming/combat/blueprints, and 4 Hz local reflexes.",
     supported_action_modes: ["discrete_choice"],
     media_streams: [
       {
-        stream_id: "pov_rgb",
+        stream_id: "pov_first_person",
         media_kind: "image",
         mime: "image/jpeg",
         width: 960,
         height: 540,
         max_rate_hz: 2,
+      },
+      {
+        stream_id: "pov_overview",
+        media_kind: "image",
+        mime: "image/jpeg",
+        width: 960,
+        height: 540,
+        max_rate_hz: 2,
+      },
+      {
+        stream_id: "pov_surround",
+        media_kind: "image",
+        mime: "image/jpeg",
+        width: 960,
+        height: 540,
+        max_rate_hz: 1,
       },
     ],
     decision_axes: [

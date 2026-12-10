@@ -79,11 +79,16 @@ const USEFUL_CRAFT_PRIORITY = [
   "stone_pickaxe",
   "stone_sword",
   "stone_axe",
+  "stone_shovel",
   "furnace",
   "torch",
+  "lantern",
+  "bow",
+  "arrow",
   "iron_pickaxe",
   "iron_sword",
   "iron_axe",
+  "iron_shovel",
   "shield",
   "iron_chestplate",
   "iron_helmet",
@@ -105,6 +110,20 @@ const USEFUL_CRAFT_PRIORITY = [
   "cherry_planks",
   "charcoal",
 ];
+
+const CROP_REPLANT_SEED: Record<string, string> = {
+  wheat: "wheat_seeds",
+  carrots: "carrot",
+  potatoes: "potato",
+  beetroots: "beetroot_seeds",
+};
+
+const CROP_MAX_AGE: Record<string, number> = {
+  wheat: 7,
+  carrots: 7,
+  potatoes: 7,
+  beetroots: 3,
+};
 
 const SMELT_OUTPUT_MAP: Record<string, string> = {
   raw_iron: "iron_ingot",
@@ -205,6 +224,283 @@ export function countInventoryItem(bot: Bot, itemName: string): number {
     .items()
     .filter((i) => i.name === itemName)
     .reduce((acc, i) => acc + i.count, 0);
+}
+
+/**
+ * Verifies that digging `targetPos` will not release adjacent lava or drop unsupported
+ * sand/gravel/water onto the companion.
+ */
+export function isDigSafe(bot: Bot, targetPos: Vec3): boolean {
+  const above = bot.blockAt(targetPos.offset(0, 1, 0));
+  if (
+    above &&
+    (above.name === "lava" ||
+      above.name === "water" ||
+      above.name === "sand" ||
+      above.name === "red_sand" ||
+      above.name === "gravel")
+  ) {
+    return false;
+  }
+  const sideOffsets = [
+    new Vec3(1, 0, 0),
+    new Vec3(-1, 0, 0),
+    new Vec3(0, 0, 1),
+    new Vec3(0, 0, -1),
+    new Vec3(0, -1, 0),
+  ];
+  for (const off of sideOffsets) {
+    const neighbor = bot.blockAt(targetPos.plus(off));
+    if (neighbor && neighbor.name === "lava") {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Places a complete 2-block Minecraft bed on flat adjacent ground with 2-block horizontal
+ * clearance, facing along the open head direction so both foot and head halves spawn cleanly.
+ */
+export async function placeBedSafely(
+  bot: Bot,
+  isCancelled: () => boolean,
+): Promise<Vec3 | null> {
+  if (!bot.entity || isCancelled()) return null;
+  const bedItem = bot.inventory.items().find((i) => i.name.endsWith("_bed"));
+  if (!bedItem) return null;
+
+  const base = bot.entity.position.floored();
+  const dirs: Array<{ dx: number; dz: number; yaw: number }> = [
+    { dx: 0, dz: -1, yaw: 0 }, // North (-Z)
+    { dx: 1, dz: 0, yaw: -Math.PI / 2 }, // East (+X)
+    { dx: 0, dz: 1, yaw: Math.PI }, // South (+Z)
+    { dx: -1, dz: 0, yaw: Math.PI / 2 }, // West (-X)
+  ];
+  const pf = (
+    bot as unknown as {
+      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
+    }
+  ).pathfinder;
+
+  for (let r = 1; r <= 4; r++) {
+    for (let ox = -r; ox <= r; ox++) {
+      for (let oz = -r; oz <= r; oz++) {
+        if (Math.abs(ox) !== r && Math.abs(oz) !== r) continue;
+        const foot = base.offset(ox, 0, oz);
+        const footCur = bot.blockAt(foot);
+        const footBelow = bot.blockAt(foot.offset(0, -1, 0));
+        if (
+          !footCur ||
+          !REPLACEABLE_BLOCKS.has(footCur.name) ||
+          !footBelow ||
+          REPLACEABLE_BLOCKS.has(footBelow.name) ||
+          footBelow.name === "water" ||
+          footBelow.name === "lava"
+        ) {
+          continue;
+        }
+        for (const dir of dirs) {
+          const head = foot.offset(dir.dx, 0, dir.dz);
+          const headCur = bot.blockAt(head);
+          const headBelow = bot.blockAt(head.offset(0, -1, 0));
+          if (
+            !headCur ||
+            !REPLACEABLE_BLOCKS.has(headCur.name) ||
+            !headBelow ||
+            REPLACEABLE_BLOCKS.has(headBelow.name) ||
+            headBelow.name === "water" ||
+            headBelow.name === "lava"
+          ) {
+            continue;
+          }
+          // Ensure neither half overlaps the bot's standing tile.
+          const botPos = bot.entity.position.floored();
+          if (
+            (foot.x === botPos.x && foot.z === botPos.z) ||
+            (head.x === botPos.x && head.z === botPos.z)
+          ) {
+            continue;
+          }
+
+          if (pf && bot.entity.position.distanceTo(foot.offset(0.5, 0, 0.5)) > 3.4) {
+            pf.setMovements(buildNaturalMovements(bot, "normal"));
+            await raceTimeout(pf.goto(new goals.GoalNear(foot.x, foot.y, foot.z, 2.4)), 4_000).catch(
+              () => {},
+            );
+          }
+          if (isCancelled()) return null;
+
+          // Clear short grass on both halves if present.
+          for (const cell of [foot, head]) {
+            const b = bot.blockAt(cell);
+            if (b && b.name !== "air" && b.name !== "cave_air") {
+              await bot.dig(b).catch(() => {});
+            }
+          }
+
+          await bot.equip(bedItem, "hand");
+          // Face along `dir` so Minecraft places the head block at `foot + dir`.
+          await bot.look(dir.yaw, -0.35, true);
+          await sleep(100);
+          const floorRef = bot.blockAt(foot.offset(0, -1, 0));
+          if (!floorRef) continue;
+          try {
+            await bot.placeBlock(floorRef, new Vec3(0, 1, 0));
+            await sleep(160);
+            const placed = bot.blockAt(foot);
+            if (placed && placed.name.endsWith("_bed")) {
+              return foot;
+            }
+          } catch {
+            await sleep(120);
+            const placed = bot.blockAt(foot);
+            if (placed && placed.name.endsWith("_bed")) {
+              return foot;
+            }
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Places a carried utility station (`crafting_table`, `furnace`, `chest`, or complete 2-block `bed`)
+ * on nearby flat solid ground.
+ */
+export async function placeStationNearby(
+  bot: Bot,
+  station: "crafting_table" | "furnace" | "chest" | "bed",
+  isCancelled: () => boolean,
+): Promise<Vec3 | null> {
+  if (station === "bed") {
+    return placeBedSafely(bot, isCancelled);
+  }
+  if (!bot.entity || countInventoryItem(bot, station) === 0 || isCancelled()) {
+    return null;
+  }
+  const base = bot.entity.position.floored();
+  const offsets = [
+    new Vec3(1, 0, 0),
+    new Vec3(-1, 0, 0),
+    new Vec3(0, 0, 1),
+    new Vec3(0, 0, -1),
+    new Vec3(2, 0, 0),
+    new Vec3(-2, 0, 0),
+    new Vec3(0, 0, 2),
+    new Vec3(0, 0, -2),
+  ];
+  for (const off of offsets) {
+    const pos = base.plus(off);
+    const cur = bot.blockAt(pos);
+    const below = bot.blockAt(pos.offset(0, -1, 0));
+    if (
+      cur &&
+      REPLACEABLE_BLOCKS.has(cur.name) &&
+      below &&
+      !REPLACEABLE_BLOCKS.has(below.name) &&
+      below.name !== "water" &&
+      below.name !== "lava"
+    ) {
+      const ok = await placeBlockNear(bot, pos, station, isCancelled);
+      if (ok) {
+        const placed = bot.blockAt(pos);
+        if (placed && placed.name === station) return pos;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Harvests up to `maxCrops` mature crops (`wheat`, `carrots`, `potatoes`, `beetroots`)
+ * and immediately replants the matching seeds without jumping on farmland.
+ */
+export async function harvestAndReplantCrops(
+  bot: Bot,
+  maxCrops: number,
+  isCancelled: () => boolean,
+): Promise<{ harvested: number; replanted: number }> {
+  if (!bot.entity) return { harvested: 0, replanted: 0 };
+  const pf = (
+    bot as unknown as {
+      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
+    }
+  ).pathfinder;
+
+  const candidates = bot.findBlocks({
+    matching: (b) => Object.prototype.hasOwnProperty.call(CROP_MAX_AGE, b.name),
+    maxDistance: 18,
+    count: 24,
+  });
+
+  const mature: Array<{ pos: Vec3; name: string }> = [];
+  for (const p of candidates) {
+    const b = bot.blockAt(p);
+    if (!b) continue;
+    const maxAge = CROP_MAX_AGE[b.name];
+    if (maxAge !== undefined && (b.metadata ?? 0) >= maxAge) {
+      mature.push({ pos: p.clone(), name: b.name });
+    }
+  }
+  mature.sort(
+    (a, b) => a.pos.distanceTo(bot.entity.position) - b.pos.distanceTo(bot.entity.position),
+  );
+
+  let harvested = 0;
+  let replanted = 0;
+  for (const crop of mature.slice(0, maxCrops)) {
+    if (isCancelled()) break;
+    if (pf && bot.entity.position.distanceTo(crop.pos) > 3.0) {
+      pf.setMovements(buildNaturalMovements(bot, "cautious"));
+      await raceTimeout(
+        pf.goto(new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 2.2)),
+        5_000,
+      ).catch(() => {});
+    }
+    if (isCancelled()) break;
+
+    const fresh = bot.blockAt(crop.pos);
+    if (!fresh || fresh.name !== crop.name) continue;
+    await bot.dig(fresh).catch(() => {});
+    harvested += 1;
+    await sleep(260);
+
+    // Step gently closer to absorb seed/crop drops if needed.
+    const seedName = CROP_REPLANT_SEED[crop.name];
+    if (seedName) {
+      let seedItem = bot.inventory.items().find((i) => i.name === seedName);
+      if (!seedItem && pf) {
+        await raceTimeout(
+          pf.goto(new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 0.9)),
+          2_000,
+        ).catch(() => {});
+        await sleep(220);
+        seedItem = bot.inventory.items().find((i) => i.name === seedName);
+      }
+      const farmland = bot.blockAt(crop.pos.offset(0, -1, 0));
+      const nowAir = bot.blockAt(crop.pos);
+      if (
+        seedItem &&
+        farmland &&
+        farmland.name === "farmland" &&
+        nowAir &&
+        (nowAir.name === "air" || nowAir.name === "cave_air")
+      ) {
+        await bot.equip(seedItem, "hand").catch(() => {});
+        try {
+          await bot.placeBlock(farmland, new Vec3(0, 1, 0));
+          replanted += 1;
+        } catch {
+          // ignore if tile blocked
+        }
+      }
+    }
+  }
+
+  return { harvested, replanted };
 }
 
 /**

@@ -15,6 +15,7 @@ import type {
 } from "@omachine/body-sdk";
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
+import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 
 import type { SecretRedactor } from "./auth.js";
@@ -121,6 +122,33 @@ const COMPASS_DIRS: Array<{ name: string; dx: number; dz: number }> = [
   { name: "NW", dx: -0.707, dz: -0.707 },
 ];
 
+export const MATURE_CROP_MAX_AGE: Record<string, number> = {
+  wheat: 7,
+  carrots: 7,
+  potatoes: 7,
+  beetroots: 3,
+};
+
+export const FLOWER_BLOCK_NAMES = new Set([
+  "dandelion",
+  "poppy",
+  "blue_orchid",
+  "allium",
+  "azure_bluet",
+  "red_tulip",
+  "orange_tulip",
+  "white_tulip",
+  "pink_tulip",
+  "oxeye_daisy",
+  "cornflower",
+  "lily_of_the_valley",
+  "sunflower",
+  "lilac",
+  "rose_bush",
+  "peony",
+  "pink_petals",
+]);
+
 export interface ChatCueRecord {
   text: string;
   timestampMs: number;
@@ -133,6 +161,10 @@ export interface NearbyPlayerInfo {
   compass: string;
   pos: { x: number; y: number; z: number };
   height_diff: number;
+  yaw: number;
+  pitch: number;
+  is_sneaking: boolean;
+  looking_at: string;
   held_item: string | null;
   under_attack_by: string[];
 }
@@ -328,10 +360,96 @@ export function findNearestHostiles(bot: Bot, maxDistance = 24): HostileInfo[] {
   return hostiles;
 }
 
+export function detectBiomeName(bot: Bot, pos: Vec3): string {
+  try {
+    const world = bot.world as unknown as { getBiome?: (p: Vec3) => number } | undefined;
+    const biomeId = world?.getBiome?.(pos.floored());
+    if (typeof biomeId === "number") {
+      const mcData = minecraftData(bot.version);
+      const entry = (mcData.biomes as Record<number, { name?: string }> | undefined)?.[biomeId];
+      if (entry?.name) return entry.name;
+    }
+  } catch {
+    // ignore in minimal mock bots
+  }
+  return "overworld";
+}
+
+export function describePlayerGaze(
+  bot: Bot,
+  playerPos: Vec3,
+  playerYaw: number,
+  playerPitch: number,
+  botPos: Vec3,
+  timePhase: string,
+): string {
+  const fx = -Math.sin(playerYaw) * Math.cos(playerPitch);
+  const fy = Math.sin(playerPitch);
+  const fz = -Math.cos(playerYaw) * Math.cos(playerPitch);
+  const compass = compassFromDelta(fx, fz);
+
+  // Check if the player is looking directly at the companion.
+  const toBot = botPos.offset(0, 1.4, 0).minus(playerPos.offset(0, 1.62, 0));
+  const distToBot = toBot.norm();
+  if (distToBot > 0.3 && distToBot <= 12) {
+    const dot = (toBot.x * fx + toBot.y * fy + toBot.z * fz) / distToBot;
+    if (dot >= 0.88) {
+      return `looking at you (${distToBot.toFixed(1)}m)`;
+    }
+  }
+
+  // Probe along the player's gaze ray for notable structures, water, or horizon.
+  let sawWater = false;
+  let sawTrees = false;
+  for (const step of [3, 6, 9, 13]) {
+    const probe = playerPos.offset(fx * step, 1.62 + fy * step, fz * step).floored();
+    const blk = bot.blockAt(probe);
+    if (!blk || blk.name === "air" || blk.name === "cave_air") continue;
+    if (isBuiltBlockName(blk.name)) {
+      return `facing ${compass}, looking at ${blk.name} structure (${step}m)`;
+    }
+    if (blk.name === "water") sawWater = true;
+    else if (LOG_BLOCK_NAMES.has(blk.name) || blk.name.endsWith("_leaves")) sawTrees = true;
+  }
+
+  if (playerPitch > 0.35) {
+    return `looking up at ${timePhase === "dusk" ? "sunset sky" : timePhase === "night" ? "night sky" : "sky"} (${compass})`;
+  }
+  const features: string[] = [];
+  if (sawWater) features.push("water");
+  if (sawTrees) features.push("trees");
+  if (timePhase === "dusk" || timePhase === "dawn") features.push(`${timePhase} horizon`);
+  return features.length > 0 ? `facing ${compass} toward ${features.join(" & ")}` : `facing ${compass}`;
+}
+
+export function findMatureCrops(bot: Bot, maxDistance = 18): Vec3[] {
+  if (!bot.entity) return [];
+  try {
+    const candidates = bot.findBlocks({
+      matching: (b) => Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, b.name),
+      maxDistance,
+      count: 16,
+    });
+    const mature: Vec3[] = [];
+    for (const p of candidates) {
+      const blk = bot.blockAt(p);
+      if (!blk) continue;
+      const maxAge = MATURE_CROP_MAX_AGE[blk.name];
+      if (maxAge !== undefined && (blk.metadata ?? 0) >= maxAge) {
+        mature.push(p.clone());
+      }
+    }
+    return mature;
+  } catch {
+    return [];
+  }
+}
+
 export function findNearbyPlayers(
   bot: Bot,
   hostiles: readonly HostileInfo[],
   memory: WorldMemory,
+  timePhase = "day",
   maxDistance = 64,
 ): NearbyPlayerInfo[] {
   if (!bot.entity) return [];
@@ -340,12 +458,20 @@ export function findNearbyPlayers(
 
   for (const [username, player] of Object.entries(bot.players)) {
     if (username === bot.username || !player.entity) continue;
-    const pPos = player.entity.position;
+    const pEnt = player.entity;
+    const pPos = pEnt.position;
     const dist = pPos.distanceTo(origin);
     if (dist > maxDistance) continue;
 
     memory.recordPlayerSeen(username, pPos);
-    const held = (player.entity as unknown as { heldItem?: { name?: string } | null }).heldItem?.name ?? null;
+    const held = (pEnt as unknown as { heldItem?: { name?: string } | null }).heldItem?.name ?? null;
+    const pYaw = typeof pEnt.yaw === "number" ? pEnt.yaw : 0;
+    const pPitch = typeof pEnt.pitch === "number" ? pEnt.pitch : 0;
+    const isSneaking = Boolean(
+      (pEnt as unknown as { metadata?: unknown[] }).metadata?.[0] &&
+        typeof (pEnt as unknown as { metadata?: unknown[] }).metadata?.[0] === "number" &&
+        (((pEnt as unknown as { metadata?: number[] }).metadata?.[0] ?? 0) & 0x02) !== 0,
+    );
     const threats = hostiles
       .filter((h) => h.pos.distanceTo(pPos) <= 8.0)
       .slice(0, 3)
@@ -358,6 +484,10 @@ export function findNearbyPlayers(
       compass: compassFromDelta(pPos.x - origin.x, pPos.z - origin.z),
       pos: { x: Math.round(pPos.x), y: Math.round(pPos.y), z: Math.round(pPos.z) },
       height_diff: Math.round(pPos.y - origin.y),
+      yaw: Number(pYaw.toFixed(2)),
+      pitch: Number(pPitch.toFixed(2)),
+      is_sneaking: isSneaking,
+      looking_at: describePlayerGaze(bot, pPos, pYaw, pPitch, origin, timePhase),
       held_item: held,
       under_attack_by: threats,
     });
@@ -677,7 +807,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
   const heldItem = bot.heldItem?.name ?? null;
 
   const hostiles = findNearestHostiles(bot, 24);
-  const players = findNearbyPlayers(bot, hostiles, ctx.memory, 64);
+  const players = findNearbyPlayers(bot, hostiles, ctx.memory, timePhase, 64);
   const drops = findNearbyDrops(bot, 14);
   const animals = findNearbyAnimals(bot, 20);
   const resources = scanVisibleResources(bot, inv);
@@ -686,6 +816,33 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
   const craftableNow = scanCraftableItems(bot, 8);
   const smeltableNow = scanSmeltableItems(bot, 3);
   const bpProgress = ctx.blueprints.evaluateProgress(bot);
+  const biome = detectBiomeName(bot, pos);
+  const matureCrops = findMatureCrops(bot, 18);
+  const hasRangedBow = (inv["bow"] ?? 0) > 0 && (inv["arrow"] ?? 0) > 0;
+  const waterNearby = Boolean(bot.findBlock({ matching: (b) => b.name === "water", maxDistance: 16 }));
+  const flowersNearby = Boolean(bot.findBlock({ matching: (b) => FLOWER_BLOCK_NAMES.has(b.name), maxDistance: 14 }));
+  const skyMood =
+    weather === "thunder"
+      ? "stormy_thunder"
+      : weather === "rain"
+        ? "rainy_overcast"
+        : timePhase === "dusk"
+          ? "golden_sunset"
+          : timePhase === "dawn"
+            ? "soft_dawn"
+            : timePhase === "night"
+              ? "starry_night"
+              : "clear_day";
+  const vantage =
+    depthBand !== "surface"
+      ? "underground"
+      : ry >= 82
+        ? "hilltop_vista"
+        : waterNearby
+          ? "waterside"
+          : biome.includes("forest") || biome.includes("taiga") || biome.includes("jungle")
+            ? "forest"
+            : "open_terrain";
 
   const nearbyBed = bot.findBlock({ matching: (b) => b.name.endsWith("_bed"), maxDistance: 24 });
   const nearbyChest = bot.findBlock({
@@ -714,6 +871,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
     lightLevel,
     isNightOrDusk,
     weather,
+    depthBand,
     torches,
     freeSlots,
     edible,
@@ -726,8 +884,11 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
     craftableNow,
     smeltableNow,
     bpProgress,
+    matureCropsCount: matureCrops.length,
     nearbyBed: nearbyBed ? Math.round(nearbyBed.position.distanceTo(pos)) : null,
     nearbyChest: nearbyChest ? Math.round(nearbyChest.position.distanceTo(pos)) : null,
+    nearbyTable: nearbyTable ? Math.round(nearbyTable.position.distanceTo(pos)) : null,
+    nearbyFurnace: nearbyFurnace ? Math.round(nearbyFurnace.position.distanceTo(pos)) : null,
     memory: ctx.memory,
     lastGiftTossAtMs: ctx.lastGiftTossAtMs,
     now,
@@ -805,6 +966,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
         armor: armorEquipped,
         best_pickaxe: bestPick,
         best_weapon: bestWeapon,
+        has_ranged_bow: hasRangedBow,
         torches,
         free_slots: freeSlots,
         inventory: inv,
@@ -819,7 +981,16 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
       })),
       drops: drops.slice(0, 6),
       surroundings: {
+        scenery: {
+          biome,
+          vantage,
+          sky_mood: skyMood,
+          golden_hour: timePhase === "dawn" || timePhase === "dusk",
+          water_nearby: waterNearby,
+          flowers_nearby: flowersNearby,
+        },
         natural_resources: resources.map((r) => ({ name: r.name, distance_m: r.distance_m })),
+        mature_crops_nearby: matureCrops.length,
         nearby_structures: structures,
         stations: {
           crafting_table_m: nearbyTable ? Math.round(nearbyTable.position.distanceTo(pos)) : null,
@@ -858,6 +1029,7 @@ interface DynamicOptionsInput {
   lightLevel: number;
   isNightOrDusk: boolean;
   weather: string;
+  depthBand: string;
   torches: number;
   freeSlots: number;
   edible: string | null;
@@ -870,8 +1042,11 @@ interface DynamicOptionsInput {
   craftableNow: readonly CraftCandidate[];
   smeltableNow: readonly SmeltCandidate[];
   bpProgress: BlueprintProgress | null;
+  matureCropsCount: number;
   nearbyBed: number | null;
   nearbyChest: number | null;
+  nearbyTable: number | null;
+  nearbyFurnace: number | null;
   memory: WorldMemory;
   lastGiftTossAtMs?: number;
   now: number;
@@ -947,6 +1122,15 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
       interruptible: true,
       preempt_hysteresis: false,
     });
+    if (p.distance_m <= 16) {
+      pushIfAllowed({
+        id: `look_with:${p.username}`,
+        label: `Stand beside ${p.username} (${p.distance_m}m) and look the same way they are gazing (${p.looking_at})`,
+        tags: ["coop", "social"],
+        interruptible: true,
+        preempt_hysteresis: false,
+      });
+    }
     if (p.distance_m <= 24) {
       for (const share of pickShareableItems(input.inv, 3)) {
         pushIfAllowed({
@@ -1009,12 +1193,74 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
     });
   }
 
-  // 5. Resource Gathering, Hunting, Crafting & Smelting
+  // 5. Resource Gathering, Farming, Station Placement, Chest Logistics, Hunting, Crafting & Smelting
+  if (input.matureCropsCount > 0) {
+    pushIfAllowed({
+      id: "farm_crops",
+      label: `Harvest ${input.matureCropsCount} mature crop(s) nearby and immediately replant seeds without trampling farmland`,
+      tags: ["gather", "farming"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
+
+  // Place carried utility stations (`bed`, `furnace`, `crafting_table`, `chest`) when needed nearby.
+  const carriedBed = Object.keys(input.inv).find((n) => n.endsWith("_bed") && (input.inv[n] ?? 0) > 0);
+  if (carriedBed && (input.nearbyBed === null || input.nearbyBed > 14)) {
+    pushIfAllowed({
+      id: "place_station:bed",
+      label: `Place complete 2-block ${carriedBed} on clear flat ground nearby so team can sleep`,
+      tags: ["station", "rest"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
+  if ((input.inv["furnace"] ?? 0) > 0 && (input.nearbyFurnace === null || input.nearbyFurnace > 14)) {
+    pushIfAllowed({
+      id: "place_station:furnace",
+      label: "Place carried furnace nearby for smelting ores and cooking meat",
+      tags: ["station", "smelt"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
+  if ((input.inv["crafting_table"] ?? 0) > 0 && (input.nearbyTable === null || input.nearbyTable > 14)) {
+    pushIfAllowed({
+      id: "place_station:crafting_table",
+      label: "Place carried crafting_table nearby for 3x3 recipes",
+      tags: ["station", "craft"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
+  if ((input.inv["chest"] ?? 0) > 0 && (input.nearbyChest === null || input.nearbyChest > 14)) {
+    pushIfAllowed({
+      id: "place_station:chest",
+      label: "Place carried chest nearby for shared team storage",
+      tags: ["station", "storage"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
+
   for (const res of input.resources.slice(0, 4)) {
     pushIfAllowed({
       id: `mine:${res.name}`,
       label: `Harvest nearby ${res.name} (${res.distance_m}m away) with best tool`,
       tags: ["gather", LOG_BLOCK_NAMES.has(res.name) ? "wood" : "mining"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
+
+  const hasVisibleStone = input.resources.some(
+    (r) => r.name === "stone" || r.name === "deepslate" || r.name.endsWith("_ore"),
+  );
+  if (!hasVisibleStone && pickaxeTier(input.inv) >= 1 && input.depthBand === "surface") {
+    pushIfAllowed({
+      id: "dig_to_stone",
+      label: "Safely dig a stepped shaft down to exposed stone/ores (checks lava/gravel safety)",
+      tags: ["gather", "mining"],
       interruptible: true,
       preempt_hysteresis: false,
     });
@@ -1059,6 +1305,40 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
       interruptible: true,
       preempt_hysteresis: false,
     });
+  }
+
+  // Retrieve useful food/tools/materials remembered in nearby base chests when running low.
+  const desiredChestItems = [
+    "cooked_beef",
+    "cooked_porkchop",
+    "bread",
+    "torch",
+    "iron_pickaxe",
+    "stone_pickaxe",
+    "iron_sword",
+    "oak_planks",
+    "birch_planks",
+    "cobblestone",
+    "coal",
+  ];
+  let chestFetchAdded = 0;
+  for (const itemName of desiredChestItems) {
+    if (chestFetchAdded >= 2) break;
+    const have = input.inv[itemName] ?? 0;
+    const needMore =
+      (itemName.includes("pickaxe") || itemName.includes("sword")) ? have === 0 : have < 4;
+    if (!needMore) continue;
+    const chest = input.memory.findChestWithItem(itemName, input.pos, 24);
+    if (chest) {
+      pushIfAllowed({
+        id: `fetch_from_chest:${itemName}`,
+        label: `Fetch ${itemName} from remembered chest (${Math.round(chest.pos.distanceTo(input.pos))}m away, chest had ${chest.items[itemName]})`,
+        tags: ["storage", "supply"],
+        interruptible: true,
+        preempt_hysteresis: false,
+      });
+      chestFetchAdded += 1;
+    }
   }
 
   // 6. Named Landmarks Travel (interruptible every tick by Jev!)

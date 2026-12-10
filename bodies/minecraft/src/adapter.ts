@@ -46,6 +46,7 @@ import { WorldMemory } from "./memory.js";
 import {
   buildPerceptionFrame,
   type ChatCueRecord,
+  detectBiomeName,
   findNearestHostiles,
 } from "./perception.js";
 import { attachLocalReflexes } from "./reflex.js";
@@ -55,7 +56,12 @@ import {
   type JoinServerParams,
   type MinecraftToolHost,
 } from "./tools.js";
-import { startPrismarineViewer, type ViewerHandle } from "./viewer.js";
+import {
+  startPrismarineViewer,
+  type ViewerCameraMode,
+  type ViewerHandle,
+} from "./viewer.js";
+import { MinecraftVisionCapturer, resolveRequestedStreams } from "./vision.js";
 
 const AUTHME_SYSTEM_NOISE =
   /please\s+(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
@@ -65,6 +71,9 @@ export interface MinecraftAdapterOptions {
   profilesFile?: string;
   viewerPort?: number;
   firstPerson?: boolean;
+  defaultCamera?: ViewerCameraMode;
+  enableVision?: boolean;
+  chromeBin?: string;
   watchdogMs?: number;
   povCaptureFn?: () => Promise<Buffer | null>;
   logger?: (msg: string) => void;
@@ -78,7 +87,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly blueprints = new BlueprintManager();
   private readonly tactics = new MinecraftTactics();
   private readonly viewerPort?: number;
-  private readonly firstPerson: boolean;
+  private readonly defaultCamera: ViewerCameraMode;
+  private readonly enableVision: boolean;
+  private readonly visionCapturer: MinecraftVisionCapturer;
   private readonly watchdogMs: number;
   private readonly povCaptureFn?: () => Promise<Buffer | null>;
   private readonly log: (msg: string) => void;
@@ -92,6 +103,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private lastDirectiveRevision = 0;
   private lastCommandAtMs = 0;
   private lastLowHealthAlertMs = 0;
+  private lastTeammateHurtCueMs = 0;
+  private lastScenicPhase: string | null = null;
   private lastGiftTossAtMs = 0;
   private lastPerceptionEmitMs = 0;
   private minPerceptionIntervalMs = 200;
@@ -108,10 +121,20 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.bodyId = options.bodyId ?? "minecraft";
     this.profiles = new ProfileStore(options.profilesFile);
     this.viewerPort = options.viewerPort;
-    this.firstPerson = options.firstPerson ?? false;
+    this.defaultCamera =
+      options.defaultCamera ?? (options.firstPerson ? "first_person" : "overview");
+    this.enableVision = options.enableVision ?? true;
     this.watchdogMs = options.watchdogMs ?? 20_000;
     this.povCaptureFn = options.povCaptureFn;
     this.log = options.logger ?? ((m) => console.error(`[om-body-minecraft] ${this.redactor.scrub(m)}`));
+    this.visionCapturer = new MinecraftVisionCapturer({
+      chromeBin: options.chromeBin,
+      logger: (m) => this.log(`vision: ${m}`),
+    });
+  }
+
+  getViewer(): ViewerHandle | null {
+    return this.viewer;
   }
 
   buildHandshake(): BodyHandshake {
@@ -228,14 +251,36 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     });
 
     const attachments: BinaryMediaAttachment[] = [];
-    if (req.include_media && this.povCaptureFn) {
-      const wantPov = req.stream_ids.length === 0 || req.stream_ids.includes("pov_rgb");
-      if (wantPov) {
+    if (req.include_media && this.bot && this.bot.entity) {
+      const requestedStreams = resolveRequestedStreams(req.stream_ids);
+      if (this.enableVision && this.viewer && this.visionCapturer.isAvailable()) {
+        const biome = detectBiomeName(this.bot, this.bot.entity.position);
+        const captured = await this.visionCapturer.captureStreams(
+          this.bot,
+          this.viewer,
+          requestedStreams,
+          biome,
+        );
+        for (const frame of captured) {
+          attachments.push({
+            frameId: `mc_${frame.streamId}_${seq}_${unixNowMs()}`,
+            streamId: frame.streamId,
+            sequence: seq,
+            timestampMs: unixNowMs(),
+            mime: "image/jpeg",
+            payload: frame.jpeg,
+            width: frame.width,
+            height: frame.height,
+          });
+        }
+      }
+      if (attachments.length === 0 && this.povCaptureFn && requestedStreams.length > 0) {
         const jpeg = await this.povCaptureFn().catch(() => null);
         if (jpeg && jpeg.byteLength > 0) {
+          const fallbackStream = requestedStreams[0] ?? "pov_first_person";
           attachments.push({
-            frameId: `mc_pov_${seq}_${unixNowMs()}`,
-            streamId: "pov_rgb",
+            frameId: `mc_${fallbackStream}_${seq}_${unixNowMs()}`,
+            streamId: fallbackStream,
             sequence: seq,
             timestampMs: unixNowMs(),
             mime: "image/jpeg",
@@ -273,6 +318,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.activeSession = null;
     this.clearChatFlushTimer();
     this.tactics.stopAll(this.bot);
+    this.visionCapturer.close();
     this.log(`O-Machine transport disconnected (${reason}); tactics halted safely.`);
   }
 
@@ -475,11 +521,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
 
     let viewerUrl: string | null = null;
-    if (this.viewerPort && !this.viewer) {
+    const shouldStartViewer = this.viewerPort !== undefined || (this.enableVision && this.visionCapturer.isAvailable());
+    if (shouldStartViewer && !this.viewer) {
       try {
-        this.viewer = await startPrismarineViewer(bot, this.viewerPort, this.firstPerson, 6);
+        this.viewer = await startPrismarineViewer(bot, this.viewerPort ?? 0, this.defaultCamera, 6);
         viewerUrl = this.viewer.url;
-        this.log(`3D prismarine-viewer active at ${viewerUrl}`);
+        this.log(
+          `3D prismarine-viewer active at ${viewerUrl} (default=${this.defaultCamera}, vision=${this.enableVision && this.visionCapturer.isAvailable() ? "ready" : "off"})`,
+        );
       } catch (err) {
         this.log(`prismarine-viewer start skipped: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -508,6 +557,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.detachReflexes();
       this.detachReflexes = null;
     }
+    this.visionCapturer.close();
     if (this.viewer) {
       this.viewer.close();
       this.viewer = null;
@@ -613,6 +663,54 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.handleIncomingPlayerChat(username, message, "whisper");
     });
 
+    // Notice when a nearby teammate takes damage so Jev reacts immediately with protect:<player>.
+    bot.on("entityHurt", (entity) => {
+      if (!bot.entity || !entity || entity === bot.entity || entity.type !== "player") return;
+      const username = (entity as unknown as { username?: string }).username;
+      if (!username || username === bot.username) return;
+      const dist = entity.position.distanceTo(bot.entity.position);
+      const now = unixNowMs();
+      if (dist <= 24 && now - this.lastTeammateHurtCueMs > 4_000) {
+        this.lastTeammateHurtCueMs = now;
+        this.pushCue(`Teammate ${username} just took damage (${dist.toFixed(1)}m away)!`);
+        void this.emitPerceptionIfReady();
+      }
+    });
+
+    // Attribute items collected near a teammate so Brain knows who gifted what.
+    bot.on("playerCollect", (collector, collected) => {
+      if (!bot.entity || collector.id !== bot.entity.id) return;
+      const itemMeta = (collected as unknown as { getDroppedItem?: () => { name?: string } | null }).getDroppedItem?.();
+      if (!itemMeta?.name) return;
+      for (const [uname, player] of Object.entries(bot.players)) {
+        if (uname === bot.username || !player.entity) continue;
+        if (player.entity.position.distanceTo(bot.entity.position) <= 8) {
+          this.pushCue(`Picked up ${itemMeta.name} near ${uname}`);
+          void this.emitPerceptionIfReady();
+          break;
+        }
+      }
+    });
+
+    // Subtle scenic mood cues at golden sunset / sunrise transitions (zero chat spam).
+    bot.on("time", () => {
+      if (!bot.entity) return;
+      const t = ((bot.time?.timeOfDay ?? 0) % 24_000 + 24_000) % 24_000;
+      const phase =
+        t >= 11_800 && t < 13_400 ? "sunset" : t >= 23_000 || t < 900 ? "dawn" : "other";
+      if (phase !== "other" && phase !== this.lastScenicPhase) {
+        this.lastScenicPhase = phase;
+        const biome = detectBiomeName(bot, bot.entity.position);
+        this.pushCue(
+          phase === "sunset"
+            ? `Golden sunset starting over ${biome}`
+            : `Sunrise breaking over ${biome}`,
+        );
+      } else if (phase === "other") {
+        this.lastScenicPhase = "other";
+      }
+    });
+
     bot.on("health", () => {
       const hp = bot.health ?? 20;
       const now = unixNowMs();
@@ -657,6 +755,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           this.detachReflexes();
           this.detachReflexes = null;
         }
+        this.visionCapturer.close();
         if (this.viewer) {
           this.viewer.close();
           this.viewer = null;

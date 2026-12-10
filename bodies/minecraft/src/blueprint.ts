@@ -338,6 +338,19 @@ export class BlueprintManager {
     }
 
     const progress = this.evaluateProgress(bot)!;
+    // Cozy livable finishing: place an interior welcome torch when a house or watchtower finishes.
+    if (
+      progress.complete &&
+      (this.active.kind === "starter_house" || this.active.kind === "watchtower") &&
+      countInventoryItem(bot, "torch") > 0 &&
+      !isCancelled()
+    ) {
+      const centerFloor = this.active.origin.offset(0, 1, 0);
+      const centerBlock = bot.blockAt(centerFloor);
+      if (centerBlock && REPLACEABLE_BLOCKS.has(centerBlock.name)) {
+        await placeBlockNear(bot, centerFloor, "torch", isCancelled).catch(() => {});
+      }
+    }
     return { placedInBurst, progress };
   }
 

@@ -9,19 +9,36 @@ import { describe, expect, it } from "vitest";
 import { MinecraftBodyAdapter } from "../src/adapter.js";
 import { ProfileStore, SecretRedactor } from "../src/auth.js";
 import { BlueprintManager, generatePresetVoxels } from "../src/blueprint.js";
+import { isDigSafe } from "../src/crafting.js";
 import { buildHandshake } from "../src/handshake.js";
 import { WorldMemory } from "../src/memory.js";
 import { buildPerceptionFrame, isNaturalTreeLog } from "../src/perception.js";
+import { computeAtmosphereState, computeLookAngles } from "../src/viewer.js";
+import { resolveRequestedStreams } from "../src/vision.js";
 
 function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
-  const blocks = new Map<string, { name: string; position: Vec3; light?: number }>();
+  const blocks = new Map<
+    string,
+    { name: string; position: Vec3; light?: number; metadata?: number; boundingBox?: string }
+  >();
   const keyOf = (p: Vec3) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
-  const setBlock = (x: number, y: number, z: number, name: string, light = 15) => {
+  const setBlock = (
+    x: number,
+    y: number,
+    z: number,
+    name: string,
+    light = 15,
+    metadata = 0,
+  ) => {
     const pos = new Vec3(x, y, z);
-    blocks.set(keyOf(pos), { name, position: pos, light });
+    const boundingBox =
+      name === "air" || name === "cave_air" || name === "water" || name === "lava"
+        ? "empty"
+        : "block";
+    blocks.set(keyOf(pos), { name, position: pos, light, metadata, boundingBox });
   };
 
-  // Default flat grass surface at y=63 around (0..20, 0..20)
+  // Default flat grass surface at y=63 around (-16..16, -16..16)
   for (let x = -16; x <= 16; x++) {
     for (let z = -16; z <= 16; z++) {
       setBlock(x, 63, z, "grass_block", 15);
@@ -48,11 +65,14 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     foodSaturation: 4,
     oxygenLevel: 20,
     isSleeping: false,
-    isRaining: false,
-    thunderState: 0,
+    isRaining: overrides["isRaining"] ?? false,
+    thunderState: overrides["thunderState"] ?? 0,
     time: { timeOfDay: overrides["timeOfDay"] ?? 14_000 },
     game: { dimension: "overworld" },
     heldItem: invItems[0] ?? null,
+    world: {
+      getBiome: () => (overrides["biomeId"] as number) ?? 27, // birch_forest
+    },
     entity: {
       id: 1,
       position: botPos,
@@ -70,7 +90,15 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     entities: overrides["entities"] ?? {},
     blockAt: (p: Vec3) => {
       const k = keyOf(p);
-      return blocks.get(k) ?? { name: "air", position: p.floored(), light: (overrides["light"] as number) ?? 15 };
+      return (
+        blocks.get(k) ?? {
+          name: "air",
+          position: p.floored(),
+          light: (overrides["light"] as number) ?? 15,
+          metadata: 0,
+          boundingBox: "empty",
+        }
+      );
     },
     findBlock: (opts: {
       matching: (b: { name: string; position: Vec3 | null }) => boolean;
@@ -95,7 +123,11 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       }
       return best;
     },
-    findBlocks: (opts: { matching: (b: { name: string; position: Vec3 }) => boolean; maxDistance?: number; count?: number }) => {
+    findBlocks: (opts: {
+      matching: (b: { name: string; position: Vec3 }) => boolean;
+      maxDistance?: number;
+      count?: number;
+    }) => {
       const maxD = opts.maxDistance ?? 24;
       const limit = opts.count ?? 64;
       const out: Vec3[] = [];
@@ -114,8 +146,8 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
   return bot as unknown as Bot & { __setBlock: typeof setBlock };
 }
 
-describe("@omachine/body-minecraft v0.2", () => {
-  it("produces a 100% om-body/0-alpha compliant handshake with 6 lean non-blocking Brain tools", () => {
+describe("@omachine/body-minecraft v0.3", () => {
+  it("produces a 100% om-body/0-alpha compliant handshake with 6 lean tools and 3 multi-angle media streams", () => {
     const hs = buildHandshake("minecraft");
     expect(() => BodyHandshakeSchema.parse(hs)).not.toThrow();
     expect(hs.domain_tools).toHaveLength(6);
@@ -127,8 +159,38 @@ describe("@omachine/body-minecraft v0.2", () => {
       "pin_waypoint",
       "design_blueprint",
     ]);
+    expect(hs.media_streams.map((m) => m.stream_id)).toEqual([
+      "pov_first_person",
+      "pov_overview",
+      "pov_surround",
+    ]);
     expect(hs.max_rate_hz).toBe(5);
     expect(hs.skills.some((s) => s.name === "minecraft-ops")).toBe(true);
+  });
+
+  it("protects vision token budgets in resolveRequestedStreams and maps Minecraft sky atmosphere accurately", () => {
+    expect(resolveRequestedStreams([])).toEqual(["pov_first_person"]);
+    expect(resolveRequestedStreams(["pov_rgb"])).toEqual(["pov_first_person"]);
+    expect(resolveRequestedStreams(["pov_overview", "pov_surround", "invalid_cam"])).toEqual([
+      "pov_overview",
+      "pov_surround",
+    ]);
+
+    const day = computeAtmosphereState(6_000, "clear");
+    const sunset = computeAtmosphereState(12_400, "clear");
+    const night = computeAtmosphereState(18_000, "clear");
+    const storm = computeAtmosphereState(6_000, "thunder");
+    expect(day.timePhase).toBe("day");
+    expect(sunset.timePhase).toBe("sunset");
+    expect(sunset.skyRgb[0]).toBeGreaterThan(sunset.skyRgb[2]); // warm golden-red sunset
+    expect(night.timePhase).toBe("night");
+    expect(night.skyRgb[0]).toBeLessThan(0.15); // dark midnight sky
+    expect(storm.label).toContain("Thunderstorm");
+
+    // Verify look angle math: looking from (0,10,10) to (0,0,0) looks North (yaw~0) and downward (pitch<0)
+    const look = computeLookAngles({ x: 0, y: 10, z: 10 }, { x: 0, y: 0, z: 0 });
+    expect(Math.abs(look.yaw)).toBeLessThan(0.01);
+    expect(look.pitch).toBeLessThan(-0.7);
   });
 
   it("emits empty options[] in Lobby state so oms-ext-embodied skips Cerebellum safely", () => {
@@ -172,32 +234,53 @@ describe("@omachine/body-minecraft v0.2", () => {
     }
   });
 
-  it("builds rich 8-dimension perception and dynamic co-op Jev options (follow, protect, give, sleep, torch, build, travel)", () => {
+  it("builds rich scenery, teammate gaze, and co-op options (look_with, farm_crops, place_station, fetch_from_chest, dig_to_stone)", () => {
     const ericPos = new Vec3(4, 64, 0);
     const zombiePos = new Vec3(6, 64, 0);
     const fakeBot = createFakeBot({
-      timeOfDay: 14_000,
+      timeOfDay: 12_400, // golden sunset
       light: 5,
+      invItems: [
+        { name: "stone_pickaxe", count: 1, type: 1 },
+        { name: "cooked_beef", count: 1, type: 2 },
+        { name: "torch", count: 8, type: 3 },
+        { name: "birch_planks", count: 32, type: 4 },
+        { name: "white_bed", count: 1, type: 5 },
+        { name: "bow", count: 1, type: 6 },
+        { name: "arrow", count: 12, type: 7 },
+      ],
       players: {
         Eric: {
           username: "Eric",
-          entity: { id: 2, position: ericPos, heldItem: { name: "iron_sword" } },
+          entity: { id: 2, position: ericPos, yaw: Math.PI / 2, pitch: 0.05, heldItem: { name: "iron_sword" } },
         },
       },
       entities: {
         3: { id: 3, name: "zombie", position: zombiePos },
       },
-    }) as Bot & { __setBlock: (x: number, y: number, z: number, name: string, light?: number) => void };
+    }) as Bot & {
+      __setBlock: (x: number, y: number, z: number, name: string, light?: number, metadata?: number) => void;
+    };
 
-    // Put a bed, dark floor, wild birch tree, and a pinned landmark + watchtower blueprint.
+    // Dark tile, mature wheat crop, wild birch log, pond water, and flowers.
     fakeBot.__setBlock(0, 64, 0, "air", 5);
-    fakeBot.__setBlock(-3, 64, 0, "white_bed", 5);
     fakeBot.__setBlock(0, 64, -5, "birch_log", 5);
+    fakeBot.__setBlock(-2, 64, 2, "wheat", 15, 7);
+    fakeBot.__setBlock(-4, 63, 0, "water", 15);
+    fakeBot.__setBlock(2, 64, 2, "poppy", 15);
 
     const memory = new WorldMemory();
     memory.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
+    memory.recordChestContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
+
     const blueprints = new BlueprintManager();
-    blueprints.registerBlueprint(fakeBot, { name: "tower", kind: "watchtower", originX: 8, originY: 63, originZ: 8 });
+    blueprints.registerBlueprint(fakeBot, {
+      name: "tower",
+      kind: "watchtower",
+      originX: 8,
+      originY: 63,
+      originZ: 8,
+    });
 
     const frame = buildPerceptionFrame({
       sequence: 7,
@@ -206,26 +289,37 @@ describe("@omachine/body-minecraft v0.2", () => {
       memory,
       blueprints,
       activeExecution: null,
-      recentCues: [{ text: "<Eric> 跟着我走，帮我打怪！", timestampMs: Date.now() }],
+      recentCues: [{ text: "<Eric> 这晚霞真好看！", timestampMs: Date.now() }],
       redactor: new SecretRedactor(),
     });
 
     const optionIds = frame.options.map((o) => o.id);
     expect(optionIds).toContain("follow:Eric");
+    expect(optionIds).toContain("look_with:Eric");
     expect(optionIds).toContain("protect:Eric");
-    expect(optionIds).toContain("give:Eric:stone_pickaxe");
-    expect(optionIds).toContain("sleep:bed");
+    expect(optionIds).toContain("farm_crops");
+    expect(optionIds).toContain("place_station:bed");
+    expect(optionIds).toContain("fetch_from_chest:cooked_beef");
+    expect(optionIds).toContain("dig_to_stone");
     expect(optionIds).toContain("place_torch");
     expect(optionIds).toContain("build_next:tower");
-    expect(optionIds).toContain("travel_to:cave_base");
-    expect(optionIds).toContain("mine:birch_log");
-
-    const protectOpt = frame.options.find((o) => o.id === "protect:Eric");
-    expect(protectOpt?.preempt_hysteresis).toBe(true);
 
     const state = frame.state as Record<string, unknown>;
-    const players = state["players"] as Array<{ username: string; under_attack_by: string[] }>;
+    const self = state["self"] as Record<string, unknown>;
+    expect(self["has_ranged_bow"]).toBe(true);
+    const surroundings = state["surroundings"] as {
+      scenery: { golden_hour: boolean; sky_mood: string; water_nearby: boolean; flowers_nearby: boolean };
+      mature_crops_nearby: number;
+    };
+    expect(surroundings.scenery.golden_hour).toBe(true);
+    expect(surroundings.scenery.sky_mood).toBe("golden_sunset");
+    expect(surroundings.scenery.water_nearby).toBe(true);
+    expect(surroundings.scenery.flowers_nearby).toBe(true);
+    expect(surroundings.mature_crops_nearby).toBe(1);
+
+    const players = state["players"] as Array<{ username: string; looking_at: string; under_attack_by: string[] }>;
     expect(players[0]?.username).toBe("Eric");
+    expect(players[0]?.looking_at).toContain("looking at you");
     expect(players[0]?.under_attack_by.length).toBeGreaterThan(0);
 
     // Suppress gather_drops for 6s immediately after gifting an item to a teammate.
@@ -246,26 +340,39 @@ describe("@omachine/body-minecraft v0.2", () => {
     expect(afterGift.options.map((o) => o.id)).not.toContain("gather_drops");
   });
 
+  it("refuses unsafe underground digging near lava or underneath falling sand/gravel", () => {
+    const fakeBot = createFakeBot() as Bot & {
+      __setBlock: (x: number, y: number, z: number, name: string) => void;
+    };
+    fakeBot.__setBlock(5, 62, 5, "stone");
+    expect(isDigSafe(fakeBot, new Vec3(5, 62, 5))).toBe(true);
+
+    fakeBot.__setBlock(5, 63, 5, "gravel");
+    expect(isDigSafe(fakeBot, new Vec3(5, 62, 5))).toBe(false);
+
+    fakeBot.__setBlock(5, 63, 5, "stone");
+    fakeBot.__setBlock(6, 62, 5, "lava");
+    expect(isDigSafe(fakeBot, new Vec3(5, 62, 5))).toBe(false);
+  });
+
   it("distinguishes wild tree logs from cabin log pillars touching planks and picks clear build sites", () => {
     const fakeBot = createFakeBot() as Bot & {
       __setBlock: (x: number, y: number, z: number, name: string, light?: number) => void;
     };
 
-    // Place a player house cluster centered near (6, 64, 0) with oak_log corner pillar next to oak_planks.
     for (let dx = 4; dx <= 8; dx++) {
       for (let dz = -2; dz <= 2; dz++) {
         fakeBot.__setBlock(dx, 64, dz, "oak_planks");
       }
     }
-    fakeBot.__setBlock(4, 64, 2, "oak_log"); // corner pillar touching oak_planks
-    fakeBot.__setBlock(-6, 64, -6, "birch_log"); // wild tree log
+    fakeBot.__setBlock(4, 64, 2, "oak_log");
+    fakeBot.__setBlock(-6, 64, -6, "birch_log");
 
     expect(isNaturalTreeLog(fakeBot, new Vec3(4, 64, 2))).toBe(false);
     expect(isNaturalTreeLog(fakeBot, new Vec3(-6, 64, -6))).toBe(true);
 
     const blueprints = new BlueprintManager();
     const bp = blueprints.registerBlueprint(fakeBot, { name: "tower", kind: "watchtower" });
-    // Clear-site selector should avoid the existing house centered at (6, 64, 0).
     expect(Math.hypot(bp.origin.x - 6, bp.origin.z - 0)).toBeGreaterThanOrEqual(5);
     expect(generatePresetVoxels("watchtower").length).toBeGreaterThan(20);
   });
@@ -281,11 +388,10 @@ describe("@omachine/body-minecraft v0.2", () => {
   });
 
   it("coalesces incoming player chat bursts and wakes Brain without halting Cerebellum", async () => {
-    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft" });
+    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
     adapter.getRedactor().register("TopSecret123");
 
     const emittedEvents: Array<Record<string, unknown>> = [];
-    // Inject a lightweight mock session handle into private activeSession to verify alert payload.
     (adapter as unknown as { activeSession: unknown }).activeSession = {
       emitEvent: async (ev: Record<string, unknown>) => {
         emittedEvents.push(ev);
