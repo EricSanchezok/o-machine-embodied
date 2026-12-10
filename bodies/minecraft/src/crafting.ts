@@ -176,6 +176,8 @@ export function buildNaturalMovements(bot: Bot, pace = "normal"): unknown {
   const moves = new Movements(bot);
   moves.canDig = true;
   moves.canOpenDoors = true;
+  // Never litter player-built worlds or blueprints with random cobblestone/dirt pillar scaffolding.
+  moves.scafoldingBlocks = [];
   moves.allowSprinting = pace !== "cautious";
   moves.allowParkour = pace === "urgent";
   moves.maxDropDown = pace === "cautious" ? 2 : 3;
@@ -638,10 +640,12 @@ export async function placeBlockNear(
         2_500,
       ).catch(() => {});
     } else if (dist > 4.2) {
-      await raceTimeout(
-        pf.goto(new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 3)),
-        3_200,
-      ).catch(() => {});
+      const verticalDelta = targetPos.y - pos.y;
+      const moveGoal =
+        verticalDelta >= 0 && verticalDelta <= 5
+          ? new goals.GoalNearXZ(targetPos.x, targetPos.z, 2)
+          : new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 3);
+      await raceTimeout(pf.goto(moveGoal), 3_200).catch(() => {});
     }
   }
 
