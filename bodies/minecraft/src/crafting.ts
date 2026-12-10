@@ -287,76 +287,80 @@ export async function placeBedSafely(
     for (let ox = -r; ox <= r; ox++) {
       for (let oz = -r; oz <= r; oz++) {
         if (Math.abs(ox) !== r && Math.abs(oz) !== r) continue;
-        const foot = base.offset(ox, 0, oz);
-        const footCur = bot.blockAt(foot);
-        const footBelow = bot.blockAt(foot.offset(0, -1, 0));
-        if (
-          !footCur ||
-          !REPLACEABLE_BLOCKS.has(footCur.name) ||
-          !footBelow ||
-          REPLACEABLE_BLOCKS.has(footBelow.name) ||
-          footBelow.name === "water" ||
-          footBelow.name === "lava"
-        ) {
-          continue;
-        }
-        for (const dir of dirs) {
-          const head = foot.offset(dir.dx, 0, dir.dz);
-          const headCur = bot.blockAt(head);
-          const headBelow = bot.blockAt(head.offset(0, -1, 0));
+        for (const dy of [0, 1, -1]) {
+          const foot = base.offset(ox, dy, oz);
+          const footCur = bot.blockAt(foot);
+          const footBelow = bot.blockAt(foot.offset(0, -1, 0));
           if (
-            !headCur ||
-            !REPLACEABLE_BLOCKS.has(headCur.name) ||
-            !headBelow ||
-            REPLACEABLE_BLOCKS.has(headBelow.name) ||
-            headBelow.name === "water" ||
-            headBelow.name === "lava"
+            !footCur ||
+            !REPLACEABLE_BLOCKS.has(footCur.name) ||
+            !footBelow ||
+            REPLACEABLE_BLOCKS.has(footBelow.name) ||
+            footBelow.name === "water" ||
+            footBelow.name === "lava" ||
+            footBelow.name === "farmland"
           ) {
             continue;
           }
-          // Ensure neither half overlaps the bot's standing tile.
-          const botPos = bot.entity.position.floored();
-          if (
-            (foot.x === botPos.x && foot.z === botPos.z) ||
-            (head.x === botPos.x && head.z === botPos.z)
-          ) {
-            continue;
-          }
-
-          if (pf && bot.entity.position.distanceTo(foot.offset(0.5, 0, 0.5)) > 3.4) {
-            pf.setMovements(buildNaturalMovements(bot, "normal"));
-            await raceTimeout(pf.goto(new goals.GoalNear(foot.x, foot.y, foot.z, 2.4)), 4_000).catch(
-              () => {},
-            );
-          }
-          if (isCancelled()) return null;
-
-          // Clear short grass on both halves if present.
-          for (const cell of [foot, head]) {
-            const b = bot.blockAt(cell);
-            if (b && b.name !== "air" && b.name !== "cave_air") {
-              await bot.dig(b).catch(() => {});
+          for (const dir of dirs) {
+            const head = foot.offset(dir.dx, 0, dir.dz);
+            const headCur = bot.blockAt(head);
+            const headBelow = bot.blockAt(head.offset(0, -1, 0));
+            if (
+              !headCur ||
+              !REPLACEABLE_BLOCKS.has(headCur.name) ||
+              !headBelow ||
+              REPLACEABLE_BLOCKS.has(headBelow.name) ||
+              headBelow.name === "water" ||
+              headBelow.name === "lava" ||
+              headBelow.name === "farmland"
+            ) {
+              continue;
             }
-          }
-
-          await bot.equip(bedItem, "hand");
-          // Face along `dir` so Minecraft places the head block at `foot + dir`.
-          await bot.look(dir.yaw, -0.35, true);
-          await sleep(100);
-          const floorRef = bot.blockAt(foot.offset(0, -1, 0));
-          if (!floorRef) continue;
-          try {
-            await bot.placeBlock(floorRef, new Vec3(0, 1, 0));
-            await sleep(160);
-            const placed = bot.blockAt(foot);
-            if (placed && placed.name.endsWith("_bed")) {
-              return foot;
+            // Ensure neither half overlaps the bot's standing tile.
+            const botPos = bot.entity.position.floored();
+            if (
+              (foot.x === botPos.x && foot.z === botPos.z) ||
+              (head.x === botPos.x && head.z === botPos.z)
+            ) {
+              continue;
             }
-          } catch {
-            await sleep(120);
-            const placed = bot.blockAt(foot);
-            if (placed && placed.name.endsWith("_bed")) {
-              return foot;
+
+            if (pf && bot.entity.position.distanceTo(foot.offset(0.5, 0, 0.5)) > 3.4) {
+              pf.setMovements(buildNaturalMovements(bot, "normal"));
+              await raceTimeout(pf.goto(new goals.GoalNear(foot.x, foot.y, foot.z, 2.4)), 4_000).catch(
+                () => {},
+              );
+            }
+            if (isCancelled()) return null;
+
+            // Clear short grass on both halves if present.
+            for (const cell of [foot, head]) {
+              const b = bot.blockAt(cell);
+              if (b && b.name !== "air" && b.name !== "cave_air") {
+                await bot.dig(b).catch(() => {});
+              }
+            }
+
+            await bot.equip(bedItem, "hand");
+            // Face along `dir` so Minecraft places the head block at `foot + dir`.
+            await bot.look(dir.yaw, -0.35, true);
+            await sleep(100);
+            const floorRef = bot.blockAt(foot.offset(0, -1, 0));
+            if (!floorRef) continue;
+            try {
+              await bot.placeBlock(floorRef, new Vec3(0, 1, 0));
+              await sleep(160);
+              const placed = bot.blockAt(foot);
+              if (placed && placed.name.endsWith("_bed")) {
+                return foot;
+              }
+            } catch {
+              await sleep(120);
+              const placed = bot.blockAt(foot);
+              if (placed && placed.name.endsWith("_bed")) {
+                return foot;
+              }
             }
           }
         }
@@ -368,7 +372,7 @@ export async function placeBedSafely(
 
 /**
  * Places a carried utility station (`crafting_table`, `furnace`, `chest`, or complete 2-block `bed`)
- * on nearby flat solid ground.
+ * on nearby flat solid ground (walking off farmland/water up to 4 blocks away if needed).
  */
 export async function placeStationNearby(
   bot: Bot,
@@ -382,32 +386,44 @@ export async function placeStationNearby(
     return null;
   }
   const base = bot.entity.position.floored();
-  const offsets = [
-    new Vec3(1, 0, 0),
-    new Vec3(-1, 0, 0),
-    new Vec3(0, 0, 1),
-    new Vec3(0, 0, -1),
-    new Vec3(2, 0, 0),
-    new Vec3(-2, 0, 0),
-    new Vec3(0, 0, 2),
-    new Vec3(0, 0, -2),
-  ];
-  for (const off of offsets) {
-    const pos = base.plus(off);
-    const cur = bot.blockAt(pos);
-    const below = bot.blockAt(pos.offset(0, -1, 0));
-    if (
-      cur &&
-      REPLACEABLE_BLOCKS.has(cur.name) &&
-      below &&
-      !REPLACEABLE_BLOCKS.has(below.name) &&
-      below.name !== "water" &&
-      below.name !== "lava"
-    ) {
-      const ok = await placeBlockNear(bot, pos, station, isCancelled);
-      if (ok) {
-        const placed = bot.blockAt(pos);
-        if (placed && placed.name === station) return pos;
+  const pf = (
+    bot as unknown as {
+      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
+    }
+  ).pathfinder;
+  for (let r = 1; r <= 4; r++) {
+    for (let ox = -r; ox <= r; ox++) {
+      for (let oz = -r; oz <= r; oz++) {
+        if (Math.abs(ox) !== r && Math.abs(oz) !== r) continue;
+        for (const dy of [0, 1, -1]) {
+          if (isCancelled()) return null;
+          const pos = base.offset(ox, dy, oz);
+          const cur = bot.blockAt(pos);
+          const below = bot.blockAt(pos.offset(0, -1, 0));
+          if (
+            !cur ||
+            !REPLACEABLE_BLOCKS.has(cur.name) ||
+            !below ||
+            REPLACEABLE_BLOCKS.has(below.name) ||
+            below.name === "water" ||
+            below.name === "lava" ||
+            below.name === "farmland"
+          ) {
+            continue;
+          }
+          if (pf && bot.entity.position.distanceTo(pos.offset(0.5, 0, 0.5)) > 3.2) {
+            pf.setMovements(buildNaturalMovements(bot, "normal"));
+            await raceTimeout(pf.goto(new goals.GoalNear(pos.x, pos.y, pos.z, 2.2)), 4_000).catch(
+              () => {},
+            );
+            if (isCancelled()) return null;
+          }
+          const ok = await placeBlockNear(bot, pos, station, isCancelled);
+          if (ok) {
+            const placed = bot.blockAt(pos);
+            if (placed && placed.name === station) return pos;
+          }
+        }
       }
     }
   }
