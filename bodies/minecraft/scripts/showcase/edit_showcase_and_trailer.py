@@ -31,7 +31,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -263,8 +262,7 @@ def render_segment_mp4(
 def concat_video_parts(parts: list[str], out_mp4: str):
     list_path = out_mp4 + ".concat.txt"
     with open(list_path, "w") as f:
-        for p in parts:
-            f.write(f"file '{p}'\n")
+        f.writelines(f"file '{p}'\n" for p in parts)
     subprocess.run(
         [
             "ffmpeg",
@@ -346,6 +344,7 @@ def build_mastered_soundtrack(
 def verify_zero_decode_errors(mp4_path: str):
     chk = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", mp4_path, "-f", "null", "-"],
+        check=False,
         capture_output=True,
         text=True,
     )
