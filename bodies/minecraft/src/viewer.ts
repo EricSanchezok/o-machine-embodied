@@ -220,16 +220,24 @@ function buildCustomIndexHtml(): string {
           c.style.filter = state.canvasFilter;
         }
       };
-      (function patchClearColor() {
+      (function patchWebGlSky() {
         function wrap(proto) {
-          if (!proto || !proto.clearColor || proto.__omPatched) return;
-          var orig = proto.clearColor;
+          if (!proto || !proto.clear || !proto.clearColor || proto.__omPatched) return;
+          var origClearColor = proto.clearColor;
+          var origClear = proto.clear;
           proto.clearColor = function(r, g, b, a) {
-            if (Math.abs(r - 0.678) < 0.06 && Math.abs(g - 0.847) < 0.06 && Math.abs(b - 0.902) < 0.06) {
-              var s = window.__omSkyRgb || [0.53, 0.78, 0.98];
-              return orig.call(this, s[0], s[1], s[2], a);
+            var s = window.__omSkyRgb;
+            if (s && s.length === 3) {
+              return origClearColor.call(this, s[0], s[1], s[2], a);
             }
-            return orig.call(this, r, g, b, a);
+            return origClearColor.call(this, r, g, b, a);
+          };
+          proto.clear = function(mask) {
+            var s = window.__omSkyRgb;
+            if (s && s.length === 3 && (mask & this.COLOR_BUFFER_BIT)) {
+              origClearColor.call(this, s[0], s[1], s[2], 1.0);
+            }
+            return origClear.call(this, mask);
           };
           proto.__omPatched = true;
         }

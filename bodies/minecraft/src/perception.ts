@@ -1145,7 +1145,7 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
   }
 
   // 3. Sleep, Lighting & Dropped Loot
-  if (input.nearbyBed !== null && (input.isNightOrDusk || input.weather === "thunder")) {
+  if (!input.bot.isSleeping && input.nearbyBed !== null && (input.isNightOrDusk || input.weather === "thunder")) {
     pushIfAllowed({
       id: "sleep:bed",
       label: `Sleep in nearby bed (${input.nearbyBed}m away) to pass the night and set spawn`,

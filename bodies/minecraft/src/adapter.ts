@@ -617,7 +617,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.chatWakeSeq += 1;
     this.lastChatWakeMs = unixNowMs();
 
-    const summary = `Player spoke in Minecraft — reply naturally via chat() and update natural-language set_directive() if needed: ${batch.join(" | ")}`;
+    const summary = `Player spoke in Minecraft: ${batch.join(" | ")} — If they mention scenery, looks, buildings, or surroundings, call observe(include_media=true, stream_ids=["pov_first_person"|"pov_overview"|"pov_surround"]) FIRST before replying so you speak from what you genuinely see; then reply warmly via chat() and update set_directive() if needed.`;
     this.log(`chat bridge wakeup #${this.chatWakeSeq}: ${batch.join(" | ")}`);
     void this.activeSession?.emitEvent({
       event_kind: "alert",

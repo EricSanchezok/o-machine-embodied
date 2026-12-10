@@ -338,6 +338,25 @@ describe("@omachine/body-minecraft v0.3", () => {
       redactor: new SecretRedactor(),
     });
     expect(afterGift.options.map((o) => o.id)).not.toContain("gather_drops");
+
+    // Suppress sleep:bed while already sleeping peacefully in a bed.
+    const sleepingBot = createFakeBot({ timeOfDay: 15_000 }) as Bot & {
+      isSleeping: boolean;
+      __setBlock: (x: number, y: number, z: number, name: string) => void;
+    };
+    sleepingBot.isSleeping = true;
+    sleepingBot.__setBlock(1, 64, 0, "white_bed");
+    const whileSleeping = buildPerceptionFrame({
+      sequence: 9,
+      bot: sleepingBot,
+      serverLabel: "127.0.0.1:25565",
+      memory: new WorldMemory(),
+      blueprints: new BlueprintManager(),
+      activeExecution: null,
+      recentCues: [],
+      redactor: new SecretRedactor(),
+    });
+    expect(whileSleeping.options.map((o) => o.id)).not.toContain("sleep:bed");
   });
 
   it("refuses unsafe underground digging near lava or underneath falling sand/gravel", () => {

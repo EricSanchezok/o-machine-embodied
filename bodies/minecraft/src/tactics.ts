@@ -97,7 +97,8 @@ export class MinecraftTactics {
     const elapsedMs = Math.max(0, now - this.state.startedAtMs);
     const nonStalling =
       this.state.activeOptionId === "hold_position" ||
-      this.state.activeOptionId.startsWith("follow:");
+      this.state.activeOptionId.startsWith("follow:") ||
+      this.state.activeOptionId.startsWith("look_with:");
     const stalled = !nonStalling && now - this.state.lastProgressAtMs > 12_000;
     return {
       action_id: this.state.activeOptionId,
@@ -195,6 +196,8 @@ export class MinecraftTactics {
       this.state.axisChoices = { ...axisChoices };
       if (optionId.startsWith("follow:")) {
         this.refreshFollowLook(bot, optionId.slice("follow:".length));
+      } else if (optionId.startsWith("look_with:")) {
+        this.refreshSharedGaze(bot, optionId.slice("look_with:".length));
       }
       return;
     }
@@ -220,7 +223,10 @@ export class MinecraftTactics {
     this.stopAll(bot);
     const token = ++this.runToken;
     const now = unixNowMs();
-    const isContinuous = optionId.startsWith("follow:") || optionId.startsWith("travel_to:");
+    const isContinuous =
+      optionId.startsWith("follow:") ||
+      optionId.startsWith("look_with:") ||
+      optionId.startsWith("travel_to:");
     this.state = {
       activeOptionId: optionId,
       startedAtMs: now,
@@ -261,6 +267,14 @@ export class MinecraftTactics {
     }
   }
 
+  private refreshSharedGaze(bot: Bot, username: string): void {
+    const p = bot.players[username]?.entity;
+    if (!p || !bot.entity) return;
+    const pYaw = typeof p.yaw === "number" ? p.yaw : 0;
+    const pPitch = typeof p.pitch === "number" ? p.pitch : 0;
+    void bot.look(pYaw, pPitch, false).catch(() => {});
+  }
+
   private async dispatchOptionAsync(
     bot: Bot,
     token: number,
@@ -289,6 +303,11 @@ export class MinecraftTactics {
         tool?: { equipForBlock: (b: unknown) => Promise<void> };
       }
     ).tool;
+
+    // Wake up cleanly from bed if switching to an active task or emergency defense.
+    if (bot.isSleeping && optionId !== "sleep:bed" && optionId !== "hold_position") {
+      await bot.wake().catch(() => {});
+    }
 
     // 1. Hold position
     if (optionId === "hold_position") {
@@ -336,8 +355,8 @@ export class MinecraftTactics {
       const freshPitch = typeof freshPlayer.pitch === "number" ? freshPlayer.pitch : pPitch;
       await bot.look(freshYaw, freshPitch, false).catch(() => {});
       await friendlyCrouchNod(bot, isStale);
-      runtime.onCue(`Stood beside ${username} and looked in their direction`);
-      finish(true, `Shared view with ${username}`);
+      runtime.onCue(`Standing beside ${username} sharing their view`);
+      // Stay calmly beside the teammate matching their gaze continuously until Jev switches options!
       return;
     }
 

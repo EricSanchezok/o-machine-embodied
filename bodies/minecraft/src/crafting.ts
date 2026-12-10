@@ -719,8 +719,14 @@ export async function smeltItemBurst(
 
   const furnace = await bot.openFurnace(furnaceBlock);
   try {
+    // Allow PaperMC 1.21.4 container window slots to settle before transferring fuel & input.
+    await sleep(220);
     const batch = Math.min(count, countInventoryItem(bot, inputName), 4);
+    if (batch <= 0) {
+      throw new Error(`No '${inputName}' available in inventory for smelting`);
+    }
     await furnace.putFuel(fuelDef.id, null, Math.min(batch, 2));
+    await sleep(200);
     await furnace.putInput(inputDef.id, null, batch);
 
     let smelted = 0;
