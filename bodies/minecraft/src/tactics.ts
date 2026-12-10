@@ -179,16 +179,14 @@ export class MinecraftTactics {
     if (this.reflexActive) return;
 
     const current = this.getActiveExecution(bot);
-    // Zero-stutter continuation: if already running the same active option (especially continuous
-    // `follow:*` or `travel_to:*`) under the same directive and not stalled, keep moving smoothly!
+    // Zero-stutter continuation: if already running the exact same active option under the same
+    // directive and not stalled, let it keep executing smoothly (including continuous `follow:*`,
+    // `travel_to:*`, and 2.4s combat/evasion bursts) instead of cancelling and restarting every 400ms!
     if (
       this.state.activeOptionId === optionId &&
       this.state.directiveRevision === directiveRevision &&
       current &&
-      !current.stalled &&
-      optionId !== "flee_danger" &&
-      !optionId.startsWith("attack:") &&
-      !optionId.startsWith("protect:")
+      !current.stalled
     ) {
       this.state.axisChoices = { ...axisChoices };
       if (optionId.startsWith("follow:")) {
