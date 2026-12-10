@@ -67,16 +67,27 @@ The checker statically validates `build_handshake()` (identifier format, `action
 
 ## Step 6: Register and connect to O-Machine
 
-Register the body in your O-Machine instance, mint a scoped Bearer token, and launch the adapter:
+Choose the transport matching where your Body runs:
 
-```sh
-om embodied body add my_robot --cerebellum my_cerebellum --max-rate-hz 10
-export OM_BODY_TOKEN="$(om embodied body token-create my_robot --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
-UV_LINK_MODE=copy uv run --directory bodies/my-robot om-body-my-robot \
-  --transport reverse-ws \
-  --ws-url ws://127.0.0.1:9470/v1/body \
-  --body-id my_robot \
-  --token-env OM_BODY_TOKEN
-```
+- **Option A — Auto-managed `stdio` (recommended for pure-software / co-located Bodies, identical to `om mcp add`)**: `oms-ext-embodied` launches and supervises the subprocess automatically — no separate terminal or token needed (`--command` infers `--transport stdio`):
+
+  ```sh
+  om embodied body add my_body \
+    --cerebellum my_cerebellum \
+    --max-rate-hz 5 \
+    --command uv -- run --directory /path/to/bodies/my-robot om-body-my-robot --transport stdio --body-id my_body
+  ```
+
+- **Option B — Remote / Cloud-to-Edge `reverse-ws` (for physical hardware, edge SBCs, or local GPU simulators behind NAT)**:
+
+  ```sh
+  om embodied body add my_robot --cerebellum my_cerebellum --max-rate-hz 10
+  export OM_BODY_TOKEN="$(om embodied body token-create my_robot --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
+  UV_LINK_MODE=copy uv run --directory bodies/my-robot om-body-my-robot \
+    --transport reverse-ws \
+    --ws-url ws://127.0.0.1:9470/v1/body \
+    --body-id my_robot \
+    --token-env OM_BODY_TOKEN
+  ```
 
 For non-Python adapters (such as TypeScript/Mineflayer for Minecraft, C# for Terraria/Unity, or Rust for native hardware), implement the exact wire contract documented in [protocol/om-body-0-alpha.md](../protocol/om-body-0-alpha.md) and verify against [protocol/vectors/ombf_sample.json](../protocol/vectors/ombf_sample.json), [protocol/vectors/handshake_sample.json](../protocol/vectors/handshake_sample.json), and [protocol/vectors/perception_sample.json](../protocol/vectors/perception_sample.json).

@@ -43,7 +43,9 @@ UV_LINK_MODE=copy uv run --directory bodies/libero-kitchen om-body-libero-kitche
 om ask "Inspect the kitchen robot's cameras, pick up the black bowl between the plate and the ramekin and place it on the plate, confirm visually that it succeeded, and then tidy up."
 ```
 
-## Quick start B: Game Embodiment (Minecraft + TypeSafe `Jev`)
+## Quick start B: Game Embodiment (Minecraft + TypeSafe `Jev`, Managed `stdio`)
+
+For pure-software game bodies, `oms-ext-embodied` auto-manages the Body subprocess over `stdio` just like an MCP server — no manual daemon or token required:
 
 ```sh
 # 1. Register TypeSafe AI SystemOne (`jev-latest`) as a discrete_choice Cerebellum
@@ -53,12 +55,19 @@ om embodied cerebellum add typesafe_jev \
   --url https://api.typesafe.ai/v1/systemone \
   --model jev-latest \
   --api-key-env TYPESAFE_API_KEY \
-  --timeout-ms 5000
+  --timeout-ms 5000 \
+  --default-for-mode discrete-choice
 om embodied cerebellum test typesafe_jev
 
-# 2. Register the Minecraft Body and connect it in Lobby mode (connects to servers dynamically via Brain tools)
-om embodied body add minecraft --cerebellum typesafe_jev --max-rate-hz 2
+# 2. Build and register the auto-managed `stdio` Minecraft Body (connects to servers dynamically via Brain tools)
+(cd bodies/minecraft && npm install && npm run build)
+om embodied body add minecraft \
+  --cerebellum typesafe_jev \
+  --max-rate-hz 5 \
+  --command node -- "$(pwd)/bodies/minecraft/dist/main.js" --transport stdio --body-id minecraft --viewer-port 3007
 ```
+
+*(For cloud `oms` connecting to a Body on a separate machine or edge robot behind NAT, use `reverse-ws` as shown in Quick start A and [bodies/minecraft/README.md](bodies/minecraft/README.md#remote--cloud-to-edge-mode-reverse-ws).)*
 
 ## Building your own Body or Cerebellum
 

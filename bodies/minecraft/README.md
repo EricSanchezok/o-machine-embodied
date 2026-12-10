@@ -21,10 +21,12 @@ Visually grounded, Jev-native multiplayer Minecraft Java Edition companion Body 
   - Instant local escape from lava, drowning, point-blank creepers (`< 5.5 m`), pit/hole self-unstuck recovery, and auto-equipping superior picked-up armor/shields.
   - Incoming player chat/whispers coalesce over `1.2 s` and wake the Brain via non-halting `player_request_*` alerts (`halt_cerebellum: false`); `entityHurt` and `playerCollect` surface immediate teammate injury and gift attribution cues.
 
-## Quick Start with Docker PaperMC 1.21.4 + AuthMe
+## Quick Start (Managed `stdio` — Recommended, Just Like MCP)
+
+Because `@omachine/body-minecraft` is a pure network client, `oms-ext-embodied` can launch and supervise it automatically over `stdio` — **no separate terminal process and no Bearer token needed**:
 
 ```sh
-# 1. Start local PaperMC 1.21.4 + AuthMeReloaded survival server
+# 1. (Optional) Start local PaperMC 1.21.4 + AuthMeReloaded survival server
 docker compose -f bodies/minecraft/docker/docker-compose.yml up -d
 
 # 2. Register TypeSafe AI SystemOne (`jev-latest`) as System-1 Cerebellum
@@ -34,9 +36,28 @@ om embodied cerebellum add typesafe_jev \
   --url https://api.typesafe.ai/v1/systemone \
   --model jev-latest \
   --api-key-env TYPESAFE_API_KEY \
-  --timeout-ms 5000
+  --timeout-ms 5000 \
+  --default-for-mode discrete-choice
+om embodied cerebellum test typesafe_jev
 
-# 3. Register and connect the Minecraft Companion Body (up to 5 Hz event-driven)
+# 3. Build once locally (or use `npx -y @omachine/body-minecraft` once published to npm)
+cd bodies/minecraft && npm install && npm run build
+
+# 4. Register as an auto-managed `stdio` Body (`--command` infers `--transport stdio`)
+om embodied body add minecraft \
+  --name "Minecraft Companion" \
+  --cerebellum typesafe_jev \
+  --max-rate-hz 5 \
+  --command node -- "$(pwd)/dist/main.js" --transport stdio --body-id minecraft --viewer-port 3007 --camera first_person
+```
+
+Verify online with `om embodied body list` (`Online: ✓ online`, `Tool Group: ext_embodied_b_minecraft`), then chat naturally via `om ask` to join any Minecraft server.
+
+### Remote / Cloud-to-Edge Mode (`reverse-ws`)
+
+Use `reverse-ws` only when running `@omachine/body-minecraft` on a **different machine** from your cloud `oms` server (for example, to host the local 3D WebGL viewer on your laptop while `oms` runs in the cloud):
+
+```sh
 om embodied body add minecraft --cerebellum typesafe_jev --max-rate-hz 5
 export OM_BODY_TOKEN="$(om embodied body token-create minecraft --json | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(d.bearer_token)')"
 
@@ -52,8 +73,9 @@ node dist/main.js \
 
 Live browser camera URLs while connected:
 - First-person POV: `http://127.0.0.1:3007/?camera=first_person`
+- Cinema follow cam: `http://127.0.0.1:3007/?camera=third_person`
+- 60 FPS aerial orbit: `http://127.0.0.1:3007/?camera=orbit_overview`
 - Elevated overview: `http://127.0.0.1:3007/?camera=overview`
-- Over-shoulder F5: `http://127.0.0.1:3007/?camera=third_person`
 
 Pass `--no-vision` on minimal headless hosts without Chrome/Chromium, or `--chrome-bin /path/to/chrome` (`OMACHINE_MC_CHROME_BIN`) to specify a browser binary.
 
