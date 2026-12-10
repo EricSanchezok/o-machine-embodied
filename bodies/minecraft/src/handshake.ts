@@ -1,5 +1,5 @@
 /**
- * Pure zero-side-effect `BodyHandshake` builder for `@omachine/body-minecraft`.
+ * Pure zero-side-effect `BodyHandshake` builder for `@omachine/body-minecraft` v0.2.
  * Exported standalone so `om-body-check --module ./src/handshake.ts` validates offline.
  */
 
@@ -20,7 +20,7 @@ function loadSkillContent(): string {
       return readFileSync(candidate, "utf8");
     }
   }
-  return "# Minecraft Ops\nCall join_server first, then coordinate survival directives and System-2 tools.";
+  return "# Minecraft Companion\nCall join_server, reply in chat(), and steer gameplay with natural-language set_directive.";
 }
 
 export function buildMinecraftDomainTools(): CapabilitySpec[] {
@@ -28,7 +28,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "join_server",
       description:
-        "Connect the Minecraft avatar from Lobby to a Java Edition server (supports offline LAN, private servers with AuthMe auto /register & /login, saved profiles, and Microsoft Device Code Flow).",
+        "Connect the Minecraft avatar from Lobby to a Java Edition server (Offline LAN, AuthMe auto /register & /login, saved 0600 profiles, or Microsoft Device Code Flow).",
       params_schema: {
         type: "object",
         properties: {
@@ -63,7 +63,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "server_status",
       description:
-        "Inspect connection status, current server, coordinates, health/food, inventory summary, shelter location, and saved profile names.",
+        "Inspect connection status, coordinates, vitals, inventory, active blueprint progress, landmarks, and saved profile names.",
       params_schema: {
         type: "object",
         properties: {},
@@ -72,21 +72,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       interrupt_policy: "cancel",
     },
     {
-      name: "inspect_surroundings",
-      description:
-        "Scan nearby blocks (trees, stone, ores, crafting tables, furnaces, chests), entities (players, hostiles, drops), and terrain around the avatar.",
-      params_schema: {
-        type: "object",
-        properties: {
-          radius: { type: "integer", minimum: 4, maximum: 48, description: "Scan radius in blocks (default 24)." },
-        },
-        additionalProperties: false,
-      },
-      interrupt_policy: "cancel",
-    },
-    {
       name: "chat",
-      description: "Send a chat message to players in the current Minecraft server.",
+      description: "Send a natural, concise chat message to players in the Minecraft server (non-blocking).",
       params_schema: {
         type: "object",
         required: ["message"],
@@ -98,121 +85,58 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       interrupt_policy: "cancel",
     },
     {
-      name: "goto",
-      description: "Navigate to target world coordinates using Mineflayer pathfinding.",
+      name: "pin_waypoint",
+      description:
+        "Instantly pin a named coordinate landmark (e.g. spoken by a player) so System-1 Jev can travel there safely via travel_to:<name> while monitoring threats.",
       params_schema: {
         type: "object",
-        required: ["x", "z"],
+        required: ["name", "x", "z"],
         properties: {
+          name: { type: "string", minLength: 1, maxLength: 48, description: "Short landmark name (e.g. 'base', 'cave_entrance', 'eric_home')." },
           x: { type: "number", description: "Target X coordinate." },
-          y: { type: "number", description: "Optional target Y coordinate (omit for surface XZ navigation)." },
+          y: { type: "number", description: "Optional target Y coordinate." },
           z: { type: "number", description: "Target Z coordinate." },
-          range: { type: "number", minimum: 0, maximum: 10, description: "Acceptable arrival radius in blocks (default 1.5)." },
+          note: { type: "string", maxLength: 120, description: "Optional short description of this landmark." },
         },
         additionalProperties: false,
       },
       interrupt_policy: "cancel",
     },
     {
-      name: "collect_resource",
+      name: "design_blueprint",
       description:
-        "Locate, mine/chop, and collect a requested count of a specific block/resource (e.g. 'oak_log', 'stone', 'cobblestone', 'coal_ore', 'dirt').",
-      params_schema: {
-        type: "object",
-        required: ["block_name"],
-        properties: {
-          block_name: { type: "string", minLength: 1, description: "Minecraft block or wood category name (e.g. 'oak_log', 'log', 'stone', 'coal_ore')." },
-          count: { type: "integer", minimum: 1, maximum: 64, description: "Target number of blocks to harvest (default 4)." },
-          max_distance: { type: "integer", minimum: 6, maximum: 64, description: "Maximum search distance in blocks (default 36)." },
-        },
-        additionalProperties: false,
-      },
-      interrupt_policy: "cancel",
-    },
-    {
-      name: "craft_item",
-      description:
-        "Craft an item using 2x2 inventory crafting or a nearby/inventory crafting_table (auto-places crafting_table if needed).",
-      params_schema: {
-        type: "object",
-        required: ["item_name"],
-        properties: {
-          item_name: { type: "string", minLength: 1, description: "Exact Minecraft item name (e.g. 'oak_planks', 'stick', 'crafting_table', 'wooden_pickaxe', 'stone_pickaxe', 'furnace', 'oak_door')." },
-          count: { type: "integer", minimum: 1, maximum: 64, description: "Number of recipe executions or target craft batches (default 1)." },
-        },
-        additionalProperties: false,
-      },
-      interrupt_policy: "cancel",
-    },
-    {
-      name: "smelt_item",
-      description: "Smelt items in a nearby or inventory furnace using available fuel.",
-      params_schema: {
-        type: "object",
-        required: ["input_item"],
-        properties: {
-          input_item: { type: "string", minLength: 1, description: "Raw item name to smelt (e.g. 'raw_iron', 'cobblestone', 'oak_log')." },
-          fuel_item: { type: "string", minLength: 1, description: "Optional fuel item name (defaults to coal/charcoal/planks/logs)." },
-          count: { type: "integer", minimum: 1, maximum: 32, description: "Number of items to smelt (default 1)." },
-        },
-        additionalProperties: false,
-      },
-      interrupt_policy: "cancel",
-    },
-    {
-      name: "equip_item",
-      description: "Equip an item from inventory into hand, off-hand, or armor slot.",
-      params_schema: {
-        type: "object",
-        required: ["item_name"],
-        properties: {
-          item_name: { type: "string", minLength: 1, description: "Item name to equip (e.g. 'stone_pickaxe', 'wooden_sword', 'cooked_beef')." },
-          destination: {
-            type: "string",
-            enum: ["hand", "off-hand", "head", "torso", "legs", "feet"],
-            description: "Target equipment slot (default 'hand').",
-          },
-        },
-        additionalProperties: false,
-      },
-      interrupt_policy: "cancel",
-    },
-    {
-      name: "manage_chest",
-      description: "List, deposit, or withdraw items from the nearest placed chest.",
-      params_schema: {
-        type: "object",
-        required: ["action"],
-        properties: {
-          action: { type: "string", enum: ["list", "deposit", "withdraw"], description: "Chest operation." },
-          item_name: { type: "string", minLength: 1, description: "Item name (required for deposit/withdraw)." },
-          count: { type: "integer", minimum: 1, maximum: 64, description: "Item count (default 1)." },
-        },
-        additionalProperties: false,
-      },
-      interrupt_policy: "cancel",
-    },
-    {
-      name: "build_structure",
-      description:
-        "Construct a real 3D structure (e.g., an enclosed 5x5 starter_house with walls, doorway, windows, roof, and interior crafting table/torches) using inventory materials.",
+        "Instantly register a building blueprint (preset or custom voxel blocks) on open ground so System-1 Jev constructs it incrementally via build_next:<name> without freezing combat/survival reflexes.",
       params_schema: {
         type: "object",
         required: ["kind"],
         properties: {
+          name: { type: "string", minLength: 1, maxLength: 48, description: "Short blueprint name (defaults to kind)." },
           kind: {
             type: "string",
-            enum: ["starter_house", "shelter_box", "watchtower", "crafting_station"],
-            description: "Blueprint kind to construct.",
+            enum: ["starter_house", "watchtower", "shelter_box", "bridge", "fence_enclosure", "crafting_station", "custom"],
+            description: "Architectural preset or 'custom' voxel design.",
           },
-          material: {
-            type: "string",
-            minLength: 1,
-            description: "Preferred building block (e.g. 'oak_planks', 'cobblestone', 'dirt'; auto-selects from inventory/logs if omitted).",
+          material: { type: "string", minLength: 1, description: "Optional preferred building block (e.g. 'birch_planks', 'cobblestone')." },
+          origin_x: { type: "integer", description: "Optional ground center X (auto-picks clear open ground if omitted)." },
+          origin_y: { type: "integer", description: "Optional ground Y." },
+          origin_z: { type: "integer", description: "Optional ground center Z." },
+          length: { type: "integer", minimum: 3, maximum: 16, description: "Optional span length for 'bridge' preset." },
+          voxels: {
+            type: "array",
+            maxItems: 400,
+            description: "Relative voxel list when kind='custom'.",
+            items: {
+              type: "object",
+              required: ["dx", "dy", "dz"],
+              properties: {
+                dx: { type: "integer" },
+                dy: { type: "integer" },
+                dz: { type: "integer" },
+                block: { type: "string", minLength: 1 },
+              },
+              additionalProperties: false,
+            },
           },
-          origin_x: { type: "integer", description: "Optional center X coordinate (defaults to flat ground near bot)." },
-          origin_y: { type: "integer", description: "Optional ground Y coordinate." },
-          origin_z: { type: "integer", description: "Optional center Z coordinate." },
         },
         additionalProperties: false,
       },
@@ -225,10 +149,10 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
   return {
     protocol_version: "om-body/0-alpha",
     body_id: bodyId,
-    display_name: "Minecraft Survival Avatar",
+    display_name: "Minecraft Companion Avatar",
     kind_label: "game_avatar",
     description:
-      "Mineflayer Minecraft Java survival avatar supporting dynamic Lobby -> Server joining (Offline/AuthMe/MSA), TypeSafe Jev discrete tactics, crafting, mining, and 3D shelter construction.",
+      "Jev-native multiplayer Minecraft Java companion with rich 8-dimension world perception, bidirectional player chat, smooth GoalFollow/combat/item handovers, incremental blueprints, and 4 Hz local survival reflexes.",
     supported_action_modes: ["discrete_choice"],
     media_streams: [
       {
@@ -243,20 +167,29 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     decision_axes: [
       {
         name: "combat_stance",
-        instructions: "Choose how aggressively to respond to nearby hostile mobs.",
+        instructions: "Choose how to handle nearby hostile mobs.",
         choices: {
-          defensive: "Prioritize survival, evade creepers/skeletons, and retreat to shelter when hurt",
-          balanced: "Fight isolated weak hostiles when healthy; flee overwhelming danger",
-          aggressive: "Actively engage nearby hostile mobs with best equipped weapon",
+          defensive: "Prioritize safety, evade creepers/skeletons, and shield/retreat when hurt",
+          balanced: "Defend teammates and fight manageable hostiles; flee overwhelming danger",
+          aggressive: "Actively engage nearby hostiles with best weapon and armor",
         },
       },
       {
         name: "movement_pace",
         instructions: "Choose movement speed and caution level.",
         choices: {
-          cautious: "Avoid risky drops and sprint only when fleeing",
+          cautious: "Avoid risky drops and move carefully around structures and cliffs",
           normal: "Standard survival pathfinding pace",
-          urgent: "Sprint whenever hunger allows to escape danger or reach shelter quickly",
+          urgent: "Sprint to keep up with teammates, escape danger, or rescue players",
+        },
+      },
+      {
+        name: "social_focus",
+        instructions: "Balance staying close to human teammates vs executing independent tasks.",
+        choices: {
+          stay_close: "Prioritize following, protecting, and handing items to nearby teammates",
+          balanced: "Work on the active goal while staying aware of teammate threats and chat",
+          task_focused: "Focus on gathering, crafting, mining, or building the active blueprint",
         },
       },
     ],
@@ -273,16 +206,16 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
       {
         name: "minecraft-ops",
         description:
-          "Operational runbook for connecting, gathering, crafting, building houses, and surviving in Minecraft via dual-brain control.",
+          "Operational runbook for playing naturally as a dual-brain multiplayer Minecraft companion via pure natural-language directives.",
         content: loadSkillContent(),
       },
     ],
     require_safety_unlock: false,
     watchdog_ms: 20_000,
     hysteresis_hint: {
-      switch_margin: 0.15,
-      min_commit_ms: 1_500,
+      switch_margin: 0.12,
+      min_commit_ms: 800,
     },
-    max_rate_hz: 2,
+    max_rate_hz: 5,
   };
 }

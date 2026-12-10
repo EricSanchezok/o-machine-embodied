@@ -36,8 +36,8 @@ Best suited for sandbox and action games (Minecraft, Terraria, Factorio, mobile 
      --timeout-ms 5000
    ```
 2. Declare `supported_action_modes: ["discrete_choice"]`, Body-specific `decision_axes[]` (e.g., `combat_stance`, `movement_pace`), and `escalation_codes[]` in `body.handshake`.
-3. Each perception tick (`body.perception`), the Body proposes only currently valid `options[]` (`chop_nearest_tree`, `flee_danger`, `eat_food`, ...). `DjevDriver` evaluates `action`, every `decision_axis`, and `escalation` in a single parallel forward pass with calibrated probabilities (`top1_probability`, `normalized_entropy`), feeding `oms-ext-embodied`'s hysteresis and three-gate `EscalationGate`.
-4. Reserve System-2 `domain_tools` (`body.invoke_tool`) for strategic or multi-step operations (`join_server`, `craft_item`, `build_structure`, `manage_chest`) that temporarily pause normal S1 output while keeping urgent emergency interrupts active.
+3. Each perception tick (`body.perception`), the Body dynamically builds only currently executable, evidence-annotated `options[]` (`follow:<player>`, `protect:<player>`, `mine:<block>`, `craft:<item>`, `build_next:<name>`, `travel_to:<landmark>`, `flee_danger`, `eat:<food>`, ...). `DjevDriver` evaluates `action`, every `decision_axis`, and `escalation` in a single parallel forward pass with calibrated probabilities (`top1_probability`, `normalized_entropy`), feeding `oms-ext-embodied`'s hysteresis and three-gate `EscalationGate`.
+4. Keep System-2 `domain_tools` (`body.invoke_tool`) lean and non-blocking for lifecycle, social dialogue, or generative specs (`join_server`, `chat`, `pin_waypoint`, `design_blueprint`), letting pure natural-language `set_directive` drive System-1 continuously so threats can always preempt in-progress travel, mining, or building.
 
 ## Pattern 3: Fast OpenAI-compatible structured JSON (`open_ai_chat`)
 

@@ -1,14 +1,15 @@
 /**
- * `MinecraftBodyAdapter` implementing O-Machine's `om-body/0-alpha` Body Protocol.
+ * `MinecraftBodyAdapter` v0.2 — Jev-Native Multiplayer Companion for O-Machine (`om-body/0-alpha`).
  *
- * Lifecycle:
- * - Boots in Lobby state (`connected: false`, `options: []`) so `oms-ext-embodied`
- *   cleanly skips remote Cerebellum ticks until the Brain invokes `join_server`.
- * - Dynamically connects to Offline, AuthMeReloaded, saved `0600` profile, or Microsoft
- *   Device Code Flow Minecraft servers with strict password redaction.
- * - Continuously streams atomic `body.perception` ticks (2 Hz connected, 0.5 Hz lobby),
- *   executes TypeSafe `Jev` discrete tactics (`MinecraftTactics`), enforces an independent
- *   System-0 safe-stop watchdog, and optionally serves a live 3D `prismarine-viewer` window.
+ * Clean 3-layer separation:
+ * - System-2 Brain: 6 instant non-blocking tools (`join_server`, `leave_server`, `server_status`,
+ *   `chat`, `pin_waypoint`, `design_blueprint`) + pure natural-language `set_directive`.
+ * - System-1 Cerebellum (TypeSafe Jev, up to 5 Hz event-driven): dynamically rebuilt legal action
+ *   space over rich 8-dimension world perception (`follow`, `protect`, `give`, `mine`, `craft`,
+ *   `smelt`, `build_next`, `sleep`, `place_torch`, `travel_to`, combat & scouting).
+ * - System-0 Spinal Reflexes (4 Hz local): lava, drowning, point-blank creeper, auto-armor pickup.
+ * - Bidirectional ChatBridge: coalesces incoming player chat/whispers and wakes the Brain via
+ *   non-halting `BodyEvent::Alert` (`halt_cerebellum: false`) so Jev never freezes while replying.
  */
 
 import {
@@ -32,7 +33,6 @@ import collectBlockPkg from "mineflayer-collectblock";
 import pathfinderPkg from "mineflayer-pathfinder";
 import pvpPkg from "mineflayer-pvp";
 import toolPkg from "mineflayer-tool";
-import type { Vec3 } from "vec3";
 
 import {
   performAuthMeHandshake,
@@ -40,12 +40,15 @@ import {
   SecretRedactor,
   type ServerProfile,
 } from "./auth.js";
+import { BlueprintManager } from "./blueprint.js";
 import { buildHandshake } from "./handshake.js";
+import { WorldMemory } from "./memory.js";
 import {
   buildPerceptionFrame,
   type ChatCueRecord,
   findNearestHostiles,
 } from "./perception.js";
+import { attachLocalReflexes } from "./reflex.js";
 import { MinecraftTactics } from "./tactics.js";
 import {
   dispatchMinecraftTool,
@@ -53,6 +56,9 @@ import {
   type MinecraftToolHost,
 } from "./tools.js";
 import { startPrismarineViewer, type ViewerHandle } from "./viewer.js";
+
+const AUTHME_SYSTEM_NOISE =
+  /please\s+(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
 
 export interface MinecraftAdapterOptions {
   bodyId?: string;
@@ -68,6 +74,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly bodyId: string;
   private readonly profiles: ProfileStore;
   private readonly redactor = new SecretRedactor();
+  private readonly memory = new WorldMemory();
+  private readonly blueprints = new BlueprintManager();
   private readonly tactics = new MinecraftTactics();
   private readonly viewerPort?: number;
   private readonly firstPerson: boolean;
@@ -77,14 +85,22 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private bot: Bot | null = null;
   private viewer: ViewerHandle | null = null;
+  private detachReflexes: (() => void) | null = null;
   private serverLabel: string | null = null;
-  private shelterPos: Vec3 | null = null;
-  private recentChat: ChatCueRecord[] = [];
+  private recentCues: ChatCueRecord[] = [];
   private sequence = 0;
   private lastDirectiveRevision = 0;
   private lastCommandAtMs = 0;
   private lastLowHealthAlertMs = 0;
+  private lastPerceptionEmitMs = 0;
+  private minPerceptionIntervalMs = 200;
   private activeSession: BodySessionHandle | null = null;
+
+  // Bidirectional ChatBridge coalescing buffer (non-halting Brain wakeup).
+  private pendingChatLines: string[] = [];
+  private chatFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private chatWakeSeq = 0;
+  private lastChatWakeMs = 0;
 
   constructor(options: MinecraftAdapterOptions = {}) {
     super();
@@ -109,12 +125,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.serverLabel;
   }
 
-  getShelterPos(): Vec3 | null {
-    return this.shelterPos;
+  getMemory(): WorldMemory {
+    return this.memory;
   }
 
-  setShelterPos(pos: Vec3 | null): void {
-    this.shelterPos = pos;
+  getBlueprints(): BlueprintManager {
+    return this.blueprints;
   }
 
   getProfiles(): ProfileStore {
@@ -125,8 +141,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.redactor;
   }
 
-  stopTactics(): void {
-    this.tactics.stopAll(this.bot);
+  pushCue(text: string): void {
+    this.recentCues.push({
+      text: this.redactor.scrub(text),
+      timestampMs: unixNowMs(),
+    });
+    if (this.recentCues.length > 24) {
+      this.recentCues = this.recentCues.slice(-12);
+    }
   }
 
   async onExecute(cmd: BodyExecuteCommand): Promise<BodyExecuteAck> {
@@ -136,6 +158,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         status: "stale_dropped",
         reason: `stale directive_revision ${cmd.directive_revision} < ${this.lastDirectiveRevision}`,
       };
+    }
+    if (cmd.directive_revision > this.lastDirectiveRevision) {
+      this.memory.clearTabu();
     }
     this.lastDirectiveRevision = cmd.directive_revision;
     this.lastCommandAtMs = unixNowMs();
@@ -161,9 +186,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       cmd.payload.option_id,
       cmd.payload.axis_choices,
       cmd.directive_revision,
-      this.shelterPos,
-      (kind, detail) => {
-        this.log(`tactic event: ${kind} (${detail})`);
+      {
+        memory: this.memory,
+        blueprints: this.blueprints,
+        onActionFinished: (optionId, ok, detail) => {
+          this.memory.recordOutcome(optionId, ok, detail);
+          this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
+          void this.emitPerceptionIfReady();
+        },
+        onCue: (text) => this.pushCue(text),
       },
     );
 
@@ -184,9 +215,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       sequence: seq,
       bot: this.bot,
       serverLabel: this.serverLabel,
-      shelterPos: this.shelterPos,
+      memory: this.memory,
+      blueprints: this.blueprints,
       activeExecution: this.tactics.getActiveExecution(this.bot),
-      recentChat: this.recentChat,
+      recentCues: this.recentCues,
       redactor: this.redactor,
     });
 
@@ -219,11 +251,22 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     cancel: ToolCancelToken,
   ): Promise<ToolResponse> {
     const result = await dispatchMinecraftTool(cmd, this, session, cancel);
+    // Push an updated perception immediately after pin_waypoint / design_blueprint / join_server
+    // so Jev sees the brand-new option without waiting for the periodic tick.
+    if (
+      !result.is_error &&
+      (cmd.tool_name === "pin_waypoint" ||
+        cmd.tool_name === "design_blueprint" ||
+        cmd.tool_name === "join_server")
+    ) {
+      void this.emitPerceptionIfReady(true);
+    }
     return { result };
   }
 
   async onDisconnected(reason: string): Promise<void> {
     this.activeSession = null;
+    this.clearChatFlushTimer();
     this.tactics.stopAll(this.bot);
     this.log(`O-Machine transport disconnected (${reason}); tactics halted safely.`);
   }
@@ -234,7 +277,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     stopSignal: AbortSignal,
   ): Promise<void> {
     this.activeSession = session;
-    const connectedIntervalMs = Math.max(250, Math.round(1000 / Math.min(ack.negotiated_max_rate_hz, 2)));
+    const rateHz = Math.min(Math.max(1, ack.negotiated_max_rate_hz), 5);
+    this.minPerceptionIntervalMs = Math.max(180, Math.round(1000 / rateHz));
+    const connectedHeartbeatMs = Math.max(400, Math.round(1000 / Math.min(rateHz, 2.5)));
     const lobbyIntervalMs = 2_000;
 
     while (!stopSignal.aborted) {
@@ -251,25 +296,44 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.log(`System-0 watchdog halted tactics after ${this.watchdogMs}ms without commands.`);
       }
 
-      const seq = ++this.sequence;
-      const frame = buildPerceptionFrame({
-        sequence: seq,
-        bot: this.bot,
-        serverLabel: this.serverLabel,
-        shelterPos: this.shelterPos,
-        activeExecution: this.tactics.getActiveExecution(this.bot),
-        recentChat: this.recentChat,
-        redactor: this.redactor,
-      });
+      const ok = await this.emitPerceptionIfReady(true);
+      if (!ok) break;
 
-      try {
-        await session.emitPerception(frame);
-      } catch {
-        break;
-      }
-
-      const waitMs = this.bot && this.bot.entity ? connectedIntervalMs : lobbyIntervalMs;
+      const waitMs = this.bot && this.bot.entity ? connectedHeartbeatMs : lobbyIntervalMs;
       await sleepAbortable(waitMs, stopSignal);
+    }
+  }
+
+  /**
+   * Emits a fresh atomic `body.perception` frame, debounced to `minPerceptionIntervalMs` (up to 5 Hz)
+   * so event-driven completions and chat/combat spikes trigger immediate TypeSafe Jev decisions.
+   */
+  async emitPerceptionIfReady(force = false): Promise<boolean> {
+    const session = this.activeSession;
+    if (!session) return false;
+    const now = unixNowMs();
+    if (!force && now - this.lastPerceptionEmitMs < this.minPerceptionIntervalMs) {
+      return true;
+    }
+    this.lastPerceptionEmitMs = now;
+
+    const seq = ++this.sequence;
+    const frame = buildPerceptionFrame({
+      sequence: seq,
+      bot: this.bot,
+      serverLabel: this.serverLabel,
+      memory: this.memory,
+      blueprints: this.blueprints,
+      activeExecution: this.tactics.getActiveExecution(this.bot),
+      recentCues: this.recentCues,
+      redactor: this.redactor,
+    });
+
+    try {
+      await session.emitPerception(frame);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -277,7 +341,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     params: JoinServerParams,
     onProgress: (msg: string) => Promise<void>,
   ): Promise<Record<string, unknown>> {
-    // Merge optional saved profile with explicit overrides.
     const saved = params.profile ? this.profiles.get(params.profile) : undefined;
     if (params.profile && !saved) {
       throw new Error(`Saved Minecraft server profile '${params.profile}' not found.`);
@@ -309,7 +372,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.profiles.save(params.save_profile, profileToSave);
     }
 
-    // Disconnect any previous server cleanly before rejoining.
     if (this.bot) {
       await this.leaveServer("switching server");
     }
@@ -331,7 +393,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
     });
 
-    // Attach core Mineflayer plugins cleanly.
     bot.loadPlugin(pathfinderPkg.pathfinder);
     bot.loadPlugin(collectBlockPkg.plugin);
     bot.loadPlugin(pvpPkg.plugin);
@@ -374,10 +435,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
     this.bot = bot;
     this.serverLabel = `${host}:${port}`;
-    this.recentChat = [];
+    this.recentCues = [];
+    this.memory.reset();
+    this.blueprints.clear();
+    this.memory.setLandmark("spawn", bot.entity.position, "spawn", "Initial spawn point");
     this.wireBotEvents(bot);
 
-    // Optional AuthMe silent /register & /login handshake!
     let authMeResult = {
       authenticated: true,
       actionTaken: "none" as "none" | "registered" | "logged_in" | "already_logged_in",
@@ -392,7 +455,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       }
     }
 
-    // Optional live 3D prismarine-viewer startup.
     let viewerUrl: string | null = null;
     if (this.viewerPort && !this.viewer) {
       try {
@@ -422,6 +484,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   async leaveServer(reason = "requested by Brain"): Promise<string> {
     this.tactics.stopAll(this.bot);
+    this.clearChatFlushTimer();
+    if (this.detachReflexes) {
+      this.detachReflexes();
+      this.detachReflexes = null;
+    }
     if (this.viewer) {
       this.viewer.close();
       this.viewer = null;
@@ -442,16 +509,89 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       : "Already in Lobby.";
   }
 
+  /**
+   * Queues an incoming player chat message (scrubbed) and wakes the System-2 Brain after a short
+   * 1.2s burst-coalescing window without pausing the System-1 Cerebellum (`halt_cerebellum: false`).
+   */
+  handleIncomingPlayerChat(username: string, message: string, channel: "chat" | "whisper"): void {
+    const cleanMsg = this.redactor.scrub(message).trim();
+    if (!cleanMsg || AUTHME_SYSTEM_NOISE.test(cleanMsg)) return;
+
+    const bot = this.bot;
+    let distNote = "";
+    if (bot?.entity && bot.players[username]?.entity) {
+      const pEnt = bot.players[username]!.entity!;
+      const d = pEnt.position.distanceTo(bot.entity.position).toFixed(1);
+      const held = (pEnt as unknown as { heldItem?: { name?: string } | null }).heldItem?.name;
+      distNote = held ? ` (${d}m away, holding ${held})` : ` (${d}m away)`;
+    }
+
+    const prefix = channel === "whisper" ? `[whisper from ${username}${distNote}]` : `<${username}${distNote}>`;
+    const formatted = `${prefix} ${cleanMsg}`;
+    this.pushCue(formatted);
+    this.pendingChatLines.push(formatted);
+    void this.emitPerceptionIfReady();
+
+    if (!this.chatFlushTimer) {
+      const sinceLast = unixNowMs() - this.lastChatWakeMs;
+      const delayMs = Math.max(1_200, 2_500 - sinceLast);
+      this.chatFlushTimer = setTimeout(() => {
+        this.chatFlushTimer = null;
+        this.flushPendingChatToBrain();
+      }, delayMs);
+    }
+  }
+
+  private flushPendingChatToBrain(): void {
+    if (this.pendingChatLines.length === 0) return;
+    const batch = this.pendingChatLines.splice(0, 6);
+    this.chatWakeSeq += 1;
+    this.lastChatWakeMs = unixNowMs();
+
+    const summary = `Player spoke in Minecraft — reply naturally via chat() and update natural-language set_directive() if needed: ${batch.join(" | ")}`;
+    this.log(`chat bridge wakeup #${this.chatWakeSeq}: ${batch.join(" | ")}`);
+    void this.activeSession?.emitEvent({
+      event_kind: "alert",
+      code: `player_request_${this.chatWakeSeq}`,
+      urgency: "high",
+      halt_cerebellum: false,
+      summary,
+    });
+  }
+
+  private clearChatFlushTimer(): void {
+    if (this.chatFlushTimer) {
+      clearTimeout(this.chatFlushTimer);
+      this.chatFlushTimer = null;
+    }
+    this.pendingChatLines = [];
+  }
+
   private wireBotEvents(bot: Bot): void {
+    if (this.detachReflexes) {
+      this.detachReflexes();
+    }
+    this.detachReflexes = attachLocalReflexes(bot, {
+      isPreempting: () => this.tactics.isReflexActive(),
+      preempt: (label, fn) => {
+        this.tactics.runReflexPreempt(bot, label, fn, () => {
+          void this.emitPerceptionIfReady();
+        });
+      },
+      onCue: (text) => {
+        this.pushCue(text);
+        void this.emitPerceptionIfReady();
+      },
+    });
+
     bot.on("chat", (username, message) => {
       if (username === bot.username) return;
-      this.recentChat.push({
-        text: this.redactor.scrub(`<${username}> ${message}`),
-        timestampMs: unixNowMs(),
-      });
-      if (this.recentChat.length > 20) {
-        this.recentChat = this.recentChat.slice(-10);
-      }
+      this.handleIncomingPlayerChat(username, message, "chat");
+    });
+
+    bot.on("whisper", (username, message) => {
+      if (username === bot.username) return;
+      this.handleIncomingPlayerChat(username, message, "whisper");
     });
 
     bot.on("health", () => {
@@ -463,6 +603,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         const threat = hostiles[0]
           ? `nearest hostile: ${hostiles[0].name} at ${hostiles[0].distance.toFixed(1)}m`
           : "environmental/fall damage";
+        this.pushCue(`Low health (${Math.round(hp)}/20 HP, ${threat})`);
+        void this.emitPerceptionIfReady();
         void this.activeSession?.emitEvent({
           event_kind: "alert",
           code: "low_health_danger",
@@ -474,19 +616,28 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     });
 
     bot.on("death", () => {
+      if (bot.entity) {
+        this.memory.setLandmark("last_death", bot.entity.position, "death", "Dropped gear location");
+      }
       this.tactics.stopAll(bot);
+      this.pushCue("Avatar died and respawned; gear location saved as landmark 'last_death'.");
       void this.activeSession?.emitEvent({
         event_kind: "alert",
         code: "low_health_danger",
         urgency: "high",
         halt_cerebellum: true,
-        summary: "Minecraft avatar died and respawned; re-evaluate survival plan.",
+        summary: "Minecraft avatar died and respawned (death coordinates saved as 'last_death').",
       });
     });
 
     bot.on("end", (endReason) => {
       if (this.bot === bot) {
         this.tactics.stopAll(bot);
+        this.clearChatFlushTimer();
+        if (this.detachReflexes) {
+          this.detachReflexes();
+          this.detachReflexes = null;
+        }
         if (this.viewer) {
           this.viewer.close();
           this.viewer = null;
@@ -505,7 +656,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve) => {
+  return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve();
       return;
