@@ -102,7 +102,8 @@ const REGISTER_PROMPT_RE = /\/register|please register|not registered|注册/i;
 const LOGIN_PROMPT_RE = /\/login|please login|log in|登录/i;
 const AUTH_SUCCESS_RE =
   /successfully (registered|logged in)|successful login|already logged in|登录成功|注册成功|welcome back/i;
-const AUTH_FAIL_RE = /wrong password|invalid password|密码错误|incorrect password/i;
+const AUTH_FAIL_RE =
+  /wrong password|invalid password|密码错误|incorrect password|max number of registration/i;
 
 /**
  * Waits briefly for AuthMeReloaded prompts on a freshly spawned Mineflayer bot,
