@@ -432,7 +432,8 @@ function isBuiltBlockName(name: string): boolean {
 /**
  * Checks whether a log block is part of a natural tree rather than a cabin pillar touching planks/doors/glass.
  */
-export function isNaturalTreeLog(bot: Bot, pos: Vec3): boolean {
+export function isNaturalTreeLog(bot: Bot, pos: Vec3 | null | undefined): boolean {
+  if (!pos) return true;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
       for (let dz = -1; dz <= 1; dz++) {
@@ -524,9 +525,9 @@ function scanVisibleResources(
   for (const blockName of targets) {
     if (!canHarvestBlock(blockName, inv)) continue;
     const b = bot.findBlock({
-      matching: (blk) =>
-        blk.name === blockName &&
-        (!LOG_BLOCK_NAMES.has(blk.name) || isNaturalTreeLog(bot, blk.position)),
+      matching: (blk) => blk.name === blockName,
+      useExtraInfo: (blk) =>
+        !LOG_BLOCK_NAMES.has(blk.name) || isNaturalTreeLog(bot, blk.position),
       maxDistance: LOG_BLOCK_NAMES.has(blockName) ? 32 : 22,
     });
     if (b) {

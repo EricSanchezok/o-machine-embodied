@@ -72,13 +72,23 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       const k = keyOf(p);
       return blocks.get(k) ?? { name: "air", position: p.floored(), light: (overrides["light"] as number) ?? 15 };
     },
-    findBlock: (opts: { matching: (b: { name: string; position: Vec3 }) => boolean; maxDistance?: number }) => {
+    findBlock: (opts: {
+      matching: (b: { name: string; position: Vec3 | null }) => boolean;
+      useExtraInfo?: (b: { name: string; position: Vec3 }) => boolean;
+      maxDistance?: number;
+    }) => {
       const maxD = opts.maxDistance ?? 24;
       let best: { name: string; position: Vec3 } | null = null;
       let bestD = Number.POSITIVE_INFINITY;
       for (const blk of blocks.values()) {
         const d = blk.position.distanceTo(botPos);
-        if (d <= maxD && d < bestD && opts.matching(blk)) {
+        // Mirror real Mineflayer's `isBlockInSection` pre-filter where `position` is null inside `matching`.
+        if (
+          d <= maxD &&
+          d < bestD &&
+          opts.matching({ name: blk.name, position: null }) &&
+          (!opts.useExtraInfo || opts.useExtraInfo(blk))
+        ) {
           best = blk;
           bestD = d;
         }

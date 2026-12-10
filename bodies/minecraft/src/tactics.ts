@@ -531,9 +531,8 @@ export class MinecraftTactics {
     if (optionId.startsWith("mine:")) {
       const blockName = optionId.slice("mine:".length);
       const target = bot.findBlock({
-        matching: (b) =>
-          b.name === blockName &&
-          (!LOG_BLOCK_NAMES.has(b.name) || isNaturalTreeLog(bot, b.position)),
+        matching: (b) => b.name === blockName,
+        useExtraInfo: (b) => !LOG_BLOCK_NAMES.has(b.name) || isNaturalTreeLog(bot, b.position),
         maxDistance: LOG_BLOCK_NAMES.has(blockName) ? 32 : 22,
       });
       if (!target) {
