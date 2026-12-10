@@ -98,10 +98,10 @@ export interface AuthMeResult {
   note: string;
 }
 
-const REGISTER_PROMPT_RE = /\/register|please register|注册/i;
+const REGISTER_PROMPT_RE = /\/register|please register|not registered|注册/i;
 const LOGIN_PROMPT_RE = /\/login|please login|log in|登录/i;
 const AUTH_SUCCESS_RE =
-  /successfully (registered|logged in)|already logged in|登录成功|注册成功|welcome back/i;
+  /successfully (registered|logged in)|successful login|already logged in|登录成功|注册成功|welcome back/i;
 const AUTH_FAIL_RE = /wrong password|invalid password|密码错误|incorrect password/i;
 
 /**
@@ -114,6 +114,7 @@ export async function performAuthMeHandshake(
   password: string,
   redactor: SecretRedactor,
   timeoutMs = 8_000,
+  earlyMessages: readonly string[] = [],
 ): Promise<AuthMeResult> {
   redactor.register(password);
 
@@ -170,6 +171,13 @@ export async function performAuthMeHandshake(
     };
 
     bot.on("messagestr", onMessage);
+
+    // Replay any early join/AuthMe messages captured during the spawn window so we never miss
+    // a fast server prompt that arrived before `spawn` resolved.
+    for (const early of earlyMessages) {
+      if (settled) break;
+      onMessage(early);
+    }
 
     // If the server doesn't emit a prompt within 2.5s, proactively try /login
     // once (covers custom-localized AuthMe plugins or silent servers).

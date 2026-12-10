@@ -398,6 +398,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     bot.loadPlugin(pvpPkg.plugin);
     bot.loadPlugin(toolPkg.plugin);
 
+    // Capture early AuthMe join banners that arrive during or right before `spawn`.
+    const earlyMessages: string[] = [];
+    const onEarlyMessage = (msg: string) => {
+      earlyMessages.push(msg);
+      if (earlyMessages.length > 20) earlyMessages.shift();
+    };
+    bot.on("messagestr", onEarlyMessage);
+
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup();
@@ -448,11 +456,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     };
     if (password) {
       await onProgress("Completing AuthMe authentication silently...");
-      authMeResult = await performAuthMeHandshake(bot, password, this.redactor);
+      bot.off("messagestr", onEarlyMessage);
+      authMeResult = await performAuthMeHandshake(bot, password, this.redactor, 8_000, earlyMessages);
       if (!authMeResult.authenticated) {
         await this.leaveServer("AuthMe authentication failed");
         throw new Error(authMeResult.note);
       }
+    } else {
+      bot.off("messagestr", onEarlyMessage);
     }
 
     let viewerUrl: string | null = null;
