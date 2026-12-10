@@ -88,6 +88,25 @@ export interface ViewerHandle {
   close(): void;
 }
 
+export interface SceneMobFx {
+  id: number;
+  name: string;
+  pos: { x: number; y: number; z: number };
+  yaw: number;
+}
+
+export interface ScenePlayerTagFx {
+  username: string;
+  pos: { x: number; y: number; z: number };
+}
+
+export interface SceneBedFx {
+  key: string;
+  pos: { x: number; y: number; z: number };
+  yaw: number;
+  colorHex: number;
+}
+
 export interface SelfAvatarFxState {
   visible: boolean;
   pos: { x: number; y: number; z: number };
@@ -102,6 +121,9 @@ export interface SelfAvatarFxState {
   shotSeq: number;
   shotFrom: { x: number; y: number; z: number } | null;
   shotTo: { x: number; y: number; z: number } | null;
+  mobs: SceneMobFx[];
+  players: ScenePlayerTagFx[];
+  beds: SceneBedFx[];
 }
 
 interface CinemaTelemetryFrame {
@@ -605,11 +627,18 @@ function buildCustomIndexHtml(): string {
           shieldMesh: null,
           slashRing: null,
           hitFlash: null,
+          hitPos: null,
           arrowGroup: null,
           arrowStreak: null,
           sleepRig: null,
           sleepTorso: null,
           zzzSprites: [],
+          mobGroup: null,
+          mobPool: {},
+          tagGroup: null,
+          tagPool: {},
+          bedGroup: null,
+          bedPool: {},
           lastFxMs: 0,
           hasPos: false,
           curPos: { x: 0, y: 0, z: 0 },
@@ -626,6 +655,224 @@ function buildCustomIndexHtml(): string {
         function makeBox(T, w, h, d, color, extra) {
           var matOpts = Object.assign({ color: color }, extra || {});
           return new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshBasicMaterial(matOpts));
+        }
+
+        function makeNametagSprite(T, username) {
+          var c = document.createElement('canvas');
+          c.width = 256;
+          c.height = 52;
+          var ctx = c.getContext('2d');
+          ctx.clearRect(0, 0, 256, 52);
+          ctx.font = '600 24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          var tw = Math.min(228, Math.max(76, ctx.measureText(username).width + 26));
+          var rx = (256 - tw) / 2;
+          ctx.fillStyle = 'rgba(10, 14, 24, 0.56)';
+          ctx.beginPath();
+          var r = 8;
+          ctx.moveTo(rx + r, 6);
+          ctx.lineTo(rx + tw - r, 6);
+          ctx.quadraticCurveTo(rx + tw, 6, rx + tw, 6 + r);
+          ctx.lineTo(rx + tw, 46 - r);
+          ctx.quadraticCurveTo(rx + tw, 46, rx + tw - r, 46);
+          ctx.lineTo(rx + r, 46);
+          ctx.quadraticCurveTo(rx, 46, rx, 46 - r);
+          ctx.lineTo(rx, 6 + r);
+          ctx.quadraticCurveTo(rx, 6, rx + r, 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(username, 128, 27);
+          var tex = new T.CanvasTexture(c);
+          var mat = new T.SpriteMaterial({
+            map: tex,
+            transparent: true,
+            depthWrite: false,
+            alphaTest: 0.01
+          });
+          var sp = new T.Sprite(mat);
+          sp.__omOwned = true;
+          sp.scale.set(1.52, 0.31, 1);
+          return sp;
+        }
+
+        function makeZombieFaceMat(T) {
+          var c = document.createElement('canvas');
+          c.width = 64;
+          c.height = 64;
+          var ctx = c.getContext('2d');
+          ctx.fillStyle = '#567d46';
+          ctx.fillRect(0, 0, 64, 64);
+          // Subtle Minecraft zombie pixel texture noise
+          ctx.fillStyle = '#476939';
+          ctx.fillRect(0, 0, 64, 10);
+          ctx.fillRect(8, 12, 8, 8);
+          ctx.fillRect(48, 16, 8, 8);
+          ctx.fillStyle = '#648f52';
+          ctx.fillRect(16, 8, 16, 8);
+          ctx.fillRect(40, 48, 16, 8);
+          // Iconic hollow dark square Zombie eyes
+          ctx.fillStyle = '#141f11';
+          ctx.fillRect(8, 28, 16, 10);
+          ctx.fillRect(40, 28, 16, 10);
+          // Nose & dark zombie frown
+          ctx.fillStyle = '#3c5930';
+          ctx.fillRect(26, 36, 12, 8);
+          ctx.fillStyle = '#25381e';
+          ctx.fillRect(20, 48, 24, 8);
+          var faceTex = new T.CanvasTexture(c);
+          faceTex.magFilter = T.NearestFilter;
+          faceTex.minFilter = T.NearestFilter;
+          var greenMat = new T.MeshBasicMaterial({ color: 0x4f753f });
+          var darkGreenMat = new T.MeshBasicMaterial({ color: 0x426334 });
+          var faceMat = new T.MeshBasicMaterial({ map: faceTex });
+          // -Z (index 5) is forward!
+          return [greenMat, greenMat, darkGreenMat, darkGreenMat, greenMat, faceMat];
+        }
+
+        function makeCreeperFaceMat(T) {
+          var c = document.createElement('canvas');
+          c.width = 64;
+          c.height = 64;
+          var ctx = c.getContext('2d');
+          ctx.fillStyle = '#4ea844';
+          ctx.fillRect(0, 0, 64, 64);
+          // Classic Minecraft speckled Creeper camouflage pixels
+          var shades = ['#3e8e35', '#68be5e', '#8bd480', '#387e30'];
+          for (var py = 0; py < 8; py++) {
+            for (var px = 0; px < 8; px++) {
+              if ((px * 7 + py * 13) % 3 === 0) {
+                ctx.fillStyle = shades[(px + py * 3) % shades.length];
+                ctx.fillRect(px * 8, py * 8, 8, 8);
+              }
+            }
+          }
+          // Iconic black Creeper face (2 square eyes + nose + sad frowning mouth)
+          ctx.fillStyle = '#0d140c';
+          ctx.fillRect(8, 16, 16, 16);
+          ctx.fillRect(40, 16, 16, 16);
+          ctx.fillRect(24, 32, 16, 12);
+          ctx.fillRect(16, 40, 32, 12);
+          ctx.fillRect(16, 48, 8, 12);
+          ctx.fillRect(40, 48, 8, 12);
+          var faceTex = new T.CanvasTexture(c);
+          faceTex.magFilter = T.NearestFilter;
+          faceTex.minFilter = T.NearestFilter;
+          var sideMat = new T.MeshBasicMaterial({ color: 0x4ea844 });
+          var topMat = new T.MeshBasicMaterial({ color: 0x5cb852 });
+          var faceMat = new T.MeshBasicMaterial({ map: faceTex });
+          return [sideMat, sideMat, topMat, sideMat, sideMat, faceMat];
+        }
+
+        function buildCustomMob(T, kind) {
+          var g = new T.Group();
+          var tintTargets = [];
+          function reg(mesh) {
+            if (Array.isArray(mesh.material)) {
+              mesh.material.forEach(function(m) { tintTargets.push({ mat: m, base: m.color.getHex() }); });
+            } else if (mesh.material && mesh.material.color) {
+              tintTargets.push({ mat: mesh.material, base: mesh.material.color.getHex() });
+            }
+            return mesh;
+          }
+
+          var legs = [];
+          var arms = [];
+          if (kind === 'creeper') {
+            var cHead = reg(new T.Mesh(new T.BoxGeometry(0.50, 0.50, 0.50), makeCreeperFaceMat(T)));
+            cHead.position.set(0, 1.44, 0);
+            var cBody = reg(makeBox(T, 0.46, 0.76, 0.28, 0x4aa140));
+            cBody.position.set(0, 0.82, 0);
+            var legOffsets = [[-0.13, -0.22], [0.13, -0.22], [-0.13, 0.22], [0.13, 0.22]];
+            for (var li = 0; li < 4; li++) {
+              var pivot = new T.Group();
+              pivot.position.set(legOffsets[li][0], 0.44, legOffsets[li][1]);
+              var lMesh = reg(makeBox(T, 0.22, 0.44, 0.22, li % 2 === 0 ? 0x3e8c35 : 0x4ca642));
+              lMesh.position.set(0, -0.22, 0);
+              pivot.add(lMesh);
+              g.add(pivot);
+              legs.push(pivot);
+            }
+            g.add(cHead, cBody);
+          } else if (kind === 'skeleton' || kind === 'stray') {
+            var skHead = reg(makeBox(T, 0.48, 0.48, 0.48, 0xd8d8d0));
+            skHead.position.set(0, 1.66, 0);
+            var skBody = reg(makeBox(T, 0.44, 0.70, 0.22, 0xc8c8be));
+            skBody.position.set(0, 1.07, 0);
+            var skLegL = new T.Group();
+            skLegL.position.set(-0.12, 0.72, 0);
+            var skLegLM = reg(makeBox(T, 0.14, 0.72, 0.14, 0xd2d2c8));
+            skLegLM.position.set(0, -0.36, 0);
+            skLegL.add(skLegLM);
+            var skLegR = new T.Group();
+            skLegR.position.set(0.12, 0.72, 0);
+            var skLegRM = reg(makeBox(T, 0.14, 0.72, 0.14, 0xd2d2c8));
+            skLegRM.position.set(0, -0.36, 0);
+            skLegR.add(skLegRM);
+            legs.push(skLegL, skLegR);
+            g.add(skHead, skBody, skLegL, skLegR);
+          } else {
+            // Upright pixel-faithful Minecraft Zombie (head + torn teal shirt + outstretched zombie arms + indigo legs!)
+            var zHead = reg(new T.Mesh(new T.BoxGeometry(0.50, 0.50, 0.50), makeZombieFaceMat(T)));
+            zHead.position.set(0, 1.66, 0);
+            var zBody = reg(makeBox(T, 0.50, 0.72, 0.26, 0x118d99));
+            zBody.position.set(0, 1.06, 0);
+            // Two outstretched horizontal zombie arms reaching forward along -Z!
+            for (var ai = -1; ai <= 1; ai += 2) {
+              var aPivot = new T.Group();
+              aPivot.position.set(ai * 0.36, 1.32, 0);
+              var sleeve = reg(makeBox(T, 0.22, 0.22, 0.28, 0x118d99));
+              sleeve.position.set(0, 0, -0.10);
+              var forearm = reg(makeBox(T, 0.22, 0.22, 0.44, 0x527a42));
+              forearm.position.set(0, 0, -0.44);
+              aPivot.add(sleeve, forearm);
+              g.add(aPivot);
+              arms.push(aPivot);
+            }
+            for (var zi = -1; zi <= 1; zi += 2) {
+              var lPivot = new T.Group();
+              lPivot.position.set(zi * 0.13, 0.72, 0);
+              var pant = reg(makeBox(T, 0.23, 0.60, 0.24, 0x3b409e));
+              pant.position.set(0, -0.30, 0);
+              var shoe = reg(makeBox(T, 0.23, 0.12, 0.24, 0x4b5563));
+              shoe.position.set(0, -0.66, 0);
+              lPivot.add(pant, shoe);
+              g.add(lPivot);
+              legs.push(lPivot);
+            }
+            g.add(zHead, zBody);
+          }
+          g.__omTintTargets = tintTargets;
+          g.__omLegs = legs;
+          g.__omArms = arms;
+          g.__omKind = kind;
+          return g;
+        }
+
+        function buildVoxelBed(T, blanketHex) {
+          var g = new T.Group();
+          // 4 Oak Wood Legs
+          var legPos = [[-0.39, -0.39], [0.39, -0.39], [-0.39, 1.39], [0.39, 1.39]];
+          for (var i = 0; i < 4; i++) {
+            var leg = makeBox(T, 0.18, 0.22, 0.18, 0x855c33);
+            leg.position.set(legPos[i][0], 0.11, legPos[i][1]);
+            g.add(leg);
+          }
+          // Oak Wood Bed Frame
+          var frame = makeBox(T, 0.98, 0.14, 1.98, 0x9e6f3f);
+          frame.position.set(0, 0.25, 0.50);
+          // Cozy Mattress & Blanket (top sits cleanly at y = 0.57, exact match for horizontal sleeping Steve!)
+          var mattress = makeBox(T, 0.98, 0.25, 1.98, blanketHex || 0xf3f5f8);
+          mattress.position.set(0, 0.445, 0.50);
+          // Lower quilt fold accent for crisp depth under night lighting
+          var quilt = makeBox(T, 0.99, 0.05, 1.30, 0xe2e8f0);
+          quilt.position.set(0, 0.555, 0.80);
+          // Fluffy White Pillow at head end (-Z)
+          var pillow = makeBox(T, 0.84, 0.08, 0.44, 0xffffff);
+          pillow.position.set(0, 0.585, -0.18);
+          g.add(frame, mattress, quilt, pillow);
+          return g;
         }
 
         function makeSleepingSteveHeadMat(T) {
@@ -860,6 +1107,7 @@ function buildCustomIndexHtml(): string {
           for (var zi = 0; zi < 3; zi++) {
             var sm = new T.SpriteMaterial({ map: zTex, transparent: true, opacity: 0, depthWrite: false });
             var sp = new T.Sprite(sm);
+            sp.__omOwned = true;
             sp.scale.set(0.34, 0.34, 1);
             sRig.add(sp);
             fx.zzzSprites.push(sp);
@@ -867,6 +1115,15 @@ function buildCustomIndexHtml(): string {
           sRig.visible = false;
           fx.sleepRig = sRig;
           fx.root.add(sRig);
+
+          // 6. Clean Custom Mobs, Nametag Pills & Visible 2-Block Minecraft Beds
+          fx.mobGroup = new T.Group();
+          fx.mobPool = {};
+          fx.tagGroup = new T.Group();
+          fx.tagPool = {};
+          fx.bedGroup = new T.Group();
+          fx.bedPool = {};
+          fx.root.add(fx.mobGroup, fx.tagGroup, fx.bedGroup);
 
           scene.add(fx.root);
           return true;
@@ -936,6 +1193,7 @@ function buildCustomIndexHtml(): string {
               fx.slashRing.visible = true;
             }
             if (s.swingTarget && fx.hitFlash) {
+              fx.hitPos = { x: s.swingTarget.x, y: s.swingTarget.y, z: s.swingTarget.z };
               fx.hitFlash.position.set(s.swingTarget.x, s.swingTarget.y + 0.96, s.swingTarget.z);
               fx.hitTimer = 0.28;
               fx.hitFlash.visible = true;
@@ -1003,6 +1261,7 @@ function buildCustomIndexHtml(): string {
             if (u >= 0.90 && !af.impacted) {
               af.impacted = true;
               if (fx.hitFlash) {
+                fx.hitPos = { x: af.to.x, y: af.to.y, z: af.to.z };
                 fx.hitFlash.position.set(af.to.x, af.to.y + 0.35, af.to.z);
                 fx.hitTimer = 0.32;
                 fx.hitFlash.visible = true;
@@ -1045,6 +1304,129 @@ function buildCustomIndexHtml(): string {
               sp.scale.set(scZ, scZ, 1);
               sp.material.opacity = phase < 0.2 ? (phase / 0.2) * 0.92 : (1 - (phase - 0.2) / 0.8) * 0.92;
             }
+          }
+
+          // 5. Render Crisp Upright Animated Voxel Mobs (replaces prismarine-viewer collapsed zombie/creeper cubes)
+          var T = window.THREE;
+          var activeMobIds = {};
+          var mobs = Array.isArray(s.mobs) ? s.mobs : [];
+          var kMob = expK(dt, 0.05);
+          var tNowSec = now / 1000;
+          var hitFlashCapturedByMob = false;
+          for (var mi = 0; mi < mobs.length; mi++) {
+            var m = mobs[mi];
+            var mid = String(m.id);
+            activeMobIds[mid] = true;
+            var rec = fx.mobPool[mid];
+            if (!rec || rec.kind !== m.name) {
+              if (rec) fx.mobGroup.remove(rec.mesh);
+              var mesh = buildCustomMob(T, m.name);
+              mesh.position.set(m.pos.x, m.pos.y, m.pos.z);
+              mesh.rotation.y = m.yaw || 0;
+              fx.mobGroup.add(mesh);
+              rec = { kind: m.name, mesh: mesh, x: m.pos.x, y: m.pos.y, z: m.pos.z, yaw: m.yaw || 0, walkPhase: 0 };
+              fx.mobPool[mid] = rec;
+            }
+            var dxm = m.pos.x - rec.x;
+            var dzm = m.pos.z - rec.z;
+            var speed = Math.hypot(dxm, dzm) / Math.max(0.016, dt);
+            rec.x += (m.pos.x - rec.x) * kMob;
+            rec.y += (m.pos.y - rec.y) * kMob;
+            rec.z += (m.pos.z - rec.z) * kMob;
+            rec.yaw = lerpAngleJs(rec.yaw, m.yaw || 0, kMob);
+            rec.mesh.position.set(rec.x, rec.y, rec.z);
+            rec.mesh.rotation.y = rec.yaw;
+
+            // Smooth walking leg swing & eerie zombie arm bob
+            if (speed > 0.35) {
+              rec.walkPhase += dt * Math.min(12, speed * 2.2);
+            }
+            var swing = speed > 0.35 ? Math.sin(rec.walkPhase) * 0.55 : 0;
+            var legs = rec.mesh.__omLegs || [];
+            for (var li2 = 0; li2 < legs.length; li2++) {
+              legs[li2].rotation.x = (li2 % 2 === 0 ? 1 : -1) * swing;
+            }
+            var arms = rec.mesh.__omArms || [];
+            for (var ai2 = 0; ai2 < arms.length; ai2++) {
+              arms[ai2].rotation.x = Math.sin(tNowSec * 3.5 + ai2) * 0.08;
+            }
+
+            // Vanilla-authentic crimson damage tint on hit!
+            var isHit = false;
+            if (fx.hitTimer > 0 && fx.hitPos) {
+              var hd = Math.hypot(rec.x - fx.hitPos.x, rec.z - fx.hitPos.z);
+              if (hd < 2.2) {
+                isHit = true;
+                hitFlashCapturedByMob = true;
+              }
+            }
+            var tints = rec.mesh.__omTintTargets || [];
+            for (var ti = 0; ti < tints.length; ti++) {
+              tints[ti].mat.color.setHex(isHit ? 0xff4242 : tints[ti].base);
+            }
+          }
+          // When a custom mob shows native crimson body tint, hide the coarse translucent box overlay!
+          if (hitFlashCapturedByMob && fx.hitFlash) {
+            fx.hitFlash.visible = false;
+          }
+          Object.keys(fx.mobPool).forEach(function(id) {
+            if (!activeMobIds[id]) {
+              fx.mobGroup.remove(fx.mobPool[id].mesh);
+              delete fx.mobPool[id];
+            }
+          });
+
+          // 6. Crisp Minecraft Nametag Pills (depthWrite: false -> ZERO sky-colored head holes!)
+          var activeTags = {};
+          var players = Array.isArray(s.players) ? s.players : [];
+          for (var pi = 0; pi < players.length; pi++) {
+            var pl = players[pi];
+            var u = pl.username;
+            activeTags[u] = true;
+            var tagSp = fx.tagPool[u];
+            if (!tagSp) {
+              tagSp = makeNametagSprite(T, u);
+              fx.tagGroup.add(tagSp);
+              fx.tagPool[u] = tagSp;
+            }
+            tagSp.position.set(pl.pos.x, pl.pos.y + 2.16, pl.pos.z);
+          }
+          Object.keys(fx.tagPool).forEach(function(u) {
+            if (!activeTags[u]) {
+              fx.tagGroup.remove(fx.tagPool[u]);
+              delete fx.tagPool[u];
+            }
+          });
+
+          // 7. Visible 2-Block 3D Minecraft Beds (prismarine-viewer omits Bed BlockEntities!)
+          var activeBeds = {};
+          var beds = Array.isArray(s.beds) ? s.beds : [];
+          for (var bi = 0; bi < beds.length; bi++) {
+            var b = beds[bi];
+            activeBeds[b.key] = true;
+            var bedMesh = fx.bedPool[b.key];
+            if (!bedMesh) {
+              bedMesh = buildVoxelBed(T, b.colorHex);
+              fx.bedGroup.add(bedMesh);
+              fx.bedPool[b.key] = bedMesh;
+            }
+            bedMesh.position.set(b.pos.x, b.pos.y, b.pos.z);
+            bedMesh.rotation.y = b.yaw || 0;
+          }
+          Object.keys(fx.bedPool).forEach(function(bk) {
+            if (!activeBeds[bk]) {
+              fx.bedGroup.remove(fx.bedPool[bk]);
+              delete fx.bedPool[bk];
+            }
+          });
+
+          // Defensively hide any legacy prismarine-viewer Sprite (which lacks depthWrite:false & punches sky holes)
+          if (scene.traverse) {
+            scene.traverse(function(obj) {
+              if (obj && obj.isSprite && !obj.__omOwned && obj.visible) {
+                obj.visible = false;
+              }
+            });
           }
         }
 
@@ -1234,6 +1616,64 @@ export async function startPrismarineViewer(
     };
   };
 
+  const CUSTOM_MOB_TYPES = new Set(["zombie", "husk", "drowned", "creeper", "skeleton", "stray"]);
+
+  const BED_COLOR_HEX: Record<string, number> = {
+    white_bed: 0xf4f6f8,
+    red_bed: 0xd93838,
+    blue_bed: 0x3b6cd4,
+    light_blue_bed: 0x67b7e8,
+    green_bed: 0x4b8a3b,
+    yellow_bed: 0xf0c83c,
+    orange_bed: 0xe87b2c,
+    pink_bed: 0xee8db2,
+    purple_bed: 0x8b46bd,
+    black_bed: 0x262930,
+  };
+
+  let cachedBeds: SceneBedFx[] = [];
+  let lastBedScanMs = 0;
+
+  const scanNearbyBeds = (): SceneBedFx[] => {
+    const now = Date.now();
+    if (now - lastBedScanMs < 400 || !bot.entity) return cachedBeds;
+    lastBedScanMs = now;
+    const found: SceneBedFx[] = [];
+    try {
+      const positions = bot.findBlocks({
+        matching: (b) => b.name.endsWith("_bed"),
+        maxDistance: 28,
+        count: 16,
+      });
+      for (const bp of positions) {
+        const blk = bot.blockAt(bp);
+        if (!blk) continue;
+        const props =
+          (blk as unknown as { getProperties?: () => Record<string, unknown> }).getProperties?.() ?? {};
+        if (props["part"] !== "head") continue;
+        const facing = String(props["facing"] ?? "north");
+        const yaw =
+          facing === "south"
+            ? Math.PI
+            : facing === "west"
+              ? Math.PI / 2
+              : facing === "east"
+                ? -Math.PI / 2
+                : 0;
+        found.push({
+          key: `${bp.x},${bp.y},${bp.z}`,
+          pos: { x: bp.x + 0.5, y: bp.y, z: bp.z + 0.5 },
+          yaw,
+          colorHex: BED_COLOR_HEX[blk.name] ?? 0xf4f6f8,
+        });
+      }
+    } catch {
+      // ignore transient world scan error
+    }
+    cachedBeds = found;
+    return cachedBeds;
+  };
+
   const buildSelfFx = (showSelf: boolean): SelfAvatarFxState | undefined => {
     if (!bot.entity) return undefined;
     const pos = bot.entity.position;
@@ -1244,6 +1684,31 @@ export async function startPrismarineViewer(
         ? (bot as unknown as { getEquipmentDestSlot: (s: string) => number }).getEquipmentDestSlot("off-hand")
         : 45;
     const offhandItem = bot.inventory?.slots?.[offhandSlot]?.name ?? null;
+
+    const mobs: SceneMobFx[] = [];
+    const players: ScenePlayerTagFx[] = [];
+    if (showSelf && !isSleeping && bot.username) {
+      players.push({ username: bot.username, pos: { x: pos.x, y: pos.y, z: pos.z } });
+    }
+    for (const ent of Object.values(bot.entities ?? {})) {
+      if (!ent || !ent.isValid || !ent.position || ent === bot.entity) continue;
+      if (ent.position.distanceTo(pos) > 42) continue;
+      const eName = String(ent.name ?? "").toLowerCase();
+      if (CUSTOM_MOB_TYPES.has(eName)) {
+        mobs.push({
+          id: ent.id,
+          name: eName,
+          pos: { x: ent.position.x, y: ent.position.y, z: ent.position.z },
+          yaw: typeof ent.yaw === "number" ? ent.yaw : 0,
+        });
+      } else if (ent.type === "player" && ent.username) {
+        players.push({
+          username: ent.username,
+          pos: { x: ent.position.x, y: ent.position.y, z: ent.position.z },
+        });
+      }
+    }
+
     return {
       visible: showSelf,
       pos: { x: pos.x, y: pos.y, z: pos.z },
@@ -1258,6 +1723,9 @@ export async function startPrismarineViewer(
       shotSeq,
       shotFrom: lastShotFrom,
       shotTo: lastShotTo,
+      mobs,
+      players,
+      beds: scanNearbyBeds(),
     };
   };
 
@@ -1466,7 +1934,33 @@ export async function startPrismarineViewer(
     }
 
     socket.emit("version", bot.version);
-    const worldView = new WorldView(bot.world, viewDistance, bot.entity.position, socket);
+    // Filter prismarine-viewer's broken collapsed mob meshes & Z-buffer-punching username Sprites
+    // (rendered cleanly at 60 FPS in our browser Three.js layer instead).
+    const suppressedEntityIds = new Set<number | string>();
+    const worldViewSocket = {
+      emit(event: string, data: unknown) {
+        if (event === "entity" && data && typeof data === "object") {
+          const rec = data as Record<string, unknown>;
+          const id = rec["id"] as number | string | undefined;
+          const name = typeof rec["name"] === "string" ? rec["name"].toLowerCase() : "";
+          if (id !== undefined && name && CUSTOM_MOB_TYPES.has(name)) {
+            suppressedEntityIds.add(id);
+            return;
+          }
+          if (id !== undefined && suppressedEntityIds.has(id)) {
+            if (rec["delete"]) suppressedEntityIds.delete(id);
+            return;
+          }
+          if (rec["username"] !== undefined) {
+            const { username: _omit, ...clean } = rec;
+            socket.emit(event, clean);
+            return;
+          }
+        }
+        socket.emit(event, data);
+      },
+    };
+    const worldView = new WorldView(bot.world, viewDistance, bot.entity.position, worldViewSocket);
     void worldView.init(bot.entity.position);
 
     const entry: ClientEntry = {
@@ -1506,7 +2000,6 @@ export async function startPrismarineViewer(
           pos: bot.entity.position,
           width: 0.6,
           height: 1.8,
-          username: bot.username,
           yaw: bot.entity.yaw,
           pitch: bot.entity.pitch,
         });
