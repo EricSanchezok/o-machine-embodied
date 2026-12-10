@@ -172,15 +172,19 @@ const CLEAN_HUD_INIT_JS = `
     .om-pip-eye { display: inline-flex; align-items: center; gap: 6px; }
     .om-pip-img { display: block; width: 344px; height: 194px; object-fit: contain; background: #070b14; }
 
+    @keyframes omChatIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
     .om-chat {
       position: absolute; bottom: 20px; left: 20px;
       width: 560px;
       display: flex; flex-direction: column; gap: 5px;
-      opacity: 0; transition: opacity 0.3s ease;
+      opacity: 0; transition: opacity 0.28s ease;
     }
     .om-chat.has-msgs { opacity: 1; }
     .om-chat-line {
-      background: rgba(10, 14, 24, 0.60);
+      background: rgba(10, 14, 24, 0.62);
       backdrop-filter: blur(8px);
       border-left: 3px solid rgba(148, 163, 184, 0.45);
       border-radius: 0 8px 8px 0;
@@ -189,6 +193,7 @@ const CLEAN_HUD_INIT_JS = `
       color: #f1f5f9;
       text-shadow: 0 1px 2px rgba(0,0,0,0.7);
       box-shadow: 0 2px 10px rgba(0,0,0,0.22);
+      animation: omChatIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
     .om-chat-line.eric { border-left-color: #38bdf8; }
     .om-chat-line.bot { border-left-color: #fbbf24; }
@@ -307,19 +312,38 @@ const CLEAN_HUD_INIT_JS = `
 
     const chatEl = document.getElementById('om-chat');
     if (chatEl && Array.isArray(d.chatLines)) {
-      if (d.chatLines.length === 0) {
+      const visible = d.chatLines.slice(-5);
+      if (visible.length === 0) {
         chatEl.className = 'om-chat';
         chatEl.innerHTML = '';
       } else {
         chatEl.className = 'om-chat has-msgs';
-        chatEl.innerHTML = d.chatLines.slice(-5).map(function(m) {
-          const esc = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-          if (m.kind === 'adv') {
-            return '<div class="om-chat-line adv">★ ' + esc(m.text) + '</div>';
+        const esc = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+        const nextKeys = visible.map((m, idx) => String(m.ts || idx) + ':' + m.user + ':' + String(m.text).slice(0, 24));
+        const nextSet = new Set(nextKeys);
+        // Remove stale lines that scrolled out or were cleared on scene change.
+        Array.from(chatEl.children).forEach(function(node) {
+          if (!nextSet.has(node.getAttribute('data-chat-key'))) {
+            chatEl.removeChild(node);
           }
-          const cls = m.user === 'OMachineBot' ? 'bot' : 'eric';
-          return '<div class="om-chat-line ' + cls + '"><span class="om-user ' + cls + '">' + esc(m.user) + ':</span>' + esc(m.text) + '</div>';
-        }).join('');
+        });
+        // Append only brand-new messages so each bubble slides in organically with zero flicker!
+        const existingKeys = new Set(Array.from(chatEl.children).map((n) => n.getAttribute('data-chat-key')));
+        visible.forEach(function(m, idx) {
+          const key = nextKeys[idx];
+          if (existingKeys.has(key)) return;
+          const div = document.createElement('div');
+          div.setAttribute('data-chat-key', key);
+          if (m.kind === 'adv') {
+            div.className = 'om-chat-line adv';
+            div.innerHTML = '★ ' + esc(m.text);
+          } else {
+            const cls = m.user === 'OMachineBot' ? 'bot' : 'eric';
+            div.className = 'om-chat-line ' + cls;
+            div.innerHTML = '<span class="om-user ' + cls + '">' + esc(m.user) + ':</span>' + esc(m.text);
+          }
+          chatEl.appendChild(div);
+        });
       }
     }
 

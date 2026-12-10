@@ -97,51 +97,144 @@ function isExistingBuiltBlock(name: string): boolean {
 export function generatePresetVoxels(kind: BlueprintKind, length = 6): VoxelSpec[] {
   const voxels: VoxelSpec[] = [];
   if (kind === "starter_house") {
-    // 5x5x4 enclosed house with doorway on +Z face (dx=0, dz=2, dy=1..2).
+    // Cozy 5x5x4 timber-framed house: oak_log corners, glass side windows, spruce_slab roof, open +Z doorway.
     for (let dy = 1; dy <= 3; dy++) {
       for (let dx = -2; dx <= 2; dx++) {
         for (let dz = -2; dz <= 2; dz++) {
           const onPerimeter = Math.abs(dx) === 2 || Math.abs(dz) === 2;
           if (!onPerimeter) continue;
           const isDoorway = dx === 0 && dz === 2 && (dy === 1 || dy === 2);
-          if (!isDoorway) voxels.push({ dx, dy, dz });
+          if (isDoorway) continue;
+          const isCorner = Math.abs(dx) === 2 && Math.abs(dz) === 2;
+          const isWindow = dy === 2 && ((Math.abs(dx) === 2 && dz === 0) || (dx === 0 && dz === -2));
+          if (isCorner) voxels.push({ dx, dy, dz, block: "oak_log" });
+          else if (isWindow) voxels.push({ dx, dy, dz, block: "glass" });
+          else voxels.push({ dx, dy, dz });
         }
       }
     }
-    // Roof layer (dy=4).
+    // Roof layer (dy=4) starting from corners/perimeter inward for guaranteed support.
     for (let dx = -2; dx <= 2; dx++) {
       for (let dz = -2; dz <= 2; dz++) {
-        voxels.push({ dx, dy: 4, dz });
+        voxels.push({ dx, dy: 4, dz, block: "spruce_slab" });
       }
     }
     return voxels;
   }
 
   if (kind === "watchtower") {
-    // Compact 3x3x5 lookout tower with open doorway at dy=1..2 on +Z and crenellated parapet at dy=5.
-    for (let dy = 1; dy <= 4; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const onPerimeter = Math.abs(dx) === 1 || Math.abs(dz) === 1;
-          if (!onPerimeter) continue;
-          const isDoor = dx === 0 && dz === 1 && (dy === 1 || dy === 2);
-          if (!isDoor) voxels.push({ dx, dy, dz });
-        }
-      }
-    }
-    // Platform floor + corner battlements at dy=5.
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        voxels.push({ dx, dy: 5, dz });
-      }
-    }
+    // Handcrafted 64-block Medieval Lookout Watchtower (100% ground-reachable dy=1..5):
+    // - dy=1: cobblestone masonry base + 4 oak_log corner pillars + open +Z doorway
+    // - dy=2: 3 panoramic glass observation windows + 4 oak_log corner pillars
+    // - dy=3: birch_planks deck + 12 cantilevered octagonal spruce_planks balcony rim blocks
+    // - dy=4: 4 oak_log canopy corner posts + 12 open oak_fence balcony railings
+    // - dy=5: 3x3 spruce_slab roof canopy + 4 glowing cardinal balcony lanterns
+    // Automatic single-material fallback in BlueprintManager preserves survival resilience!
+
+    // dy=1: Stone base + oak_log corners
     for (const [dx, dz] of [
       [-1, -1],
       [1, -1],
       [-1, 1],
       [1, 1],
     ] as const) {
-      voxels.push({ dx, dy: 6, dz });
+      voxels.push({ dx, dy: 1, dz, block: "oak_log" });
+    }
+    for (const [dx, dz] of [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+    ] as const) {
+      voxels.push({ dx, dy: 1, dz, block: "cobblestone" });
+    }
+
+    // dy=2: Oak_log corners + panoramic glass windows on 3 sides
+    for (const [dx, dz] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ] as const) {
+      voxels.push({ dx, dy: 2, dz, block: "oak_log" });
+    }
+    for (const [dx, dz] of [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+    ] as const) {
+      voxels.push({ dx, dy: 2, dz, block: "glass" });
+    }
+
+    // dy=3: Inner 3x3 deck (corners oak_log, cross/center birch_planks) FIRST, then 12 cantilevered spruce_planks overhang blocks
+    for (const [dx, dz] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ] as const) {
+      voxels.push({ dx, dy: 3, dz, block: "oak_log" });
+    }
+    for (const [dx, dz] of [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+      [0, 0],
+    ] as const) {
+      voxels.push({ dx, dy: 3, dz, block: "birch_planks" });
+    }
+    const overhangRim: Array<[number, number]> = [
+      [-2, -1],
+      [-2, 0],
+      [-2, 1],
+      [2, -1],
+      [2, 0],
+      [2, 1],
+      [-1, -2],
+      [0, -2],
+      [1, -2],
+      [-1, 2],
+      [0, 2],
+      [1, 2],
+    ];
+    for (const [dx, dz] of overhangRim) {
+      voxels.push({ dx, dy: 3, dz, block: "spruce_planks" });
+    }
+
+    // dy=4: 4 oak_log canopy corner pillars + 12 open oak_fence balcony railings
+    for (const [dx, dz] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ] as const) {
+      voxels.push({ dx, dy: 4, dz, block: "oak_log" });
+    }
+    for (const [dx, dz] of overhangRim) {
+      voxels.push({ dx, dy: 4, dz, block: "oak_fence" });
+    }
+
+    // dy=5: 3x3 dark spruce canopy (corners placed first atop the 4 oak_log posts!) + 4 cardinal rooftop lanterns
+    for (const [dx, dz] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+      [0, 0],
+    ] as const) {
+      voxels.push({ dx, dy: 5, dz, block: "spruce_slab" });
+    }
+    for (const [dx, dz] of [
+      [-2, 0],
+      [2, 0],
+      [0, -2],
+      [0, 2],
+    ] as const) {
+      voxels.push({ dx, dy: 5, dz, block: "lantern" });
     }
     return voxels;
   }
@@ -226,8 +319,9 @@ export class BlueprintManager {
         ? params.voxels.slice(0, 400)
         : generatePresetVoxels(params.kind, params.length);
 
-    // Sort bottom-up so every upper block has solid support underneath.
-    const sorted = [...voxels].sort((a, b) => a.dy - b.dy || a.dx - b.dx || a.dz - b.dz);
+    // Preserve layer-internal support order (e.g. corners/inner deck before cantilevered overhang)
+    // while strictly building bottom-up by `dy`.
+    const sorted = [...voxels].sort((a, b) => a.dy - b.dy);
 
     const origin =
       params.originX !== undefined && params.originZ !== undefined
@@ -380,20 +474,20 @@ export class BlueprintManager {
     let bestScore = Number.NEGATIVE_INFINITY;
 
     const offsets: Array<[number, number]> = [
-      [6, 0],
-      [-6, 0],
-      [0, 6],
-      [0, -6],
-      [6, 6],
-      [-6, 6],
-      [6, -6],
-      [-6, -6],
-      [10, 0],
-      [-10, 0],
-      [0, 10],
-      [0, -10],
-      [9, 9],
-      [-9, 9],
+      [8, 0],
+      [-8, 0],
+      [0, -8],
+      [0, 8],
+      [8, -8],
+      [-8, -8],
+      [8, 8],
+      [-8, 8],
+      [11, 0],
+      [-11, 0],
+      [0, -11],
+      [0, 11],
+      [10, -5],
+      [-10, -5],
     ];
 
     for (const [ox, oz] of offsets) {
@@ -401,10 +495,10 @@ export class BlueprintManager {
       let score = 0;
       let hitsBuiltBlock = false;
 
-      // Check footprint + 2-block margin for any existing built blocks so we never crowd or overlap a house.
-      for (let dx = -4; dx <= 4 && !hitsBuiltBlock; dx++) {
-        for (let dz = -4; dz <= 4 && !hitsBuiltBlock; dz++) {
-          for (let dy = 0; dy <= 4; dy++) {
+      // Check footprint + generous 6-block margin so new builds stand cleanly separated from houses.
+      for (let dx = -6; dx <= 6 && !hitsBuiltBlock; dx++) {
+        for (let dz = -6; dz <= 6 && !hitsBuiltBlock; dz++) {
+          for (let dy = 0; dy <= 5; dy++) {
             const b = bot.blockAt(origin.offset(dx, dy, dz));
             if (b && isExistingBuiltBlock(b.name)) {
               hitsBuiltBlock = true;

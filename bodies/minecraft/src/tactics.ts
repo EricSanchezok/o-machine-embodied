@@ -57,6 +57,11 @@ export interface TacticalRuntime {
   onActionFinished: (optionId: string, ok: boolean, detail: string) => void;
   onCue: (text: string) => void;
   onGiftTossed?: () => void;
+  onCombatSwing?: (targetPos: { x: number; y: number; z: number }) => void;
+  onArrowShot?: (
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+  ) => void;
 }
 
 interface TacticalState {
@@ -393,7 +398,7 @@ export class MinecraftTactics {
         finish(true, `No immediate threat near ${username}`);
         return;
       }
-      await this.engageThreatBurst(bot, threat.id, threat.name, isStale, pf);
+      await this.engageThreatBurst(bot, threat.id, threat.name, isStale, pf, runtime);
       finish(true, `Engaged ${threat.name} to protect ${username}`);
       return;
     }
@@ -407,7 +412,7 @@ export class MinecraftTactics {
         finish(true, `No ${mobName} in range`);
         return;
       }
-      await this.engageThreatBurst(bot, threat.id, threat.name, isStale, pf);
+      await this.engageThreatBurst(bot, threat.id, threat.name, isStale, pf, runtime);
       finish(true, `Engaged ${threat.name}`);
       return;
     }
@@ -719,7 +724,7 @@ export class MinecraftTactics {
         finish(false, `No ${animalName} nearby`);
         return;
       }
-      await this.engageThreatBurst(bot, ent.id, animalName, isStale, pf);
+      await this.engageThreatBurst(bot, ent.id, animalName, isStale, pf, runtime);
       finish(true, `Hunted ${animalName}`);
       return;
     }
@@ -881,6 +886,7 @@ export class MinecraftTactics {
           setGoal: (g: unknown, dynamic?: boolean) => void;
         }
       | undefined,
+    runtime?: TacticalRuntime,
   ): Promise<void> {
     await equipBestArmorAndShield(bot);
     const weaponName = findBestWeaponName(bot);
@@ -900,8 +906,8 @@ export class MinecraftTactics {
     if (
       bowItem &&
       hasArrows &&
-      ((mobName === "creeper" && initialDist >= 5.5 && initialDist <= 18) ||
-        ((mobName === "skeleton" || mobName === "stray") && initialDist >= 6.5 && initialDist <= 18))
+      ((mobName === "creeper" && initialDist >= 4.0 && initialDist <= 18) ||
+        ((mobName === "skeleton" || mobName === "stray") && initialDist >= 6.0 && initialDist <= 18))
     ) {
       await bot.equip(bowItem, "hand").catch(() => {});
       const aimTarget = ent.position.offset(
@@ -914,20 +920,25 @@ export class MinecraftTactics {
       await sleep(920);
       if (!isStale()) {
         const latestEnt = bot.entities[entityId];
+        let shotDest = aimTarget;
         if (latestEnt && latestEnt.isValid) {
           const d = latestEnt.position.distanceTo(bot.entity.position);
-          await bot
-            .lookAt(
-              latestEnt.position.offset(
-                0,
-                (latestEnt.height ?? 1.8) * 0.72 + Math.min(1.6, 0.015 * d * d),
-                0,
-              ),
-              true,
-            )
-            .catch(() => {});
+          shotDest = latestEnt.position.offset(
+            0,
+            (latestEnt.height ?? 1.8) * 0.72 + Math.min(1.6, 0.015 * d * d),
+            0,
+          );
+          await bot.lookAt(shotDest, true).catch(() => {});
         }
         bot.deactivateItem();
+        runtime?.onArrowShot?.(
+          {
+            x: bot.entity.position.x,
+            y: bot.entity.position.y + 1.48,
+            z: bot.entity.position.z,
+          },
+          { x: shotDest.x, y: shotDest.y, z: shotDest.z },
+        );
       }
       return;
     }
@@ -964,6 +975,11 @@ export class MinecraftTactics {
         }
         await bot.lookAt(liveEnt.position.offset(0, (liveEnt.height ?? 1.8) * 0.75, 0), true);
         bot.attack(liveEnt);
+        runtime?.onCombatSwing?.({
+          x: liveEnt.position.x,
+          y: liveEnt.position.y + (liveEnt.height ?? 1.8) * 0.55,
+          z: liveEnt.position.z,
+        });
         if (hasShield && (mobName === "skeleton" || mobName === "stray")) {
           try {
             bot.activateItem(true);

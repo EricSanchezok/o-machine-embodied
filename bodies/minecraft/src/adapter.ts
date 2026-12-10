@@ -222,6 +222,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         onGiftTossed: () => {
           this.lastGiftTossAtMs = unixNowMs();
         },
+        onCombatSwing: (targetPos) => {
+          this.viewer?.notifyCombatSwing(targetPos);
+        },
+        onArrowShot: (from, to) => {
+          this.viewer?.notifyArrowShot(from, to);
+        },
       },
     );
 

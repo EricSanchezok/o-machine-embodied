@@ -409,8 +409,17 @@ describe("@omachine/body-minecraft v0.3", () => {
 
     const blueprints = new BlueprintManager();
     const bp = blueprints.registerBlueprint(fakeBot, { name: "tower", kind: "watchtower" });
-    expect(Math.hypot(bp.origin.x - 6, bp.origin.z - 0)).toBeGreaterThanOrEqual(5);
-    expect(generatePresetVoxels("watchtower").length).toBeGreaterThan(20);
+    expect(Math.hypot(bp.origin.x - 6, bp.origin.z - 0)).toBeGreaterThanOrEqual(6);
+    const wt = generatePresetVoxels("watchtower");
+    expect(wt.length).toBeGreaterThanOrEqual(60);
+    const wtBlocks = new Set(wt.map((v) => v.block));
+    expect(wtBlocks.has("oak_log")).toBe(true);
+    expect(wtBlocks.has("cobblestone")).toBe(true);
+    expect(wtBlocks.has("glass")).toBe(true);
+    expect(wtBlocks.has("spruce_planks")).toBe(true);
+    expect(wtBlocks.has("oak_fence")).toBe(true);
+    expect(wtBlocks.has("lantern")).toBe(true);
+    expect(wtBlocks.has("spruce_slab")).toBe(true);
   });
 
   it("suppresses repeatedly failing options in WorldMemory tabu and resets cleanly on new directives", () => {

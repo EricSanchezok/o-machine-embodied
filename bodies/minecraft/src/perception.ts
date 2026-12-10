@@ -1072,6 +1072,19 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
       interruptible: true,
       preempt_hysteresis: hasCloseCreeper || input.health <= 10 || closest.distance <= 5,
     });
+    const hasRangedBow = (input.inv["bow"] ?? 0) > 0 && (input.inv["arrow"] ?? 0) > 0;
+    const rangedCreeper = hasRangedBow
+      ? input.hostiles.find((h) => h.name === "creeper" && h.distance >= 4.0)
+      : undefined;
+    if (rangedCreeper && input.health >= 7) {
+      pushIfAllowed({
+        id: "attack:creeper",
+        label: `Shoot nearest creeper (${rangedCreeper.distance.toFixed(1)}m ${rangedCreeper.relative_dir}) with bow and arrows from safe range`,
+        tags: ["combat", "ranged"],
+        interruptible: true,
+        preempt_hysteresis: rangedCreeper.distance <= 12,
+      });
+    }
     const meleeTarget = input.hostiles.find((h) => h.name !== "creeper");
     if (meleeTarget && input.health >= 7) {
       pushIfAllowed({
@@ -1082,6 +1095,17 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
         preempt_hysteresis: meleeTarget.distance <= 4.5,
       });
     }
+  }
+
+  // While peacefully asleep with zero hostiles nearby, prioritize staying asleep so Cerebellum does not wake up mid-rest.
+  if (input.bot.isSleeping && input.hostiles.length === 0) {
+    pushIfAllowed({
+      id: "hold_position",
+      label: "Stay peacefully asleep in bed until morning or woken by a new order",
+      tags: ["rest", "idle"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
   }
 
   if (input.edible && (input.food < 18 || input.health < 16)) {
@@ -1371,13 +1395,15 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
     });
   }
 
-  pushIfAllowed({
-    id: "hold_position",
-    label: "Hold current position safely and stay alert",
-    tags: ["idle"],
-    interruptible: true,
-    preempt_hysteresis: false,
-  });
+  if (!options.some((o) => o.id === "hold_position")) {
+    pushIfAllowed({
+      id: "hold_position",
+      label: "Hold current position safely and stay alert",
+      tags: ["idle"],
+      interruptible: true,
+      preempt_hysteresis: false,
+    });
+  }
 
   return options;
 }
