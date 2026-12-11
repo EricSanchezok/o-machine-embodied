@@ -2,7 +2,7 @@
 # Pre-start entrypoint wrapper for O-Machine Companion SMP thin image.
 #
 # Runs BEFORE upstream `itzg/minecraft-server` `/start` so that:
-# 1. All 23 ordered worldgen/structure/gameplay datapacks are synced into
+# 1. All 22 ordered worldgen/structure/gameplay datapacks are synced into
 #    `/data/${LEVEL:-world}/datapacks` BEFORE Paper generates chunk (0, 0).
 # 2. All 22 managed Paper plugins are synced into `/data/plugins` without
 #    touching plugin config directories or extra user-added plugins.

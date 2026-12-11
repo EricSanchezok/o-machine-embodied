@@ -3,11 +3,11 @@
 A **100% vendor-neutral, pre-baked thin-image** deployment stack for running a visually rich, long-term **Minecraft Java Edition 1.21.4** personal survival server tailored for co-op play with [`@omachine/body-minecraft`](../../README.md).
 
 - **Zero client mods & zero forced resource packs**: Players join with a standard vanilla 1.21.4 client (optional client-side shaders/minimaps work seamlessly).
-- **45 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json):
+- **44 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) (live-verified zero-error on Paper 1.21.4):
   - **World & Dimensions (9 Datapacks)**: `Terralith` + `Terratonic` (replaces standalone Tectonic) + `Geophilic` + `Terraphilic` (compat bridge) · `Incendium` + `Amplified Nether` · `Nullscape` + `Stellarity Lite` + `zz_stellarity-x-nullscape`.
   - **Structures, Taverns & Dungeons (8 Datapacks)**: `Dungeons and Taverns`, `Structory`, `Structory: Towers`, `Trek`, `Tidal Towns`, `Hopo Better Mineshaft`, `Hopo Better Underwater Ruins`, `Hopo Better Ruined Portals`.
   - **Server-Side Visuals & Atmosphere (2 Datapacks + 5 Plugins)**: `Spawn Animations`, `Gardener's Dream` · `BlueMap` (live 3D web map), `SkinsRestorer`, `GSit`, `ArmorStandEditor-Reborn`, `ImageFrame`.
-  - **Combat, RPG, Cozy Life & Infrastructure (4 Datapacks + 17 Plugins)**: `True Ending`, `Mob Captains`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `BreweryX`, `EvenMoreFish`, `Click Villagers`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
+  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 17 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `BreweryX`, `EvenMoreFish`, `Click Villagers`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
 - **Cloud-agnostic & privacy-safe**: No cloud provider SDKs, IPs, domains, or credentials exist anywhere in this directory. All secrets and player lists live exclusively in your local `.env` (gitignored).
 - **Built-in RCON hot backups**: Ships with an [`itzg/mc-backup`](https://github.com/itzg/docker-mc-backup) sidecar that flushes saves safely via RCON and prunes old archives automatically.
 
@@ -19,7 +19,7 @@ A **100% vendor-neutral, pre-baked thin-image** deployment stack for running a v
 Thin Image (stateless, rebuildable, pushable to any registry or exported as .tar.gz)
   ├── Paper 1.21.4 Build 232  (/opt/omachine-mc/server/)
   ├── 22 Pinned Paper Plugins (/opt/omachine-mc/plugins/)
-  ├── 23 Ordered Datapacks    (/opt/omachine-mc/datapacks/  10_* .. 83_*)
+  ├── 22 Ordered Datapacks    (/opt/omachine-mc/datapacks/  10_* .. 83_*)
   └── omachine-entrypoint.sh  (syncs plugins & datapacks BEFORE chunk (0,0) generates)
 
 Host Volume (persistent, backed up by `itzg/mc-backup`)

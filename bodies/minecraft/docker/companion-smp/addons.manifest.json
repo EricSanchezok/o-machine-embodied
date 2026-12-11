@@ -283,16 +283,16 @@
     },
     {
       "slug": "gardeners-dream",
-      "version_id": "mTBKJxr3",
-      "version_number": "2.6.1",
+      "version_id": "kZu2H6bM",
+      "version_number": "2.2.1",
       "version_type": "release",
       "loaders": [
         "datapack"
       ],
-      "original_filename": "gardeners-dream-v2.6.1-1.21.4-1.21.5.zip",
-      "url": "https://cdn.modrinth.com/data/cPfmk5E3/versions/mTBKJxr3/gardeners-dream-v2.6.1-1.21.4-1.21.5.zip",
-      "sha512": "04947bf5e0e5818409265b6f1cfc17f5d0721557340f9344e051e98cc1e844691f36a3e10ab167731398433cbd85a8ce2a544a578b0da042a15604df2f1a5e84",
-      "size": 139796,
+      "original_filename": "gardeners-dream-v2-2-[1.21.4].zip",
+      "url": "https://cdn.modrinth.com/data/cPfmk5E3/versions/kZu2H6bM/gardeners-dream-v2-2-%5B1.21.4%5D.zip",
+      "sha512": "165439bd97f80c7f4078468a04163d199d4195fe33a3a72184925783cdaeb734ab4c271b016cb89c6b8ca84a7e51ec024dfbe334917f175745c52c9412efe40c",
+      "size": 72574,
       "install_filename": "71_gardeners-dream.zip",
       "category": "visuals"
     },
@@ -309,21 +309,6 @@
       "sha512": "a1889db38962dd5a9358e5731f8c12326e80abf4352064fb2d40623aecdc42872651debb946f9996da9d4cf263dcedda20ec5fbd4aaec8cdb5d7bc1da0c40d79",
       "size": 5552734,
       "install_filename": "80_true-ending.zip",
-      "category": "combat-bosses"
-    },
-    {
-      "slug": "mob-captains",
-      "version_id": "c8eCq4Tq",
-      "version_number": "v3.4.0",
-      "version_type": "release",
-      "loaders": [
-        "datapack"
-      ],
-      "original_filename": "MobCaptains-v3.4.0.zip",
-      "url": "https://cdn.modrinth.com/data/7tKn1fLd/versions/c8eCq4Tq/MobCaptains-v3.4.0.zip",
-      "sha512": "edc8d20648952def2bbaa0a453baea62744976cde652ffb40e6905813cb80bc959e7dabc0cb9d18e4469d6e5f796933676ad9b12a6efa29700c5053a60d32095",
-      "size": 153676,
-      "install_filename": "81_mob-captains.zip",
       "category": "combat-bosses"
     },
     {
@@ -360,19 +345,19 @@
   "plugins": [
     {
       "slug": "nightcore",
-      "version_id": "oqVrtZTo",
-      "version_number": "2.10.2",
+      "version_id": "wWrCeakg",
+      "version_number": "2.7.3.4",
       "version_type": "release",
       "loaders": [
         "paper",
         "purpur",
         "spigot"
       ],
-      "original_filename": "nightcore-2.10.2.jar",
+      "original_filename": "nightcore-2.7.3.4.jar",
       "install_filename": "nightcore.jar",
-      "url": "https://cdn.modrinth.com/data/Y4NRwMW5/versions/oqVrtZTo/nightcore-2.10.2.jar",
-      "sha512": "f3ce723ad66306c94377b22de0a1b3759248d7a55d6d6a5eb0fd27edd74393ba7edccdc60192e0219ce13e6cc6225a07d6384472f5695eabe52385316f55a550",
-      "size": 1301638,
+      "url": "https://cdn.modrinth.com/data/Y4NRwMW5/versions/wWrCeakg/nightcore-2.7.3.4.jar",
+      "sha512": "19175a4e0f8829721d8a9532341aed1635add30ceaa10b39d39bae3a53d6c073dd88f8ca564e8b760554e1556214185919a7fc6d00d88814707c8cdd9c46432f",
+      "size": 629399,
       "category": "dependency"
     },
     {
@@ -681,19 +666,19 @@
     },
     {
       "slug": "excellentenchants",
-      "version_id": "qVFpHDlC",
-      "version_number": "5.3.0",
+      "version_id": "W9aW9Rep",
+      "version_number": "4.3.3",
       "version_type": "release",
       "loaders": [
         "paper",
         "purpur",
         "spigot"
       ],
-      "original_filename": "ExcellentEnchants-5.3.0.jar",
-      "url": "https://cdn.modrinth.com/data/QufNAmjx/versions/qVFpHDlC/ExcellentEnchants-5.3.0.jar",
-      "sha512": "63e22d33e90fe173f22ccebcf95afc8f6ece405506095cfbb0b16a46105705d7449e4e9e0188ea7b2113a0cee4eebabdd58ed54fb5117cfbff68edff3844cbed",
-      "size": 460563,
+      "original_filename": "ExcellentEnchants-4.3.3.jar",
       "install_filename": "excellentenchants.jar",
+      "url": "https://cdn.modrinth.com/data/QufNAmjx/versions/W9aW9Rep/ExcellentEnchants-4.3.3.jar",
+      "sha512": "16a5c1f63ae35b56450d9d0e63494e0950bd1fa30fd0aaf60135752e7070dfbb18f84f2148cf36d461688cd69a9a35a2440c6df25af17a76735796c6c3cd8e8a",
+      "size": 455704,
       "category": "rpg"
     },
     {
