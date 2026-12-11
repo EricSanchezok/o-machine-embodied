@@ -3,11 +3,11 @@
 A **100% vendor-neutral, pre-baked thin-image** deployment stack for running a visually rich, long-term **Minecraft Java Edition 1.21.4** personal survival server tailored for co-op play with [`@omachine/body-minecraft`](../../README.md).
 
 - **Zero client mods & zero forced resource packs**: Players join with a standard vanilla 1.21.4 client (optional client-side shaders, minimaps, and Distant Horizons LOD mod work seamlessly).
-- **45 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) (live-verified zero-error on Paper 1.21.4):
+- **46 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) (live-verified zero-error on Paper 1.21.4):
   - **World & Dimensions (9 Datapacks)**: `Terralith` + `Terratonic` (replaces standalone Tectonic) + `Geophilic` + `Terraphilic` (compat bridge) · `Incendium` + `Amplified Nether` · `Nullscape` + `Stellarity Lite` + `zz_stellarity-x-nullscape`.
   - **Structures, Taverns & Dungeons (8 Datapacks)**: `Dungeons and Taverns`, `Structory`, `Structory: Towers`, `Trek`, `Tidal Towns`, `Hopo Better Mineshaft`, `Hopo Better Underwater Ruins`, `Hopo Better Ruined Portals`.
   - **Server-Side Visuals & Atmosphere (2 Datapacks + 6 Plugins)**: `Spawn Animations`, `Gardener's Dream` · `Distant Horizons Support` (server-side LOD streaming for optional DH clients; `0.14.0` uses protocol v15 — pair with client `Distant Horizons 3.2.0-b-1.21.4`), `BlueMap` (live 3D web map), `SkinsRestorer`, `GSit`, `ArmorStandEditor-Reborn`, `ImageFrame`.
-  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 17 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `BreweryX`, `EvenMoreFish`, `Click Villagers`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
+  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 18 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `BreweryX`, `EvenMoreFish`, `Click Villagers`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `EssentialsXProtect`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
 - **Cloud-agnostic & privacy-safe**: No cloud provider SDKs, IPs, domains, or credentials exist anywhere in this directory. All secrets and player lists live exclusively in your local `.env` (gitignored).
 - **Built-in RCON hot backups**: Ships with an [`itzg/mc-backup`](https://github.com/itzg/docker-mc-backup) sidecar that flushes saves safely via RCON and prunes old archives automatically.
 
@@ -18,7 +18,7 @@ A **100% vendor-neutral, pre-baked thin-image** deployment stack for running a v
 ```text
 Thin Image (stateless, rebuildable, pushable to any registry or exported as .tar.gz)
   ├── Paper 1.21.4 Build 232  (/opt/omachine-mc/server/)
-  ├── 23 Pinned Paper Plugins (/opt/omachine-mc/plugins/)
+  ├── 24 Pinned Paper Plugins (/opt/omachine-mc/plugins/)
   ├── 22 Ordered Datapacks    (/opt/omachine-mc/datapacks/  10_* .. 83_*)
   └── omachine-entrypoint.sh  (syncs plugins & datapacks BEFORE chunk (0,0) generates)
 
@@ -74,8 +74,11 @@ Recommended host specs:
 Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (...)!`):
 
 ```sh
-# Applies AuthMe maxRegPerIp=10, BlueMap accept-download=true, DHSupport low-CPU LOD config,
-# LevelledMobs named-elite guard, ExcellentEnchants dedup, playersSleepingPercentage=1,
+# Applies AuthMe maxRegPerIp=10, AxGraves despawn=-1, BlueMap accept-download=true,
+# Chunky continue-on-restart, DHSupport low-CPU LOD config, EssentialsXProtect anti-grief
+# (no creeper/enderman/ghast terrain damage or fire spread, villagers & piglins intact),
+# LevelledMobs named-elite guard, ExcellentEnchants dedup, Paper smoothness tuning,
+# survival gamerules (playersSleepingPercentage=1, doFireTick=false, disableElytraMovementCheck=true),
 # non-OP LuckPerms permissions, verifies `/datapack list`, and restarts cleanly once:
 ./scripts/mc.sh init
 # Optional: pass `--waystones-only` to disable EssentialsX `/sethome` & `/home`

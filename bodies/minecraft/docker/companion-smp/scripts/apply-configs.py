@@ -194,17 +194,155 @@ def _patch_dh_support(plugins_dir: Path, scheduler_threads: int) -> str:
         updated,
         flags=re.MULTILINE,
     )
+    updated = re.sub(
+        r"(world_nether:\n(?:\s+#.*\n|\s*\n)*\s+render_distance:\s*)\d+",
+        r"\g<1>96",
+        updated,
+    )
     if updated == text:
         return (
             "DHSupport: already tuned "
-            f"(generate_new_chunks=false, scheduler_threads={scheduler_threads}, scan_to_sea_level=true)"
+            f"(generate_new_chunks=false, scheduler_threads={scheduler_threads}, scan_to_sea_level=true, nether_rd=96)"
         )
     _backup_once(cfg)
     cfg.write_text(updated, encoding="utf-8")
     return (
         "DHSupport: set generate_new_chunks=false, "
-        f"scheduler_threads={scheduler_threads}, scan_to_sea_level=true"
+        f"scheduler_threads={scheduler_threads}, scan_to_sea_level=true, nether_rd=96"
     )
+
+
+def _patch_axgraves(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "AxGraves" / "config.yml"
+    if not cfg.exists():
+        return "AxGraves: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = re.sub(
+        r"^despawn-time-seconds:\s*-?\d+\s*$",
+        "despawn-time-seconds: -1",
+        text,
+        flags=re.MULTILINE,
+    )
+    if updated == text:
+        return "AxGraves: already despawn-time-seconds=-1 (never despawn)"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "AxGraves: set despawn-time-seconds=-1 (gravestones persist until claimed)"
+
+
+def _patch_essentials_protect(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "Essentials" / "config.yml"
+    if not cfg.exists():
+        return "EssentialsProtect: Essentials/config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = text
+    for key in (
+        "fire-spread",
+        "lava-fire-spread",
+        "lightning-fire-spread",
+        "fireball-explosion",
+        "fireball-fire",
+        "creeper-blockdamage",
+        "enderdragon-blockdamage",
+        "enderman-pickup",
+    ):
+        updated = re.sub(
+            rf"^(\s*{key}:\s*)(?:true|false)\s*$",
+            r"\g<1>true",
+            updated,
+            flags=re.MULTILINE,
+        )
+    if updated == text:
+        return "EssentialsProtect: anti-grief rules already active"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return (
+        "EssentialsProtect: disabled creeper/enderman/ghast/dragon block grief & fire spread "
+        "(villagers/piglins/TNT intact)"
+    )
+
+
+def _patch_chunky(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "Chunky" / "config.yml"
+    if not cfg.exists():
+        return "Chunky: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = re.sub(
+        r"^continue-on-restart:\s*(?:true|false)\s*$",
+        "continue-on-restart: true",
+        text,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^update-interval:\s*\d+\s*$",
+        "update-interval: 15",
+        updated,
+        flags=re.MULTILINE,
+    )
+    if updated == text:
+        return "Chunky: already continue-on-restart=true, update-interval=15"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "Chunky: set continue-on-restart=true and update-interval=15"
+
+
+def _patch_paper_runtime(data_dir: Path) -> str:
+    changes: list[str] = []
+    pg = data_dir / "config" / "paper-global.yml"
+    if pg.exists():
+        text = pg.read_text(encoding="utf-8")
+        updated = re.sub(
+            r"^(\s*worker-threads:\s*)-?\d+\s*$",
+            r"\g<1>2",
+            text,
+            flags=re.MULTILINE,
+        )
+        updated = re.sub(
+            r"^(\s*io-threads:\s*)-?\d+\s*$",
+            r"\g<1>2",
+            updated,
+            flags=re.MULTILINE,
+        )
+        if updated != text:
+            _backup_once(pg)
+            pg.write_text(updated, encoding="utf-8")
+            changes.append("paper-global.yml (worker=2, io=2)")
+
+    pw = data_dir / "config" / "paper-world-defaults.yml"
+    if pw.exists():
+        text = pw.read_text(encoding="utf-8")
+        updated = re.sub(
+            r"^(\s*max-auto-save-chunks-per-tick:\s*)\d+\s*$",
+            r"\g<1>8",
+            text,
+            flags=re.MULTILINE,
+        )
+        updated = re.sub(
+            r"^(\s*prevent-moving-into-unloaded-chunks:\s*)(?:true|false)\s*$",
+            r"\g<1>true",
+            updated,
+            flags=re.MULTILINE,
+        )
+        updated = re.sub(
+            r"^(\s*optimize-explosions:\s*)(?:true|false)\s*$",
+            r"\g<1>true",
+            updated,
+            flags=re.MULTILINE,
+        )
+        updated = re.sub(
+            r"^(\s*redstone-implementation:\s*)\S+\s*$",
+            r"\g<1>ALTERNATE_CURRENT",
+            updated,
+            flags=re.MULTILINE,
+        )
+        if updated != text:
+            _backup_once(pw)
+            pw.write_text(updated, encoding="utf-8")
+            changes.append("paper-world-defaults.yml (smooth autosave/elytra/redstone)")
+
+    if changes:
+        return f"Paper: tuned {', '.join(changes)}"
+    return "Paper: runtime smoothness tuning already applied"
 
 
 def main() -> int:
@@ -236,10 +374,14 @@ def main() -> int:
 
     results = [
         _patch_authme(plugins_dir, args.authme_max_reg_per_ip),
+        _patch_axgraves(plugins_dir),
         _patch_bluemap(plugins_dir, args.bluemap_threads),
+        _patch_chunky(plugins_dir),
         _patch_dh_support(plugins_dir, args.dhs_threads),
+        _patch_essentials_protect(plugins_dir),
         _patch_excellent_enchants(plugins_dir),
         _patch_levelled_mobs(plugins_dir),
+        _patch_paper_runtime(args.data_dir),
     ]
     if args.waystones_only:
         results.append(_patch_essentials_waystones_only(plugins_dir))

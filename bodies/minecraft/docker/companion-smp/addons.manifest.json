@@ -750,6 +750,23 @@
       "size": 454213,
       "install_filename": "distant-horizons-support.jar",
       "category": "visuals-lod"
+    },
+    {
+      "slug": "essentialsx-protect",
+      "version_id": "HR16DpzV",
+      "version_number": "2.21.0",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "EssentialsXProtect-2.21.0.jar",
+      "url": "https://cdn.modrinth.com/data/lyP3EhLg/versions/HR16DpzV/EssentialsXProtect-2.21.0.jar",
+      "sha512": "1f5221d3ba15cda05628060c6a4a9f3ffc481ed320712212023e2a5aeb2f98e206f524fe06558a33757602f2757ad479bdd55624326e7628afd2cc077317b04d",
+      "size": 25803,
+      "install_filename": "essentialsx-protect.jar",
+      "category": "infrastructure"
     }
   ]
 }

@@ -150,6 +150,11 @@ case "${cmd}" in
 
     echo "[mc] applying recommended survival gamerules and non-OP LuckPerms defaults ..."
     rcon "gamerule playersSleepingPercentage 1" || true
+    rcon "gamerule doFireTick false" || true
+    rcon "gamerule disableElytraMovementCheck true" || true
+    rcon "execute in minecraft:the_nether run gamerule doFireTick false" || true
+    rcon "execute in minecraft:the_nether run gamerule disableElytraMovementCheck true" || true
+    rcon "execute in minecraft:the_end run gamerule disableElytraMovementCheck true" || true
     for perm in \
       "gsit.sit" \
       "gsit.lay" \
@@ -170,7 +175,7 @@ case "${cmd}" in
     echo "[mc] verifying datapack load order (later packs override earlier packs):"
     rcon "datapack list enabled" || true
 
-    echo "[mc] restarting minecraft once so patched plugin configs (AuthMe, BlueMap, DHSupport, LevelledMobs, ExcellentEnchants) take effect ..."
+    echo "[mc] restarting minecraft once so patched plugin & Paper configs take effect ..."
     docker compose restart minecraft
     echo "[mc] init complete! Next: run './scripts/mc.sh chunky 3000' once to pre-generate world chunks."
     ;;

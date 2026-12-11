@@ -25,7 +25,7 @@ Visually grounded, Jev-native multiplayer Minecraft Java Edition companion Body 
 
 Because `@omachine/body-minecraft` is a pure network client, `oms-ext-embodied` can launch and supervise it automatically over `stdio` — **no separate terminal process and no Bearer token needed**:
 
-> Need a full-featured, cloud-agnostic personal survival server (pre-baked thin Docker image with 45 pinned Paper 1.21.4 datapacks & plugins, automated RCON hot backups, and one-command ops)? See [`docker/companion-smp/README.md`](docker/companion-smp/README.md).
+> Need a full-featured, cloud-agnostic personal survival server (pre-baked thin Docker image with 46 pinned Paper 1.21.4 datapacks & plugins, automated RCON hot backups, and one-command ops)? See [`docker/companion-smp/README.md`](docker/companion-smp/README.md).
 
 ```sh
 # 1. (Optional) Start local PaperMC 1.21.4 + AuthMeReloaded survival server
