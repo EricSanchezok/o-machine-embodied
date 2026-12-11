@@ -747,6 +747,108 @@ function pickShareableItems(inv: Record<string, number>, limit = 4): Array<{ nam
   return out;
 }
 
+/**
+ * Computes accurate oxygen level while guarding against Paper 1.21.4 / plugin
+ * entity-metadata glitches that emit spurious `oxygenLevel` readings on dry land.
+ */
+export function computeEffectiveOxygen(
+  bot: Bot,
+  pos: Vec3,
+): { oxygen: number; isSubmerged: boolean } {
+  const headBlock = bot.blockAt(pos.offset(0, 1.62, 0));
+  const inWater = Boolean((bot.entity as unknown as { isInWater?: boolean } | undefined)?.isInWater);
+  const isSubmerged = headBlock?.name === "water" || inWater;
+  if (!isSubmerged) {
+    return { oxygen: 20, isSubmerged: false };
+  }
+  const raw = Math.round(bot.oxygenLevel ?? 20);
+  return { oxygen: Math.max(0, Math.min(20, raw)), isSubmerged: true };
+}
+
+/**
+ * Computes effective ambient light combining block light (torches/lava) and
+ * time/weather-adjusted sky light so sunlit surface terrain is never misreported as pitch dark.
+ */
+export function computeEffectiveLightLevel(
+  feetBlock: { light?: number; skyLight?: number } | null | undefined,
+  timeOfDay: number,
+  weather: string,
+  dimension: string,
+): number {
+  const blockLight = typeof feetBlock?.light === "number" ? feetBlock.light : 15;
+  const skyLight = feetBlock?.skyLight;
+  if (typeof skyLight !== "number") {
+    return blockLight;
+  }
+  const isOverworld = !dimension || dimension.includes("overworld");
+  if (!isOverworld) {
+    return blockLight;
+  }
+  const t = ((timeOfDay % 24_000) + 24_000) % 24_000;
+  let effectiveSky = 0;
+  if (t >= 1_000 && t < 12_000) {
+    effectiveSky =
+      weather === "thunder"
+        ? Math.max(0, skyLight - 5)
+        : weather === "rain"
+          ? Math.max(0, skyLight - 3)
+          : skyLight;
+  } else if (t < 1_000 || t < 13_500 || t >= 23_000) {
+    effectiveSky = Math.max(0, skyLight - 4);
+  }
+  return Math.max(blockLight, effectiveSky);
+}
+
+/**
+ * Picks up to `limit` spatially spread, feature-rich compass directions so scouting
+ * does not stay locked onto the first two entries (`N`, `NE`) of the compass table.
+ */
+export function selectExploreDirections(
+  headings: Record<string, string>,
+  limit = 4,
+): Array<[string, string]> {
+  const order = COMPASS_DIRS.map((d) => d.name);
+  const scoreDesc = (desc: string): number => {
+    let score = 5;
+    if (desc.includes("player:")) score += 50;
+    if (desc.includes("built_structure")) score += 30;
+    if (desc.includes("trees")) score += 20;
+    if (desc.includes("stone_or_cave")) score += 15;
+    return score;
+  };
+
+  const candidates = Object.entries(headings)
+    .filter(([, desc]) => !desc.includes("water"))
+    .map(([dir, desc]) => ({
+      dir,
+      desc,
+      idx: Math.max(0, order.indexOf(dir)),
+      score: scoreDesc(desc),
+    }))
+    .sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+  const chosen: typeof candidates = [];
+  const compassGap = (a: number, b: number) => {
+    const diff = Math.abs(a - b);
+    return Math.min(diff, 8 - diff);
+  };
+
+  for (const cand of candidates) {
+    if (chosen.length >= limit) break;
+    if (chosen.every((c) => compassGap(c.idx, cand.idx) >= 2)) {
+      chosen.push(cand);
+    }
+  }
+  for (const cand of candidates) {
+    if (chosen.length >= limit) break;
+    if (!chosen.some((c) => c.dir === cand.dir)) {
+      chosen.push(cand);
+    }
+  }
+
+  return chosen.map((c) => [c.dir, c.desc]);
+}
+
 export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFrame {
   const now = unixNowMs();
 
@@ -776,7 +878,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
   const health = Math.round(bot.health ?? 20);
   const food = Math.round(bot.food ?? 20);
   const saturation = Math.round(bot.foodSaturation ?? 0);
-  const oxygen = Math.round(bot.oxygenLevel ?? 20);
+  const { oxygen, isSubmerged } = computeEffectiveOxygen(bot, pos);
   const timeOfDay = bot.time?.timeOfDay ?? 0;
   const timePhase =
     timeOfDay < 1_000
@@ -788,10 +890,15 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
           : "night";
   const isNightOrDusk = timePhase === "dusk" || timePhase === "night";
   const weather = bot.thunderState > 0 ? "thunder" : bot.isRaining ? "rain" : "clear";
+  const dimension = String(bot.game?.dimension ?? "overworld");
   const feetBlock = bot.blockAt(pos.floored());
-  const lightLevel = feetBlock ? (feetBlock.light ?? 15) : 15;
+  const lightLevel = computeEffectiveLightLevel(feetBlock, timeOfDay, weather, dimension);
   const depthBand = ry <= 0 ? "deep_slate" : ry <= 52 ? "shallow_cave" : "surface";
   const facing = compassFromDelta(-Math.sin(bot.entity.yaw), -Math.cos(bot.entity.yaw));
+  const onlinePlayers = Object.keys(bot.players ?? {})
+    .filter((name) => Boolean(name && name.trim()))
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 16);
 
   const inv = summarizeInventory(bot);
   const freeSlots = Math.max(0, 36 - bot.inventory.items().length);
@@ -858,7 +965,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
   const hazards: string[] = [];
   if ((bot.entity as unknown as { isInLava?: boolean }).isInLava) hazards.push("in_lava");
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
-  if (oxygen < 14) hazards.push("low_oxygen");
+  if (isSubmerged && oxygen < 14) hazards.push("low_oxygen");
   if (lightLevel <= 7) hazards.push("dark_area_needs_torch");
   if (bot.findBlock({ matching: (b) => b.name === "lava", maxDistance: 8 })) hazards.push("lava_nearby");
 
@@ -950,7 +1057,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
         username: bot.username,
         pos: { x: rx, y: ry, z: rz },
         facing,
-        dimension: String(bot.game?.dimension ?? "overworld"),
+        dimension,
         depth_band: depthBand,
         time_phase: timePhase,
         time_of_day: timeOfDay,
@@ -972,6 +1079,7 @@ export function buildPerceptionFrame(ctx: PerceptionContext): BodyPerceptionFram
         inventory: inv,
       },
       players,
+      online_players: onlinePlayers,
       threats: hostiles.slice(0, 6).map((h) => ({
         name: h.name,
         distance_m: Number(h.distance.toFixed(1)),
@@ -1168,15 +1276,28 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
     }
   }
 
-  // 3. Sleep, Lighting & Dropped Loot
-  if (!input.bot.isSleeping && input.nearbyBed !== null && (input.isNightOrDusk || input.weather === "thunder")) {
-    pushIfAllowed({
-      id: "sleep:bed",
-      label: `Sleep in nearby bed (${input.nearbyBed}m away) to pass the night and set spawn`,
-      tags: ["survival", "rest"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
+  // 3. Sleep, Daytime Respawn Set, Lighting & Dropped Loot
+  if (!input.bot.isSleeping && input.nearbyBed !== null) {
+    if (input.isNightOrDusk || input.weather === "thunder") {
+      pushIfAllowed({
+        id: "sleep:bed",
+        label: `Sleep in nearby bed (${input.nearbyBed}m away) to pass the night and set spawn`,
+        tags: ["survival", "rest"],
+        interruptible: true,
+        preempt_hysteresis: false,
+      });
+    } else {
+      const respawnLm = input.memory.getLandmark("respawn");
+      if (!respawnLm || respawnLm.pos.distanceTo(input.pos) > 12) {
+        pushIfAllowed({
+          id: "set_spawn:bed",
+          label: `Touch nearby bed (${input.nearbyBed}m away) to set respawn point during daytime`,
+          tags: ["survival", "rest"],
+          interruptible: true,
+          preempt_hysteresis: false,
+        });
+      }
+    }
   }
 
   if (input.lightLevel <= 7 && input.torches > 0) {
@@ -1381,10 +1502,8 @@ function buildDynamicOptions(input: DynamicOptionsInput): DiscreteOption[] {
     if (options.length >= 21) break;
   }
 
-  // 7. Evidence-Annotated Compass Scouting (top 2 directions) & Hold
-  const interestingDirs = Object.entries(input.headings)
-    .filter(([, desc]) => !desc.includes("water"))
-    .slice(0, 2);
+  // 7. Evidence-Annotated Compass Scouting (up to 4 spatially spread directions) & Hold
+  const interestingDirs = selectExploreDirections(input.headings, 4);
   for (const [dir, desc] of interestingDirs) {
     pushIfAllowed({
       id: `explore:${dir}`,

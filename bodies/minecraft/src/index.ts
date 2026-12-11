@@ -1,6 +1,7 @@
 export * from "./adapter.js";
 export * from "./auth.js";
 export * from "./blueprint.js";
+export * from "./commands.js";
 export * from "./crafting.js";
 export * from "./handshake.js";
 export * from "./memory.js";

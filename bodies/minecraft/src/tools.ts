@@ -42,6 +42,11 @@ export interface MinecraftToolHost {
   getBlueprints(): BlueprintManager;
   getProfiles(): ProfileStore;
   getRedactor(): SecretRedactor;
+  getAvailableCommands(): { commands: string[]; totalCount: number };
+  getOnlinePlayers(): string[];
+  isVisionReady(): boolean;
+  getLastDisconnectReason(): string | null;
+  sendCommandAndCapture(command: string, maxWaitMs?: number): Promise<string[]>;
   pushCue(text: string): void;
   joinServer(
     params: JoinServerParams,
@@ -125,10 +130,16 @@ export async function dispatchMinecraftTool(
       case "server_status": {
         const bot = host.getBot();
         const profiles = Object.keys(host.getProfiles().loadAll());
+        const lastDisconnect = host.getLastDisconnectReason();
         if (!bot || !bot.entity) {
-          return okResult(cmd.call_id, "Currently in Lobby (not connected to a Minecraft server).", {
+          const lobbyNote = lastDisconnect
+            ? `Currently in Lobby (not connected; last disconnect: ${lastDisconnect}).`
+            : "Currently in Lobby (not connected to a Minecraft server).";
+          return okResult(cmd.call_id, lobbyNote, {
             connected: false,
             saved_profiles: profiles,
+            vision_ready: host.isVisionReady(),
+            last_disconnect_reason: lastDisconnect,
           });
         }
         const pos = bot.entity.position;
@@ -138,9 +149,13 @@ export async function dispatchMinecraftTool(
           kind: lm.kind,
           pos: { x: lm.pos.x, y: lm.pos.y, z: lm.pos.z },
         }));
+        const respawnLm = host.getMemory().getLandmark("respawn");
+        const { commands: availableCommands, totalCount: totalCommands } =
+          host.getAvailableCommands();
+        const onlinePlayers = host.getOnlinePlayers();
         return okResult(
           cmd.call_id,
-          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20.`,
+          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}.`,
           {
             connected: true,
             server: host.getServerLabel(),
@@ -150,6 +165,13 @@ export async function dispatchMinecraftTool(
             health: Math.round(bot.health),
             food: Math.round(bot.food),
             inventory: summarizeInventory(bot),
+            online_players: onlinePlayers,
+            available_commands: availableCommands,
+            total_commands: totalCommands,
+            respawn_point: respawnLm
+              ? { x: respawnLm.pos.x, y: respawnLm.pos.y, z: respawnLm.pos.z }
+              : null,
+            vision_ready: host.isVisionReady(),
             active_blueprint: bp,
             landmarks,
             saved_profiles: profiles,
@@ -164,10 +186,22 @@ export async function dispatchMinecraftTool(
           return errResult(cmd.call_id, "chat requires a non-empty message.");
         }
         const safeMessage = redactor.scrub(rawMessage).slice(0, 200);
+        if (safeMessage.startsWith("/")) {
+          const serverResponse = await host.sendCommandAndCapture(safeMessage, 650);
+          const summary =
+            serverResponse.length > 0
+              ? `Executed command '${safeMessage}'. Server response:\n${serverResponse.join("\n")}`
+              : `Executed command '${safeMessage}' (no immediate text response from server).`;
+          return okResult(cmd.call_id, summary, {
+            sent: safeMessage,
+            is_command: true,
+            server_response: serverResponse,
+          });
+        }
         bot.chat(safeMessage);
-        host.pushCue(`<${bot.username} (me)> ${safeMessage}`);
         return okResult(cmd.call_id, `Sent chat message: ${safeMessage}`, {
           sent: safeMessage,
+          is_command: false,
         });
       }
 

@@ -9,7 +9,12 @@
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 
-import { armorRank } from "./perception.js";
+import {
+  armorRank,
+  findBestWeaponName,
+  HOSTILE_MOB_NAMES,
+  RANGED_HOSTILE_NAMES,
+} from "./perception.js";
 
 const { goals } = pathfinderPkg;
 
@@ -144,6 +149,33 @@ export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
         pf.setGoal(null);
         bot.setControlState("sprint", false);
       });
+      return;
+    }
+
+    // 4. Point-blank melee hostile evasion (< 3.5m) when unarmed or low HP
+    const vulnerable = (bot.health ?? 20) <= 10 || !findBestWeaponName(bot);
+    if (vulnerable && pf) {
+      const meleeMob = bot.nearestEntity(
+        (e) =>
+          Boolean(e.name) &&
+          e.name !== "creeper" &&
+          HOSTILE_MOB_NAMES.has(e.name!) &&
+          !RANGED_HOSTILE_NAMES.has(e.name!) &&
+          e.position.distanceTo(me) < 3.5 &&
+          Math.abs(e.position.y - me.y) < 3,
+      );
+      if (meleeMob) {
+        cb.preempt("reflex:evade_melee", async () => {
+          cb.onCue(
+            `Point-blank ${meleeMob.name} (${meleeMob.position.distanceTo(me).toFixed(1)}m) while vulnerable: sprinting away!`,
+          );
+          bot.setControlState("sprint", true);
+          pf.setGoal(new goals.GoalInvert(new goals.GoalFollow(meleeMob, 14)), true);
+          await sleep(2_000);
+          pf.setGoal(null);
+          bot.setControlState("sprint", false);
+        });
+      }
     }
   }, 250);
 

@@ -172,9 +172,13 @@ export interface SmeltCandidate {
  * avoids lava/fire/crops, and refrains from digging through player-built blocks (planks, doors,
  * glass, beds, chests, stairs, slabs, fences, bricks) while pathfinding.
  */
-export function buildNaturalMovements(bot: Bot, pace = "normal"): unknown {
+export function buildNaturalMovements(
+  bot: Bot,
+  pace = "normal",
+  options: { allowDig?: boolean } = {},
+): unknown {
   const moves = new Movements(bot);
-  moves.canDig = true;
+  moves.canDig = options.allowDig ?? true;
   moves.canOpenDoors = true;
   // Never litter player-built worlds or blueprints with random cobblestone/dirt pillar scaffolding.
   moves.scafoldingBlocks = [];

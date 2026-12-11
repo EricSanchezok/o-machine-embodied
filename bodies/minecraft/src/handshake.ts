@@ -63,7 +63,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "server_status",
       description:
-        "Inspect connection status, coordinates, vitals, inventory, active blueprint progress, landmarks, and saved profile names.",
+        "Inspect connection status, coordinates, vitals, inventory, online_players, currently permitted available_commands, confirmed respawn_point, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
       params_schema: {
         type: "object",
         properties: {},
@@ -73,12 +73,18 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "chat",
-      description: "Send a natural, concise chat message to players in the Minecraft server (non-blocking).",
+      description:
+        "Send a chat message or execute a '/'-prefixed server command on the connected Minecraft server. Plain chat is instant and non-blocking; '/'-prefixed commands briefly capture and return immediate server output. Check available_commands from join_server or server_status before running commands.",
       params_schema: {
         type: "object",
         required: ["message"],
         properties: {
-          message: { type: "string", minLength: 1, maxLength: 200, description: "Message text to send." },
+          message: {
+            type: "string",
+            minLength: 1,
+            maxLength: 200,
+            description: "Chat text to send, or a '/'-prefixed Minecraft server command.",
+          },
         },
         additionalProperties: false,
       },

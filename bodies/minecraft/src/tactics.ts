@@ -74,9 +74,69 @@ interface TacticalState {
   continuous: boolean;
 }
 
+export interface TravelRelayTarget {
+  isFinal: boolean;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Computes a chunk-safe local relay waypoint for long-distance travel so pathfinder A*
+ * always solves inside loaded chunks instead of stalling against unloaded chunk borders.
+ */
+export function computeTravelRelayTarget(
+  current: Vec3,
+  target: Vec3,
+  relayDistance = 38,
+  angleOffsetRad = 0,
+): TravelRelayTarget {
+  const dx = target.x - current.x;
+  const dz = target.z - current.z;
+  const horiz = Math.hypot(dx, dz);
+  if (horiz <= 48) {
+    return {
+      isFinal: true,
+      x: Math.round(target.x),
+      y: Math.round(target.y),
+      z: Math.round(target.z),
+    };
+  }
+  const ux = dx / horiz;
+  const uz = dz / horiz;
+  const cos = Math.cos(angleOffsetRad);
+  const sin = Math.sin(angleOffsetRad);
+  const rx = ux * cos - uz * sin;
+  const rz = ux * sin + uz * cos;
+  return {
+    isFinal: false,
+    x: Math.round(current.x + rx * relayDistance),
+    y: Math.round(current.y),
+    z: Math.round(current.z + rz * relayDistance),
+  };
+}
+
+function shouldAllowDigForOption(optionId: string): boolean {
+  if (
+    optionId.startsWith("travel_to:") ||
+    optionId.startsWith("follow:") ||
+    optionId.startsWith("look_with:") ||
+    optionId.startsWith("explore:") ||
+    optionId === "flee_danger"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export class MinecraftTactics {
   private runToken = 0;
   private reflexActive = false;
+  private followGlance: {
+    target: string;
+    glanceUntilMs: number;
+    nextCasualAtMs: number;
+  } | null = null;
   private state: TacticalState = {
     activeOptionId: null,
     startedAtMs: 0,
@@ -121,6 +181,7 @@ export class MinecraftTactics {
     this.runToken += 1;
     this.state.activeOptionId = null;
     this.state.continuous = false;
+    this.followGlance = null;
     if (!bot) return;
     try {
       (bot as unknown as { pathfinder?: { stop: () => void; setGoal: (g: unknown) => void } })
@@ -198,7 +259,17 @@ export class MinecraftTactics {
       current &&
       !current.stalled
     ) {
+      const prevPace = this.state.axisChoices["movement_pace"] ?? "normal";
+      const nextPace = axisChoices["movement_pace"] ?? "normal";
       this.state.axisChoices = { ...axisChoices };
+      if (prevPace !== nextPace) {
+        const pfLive = (
+          bot as unknown as { pathfinder?: { setMovements: (m: unknown) => void } }
+        ).pathfinder;
+        pfLive?.setMovements(
+          buildNaturalMovements(bot, nextPace, { allowDig: shouldAllowDigForOption(optionId) }),
+        );
+      }
       if (optionId.startsWith("follow:")) {
         this.refreshFollowLook(bot, optionId.slice("follow:".length));
       } else if (optionId.startsWith("look_with:")) {
@@ -252,7 +323,9 @@ export class MinecraftTactics {
         };
       }
     ).pathfinder;
-    pf?.setMovements(buildNaturalMovements(bot, pace));
+    pf?.setMovements(
+      buildNaturalMovements(bot, pace, { allowDig: shouldAllowDigForOption(optionId) }),
+    );
 
     void this.dispatchOptionAsync(bot, token, optionId, runtime).catch((err) => {
       if (this.runToken === token) {
@@ -264,10 +337,39 @@ export class MinecraftTactics {
     });
   }
 
-  private refreshFollowLook(bot: Bot, username: string): void {
+  /**
+   * Natural companion gaze while following: brief friendly glance on approach (1.8s),
+   * then relax gaze instead of locking onto the player's face every tick.
+   */
+  refreshFollowLook(bot: Bot, username: string, nowMs = unixNowMs()): void {
     const p = bot.players[username]?.entity;
     if (!p || !bot.entity) return;
-    if (bot.entity.position.distanceTo(p.position) <= 4.0) {
+    const dist = bot.entity.position.distanceTo(p.position);
+    if (dist > 4.2) {
+      if (this.followGlance?.target === username) {
+        this.followGlance = null;
+      }
+      return;
+    }
+
+    if (!this.followGlance || this.followGlance.target !== username) {
+      this.followGlance = {
+        target: username,
+        glanceUntilMs: nowMs + 1_800,
+        nextCasualAtMs: nowMs + 8_500,
+      };
+      void bot.lookAt(p.position.offset(0, 1.5, 0), false).catch(() => {});
+      return;
+    }
+
+    if (nowMs <= this.followGlance.glanceUntilMs) {
+      void bot.lookAt(p.position.offset(0, 1.5, 0), false).catch(() => {});
+      return;
+    }
+
+    if (nowMs >= this.followGlance.nextCasualAtMs) {
+      this.followGlance.glanceUntilMs = nowMs + 700;
+      this.followGlance.nextCasualAtMs = nowMs + 8_500;
       void bot.lookAt(p.position.offset(0, 1.5, 0), false).catch(() => {});
     }
   }
@@ -365,7 +467,7 @@ export class MinecraftTactics {
       return;
     }
 
-    // 3. Continuous interruptible landmark travel (`travel_to:<landmark>`)
+    // 3. Continuous interruptible landmark travel (`travel_to:<landmark>`) with chunk-safe relays
     if (optionId.startsWith("travel_to:")) {
       const name = optionId.slice("travel_to:".length);
       const lm = runtime.memory.getLandmark(name);
@@ -373,14 +475,58 @@ export class MinecraftTactics {
         finish(false, `Landmark '${name}' not found`);
         return;
       }
-      pf.setGoal(new goals.GoalNear(lm.pos.x, lm.pos.y, lm.pos.z, 2), true);
-      // Monitor arrival without blocking preemption!
+
+      const detourAngles = [0, 0.61, -0.61, 1.13, -1.13]; // 0, ±35°, ±65°
+      let detourIdx = 0;
+      let lastCheckPos = bot.entity.position.clone();
+      let lastCheckMs = unixNowMs();
+
+      const applyRelayGoal = () => {
+        const relay = computeTravelRelayTarget(
+          bot.entity.position,
+          lm.pos,
+          38,
+          detourAngles[detourIdx % detourAngles.length] ?? 0,
+        );
+        if (relay.isFinal) {
+          pf.setGoal(new goals.GoalNear(lm.pos.x, lm.pos.y, lm.pos.z, 2), true);
+        } else {
+          pf.setGoal(new goals.GoalXZ(relay.x, relay.z), true);
+        }
+        return relay;
+      };
+
+      let activeRelay = applyRelayGoal();
       while (!isStale()) {
-        if (bot.entity.position.distanceTo(lm.pos) <= 3.2) {
+        const me = bot.entity.position;
+        const distToFinal = Math.hypot(me.x - lm.pos.x, me.z - lm.pos.z);
+        if (distToFinal <= 3.2 && Math.abs(me.y - lm.pos.y) <= 5) {
           pf.setGoal(null);
           finish(true, `Arrived at '${name}' (${lm.pos.x},${lm.pos.y},${lm.pos.z})`);
           return;
         }
+
+        if (!activeRelay.isFinal) {
+          const distToRelay = Math.hypot(me.x - activeRelay.x, me.z - activeRelay.z);
+          if (distToRelay <= 12) {
+            detourIdx = 0;
+            activeRelay = applyRelayGoal();
+            lastCheckPos = me.clone();
+            lastCheckMs = unixNowMs();
+          }
+        }
+
+        const now = unixNowMs();
+        if (now - lastCheckMs >= 5_000) {
+          const movedHoriz = Math.hypot(me.x - lastCheckPos.x, me.z - lastCheckPos.z);
+          lastCheckPos = me.clone();
+          lastCheckMs = now;
+          if (movedHoriz < 2.0 && !activeRelay.isFinal) {
+            detourIdx = (detourIdx + 1) % detourAngles.length;
+            activeRelay = applyRelayGoal();
+          }
+        }
+
         await sleep(300);
       }
       return;
@@ -417,7 +563,7 @@ export class MinecraftTactics {
       return;
     }
 
-    // 6. Flee danger
+    // 6. Flee danger (sustained escape until >16m separation or shelter reached)
     if (optionId === "flee_danger") {
       const hostiles = findNearestHostiles(bot, 20);
       if (hostiles.length === 0 || !pf) {
@@ -428,26 +574,48 @@ export class MinecraftTactics {
       const shelter = runtime.memory.getShelterPos();
       const closestEnt = bot.entities[hostiles[0]!.id];
 
+      const pfMoves = pf as unknown as { setMovements?: (m: unknown) => void };
+      pfMoves.setMovements?.(buildNaturalMovements(bot, "urgent", { allowDig: false }));
       bot.setControlState("sprint", true);
       if (shelter && pos.distanceTo(shelter) < 32 && pos.distanceTo(shelter) > 2.5) {
         pf.setGoal(new goals.GoalNear(shelter.x, shelter.y, shelter.z, 1), true);
       } else if (closestEnt) {
-        pf.setGoal(new goals.GoalInvert(new goals.GoalFollow(closestEnt, 14)), true);
+        pf.setGoal(new goals.GoalInvert(new goals.GoalFollow(closestEnt, 18)), true);
       } else {
         const threat = hostiles[0]!.pos;
         const dx = pos.x - threat.x;
         const dz = pos.z - threat.z;
         const len = Math.hypot(dx, dz) || 1;
         pf.setGoal(
-          new goals.GoalXZ(Math.round(pos.x + (dx / len) * 14), Math.round(pos.z + (dz / len) * 14)),
+          new goals.GoalXZ(Math.round(pos.x + (dx / len) * 18), Math.round(pos.z + (dz / len) * 18)),
           true,
         );
       }
-      await sleep(1_800);
+
+      const startMs = unixNowMs();
+      const maxFleeMs = 4_500;
+      while (!isStale() && unixNowMs() - startMs < maxFleeMs) {
+        await sleep(250);
+        if (unixNowMs() - startMs < 1_500) continue;
+        const liveHostiles = findNearestHostiles(bot, 20);
+        if (liveHostiles.length === 0 || liveHostiles[0]!.distance > 16) {
+          break;
+        }
+        if (shelter && bot.entity.position.distanceTo(shelter) <= 2.5) {
+          break;
+        }
+      }
+
       if (!isStale()) {
         bot.setControlState("sprint", false);
         pf.setGoal(null);
-        finish(true, `Evaded ${hostiles[0]!.name}`);
+        const remaining = findNearestHostiles(bot, 20);
+        const nearest = remaining[0];
+        if (nearest && nearest.distance <= 10) {
+          finish(true, `Still evading ${nearest.name} (${nearest.distance.toFixed(1)}m)`);
+        } else {
+          finish(true, `Evaded ${hostiles[0]!.name}`);
+        }
       }
       return;
     }
@@ -537,7 +705,29 @@ export class MinecraftTactics {
       if (isStale()) return;
       await bot.sleep(bed);
       runtime.memory.setLandmark("shelter", bed.position, "shelter", "Bed / spawn point");
+      runtime.memory.setLandmark("respawn", bed.position, "shelter", "Bed respawn point");
       finish(true, "Slept in bed");
+      return;
+    }
+
+    // 9b. Set respawn point by interacting with a bed during daytime (`set_spawn:bed`)
+    if (optionId === "set_spawn:bed") {
+      const bed = bot.findBlock({ matching: (b) => b.name.endsWith("_bed"), maxDistance: 24 });
+      if (!bed) {
+        finish(false, "No bed found nearby");
+        return;
+      }
+      if (pf && bot.entity.position.distanceTo(bed.position) > 2.5) {
+        await raceTimeout(
+          pf.goto(new goals.GoalNear(bed.position.x, bed.position.y, bed.position.z, 2)),
+          9_000,
+        ).catch(() => {});
+      }
+      if (isStale()) return;
+      await bot.activateBlock(bed);
+      runtime.memory.setLandmark("shelter", bed.position, "shelter", "Bed / spawn point");
+      runtime.memory.setLandmark("respawn", bed.position, "shelter", "Bed respawn point");
+      finish(true, "Touched bed to set respawn point");
       return;
     }
 

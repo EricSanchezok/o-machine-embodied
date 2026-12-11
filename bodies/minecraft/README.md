@@ -5,8 +5,8 @@ Visually grounded, Jev-native multiplayer Minecraft Java Edition companion Body 
 ## Architecture (Clean 3-Layer Split)
 
 - **System-2 Brain (Multimodal Frontier LLM) — 6 Instant Non-Blocking Tools + On-Demand Multi-Angle Vision**:
-  - `join_server` / `leave_server` / `server_status` (Offline LAN, AuthMe silent `/register`+`/login`, `0600` saved profiles, Microsoft Device Code Flow)
-  - `chat` (natural in-game conversation, shared scenery appreciation, architectural critique, and proactive warnings)
+  - `join_server` / `leave_server` / `server_status` (Offline LAN, AuthMe silent `/register`+`/login`, `0600` saved profiles, Microsoft Device Code Flow, protocol-native `declare_commands` discovery of permitted `available_commands`, and live `online_players` roster)
+  - `chat` (natural in-game conversation, shared scenery appreciation, architectural critique, proactive warnings, plus `'/'`-prefixed server command execution with captured `server_response`)
   - `pin_waypoint` (instant named coordinate pin for spoken remote locations)
   - `design_blueprint` (instant preset or custom voxel blueprint registration on clear open ground, with cozy interior torch finishing)
   - **Built-in Zero-Idle-CPU Vision** (`observe(include_media=true, stream_ids=[...])`, zero new tools):
@@ -16,10 +16,10 @@ Visually grounded, Jev-native multiplayer Minecraft Java Edition companion Body 
   - All physical gameplay is steered by **pure natural-language `set_directive(intent)`**.
 - **System-1 Cerebellum (TypeSafe `Jev`, up to 5 Hz Event-Driven) — Dynamic Legal Option Space**:
   - Rich semantic perception: vitals/gear/bow/light/biome/scenery/time, live `players[]` with `looking_at` gaze + `is_sneaking` + `under_attack_by`, `threats[]`, `drops[]`, `nearby_structures`, `mature_crops_nearby`, 8-compass `headings`, live `craftable_now`/`smeltable_now`, `active_blueprint`, `landmarks`, chest ledger, and `recent_outcomes`.
-  - Per-tick legal options: `follow:<player>`, `look_with:<player>`, `protect:<player>`, `give:<player>:<item>`, `farm_crops` (harvest + replant), `place_station:<bed|furnace|crafting_table|chest>`, `fetch_from_chest:<item>`, `store_surplus_chest`, `travel_to:<landmark>`, `attack:<mob>` (ranged bow or sword+shield), `flee_danger`, `eat:<food>`, `sleep:bed`, `place_torch`, `equip_best_gear`, `gather_drops`, `mine:<block>`, `dig_to_stone` (lava/gravel-safe stepped shaft), `hunt:<animal>`, `craft:<item>`, `smelt:<input>`, `build_next:<blueprint>`, `explore:<dir>`, `hold_position`.
-- **System-0 Local Spinal Reflexes (4 Hz / 250 ms) + Bidirectional Chat Bridge**:
-  - Instant local escape from lava, drowning, point-blank creepers (`< 5.5 m`), pit/hole self-unstuck recovery, and auto-equipping superior picked-up armor/shields.
-  - Incoming player chat/whispers coalesce over `1.2 s` and wake the Brain via non-halting `player_request_*` alerts (`halt_cerebellum: false`); `entityHurt` and `playerCollect` surface immediate teammate injury and gift attribution cues.
+  - Per-tick legal options: `follow:<player>`, `look_with:<player>`, `protect:<player>`, `give:<player>:<item>`, `farm_crops` (harvest + replant), `place_station:<bed|furnace|crafting_table|chest>`, `fetch_from_chest:<item>`, `store_surplus_chest`, `travel_to:<landmark>` (chunk-safe long-range relays), `attack:<mob>` (ranged bow or sword+shield), `flee_danger`, `eat:<food>`, `sleep:bed`, `set_spawn:bed`, `place_torch`, `equip_best_gear`, `gather_drops`, `mine:<block>`, `dig_to_stone` (lava/gravel-safe stepped shaft), `hunt:<animal>`, `craft:<item>`, `smelt:<input>`, `build_next:<blueprint>`, `explore:<dir>`, `hold_position`.
+- **System-0 Local Spinal Reflexes (4 Hz / 250 ms) + Bidirectional Chat & Server Feedback Bridge**:
+  - Instant local escape from lava, drowning, point-blank creepers (`< 5.5 m`), point-blank melee hostiles when unarmed/low-HP (`< 3.5 m`), pit/hole self-unstuck recovery, and auto-equipping superior picked-up armor/shields.
+  - Incoming player chat/whispers coalesce over `1.2 s` and wake the Brain with a compact live world snapshot (`halt_cerebellum: false`); server system notices (auth blocks, action requests, respawn confirmation) and unexpected disconnects/kicks surface cleanly without self-echo loops.
 
 ## Quick Start (Managed `stdio` — Recommended, Just Like MCP)
 

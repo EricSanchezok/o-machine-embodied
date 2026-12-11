@@ -9,10 +9,23 @@ import { describe, expect, it } from "vitest";
 import { MinecraftBodyAdapter } from "../src/adapter.js";
 import { ProfileStore, SecretRedactor } from "../src/auth.js";
 import { BlueprintManager, generatePresetVoxels } from "../src/blueprint.js";
+import {
+  classifySystemMessage,
+  extractAvailableCommands,
+  extractDisconnectReason,
+} from "../src/commands.js";
 import { isDigSafe } from "../src/crafting.js";
 import { buildHandshake } from "../src/handshake.js";
 import { WorldMemory } from "../src/memory.js";
-import { buildPerceptionFrame, isNaturalTreeLog } from "../src/perception.js";
+import {
+  buildPerceptionFrame,
+  computeEffectiveLightLevel,
+  computeEffectiveOxygen,
+  isNaturalTreeLog,
+  selectExploreDirections,
+} from "../src/perception.js";
+import { computeTravelRelayTarget, MinecraftTactics } from "../src/tactics.js";
+import { dispatchMinecraftTool } from "../src/tools.js";
 import {
   computeAtmosphereState,
   computeLookAngles,
@@ -498,5 +511,277 @@ describe("@omachine/body-minecraft v0.3", () => {
     const a1 = expDampAlpha(0.05, 0.2);
     const a2 = expDampAlpha(0.10, 0.2);
     expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
+  });
+
+  it("extracts deduplicated server commands from Brigadier declare_commands packets", () => {
+    const packet = {
+      rootIndex: 0,
+      nodes: [
+        { flags: { command_node_type: 0 }, children: [1, 2, 3, 4, 5, 6] },
+        { flags: { command_node_type: 1, has_command: 0 }, children: [7], extraNodeData: { name: "tpa" } },
+        { flags: { command_node_type: 1, has_command: 0 }, children: [7], extraNodeData: { name: "essentials:tpa" } },
+        { flags: { command_node_type: 1, has_command: 0 }, children: [8, 9], extraNodeData: { name: "skin" } },
+        { flags: { command_node_type: 1, has_command: 1 }, children: [10], extraNodeData: { name: "help" } },
+        { flags: { command_node_type: 1, has_command: 1 }, children: [], extraNodeData: { name: "sit" } },
+        { flags: { command_node_type: 1, has_command: 1 }, children: [], extraNodeData: { name: "custom:wave" } },
+        { flags: { command_node_type: 2 }, children: [], extraNodeData: { name: "player" } },
+        { flags: { command_node_type: 1 }, children: [], extraNodeData: { name: "set" } },
+        { flags: { command_node_type: 1 }, children: [], extraNodeData: { name: "clear" } },
+        { flags: { command_node_type: 2 }, children: [], extraNodeData: { name: "command" } },
+      ],
+    };
+
+    const res = extractAvailableCommands(packet);
+    expect(res.totalCount).toBe(5);
+    expect(res.commands).toEqual([
+      "custom:wave",
+      "help [command]",
+      "sit",
+      "skin <set|clear>",
+      "tpa <player>",
+    ]);
+    expect(extractAvailableCommands(null)).toEqual({ commands: [], totalCount: 0 });
+  });
+
+  it("classifies server system notices cleanly and extracts 1.21.4 NBT/JSON kick reasons", () => {
+    expect(classifySystemMessage("<Eric> hello there", "Emily")).toBeNull();
+    expect(classifySystemMessage("[Not Secure] <Eric> hi", "Emily")).toBeNull();
+    expect(classifySystemMessage("§cIn order to chat you must be authenticated!", "Emily")?.kind).toBe(
+      "auth_or_blocked",
+    );
+    expect(classifySystemMessage("Eric has requested to teleport to you. Type /tpaccept to accept.", "Emily")?.kind).toBe(
+      "action_request",
+    );
+    expect(classifySystemMessage("Respawn point set", "Emily")?.kind).toBe("respawn_set");
+
+    expect(
+      extractDisconnectReason({
+        type: "compound",
+        value: {
+          text: { type: "string", value: "Login timeout exceeded, please try again!" },
+        },
+      }),
+    ).toBe("Login timeout exceeded, please try again!");
+    expect(extractDisconnectReason('{"text":"§4Kicked for inactivity"}')).toBe(
+      "Kicked for inactivity",
+    );
+  });
+
+  it("prevents chat self-echo into cues and captures redacted slash-command server responses", async () => {
+    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
+    adapter.getRedactor().register("SecretPwd99");
+    const sentLines: string[] = [];
+    const fakeBot = createFakeBot({
+      players: {
+        Emily: { username: "Emily" },
+        Eric: { username: "Eric" },
+      },
+    }) as Bot & { chat: (m: string) => void };
+    fakeBot.chat = (m: string) => {
+      sentLines.push(m);
+      if (m === "/list") {
+        setTimeout(() => {
+          adapter.handleIncomingSystemMessage("There are 2 players online: Emily, Eric", "system");
+          adapter.handleIncomingSystemMessage("SecretPwd99 leak check", "system");
+        }, 20);
+      }
+    };
+    (adapter as unknown as { bot: Bot; serverLabel: string }).bot = fakeBot;
+    (adapter as unknown as { serverLabel: string }).serverLabel = "127.0.0.1:25565";
+
+    const fakeSession = { emitToolProgress: async () => {} } as unknown as Parameters<
+      typeof dispatchMinecraftTool
+    >[2];
+    const noCancel = { isCancelled: false } as Parameters<typeof dispatchMinecraftTool>[3];
+
+    // Plain chat must NOT inject a self-echo cue into perception cues.
+    const plainRes = await dispatchMinecraftTool(
+      { call_id: "c1", tool_name: "chat", args: { message: "你好 Eric" } },
+      adapter,
+      fakeSession,
+      noCancel,
+    );
+    expect(plainRes.is_error).toBe(false);
+    const senseAfterPlain = await adapter.onSense({ include_media: false, stream_ids: [] });
+    expect(senseAfterPlain.perception.cues).toEqual([]);
+
+    // Slash command captures immediate server output with secrets scrubbed.
+    const cmdRes = await dispatchMinecraftTool(
+      { call_id: "c2", tool_name: "chat", args: { message: "/list" } },
+      adapter,
+      fakeSession,
+      noCancel,
+    );
+    expect(cmdRes.is_error).toBe(false);
+    const joinedText = cmdRes.parts
+      .map((p) => (p.kind === "text" ? p.text : JSON.stringify(p.value)))
+      .join("\n");
+    expect(joinedText).toContain("There are 2 players online: Emily, Eric");
+    expect(joinedText).not.toContain("SecretPwd99");
+    expect(joinedText).toContain("[REDACTED]");
+    expect(sentLines).toEqual(["你好 Eric", "/list"]);
+  });
+
+  it("fixes 1.21.4 false dry-land low_oxygen, sunlit light=0, compass explore diversity, and daytime set_spawn:bed", () => {
+    const dryGlitchBot = createFakeBot({
+      timeOfDay: 6_000, // bright noon
+      players: {
+        OMachineBot: { username: "OMachineBot" },
+        FarFriend: { username: "FarFriend" }, // online, no loaded entity
+      },
+    }) as Bot & {
+      oxygenLevel: number;
+      __setBlock: (x: number, y: number, z: number, name: string, light?: number) => void;
+    };
+    dryGlitchBot.oxygenLevel = 4; // Paper 1.21.4 glitch while standing on dry land
+    // Simulate sunlit surface where block light=0 but skyLight=15
+    const origBlockAt = dryGlitchBot.blockAt;
+    dryGlitchBot.blockAt = (p: Vec3) => {
+      const b = origBlockAt(p);
+      if (Math.floor(p.x) === 0 && Math.floor(p.y) === 64 && Math.floor(p.z) === 0) {
+        return { ...b, light: 0, skyLight: 15 } as ReturnType<Bot["blockAt"]>;
+      }
+      return b;
+    };
+    dryGlitchBot.__setBlock(2, 64, 0, "white_bed", 0);
+
+    expect(computeEffectiveOxygen(dryGlitchBot, new Vec3(0, 64, 0))).toEqual({
+      oxygen: 20,
+      isSubmerged: false,
+    });
+    expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "overworld")).toBe(15);
+    expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 18_000, "clear", "overworld")).toBe(0);
+    expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "the_nether")).toBe(0);
+
+    const memory = new WorldMemory();
+    const frame = buildPerceptionFrame({
+      sequence: 10,
+      bot: dryGlitchBot,
+      serverLabel: "127.0.0.1:25565",
+      memory,
+      blueprints: new BlueprintManager(),
+      activeExecution: null,
+      recentCues: [],
+      redactor: new SecretRedactor(),
+    });
+    const state = frame.state as {
+      self: { oxygen: number; light_level: number };
+      online_players: string[];
+      surroundings: { hazards: string[] };
+    };
+    expect(state.self.oxygen).toBe(20);
+    expect(state.self.light_level).toBe(15);
+    expect(state.surroundings.hazards).not.toContain("low_oxygen");
+    expect(state.surroundings.hazards).not.toContain("dark_area_needs_torch");
+    expect(state.online_players).toContain("FarFriend");
+
+    const optIds = frame.options.map((o) => o.id);
+    expect(optIds).toContain("set_spawn:bed");
+    expect(optIds).not.toContain("sleep:bed");
+
+    // Once respawn landmark is confirmed near the bed, suppress duplicate set_spawn:bed.
+    memory.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
+    const afterRespawn = buildPerceptionFrame({
+      sequence: 11,
+      bot: dryGlitchBot,
+      serverLabel: "127.0.0.1:25565",
+      memory,
+      blueprints: new BlueprintManager(),
+      activeExecution: null,
+      recentCues: [],
+      redactor: new SecretRedactor(),
+    });
+    expect(afterRespawn.options.map((o) => o.id)).not.toContain("set_spawn:bed");
+
+    // Spatially spread compass selection should cover varied headings instead of locking N/NE.
+    const spread = selectExploreDirections(
+      {
+        N: "open_terrain",
+        NE: "open_terrain",
+        E: "trees",
+        SE: "open_terrain",
+        S: "stone_or_cave",
+        SW: "water",
+        W: "built_structure",
+        NW: "open_terrain",
+      },
+      4,
+    ).map(([d]) => d);
+    expect(spread).toHaveLength(4);
+    expect(spread).toContain("W");
+    expect(spread).toContain("E");
+    expect(spread).toContain("S");
+    expect(spread).not.toContain("SW");
+  });
+
+  it("projects chunk-safe long-range travel relays and relaxes follow gaze after initial greeting window", () => {
+    const start = new Vec3(64, 90, -446);
+    const farTarget = new Vec3(-616, 153, -1644);
+    const relay = computeTravelRelayTarget(start, farTarget, 38, 0);
+    expect(relay.isFinal).toBe(false);
+    const stepDist = Math.hypot(relay.x - start.x, relay.z - start.z);
+    expect(stepDist).toBeGreaterThanOrEqual(36);
+    expect(stepDist).toBeLessThanOrEqual(40);
+    expect(relay.x).toBeLessThan(start.x);
+    expect(relay.z).toBeLessThan(start.z);
+
+    const detour = computeTravelRelayTarget(start, farTarget, 38, 0.61);
+    expect(detour.isFinal).toBe(false);
+    expect(Math.hypot(detour.x - relay.x, detour.z - relay.z)).toBeGreaterThan(15);
+
+    const near = computeTravelRelayTarget(new Vec3(0, 64, 0), new Vec3(20, 64, -15), 38, 0);
+    expect(near.isFinal).toBe(true);
+    expect(near.x).toBe(20);
+    expect(near.z).toBe(-15);
+
+    // Follow gaze should glance once on approach (1.8s), then stop locking lookAt every tick.
+    const tactics = new MinecraftTactics();
+    let lookCalls = 0;
+    const lookBot = createFakeBot({
+      players: {
+        Eric: { username: "Eric", entity: { id: 2, position: new Vec3(2, 64, 0), yaw: 0, pitch: 0 } },
+      },
+    }) as Bot & { lookAt: () => Promise<void> };
+    lookBot.lookAt = async () => {
+      lookCalls += 1;
+    };
+
+    tactics.refreshFollowLook(lookBot, "Eric", 10_000);
+    expect(lookCalls).toBe(1);
+    tactics.refreshFollowLook(lookBot, "Eric", 12_500); // > 1.8s after arrival -> relaxed!
+    expect(lookCalls).toBe(1);
+    tactics.refreshFollowLook(lookBot, "Eric", 15_000); // still relaxed
+    expect(lookCalls).toBe(1);
+    tactics.refreshFollowLook(lookBot, "Eric", 19_000); // > 8.5s -> brief casual glance
+    expect(lookCalls).toBe(2);
+  });
+
+  it("ignores actionbar spam, tracks respawn point, and alerts Brain on auth-blocked system messages", async () => {
+    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
+    const fakeBot = createFakeBot({ pos: new Vec3(-616, 153, -1645) });
+    (adapter as unknown as { bot: Bot }).bot = fakeBot;
+
+    const emittedEvents: Array<Record<string, unknown>> = [];
+    (adapter as unknown as { activeSession: unknown }).activeSession = {
+      emitEvent: async (ev: Record<string, unknown>) => {
+        emittedEvents.push(ev);
+      },
+      emitPerception: async () => {},
+    };
+
+    // High-frequency actionbar spam (`game_info`) must be ignored completely.
+    adapter.handleIncomingSystemMessage("HP 20/20 | Mana 22/22", "game_info");
+    // Confirmed respawn message records respawn landmark cleanly without spamming alerts.
+    adapter.handleIncomingSystemMessage("Respawn point set", "system");
+    expect(adapter.getMemory().getLandmark("respawn")?.pos).toEqual(new Vec3(-616, 153, -1645));
+    // AuthMe block triggers a debounced non-halting server_notice alert.
+    adapter.handleIncomingSystemMessage("In order to chat you must be authenticated!", "system");
+
+    await new Promise((r) => setTimeout(r, 950));
+
+    expect(emittedEvents).toHaveLength(1);
+    expect(String(emittedEvents[0]?.["code"])).toMatch(/^server_notice_\d+$/);
+    expect(emittedEvents[0]?.["halt_cerebellum"]).toBe(false);
+    expect(String(emittedEvents[0]?.["summary"])).toContain("must be authenticated");
   });
 });

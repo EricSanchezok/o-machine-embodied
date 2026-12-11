@@ -309,22 +309,21 @@ export class MinecraftVisionCapturer {
     this.userDataDir = userDataDir;
     const targetUrl = `${viewer.url}/?camera=first_person&clientId=${encodeURIComponent(this.clientId)}`;
 
-    this.chrome = spawn(
-      this.chromeBin!,
-      [
-        "--headless=new",
-        "--no-sandbox",
-        "--disable-gpu-sandbox",
-        "--enable-webgl",
-        "--ignore-gpu-blocklist",
-        `--remote-debugging-port=${cdpPort}`,
-        `--user-data-dir=${userDataDir}`,
-        `--window-size=${this.width},${this.height}`,
-        "--hide-scrollbars",
-        targetUrl,
-      ],
-      { stdio: "ignore" },
-    );
+    const chromeArgs = [
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-gpu-sandbox",
+      "--enable-webgl",
+      "--ignore-gpu-blocklist",
+      ...(process.platform === "linux" ? ["--enable-unsafe-swiftshader"] : []),
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      `--window-size=${this.width},${this.height}`,
+      "--hide-scrollbars",
+      targetUrl,
+    ];
+
+    this.chrome = spawn(this.chromeBin!, chromeArgs, { stdio: "ignore" });
 
     const jsonListUrl = `http://127.0.0.1:${cdpPort}/json/list`;
     const cdpReady = await waitForHttpJson(jsonListUrl, 12_000);

@@ -41,6 +41,13 @@ import {
   type ServerProfile,
 } from "./auth.js";
 import { BlueprintManager } from "./blueprint.js";
+import {
+  classifySystemMessage,
+  type DeclareCommandsPacket,
+  extractAvailableCommands,
+  extractDisconnectReason,
+  type SystemMessageKind,
+} from "./commands.js";
 import { buildHandshake } from "./handshake.js";
 import { WorldMemory } from "./memory.js";
 import {
@@ -116,6 +123,18 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private chatWakeSeq = 0;
   private lastChatWakeMs = 0;
 
+  // Protocol-native command discovery, slash-command response capture, and server notices.
+  private availableCommands: string[] = [];
+  private totalCommandCount = 0;
+  private lastKickReason: string | null = null;
+  private lastDisconnectReason: string | null = null;
+  private intentionalDisconnect = false;
+  private activeCommandCapture: ((line: string) => void) | null = null;
+  private pendingSystemNotices: Array<{ kind: SystemMessageKind; text: string }> = [];
+  private systemNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private systemNoticeSeq = 0;
+  private lastAuthBlockedAlertMs = 0;
+
   constructor(options: MinecraftAdapterOptions = {}) {
     super();
     this.bodyId = options.bodyId ?? "minecraft";
@@ -163,6 +182,73 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   getRedactor(): SecretRedactor {
     return this.redactor;
+  }
+
+  getAvailableCommands(): { commands: string[]; totalCount: number } {
+    return {
+      commands: [...this.availableCommands],
+      totalCount: this.totalCommandCount,
+    };
+  }
+
+  getOnlinePlayers(): string[] {
+    if (!this.bot?.players) return [];
+    return Object.keys(this.bot.players)
+      .filter((name) => Boolean(name && name.trim()))
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  isVisionReady(): boolean {
+    return this.enableVision && this.visionCapturer.isAvailable();
+  }
+
+  getLastDisconnectReason(): string | null {
+    return this.lastDisconnectReason;
+  }
+
+  async sendCommandAndCapture(command: string, maxWaitMs = 650): Promise<string[]> {
+    const bot = this.bot;
+    if (!bot || !bot.entity) {
+      throw new Error(
+        "Minecraft Body is currently in Lobby (not connected to any server). Call join_server first.",
+      );
+    }
+
+    const captured: string[] = [];
+    return new Promise<string[]>((resolve) => {
+      let settled = false;
+      let quietTimer: ReturnType<typeof setTimeout> | null = null;
+      const prevCapture = this.activeCommandCapture;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardTimer);
+        if (quietTimer) clearTimeout(quietTimer);
+        if (this.activeCommandCapture === onLine) {
+          this.activeCommandCapture = prevCapture;
+        }
+        resolve(captured);
+      };
+
+      const onLine = (line: string) => {
+        const clean = this.redactor.scrub(line).trim();
+        if (!clean) return;
+        if (captured.length < 12 && captured[captured.length - 1] !== clean) {
+          captured.push(clean);
+        }
+        if (quietTimer) clearTimeout(quietTimer);
+        quietTimer = setTimeout(finish, 180);
+      };
+
+      const hardTimer = setTimeout(finish, Math.max(150, maxWaitMs));
+      this.activeCommandCapture = onLine;
+      try {
+        bot.chat(command);
+      } catch {
+        finish();
+      }
+    });
   }
 
   pushCue(text: string): void {
@@ -323,6 +409,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   async onDisconnected(reason: string): Promise<void> {
     this.activeSession = null;
     this.clearChatFlushTimer();
+    this.clearSystemNoticeTimer();
     this.tactics.stopAll(this.bot);
     this.visionCapturer.close();
     this.log(`O-Machine transport disconnected (${reason}); tactics halted safely.`);
@@ -458,7 +545,23 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     bot.loadPlugin(pvpPkg.plugin);
     bot.loadPlugin(toolPkg.plugin);
 
-    // Capture early AuthMe join banners that arrive during or right before `spawn`.
+    // Capture early AuthMe join banners and protocol-native command tree before `spawn` resolves.
+    this.availableCommands = [];
+    this.totalCommandCount = 0;
+    this.lastKickReason = null;
+    this.lastDisconnectReason = null;
+    this.intentionalDisconnect = false;
+
+    const onDeclareCommands = (packet: DeclareCommandsPacket) => {
+      const extracted = extractAvailableCommands(packet);
+      this.availableCommands = extracted.commands;
+      this.totalCommandCount = extracted.totalCount;
+    };
+    const rawClient = (
+      bot as unknown as { _client?: { on?: (ev: string, fn: (pkt: DeclareCommandsPacket) => void) => void } }
+    )._client;
+    rawClient?.on?.("declare_commands", onDeclareCommands);
+
     const earlyMessages: string[] = [];
     const onEarlyMessage = (msg: string) => {
       earlyMessages.push(msg);
@@ -487,7 +590,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       };
       const onKicked = (reason: unknown) => {
         cleanup();
-        reject(new Error(`Kicked by server: ${this.redactor.scrub(String(reason))}`));
+        const detail = this.redactor.scrub(extractDisconnectReason(reason));
+        this.lastDisconnectReason = detail;
+        reject(new Error(`Kicked by server: ${detail}`));
       };
       const cleanup = () => {
         clearTimeout(timer);
@@ -552,13 +657,21 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       pos: { x: Math.round(pos.x), y: Math.round(pos.y), z: Math.round(pos.z) },
       health: Math.round(bot.health ?? 20),
       food: Math.round(bot.food ?? 20),
+      online_players: this.getOnlinePlayers(),
+      available_commands: [...this.availableCommands],
+      total_commands: this.totalCommandCount,
+      vision_ready: this.isVisionReady(),
       viewer_url: viewerUrl,
     };
   }
 
   async leaveServer(reason = "requested by Brain"): Promise<string> {
+    this.intentionalDisconnect = true;
     this.tactics.stopAll(this.bot);
     this.clearChatFlushTimer();
+    this.clearSystemNoticeTimer();
+    this.availableCommands = [];
+    this.totalCommandCount = 0;
     if (this.detachReflexes) {
       this.detachReflexes();
       this.detachReflexes = null;
@@ -617,13 +730,34 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
   }
 
+  private buildCompactLiveSnapshot(): string {
+    const bot = this.bot;
+    if (!bot?.entity) return "";
+    const pos = bot.entity.position;
+    const t = ((bot.time?.timeOfDay ?? 0) % 24_000 + 24_000) % 24_000;
+    const phase = t < 1_000 ? "dawn" : t < 12_000 ? "day" : t < 13_500 ? "dusk" : "night";
+    const nearbyPlayers = Object.entries(bot.players ?? {})
+      .filter(([u, p]) => u !== bot.username && Boolean(p?.entity))
+      .map(([u, p]) => `${u}@${p.entity!.position.distanceTo(pos).toFixed(0)}m`)
+      .slice(0, 3);
+    const hostiles = findNearestHostiles(bot, 18)
+      .slice(0, 2)
+      .map((h) => `${h.name}@${h.distance.toFixed(0)}m`);
+    const active = this.tactics.getActiveExecution(bot)?.action_id ?? "idle";
+    return `Live context: pos=(${Math.round(pos.x)},${Math.round(pos.y)},${Math.round(pos.z)}) ${phase} hp=${Math.round(bot.health ?? 20)}/20 food=${Math.round(bot.food ?? 20)}/20 active=${active} nearby=[${nearbyPlayers.join(",") || "none"}] hostiles=[${hostiles.join(",") || "none"}].`;
+  }
+
   private flushPendingChatToBrain(): void {
     if (this.pendingChatLines.length === 0) return;
     const batch = this.pendingChatLines.splice(0, 6);
     this.chatWakeSeq += 1;
     this.lastChatWakeMs = unixNowMs();
 
-    const summary = `Player spoke in Minecraft: ${batch.join(" | ")} — If they mention scenery, looks, buildings, or surroundings, call observe(include_media=true, stream_ids=["pov_first_person"|"pov_overview"|"pov_surround"]) FIRST before replying so you speak from what you genuinely see; then reply warmly via chat() and update set_directive() if needed.`;
+    const snapshot = this.buildCompactLiveSnapshot();
+    const guidance = this.isVisionReady()
+      ? "If they mention scenery, looks, buildings, or surroundings, call observe(include_media=true, stream_ids=[\"pov_first_person\"|\"pov_overview\"|\"pov_surround\"]) FIRST before replying; otherwise reply directly via chat() (or chat('/...') for permitted commands) and update set_directive() if needed."
+      : "Reply directly via chat() (or chat('/...') for permitted commands; check server_status().available_commands if unsure) and update set_directive() if needed.";
+    const summary = `Player spoke in Minecraft: ${batch.join(" | ")}${snapshot ? ` | ${snapshot}` : ""} — ${guidance}`;
     this.log(`chat bridge wakeup #${this.chatWakeSeq}: ${batch.join(" | ")}`);
     void this.activeSession?.emitEvent({
       event_kind: "alert",
@@ -640,6 +774,89 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.chatFlushTimer = null;
     }
     this.pendingChatLines = [];
+  }
+
+  private queueSystemNoticeAlert(kind: SystemMessageKind, text: string): void {
+    const now = unixNowMs();
+    if (kind === "auth_or_blocked" && now - this.lastAuthBlockedAlertMs < 8_000) {
+      return;
+    }
+    if (!this.pendingSystemNotices.some((n) => n.text === text)) {
+      this.pendingSystemNotices.push({ kind, text });
+    }
+    if (!this.systemNoticeTimer) {
+      this.systemNoticeTimer = setTimeout(() => {
+        this.systemNoticeTimer = null;
+        this.flushSystemNoticesToBrain();
+      }, 800);
+    }
+  }
+
+  private flushSystemNoticesToBrain(): void {
+    if (this.pendingSystemNotices.length === 0) return;
+    const batch = this.pendingSystemNotices.splice(0, 4);
+    const hasAuthBlocked = batch.some((b) => b.kind === "auth_or_blocked");
+    if (hasAuthBlocked) {
+      this.lastAuthBlockedAlertMs = unixNowMs();
+    }
+    this.systemNoticeSeq += 1;
+    const joined = batch.map((b) => b.text).join(" | ");
+    const guidance = hasAuthBlocked
+      ? "If the server requires authentication, reconnect via join_server with server_password; if a command was rejected, check server_status().available_commands."
+      : "Check server_status().available_commands and respond via chat('/...') or chat() if appropriate.";
+    this.log(`server notice #${this.systemNoticeSeq}: ${joined}`);
+    void this.activeSession?.emitEvent({
+      event_kind: "alert",
+      code: `server_notice_${this.systemNoticeSeq}`,
+      urgency: "high",
+      halt_cerebellum: false,
+      summary: `Server system notice: ${joined} — ${guidance}`,
+    });
+  }
+
+  private clearSystemNoticeTimer(): void {
+    if (this.systemNoticeTimer) {
+      clearTimeout(this.systemNoticeTimer);
+      this.systemNoticeTimer = null;
+    }
+    this.pendingSystemNotices = [];
+  }
+
+  /**
+   * Routes a server `messagestr` event to active slash-command capture, respawn tracking,
+   * or debounced Brain alerts while ignoring actionbar noise and duplicate player chat.
+   */
+  handleIncomingSystemMessage(rawMessage: string, messagePosition?: string): void {
+    if (messagePosition === "game_info") return;
+    const scrubbed = this.redactor.scrub(rawMessage);
+    const classified = classifySystemMessage(scrubbed, this.bot?.username);
+    if (!classified) return;
+
+    if (classified.kind === "respawn_set" && this.bot?.entity) {
+      this.memory.setLandmark(
+        "respawn",
+        this.bot.entity.position,
+        "shelter",
+        "Confirmed respawn point",
+      );
+    }
+
+    if (this.activeCommandCapture) {
+      this.activeCommandCapture(classified.text);
+      return;
+    }
+
+    if (classified.kind === "respawn_set") {
+      this.pushCue(`[server] ${classified.text}`);
+      void this.emitPerceptionIfReady();
+      return;
+    }
+
+    if (classified.kind === "auth_or_blocked" || classified.kind === "action_request") {
+      this.pushCue(`[server] ${classified.text}`);
+      void this.emitPerceptionIfReady();
+      this.queueSystemNoticeAlert(classified.kind, classified.text);
+    }
   }
 
   private wireBotEvents(bot: Bot): void {
@@ -667,6 +884,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     bot.on("whisper", (username, message) => {
       if (username === bot.username) return;
       this.handleIncomingPlayerChat(username, message, "whisper");
+    });
+
+    bot.on("messagestr", (message, messagePosition) => {
+      this.handleIncomingSystemMessage(message, messagePosition);
+    });
+
+    bot.on("kicked", (reason) => {
+      this.lastKickReason = this.redactor.scrub(extractDisconnectReason(reason));
+      this.log(`Kicked by server: ${this.lastKickReason}`);
     });
 
     // Notice when a nearby teammate takes damage so Jev reacts immediately with protect:<player>.
@@ -755,8 +981,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
     bot.on("end", (endReason) => {
       if (this.bot === bot) {
+        const wasIntentional = this.intentionalDisconnect;
+        const kickDetail =
+          this.lastKickReason ?? this.redactor.scrub(extractDisconnectReason(endReason));
         this.tactics.stopAll(bot);
         this.clearChatFlushTimer();
+        this.clearSystemNoticeTimer();
+        this.availableCommands = [];
+        this.totalCommandCount = 0;
         if (this.detachReflexes) {
           this.detachReflexes();
           this.detachReflexes = null;
@@ -769,7 +1001,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.bot = null;
         const prev = this.serverLabel;
         this.serverLabel = null;
-        this.log(`Disconnected from ${prev ?? "server"}: ${endReason}`);
+        this.lastDisconnectReason = kickDetail;
+        this.log(`Disconnected from ${prev ?? "server"}: ${kickDetail}`);
+        if (!wasIntentional) {
+          void this.activeSession?.emitEvent({
+            event_kind: "alert",
+            code: "server_disconnected",
+            urgency: "high",
+            halt_cerebellum: true,
+            summary: `Disconnected from ${prev ?? "server"}: ${kickDetail}. Avatar is now in Lobby; inspect server_status() or call join_server to reconnect if appropriate.`,
+          });
+        }
       }
     });
 
