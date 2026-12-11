@@ -1,25 +1,21 @@
 # `bodies/minecraft` (`@omachine/body-minecraft`)
 
-Visually grounded, Jev-native multiplayer Minecraft Java Edition companion Body Adapter for O-Machine (`om-body/0-alpha`), built on `@omachine/body-sdk` and Mineflayer.
+Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition companion Body Adapter for O-Machine (`om-body/0-alpha`), built on `@omachine/body-sdk` and Mineflayer.
 
-## Architecture (Clean 3-Layer Split)
+## Architecture (Orthogonal 3-Layer Split)
 
-- **System-2 Brain (Multimodal Frontier LLM) — 6 Instant Non-Blocking Tools + On-Demand Multi-Angle Vision**:
-  - `join_server` / `leave_server` / `server_status` (Offline LAN, AuthMe silent `/register`+`/login`, `0600` saved profiles, Microsoft Device Code Flow, protocol-native `declare_commands` discovery of permitted `available_commands`, and live `online_players` roster)
-  - `chat` (natural in-game conversation, shared scenery appreciation, architectural critique, proactive warnings, plus `'/'`-prefixed server command execution with captured `server_response`)
-  - `pin_waypoint` (instant named coordinate pin for spoken remote locations)
-  - `design_blueprint` (instant preset or custom voxel blueprint registration on clear open ground, with cozy interior torch finishing)
-  - **Built-in Zero-Idle-CPU Vision** (`observe(include_media=true, stream_ids=[...])`, zero new tools):
-    - `pov_first_person` *(default when `stream_ids` omitted)*: true avatar eye-level first-person POV with live Minecraft dawn/day/sunset/night/storm sky atmosphere.
-    - `pov_overview`: elevated diagonal third-person drone view (auto-shortened indoors, rendering the companion's own avatar).
-    - `pov_surround`: single-image **360° 2×2 labeled mosaic (`FRONT` / `RIGHT` / `BACK` / `LEFT`)** captured via instant virtual camera angles without moving the in-game body.
-  - All physical gameplay is steered by **pure natural-language `set_directive(intent)`**.
-- **System-1 Cerebellum (TypeSafe `Jev`, up to 5 Hz Event-Driven) — Dynamic Legal Option Space**:
-  - Rich semantic perception: vitals/gear/bow/light/biome/scenery/time, live `players[]` with `looking_at` gaze + `is_sneaking` + `under_attack_by`, `threats[]`, `drops[]`, `nearby_structures`, `mature_crops_nearby`, 8-compass `headings`, live `craftable_now`/`smeltable_now`, `active_blueprint`, `landmarks`, chest ledger, and `recent_outcomes`.
-  - Per-tick legal options: `follow:<player>`, `look_with:<player>`, `protect:<player>`, `give:<player>:<item>`, `farm_crops` (harvest + replant), `place_station:<bed|furnace|crafting_table|chest>`, `fetch_from_chest:<item>`, `store_surplus_chest`, `travel_to:<landmark>` (chunk-safe long-range relays), `attack:<mob>` (ranged bow or sword+shield), `flee_danger`, `eat:<food>`, `sleep:bed`, `set_spawn:bed`, `place_torch`, `equip_best_gear`, `gather_drops`, `mine:<block>`, `dig_to_stone` (lava/gravel-safe stepped shaft), `hunt:<animal>`, `craft:<item>`, `smelt:<input>`, `build_next:<blueprint>`, `explore:<dir>`, `hold_position`.
-- **System-0 Local Spinal Reflexes (4 Hz / 250 ms) + Bidirectional Chat & Server Feedback Bridge**:
-  - Instant local escape from lava, drowning, point-blank creepers (`< 5.5 m`), point-blank melee hostiles when unarmed/low-HP (`< 3.5 m`), pit/hole self-unstuck recovery, and auto-equipping superior picked-up armor/shields.
-  - Incoming player chat/whispers coalesce over `1.2 s` and wake the Brain with a compact live world snapshot (`halt_cerebellum: false`); server system notices (auth blocks, action requests, respawn confirmation) and unexpected disconnects/kicks surface cleanly without self-echo loops.
+- **System-2 Brain (Multimodal LLM) — 8 Clean Orthogonal Tools + On-Demand Multi-Angle Vision**:
+  - `join_server` / `leave_server` / `server_status` (Offline LAN, AuthMe silent `/register`+`/login`, `0600` saved profiles, Microsoft Device Code Flow, full Brigadier `declare_commands` discovery, live `online_players`, and live HUD snapshot)
+  - `chat` (natural in-game conversation + `'/'`-prefixed server command execution with captured `server_response`)
+  - **`query`** *(read-only lossless discovery)*: unbounded search across all 803+ vanilla + live server/datapack/mod recipes (`recipes`), exact nearby block coordinates & door/crop states (`blocks`), entities & plugin text displays/holograms (`entities`), containers (`containers`), full inventory with 1.21.4 item components (`inventory`: custom names, lore, enchantments, potions, durability), live HUD (`hud`: action bar, boss bars, scoreboard), active plugin/server GUI window slots (`window`), and permitted server commands (`commands`).
+  - **`act`** *(precision short atomic execution, zero whitelists)*: exact-parameter `interact` (doors with `open`/`closed`/`toggle`, beds, chests, switches, vehicles, NPCs, animals), `dismount`, `mine`, `place` (exact coordinates or nearby flat ground), `craft`, `smelt`, `chest` (`inspect`/`store`/`take`), `give`, `drop`, `equip`, `use`, `move_to`, and `window` (`inspect`/`click`/`close`). Safely coordinated with System-1 Jev via a brief execution lock while preserving immediate System-0 safety preemption, and backed by Paper 1.21.4 `bot._syncWindow` inventory sync.
+  - `pin_waypoint` & `design_blueprint` (instant spatial landmarks & multi-block blueprints)
+  - **Built-in Multi-Angle Vision** (`observe(include_media=true, stream_ids=[...])` with background pre-warm & bounded capture budget): `pov_first_person`, `pov_overview`, and `pov_surround` (360° 2×2 labeled mosaic).
+- **System-1 Cerebellum (TypeSafe `Jev`, up to 5 Hz Event-Driven) — Crisp Dynamic Orthogonal Options (≤ 40)**:
+  - Dynamically refreshed from `minecraft-data` and live surroundings (zero hardcoded item/block/mob/recipe whitelists): `follow:<player>`, `look_with:<player>`, `protect:<player>`, `attack:<mob>`, `flee_danger`, `eat:<food>`, `equip_best_gear`, `gather_drops`, `dismount`, unified `interact:<target>`, unified `place:<item>`, dynamic `mine:<block>`, `farm_crops`, `dig_to_stone`, `hunt:<animal>`, `craft:<item>`, `smelt:<input>`, `give:<player>:<item>`, `store:<item>`, `take:<item>`, `build_next:<name>`, `travel_to:<landmark>`, `explore:<dir>`, `hold_position`.
+  - Non-destructive `DoorAwareMovements` (`canDig = false` globally during navigation) fixes upstream `mineflayer-pathfinder` wooden-door bugs so open and hand-openable doors work cleanly without fragile anti-grief blocklists.
+- **System-0 Local Spinal Reflexes (4 Hz / 250 ms) — Strictly Life-Saving & Equipment Muscle Memory**:
+  - Instant local escape from lava/fire, true drowning rescue, point-blank creeper (`< 5.5 m`) and vulnerable melee (`< 3.5 m`) evasion, and auto-equipping strictly superior picked-up armor/shields. Never opens closed doors autonomously.
 
 ## Quick Start (Managed `stdio` — Recommended, Just Like MCP)
 
@@ -42,7 +38,7 @@ om embodied cerebellum add typesafe_jev \
   --default-for-mode discrete-choice
 om embodied cerebellum test typesafe_jev
 
-# 3. Build once locally (or use `npx -y @omachine/body-minecraft` once published to npm)
+# 3. Build once locally
 cd bodies/minecraft && npm install && npm run build
 
 # 4. Register as an auto-managed `stdio` Body (`--command` infers `--transport stdio`)
@@ -57,7 +53,7 @@ Verify online with `om embodied body list` (`Online: ✓ online`, `Tool Group: e
 
 ### Remote / Cloud-to-Edge Mode (`reverse-ws`)
 
-Use `reverse-ws` only when running `@omachine/body-minecraft` on a **different machine** from your cloud `oms` server (for example, to host the local 3D WebGL viewer on your laptop while `oms` runs in the cloud):
+Use `reverse-ws` when running `@omachine/body-minecraft` on a different machine from your `oms` server:
 
 ```sh
 om embodied body add minecraft --cerebellum typesafe_jev --max-rate-hz 5

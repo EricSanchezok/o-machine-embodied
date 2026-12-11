@@ -1,20 +1,18 @@
 /**
  * Local 4 Hz (250 ms) System-0 spinal reflexes for `@omachine/body-minecraft`.
  *
- * Handles acute life-or-death emergencies (lava, drowning, point-blank creepers) without
- * waiting for a ~400 ms remote Cerebellum RTT, and automatically equips strictly superior
- * armor or an off-hand shield whenever the avatar picks up gear (e.g. tossed by a player).
+ * Strictly scoped to undeniable life-saving emergencies (lava/fire escape, true drowning rescue,
+ * point-blank creeper / vulnerable melee evasion) and equipment muscle memory (auto-equipping
+ * strictly superior picked-up armor/shield). NEVER opens closed doors or overrides tactical
+ * decisions — door state belongs to intentional movement, Jev, and Brain.
  */
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 
-import {
-  armorRank,
-  findBestWeaponName,
-  HOSTILE_MOB_NAMES,
-  RANGED_HOSTILE_NAMES,
-} from "./perception.js";
+import { isHostileMob, NEUTRAL_MOB_NAMES, RANGED_HOSTILE_NAMES } from "./catalog.js";
+import { buildDoorAwareMovements } from "./navigation.js";
+import { armorRank, computeEffectiveOxygen, findBestWeaponName } from "./perception.js";
 
 const { goals } = pathfinderPkg;
 
@@ -70,11 +68,25 @@ export async function equipBestArmorAndShield(bot: Bot): Promise<string[]> {
 export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
   const pf = (
     bot as unknown as {
-      pathfinder?: { setGoal: (goal: unknown, dynamic?: boolean) => void; stop: () => void };
+      pathfinder?: {
+        setMovements?: (m: unknown) => void;
+        setGoal: (goal: unknown, dynamic?: boolean) => void;
+        stop: () => void;
+      };
     }
   ).pathfinder;
 
-  // Auto-equip strictly superior armor/shield shortly after collecting any dropped item.
+  const setSafeReflexMovements = () => {
+    // Strictly never dig walls and never push open closed doors during a spinal reflex!
+    pf?.setMovements?.(
+      buildDoorAwareMovements(bot, "urgent", {
+        allowOpenClosedDoors: false,
+        allowDig: false,
+      }),
+    );
+  };
+
+  // Muscle memory: auto-equip strictly superior armor/shield shortly after collecting any drop.
   const onPlayerCollect = (collector: { id?: number }) => {
     if (!bot.entity || collector.id !== bot.entity.id) return;
     setTimeout(() => {
@@ -84,7 +96,7 @@ export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
           cb.onCue(`Auto-equipped picked-up gear: ${names.join(", ")}`);
         }
       });
-    }, 220);
+    }, 260);
   };
   bot.on("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
 
@@ -98,6 +110,7 @@ export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
       bot.blockAt(me.floored())?.name === "lava";
     if (inLava) {
       cb.preempt("reflex:escape_lava", async () => {
+        setSafeReflexMovements();
         bot.setControlState("jump", true);
         const safe = bot.findBlock({
           maxDistance: 8,
@@ -118,16 +131,16 @@ export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
       return;
     }
 
-    // 2. Drowning rescue (head submerged + oxygen < 12)
-    const head = bot.blockAt(me.offset(0, 1.62, 0));
-    if (head?.name === "water" && (bot.oxygenLevel ?? 20) < 12) {
+    // 2. True drowning rescue (head submerged + oxygen < 10)
+    const { oxygen, isSubmerged } = computeEffectiveOxygen(bot, me);
+    if (isSubmerged && oxygen < 10) {
       cb.preempt("reflex:surface_air", async () => {
         bot.setControlState("jump", true);
         const deadline = Date.now() + 4_000;
         while (
           Date.now() < deadline &&
           bot.entity &&
-          bot.blockAt(bot.entity.position.offset(0, 1.62, 0))?.name === "water"
+          computeEffectiveOxygen(bot, bot.entity.position).isSubmerged
         ) {
           await sleep(200);
         }
@@ -142,6 +155,7 @@ export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
     );
     if (creeper && pf) {
       cb.preempt("reflex:evade_creeper", async () => {
+        setSafeReflexMovements();
         cb.onCue(`Point-blank creeper (${creeper.position.distanceTo(me).toFixed(1)}m): sprinting away!`);
         bot.setControlState("sprint", true);
         pf.setGoal(new goals.GoalInvert(new goals.GoalFollow(creeper, 12)), true);
@@ -159,13 +173,15 @@ export function attachLocalReflexes(bot: Bot, cb: ReflexCallbacks): () => void {
         (e) =>
           Boolean(e.name) &&
           e.name !== "creeper" &&
-          HOSTILE_MOB_NAMES.has(e.name!) &&
+          !NEUTRAL_MOB_NAMES.has(e.name!) &&
+          isHostileMob(bot, e.name!) &&
           !RANGED_HOSTILE_NAMES.has(e.name!) &&
           e.position.distanceTo(me) < 3.5 &&
           Math.abs(e.position.y - me.y) < 3,
       );
       if (meleeMob) {
         cb.preempt("reflex:evade_melee", async () => {
+          setSafeReflexMovements();
           cb.onCue(
             `Point-blank ${meleeMob.name} (${meleeMob.position.distanceTo(me).toFixed(1)}m) while vulnerable: sprinting away!`,
           );

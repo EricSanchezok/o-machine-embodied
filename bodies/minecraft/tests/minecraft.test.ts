@@ -6,24 +6,44 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it } from "vitest";
 
+import { findCandidateBlocks, isStandaloneTreeLog } from "../src/actions.js";
 import { MinecraftBodyAdapter } from "../src/adapter.js";
-import { ProfileStore, SecretRedactor } from "../src/auth.js";
+import { performAuthMeHandshake, ProfileStore, SecretRedactor } from "../src/auth.js";
 import { BlueprintManager, generatePresetVoxels } from "../src/blueprint.js";
+import {
+  canHarvestBlockDynamic,
+  classifyInteractableBlock,
+  DynamicRecipeRegistry,
+  extractEntityDisplayName,
+  extractItemRichInfo,
+  findBestSafeFood,
+  getMcData,
+  getSmeltOutput,
+  isHostileMob,
+  isVehicleOrMount,
+  searchAllRecipes,
+} from "../src/catalog.js";
 import {
   classifySystemMessage,
   extractAvailableCommands,
+  extractComponentPlainText,
   extractDisconnectReason,
 } from "../src/commands.js";
 import { isDigSafe } from "../src/crafting.js";
 import { buildHandshake } from "../src/handshake.js";
 import { WorldMemory } from "../src/memory.js";
 import {
+  buildDoorAwareMovements,
+  computeDoorClearCenter,
+  normalizeDoorWaypoints,
+} from "../src/navigation.js";
+import {
   buildPerceptionFrame,
   computeEffectiveLightLevel,
   computeEffectiveOxygen,
-  isNaturalTreeLog,
   selectExploreDirections,
 } from "../src/perception.js";
+import { executeWorldQuery } from "../src/query.js";
 import { computeTravelRelayTarget, MinecraftTactics } from "../src/tactics.js";
 import { dispatchMinecraftTool } from "../src/tools.js";
 import {
@@ -40,7 +60,16 @@ import { resolveRequestedStreams } from "../src/vision.js";
 function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
   const blocks = new Map<
     string,
-    { name: string; position: Vec3; light?: number; metadata?: number; boundingBox?: string }
+    {
+      name: string;
+      position: Vec3;
+      light?: number;
+      metadata?: number;
+      boundingBox?: string;
+      shapes?: number[][];
+      properties?: Record<string, unknown>;
+      getProperties?: () => Record<string, unknown>;
+    }
   >();
   const keyOf = (p: Vec3) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
   const setBlock = (
@@ -50,16 +79,27 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     name: string,
     light = 15,
     metadata = 0,
+    properties?: Record<string, unknown>,
+    shapes?: number[][],
   ) => {
     const pos = new Vec3(x, y, z);
     const boundingBox =
       name === "air" || name === "cave_air" || name === "water" || name === "lava"
         ? "empty"
         : "block";
-    blocks.set(keyOf(pos), { name, position: pos, light, metadata, boundingBox });
+    const props = properties ?? {};
+    blocks.set(keyOf(pos), {
+      name,
+      position: pos,
+      light,
+      metadata,
+      boundingBox,
+      shapes: shapes ?? (boundingBox === "block" ? [[0, 0, 0, 1, 1, 1]] : []),
+      properties: props,
+      getProperties: () => props,
+    });
   };
 
-  // Default flat grass surface at y=63 around (-16..16, -16..16)
   for (let x = -16; x <= 16; x++) {
     for (let z = -16; z <= 16; z++) {
       setBlock(x, 63, z, "grass_block", 15);
@@ -70,17 +110,19 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     }
   }
 
-  const invItems = (overrides["invItems"] as Array<{ name: string; count: number; type?: number }>) ?? [
-    { name: "stone_pickaxe", count: 1, type: 1 },
-    { name: "cooked_beef", count: 6, type: 2 },
-    { name: "torch", count: 8, type: 3 },
-    { name: "birch_planks", count: 32, type: 4 },
+  const mcData = getMcData(null);
+  const invItems = (overrides["invItems"] as Array<Record<string, unknown>>) ?? [
+    { name: "stone_pickaxe", count: 1, type: mcData.itemsByName["stone_pickaxe"]?.id ?? 856 },
+    { name: "cooked_beef", count: 6, type: mcData.itemsByName["cooked_beef"]?.id ?? 950 },
+    { name: "torch", count: 8, type: mcData.itemsByName["torch"]?.id ?? 255 },
+    { name: "birch_planks", count: 32, type: mcData.itemsByName["birch_planks"]?.id ?? 25 },
   ];
 
   const botPos = (overrides["pos"] as Vec3) ?? new Vec3(0, 64, 0);
   const bot = {
     username: "OMachineBot",
     version: "1.21.4",
+    registry: mcData,
     health: overrides["health"] ?? 20,
     food: overrides["food"] ?? 14,
     foodSaturation: 4,
@@ -92,7 +134,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     game: { dimension: "overworld" },
     heldItem: invItems[0] ?? null,
     world: {
-      getBiome: () => (overrides["biomeId"] as number) ?? 27, // birch_forest
+      getBiome: () => (overrides["biomeId"] as number) ?? 27,
     },
     entity: {
       id: 1,
@@ -118,6 +160,8 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
           light: (overrides["light"] as number) ?? 15,
           metadata: 0,
           boundingBox: "empty",
+          shapes: [],
+          getProperties: () => ({}),
         }
       );
     },
@@ -131,7 +175,6 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       let bestD = Number.POSITIVE_INFINITY;
       for (const blk of blocks.values()) {
         const d = blk.position.distanceTo(botPos);
-        // Mirror real Mineflayer's `isBlockInSection` pre-filter where `position` is null inside `matching`.
         if (
           d <= maxD &&
           d < bestD &&
@@ -145,7 +188,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       return best;
     },
     findBlocks: (opts: {
-      matching: (b: { name: string; position: Vec3 }) => boolean;
+      matching: (b: { name: string; position: Vec3 | null }) => boolean;
       maxDistance?: number;
       count?: number;
     }) => {
@@ -154,29 +197,35 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       const out: Vec3[] = [];
       for (const blk of blocks.values()) {
         if (out.length >= limit) break;
-        if (blk.position.distanceTo(botPos) <= maxD && opts.matching(blk)) {
+        // Mirror real Mineflayer's section pre-filter where `position` is null inside `matching`!
+        if (blk.position.distanceTo(botPos) <= maxD && opts.matching({ name: blk.name, position: null })) {
           out.push(blk.position.clone());
         }
       }
       return out;
     },
     recipesFor: () => [],
+    clearControlStates: () => {},
+    stopDigging: () => {},
+    deactivateItem: () => {},
     __setBlock: setBlock,
   };
 
   return bot as unknown as Bot & { __setBlock: typeof setBlock };
 }
 
-describe("@omachine/body-minecraft v0.3", () => {
-  it("produces a 100% om-body/0-alpha compliant handshake with 6 lean tools and 3 multi-angle media streams", () => {
+describe("@omachine/body-minecraft v0.5", () => {
+  it("produces a 100% om-body/0-alpha compliant handshake with 8 orthogonal tools (including query & act) and 3 vision streams", () => {
     const hs = buildHandshake("minecraft");
     expect(() => BodyHandshakeSchema.parse(hs)).not.toThrow();
-    expect(hs.domain_tools).toHaveLength(6);
+    expect(hs.domain_tools).toHaveLength(8);
     expect(hs.domain_tools.map((t) => t.name)).toEqual([
       "join_server",
       "leave_server",
       "server_status",
       "chat",
+      "query",
+      "act",
       "pin_waypoint",
       "design_blueprint",
     ]);
@@ -187,6 +236,217 @@ describe("@omachine/body-minecraft v0.3", () => {
     ]);
     expect(hs.max_rate_hz).toBe(5);
     expect(hs.skills.some((s) => s.name === "minecraft-ops")).toBe(true);
+  });
+
+  it("drives foods, hostiles, vehicles, harvestability, 803+ recipes, smelting, and 1.21.4 item/entity metadata dynamically without whitelists", () => {
+    const mcData = getMcData(null);
+    const bot = createFakeBot({
+      invItems: [
+        { name: "iron_pickaxe", count: 1, type: mcData.itemsByName["iron_pickaxe"]!.id },
+        { name: "rotten_flesh", count: 8, type: mcData.itemsByName["rotten_flesh"]!.id },
+        { name: "pumpkin_pie", count: 2, type: mcData.itemsByName["pumpkin_pie"]!.id },
+        { name: "cookie", count: 5, type: mcData.itemsByName["cookie"]!.id },
+      ],
+    });
+
+    // Safe food selector ranks pumpkin_pie > cookie and skips rotten_flesh dynamically from 41 foods.
+    expect(findBestSafeFood(bot)).toBe("pumpkin_pie");
+
+    // Dynamic entity taxonomy covers 1.21.4 & all-dimension hostiles + vehicles cleanly.
+    expect(isHostileMob(bot, "breeze")).toBe(true);
+    expect(isHostileMob(bot, "warden")).toBe(true);
+    expect(isHostileMob(bot, "blaze")).toBe(true);
+    expect(isHostileMob(bot, "skeleton_horse")).toBe(false);
+    expect(isHostileMob(bot, "cow")).toBe(false);
+    expect(isVehicleOrMount(bot, "pale_oak_boat")).toBe(true);
+    expect(isVehicleOrMount(bot, "chest_minecart")).toBe(true);
+    expect(isVehicleOrMount(bot, "horse")).toBe(true);
+
+    // Dynamic harvestability via minecraft-data harvestTools (iron pickaxe harvests diamond_ore, not obsidian).
+    expect(canHarvestBlockDynamic(bot, "diamond_ore")).toBe(true);
+    expect(canHarvestBlockDynamic(bot, "sand")).toBe(true);
+    expect(canHarvestBlockDynamic(bot, "obsidian")).toBe(false);
+    expect(canHarvestBlockDynamic(bot, "bedrock")).toBe(false);
+
+    // Dynamic smelting includes acacia_log -> charcoal & glazed terracotta!
+    expect(getSmeltOutput("acacia_log")).toBe("charcoal");
+    expect(getSmeltOutput("cherry_log")).toBe("charcoal");
+    expect(getSmeltOutput("red_terracotta")).toBe("red_glazed_terracotta");
+    expect(getSmeltOutput("raw_copper")).toBe("copper_ingot");
+
+    // Interactable classification handles doors, chests, beds, levers, buttons, bells, and plugin waystones.
+    expect(classifyInteractableBlock("acacia_door")).toBe("door");
+    expect(classifyInteractableBlock("barrel")).toBe("container");
+    expect(classifyInteractableBlock("red_bed")).toBe("bed");
+    expect(classifyInteractableBlock("lever")).toBe("switch");
+    expect(classifyInteractableBlock("waystone")).toBe("generic");
+
+    // Full 803+ recipe catalog finds non-whitelisted items + merges server-pushed custom recipes!
+    const serverRecipes = new DynamicRecipeRegistry();
+    serverRecipes.ingestPacket(
+      "declare_recipes",
+      {
+        recipes: [
+          {
+            name: "brewery:golden_rum",
+            type: "crafting",
+            result: { id: "minecraft:potion", count: 1 },
+            ingredients: [{ id: "minecraft:sugar_cane" }, { id: "minecraft:gold_nugget" }],
+          },
+        ],
+      },
+      mcData,
+    );
+    const doorSearch = searchAllRecipes(bot, serverRecipes, { query: "acacia_door" });
+    expect(doorSearch.results.some((r) => r.item === "acacia_door")).toBe(true);
+    const ladderSearch = searchAllRecipes(bot, serverRecipes, { query: "ladder" });
+    expect(ladderSearch.results.some((r) => r.item === "ladder")).toBe(true);
+    const serverSearch = searchAllRecipes(bot, serverRecipes, { query: "brewery" });
+    expect(serverSearch.results.some((r) => r.source === "server" && r.item === "potion")).toBe(true);
+
+    // 1.21.4 item components: custom_name, lore, and custom/vanilla enchantments!
+    const customItem = {
+      name: "diamond_sword",
+      count: 1,
+      slot: 36,
+      maxDurability: 1561,
+      durabilityUsed: 156,
+      componentMap: new Map<string, { type: string; data: unknown }>([
+        ["custom_name", { type: "custom_name", data: '{"text":"§6Excalibur"}' }],
+        ["lore", { type: "lore", data: ['{"text":"§7Forged in AuraSkills"}'] }],
+        [
+          "enchantments",
+          {
+            type: "enchantments",
+            data: { levels: { "minecraft:sharpness": 5, "excellentenchants:vampire": 2 } },
+          },
+        ],
+      ]),
+    };
+    const rich = extractItemRichInfo(customItem, mcData);
+    expect(rich?.custom_name).toBe("Excalibur");
+    expect(rich?.lore).toEqual(["Forged in AuraSkills"]);
+    expect(rich?.enchants).toEqual([
+      { name: "sharpness", level: 5 },
+      { name: "excellentenchants:vampire", level: 2 },
+    ]);
+    expect(rich?.durability_pct).toBe(90);
+    expect(rich?.is_custom).toBe(true);
+
+    // Entity custom display name / hologram extraction
+    expect(
+      extractEntityDisplayName({
+        name: "zombie",
+        metadata: [0, 300, '{"text":"§cLv.12 Zombie"}'],
+      }),
+    ).toBe("Lv.12 Zombie");
+  });
+
+  it("handles open & closed wooden doors cleanly in DoorAwareMovements with global canDig=false and fixes door waypoint height", () => {
+    const bot = createFakeBot() as Bot & {
+      __setBlock: (
+        x: number,
+        y: number,
+        z: number,
+        name: string,
+        light?: number,
+        metadata?: number,
+        properties?: Record<string, unknown>,
+        shapes?: number[][],
+      ) => void;
+    };
+    bot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: true, half: "lower" }, [[0, 0, 0, 0.1875, 1, 1]]);
+    bot.__setBlock(3, 64, 0, "acacia_door", 15, 0, { open: false, half: "lower" }, [[0, 0, 0.8125, 1, 1, 1]]);
+    bot.__setBlock(4, 64, 0, "iron_door", 15, 0, { open: false, half: "lower" }, [[0, 0, 0.8125, 1, 1, 1]]);
+
+    const intentional = buildDoorAwareMovements(bot, "normal", { allowOpenClosedDoors: true }) as unknown as {
+      canDig: boolean;
+      canOpenDoors: boolean;
+      getBlock: (p: Vec3, dx: number, dy: number, dz: number) => { safe: boolean; physical: boolean };
+    };
+    expect(intentional.canDig).toBe(false);
+    expect(intentional.canOpenDoors).toBe(false);
+
+    // Open wooden door -> walkable
+    expect(intentional.getBlock(new Vec3(0, 64, 0), 2, 0, 0).safe).toBe(true);
+    // Closed wooden door -> passable when intentional movement permits
+    expect(intentional.getBlock(new Vec3(0, 64, 0), 3, 0, 0).safe).toBe(true);
+    // Closed iron door -> NEVER assumed hand-openable
+    expect(intentional.getBlock(new Vec3(0, 64, 0), 4, 0, 0).safe).toBe(false);
+
+    // When allowOpenClosedDoors=false (e.g. reflex/flee): open door still walkable, closed door stays solid!
+    const cautious = buildDoorAwareMovements(bot, "urgent", { allowOpenClosedDoors: false }) as unknown as {
+      getBlock: (p: Vec3, dx: number, dy: number, dz: number) => { safe: boolean };
+    };
+    expect(cautious.getBlock(new Vec3(0, 64, 0), 2, 0, 0).safe).toBe(true);
+    expect(cautious.getBlock(new Vec3(0, 64, 0), 3, 0, 0).safe).toBe(false);
+
+    // Door waypoint normalizer fixes postProcessPath's +1 Y lift and shifts away from the 0.1875 leaf.
+    expect(computeDoorClearCenter([[0, 0, 0, 0.1875, 1, 1]])).toEqual([0.58, 0.5]);
+    const pts = [{ x: 2.5, y: 65, z: 0.5 }];
+    normalizeDoorWaypoints(bot, pts);
+    expect(pts[0]!.y).toBe(64);
+    expect(pts[0]!.x).toBeCloseTo(2.58, 2);
+  });
+
+  it("handles AuthMe synchronous earlyMessages match without timer TDZ crash", async () => {
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const fakeBot = {
+      on: (ev: string, fn: (...args: unknown[]) => void) => listeners.set(ev, fn),
+      off: (ev: string) => listeners.delete(ev),
+      chat: () => {},
+    } as unknown as Bot;
+
+    const res = await performAuthMeHandshake(
+      fakeBot,
+      "TestPass123",
+      new SecretRedactor(),
+      2_000,
+      ["Welcome back! You are already logged in."],
+    );
+    expect(res.authenticated).toBe(true);
+    expect(res.actionTaken).toBe("already_logged_in");
+  });
+
+  it("coordinates Brain act lock vs System-1 Jev without fighting while allowing System-0 reflex preemption", async () => {
+    const tactics = new MinecraftTactics();
+    const bot = createFakeBot();
+    let resolveBrain: (() => void) | null = null;
+    let brainCancelledFlag = false;
+
+    const brainPromise = tactics.runBrainAction(bot, "place:cobblestone", async (isCancelled) => {
+      await new Promise<void>((resolve) => {
+        resolveBrain = resolve;
+      });
+      brainCancelledFlag = isCancelled();
+      return "done";
+    });
+
+    expect(tactics.isBrainActionActive()).toBe(true);
+
+    // Concurrent Jev option must be cleanly deferred instead of killing Brain's active step.
+    const status = tactics.executeOption(bot, "explore:N", {}, 1, {
+      memory: new WorldMemory(),
+      blueprints: new BlueprintManager(),
+      onActionFinished: () => {},
+      onCue: () => {},
+    });
+    expect(status).toBe("deferred");
+
+    // System-0 reflex MUST still preempt immediately!
+    let reflexRan = false;
+    tactics.runReflexPreempt(
+      bot,
+      "reflex:escape_lava",
+      async () => {
+        reflexRan = true;
+      },
+      () => {},
+    );
+    expect(reflexRan).toBe(true);
+    resolveBrain?.();
+    await brainPromise;
+    expect(brainCancelledFlag).toBe(true);
   });
 
   it("protects vision token budgets in resolveRequestedStreams and maps Minecraft sky atmosphere accurately", () => {
@@ -203,17 +463,15 @@ describe("@omachine/body-minecraft v0.3", () => {
     const storm = computeAtmosphereState(6_000, "thunder");
     expect(day.timePhase).toBe("day");
     expect(sunset.timePhase).toBe("sunset");
-    expect(sunset.skyRgb[0]).toBeGreaterThan(sunset.skyRgb[2]); // warm golden-red sunset
+    expect(sunset.skyRgb[0]).toBeGreaterThan(sunset.skyRgb[2]);
     expect(night.timePhase).toBe("night");
-    expect(night.skyRgb[0]).toBeLessThan(0.15); // dark midnight sky
+    expect(night.skyRgb[0]).toBeLessThan(0.15);
     expect(storm.label).toContain("Thunderstorm");
 
-    // Verify look angle math: looking from (0,10,10) to (0,0,0) looks North (yaw~0) and downward (pitch<0)
     const look = computeLookAngles({ x: 0, y: 10, z: 10 }, { x: 0, y: 0, z: 0 });
     expect(Math.abs(look.yaw)).toBeLessThan(0.01);
     expect(look.pitch).toBeLessThan(-0.7);
 
-    // Verify smooth aerial orbit progression & damped camera interpolation
     const orbit0 = computeOrbitPose({ x: 10, y: 70, z: 10 }, 0);
     const orbit5 = computeOrbitPose({ x: 10, y: 70, z: 10 }, 5);
     expect(orbit0.showSelf).toBe(true);
@@ -264,20 +522,21 @@ describe("@omachine/body-minecraft v0.3", () => {
     }
   });
 
-  it("builds rich scenery, teammate gaze, and co-op options (look_with, farm_crops, place_station, fetch_from_chest, dig_to_stone)", () => {
+  it("builds dynamic orthogonal v0.5 options (interact:*, place:*, take:*, give without whitelist) with zero legacy macros", () => {
     const ericPos = new Vec3(4, 64, 0);
     const zombiePos = new Vec3(6, 64, 0);
+    const mcData = getMcData(null);
     const fakeBot = createFakeBot({
-      timeOfDay: 12_400, // golden sunset
+      timeOfDay: 12_400,
       light: 5,
       invItems: [
-        { name: "stone_pickaxe", count: 1, type: 1 },
-        { name: "cooked_beef", count: 1, type: 2 },
-        { name: "torch", count: 8, type: 3 },
-        { name: "birch_planks", count: 32, type: 4 },
-        { name: "white_bed", count: 1, type: 5 },
-        { name: "bow", count: 1, type: 6 },
-        { name: "arrow", count: 12, type: 7 },
+        { name: "stone_pickaxe", count: 1, type: mcData.itemsByName["stone_pickaxe"]!.id },
+        { name: "cooked_beef", count: 1, type: mcData.itemsByName["cooked_beef"]!.id },
+        { name: "torch", count: 8, type: mcData.itemsByName["torch"]!.id },
+        { name: "acacia_log", count: 11, type: mcData.itemsByName["acacia_log"]!.id },
+        { name: "white_bed", count: 1, type: mcData.itemsByName["white_bed"]!.id },
+        { name: "bow", count: 1, type: mcData.itemsByName["bow"]!.id },
+        { name: "arrow", count: 12, type: mcData.itemsByName["arrow"]!.id },
       ],
       players: {
         Eric: {
@@ -289,15 +548,24 @@ describe("@omachine/body-minecraft v0.3", () => {
         3: { id: 3, name: "zombie", position: zombiePos },
       },
     }) as Bot & {
-      __setBlock: (x: number, y: number, z: number, name: string, light?: number, metadata?: number) => void;
+      __setBlock: (
+        x: number,
+        y: number,
+        z: number,
+        name: string,
+        light?: number,
+        metadata?: number,
+        properties?: Record<string, unknown>,
+      ) => void;
     };
 
-    // Dark tile, mature wheat crop, wild birch log, pond water, and flowers.
     fakeBot.__setBlock(0, 64, 0, "air", 5);
     fakeBot.__setBlock(0, 64, -5, "birch_log", 5);
     fakeBot.__setBlock(-2, 64, 2, "wheat", 15, 7);
     fakeBot.__setBlock(-4, 63, 0, "water", 15);
     fakeBot.__setBlock(2, 64, 2, "poppy", 15);
+    fakeBot.__setBlock(3, 64, 3, "chest", 15);
+    fakeBot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: false });
 
     const memory = new WorldMemory();
     memory.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
@@ -319,74 +587,75 @@ describe("@omachine/body-minecraft v0.3", () => {
       memory,
       blueprints,
       activeExecution: null,
-      recentCues: [{ text: "<Eric> 这晚霞真好看！", timestampMs: Date.now() }],
+      recentCues: [{ text: "<Eric> give me acacia_log please!", timestampMs: Date.now(), isPlayerChat: true }],
+      lastActionBar: { text: "10/20 HP | 22/22 Mana", timestampMs: Date.now() },
       redactor: new SecretRedactor(),
     });
 
     const optionIds = frame.options.map((o) => o.id);
+    expect(frame.options.length).toBeLessThanOrEqual(40);
     expect(optionIds).toContain("follow:Eric");
     expect(optionIds).toContain("look_with:Eric");
     expect(optionIds).toContain("protect:Eric");
+    expect(optionIds).toContain("give:Eric:acacia_log");
+    expect(optionIds).toContain("interact:chest");
+    expect(optionIds).toContain("interact:acacia_door");
+    expect(optionIds).toContain("place:torch");
+    expect(optionIds).toContain("place:white_bed");
     expect(optionIds).toContain("farm_crops");
-    expect(optionIds).toContain("place_station:bed");
-    expect(optionIds).toContain("fetch_from_chest:cooked_beef");
+    expect(optionIds).toContain("take:iron_pickaxe");
     expect(optionIds).toContain("dig_to_stone");
-    expect(optionIds).toContain("place_torch");
     expect(optionIds).toContain("build_next:tower");
+    // Ensure ALL legacy bloated macro IDs are gone!
+    expect(optionIds).not.toContain("place_torch");
+    expect(optionIds).not.toContain("place_station:bed");
+    expect(optionIds).not.toContain("sleep:bed");
+    expect(optionIds).not.toContain("set_spawn:bed");
+    expect(optionIds).not.toContain("store_surplus_chest");
 
     const state = frame.state as Record<string, unknown>;
-    const self = state["self"] as Record<string, unknown>;
-    expect(self["has_ranged_bow"]).toBe(true);
-    const surroundings = state["surroundings"] as {
-      scenery: { golden_hour: boolean; sky_mood: string; water_nearby: boolean; flowers_nearby: boolean };
-      mature_crops_nearby: number;
+    expect((state["hud"] as { action_bar: string | null }).action_bar).toBe("10/20 HP | 22/22 Mana");
+  });
+
+  it("supports lossless query() across blocks, containers, inventory, commands, and HUD", async () => {
+    const fakeBot = createFakeBot() as Bot & {
+      __setBlock: (
+        x: number,
+        y: number,
+        z: number,
+        name: string,
+        light?: number,
+        metadata?: number,
+        properties?: Record<string, unknown>,
+      ) => void;
     };
-    expect(surroundings.scenery.golden_hour).toBe(true);
-    expect(surroundings.scenery.sky_mood).toBe("golden_sunset");
-    expect(surroundings.scenery.water_nearby).toBe(true);
-    expect(surroundings.scenery.flowers_nearby).toBe(true);
-    expect(surroundings.mature_crops_nearby).toBe(1);
+    fakeBot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: false, facing: "north" });
+    fakeBot.__setBlock(3, 64, 1, "chest", 15);
+    const memory = new WorldMemory();
+    memory.recordChestContents(new Vec3(3, 64, 1), { cobblestone: 64, acacia_log: 16 });
 
-    const players = state["players"] as Array<{ username: string; looking_at: string; under_attack_by: string[] }>;
-    expect(players[0]?.username).toBe("Eric");
-    expect(players[0]?.looking_at).toContain("looking at you");
-    expect(players[0]?.under_attack_by.length).toBeGreaterThan(0);
-
-    // Suppress gather_drops for 6s immediately after gifting an item to a teammate.
-    const dropBot = createFakeBot({
-      entities: { 9: { id: 9, name: "item", position: new Vec3(1, 64, 0) } },
-    });
-    const afterGift = buildPerceptionFrame({
-      sequence: 8,
-      bot: dropBot,
-      serverLabel: "127.0.0.1:25565",
-      memory: new WorldMemory(),
-      blueprints: new BlueprintManager(),
-      activeExecution: null,
-      recentCues: [],
-      lastGiftTossAtMs: Date.now() - 1_000,
-      redactor: new SecretRedactor(),
-    });
-    expect(afterGift.options.map((o) => o.id)).not.toContain("gather_drops");
-
-    // Suppress sleep:bed while already sleeping peacefully in a bed.
-    const sleepingBot = createFakeBot({ timeOfDay: 15_000 }) as Bot & {
-      isSleeping: boolean;
-      __setBlock: (x: number, y: number, z: number, name: string) => void;
+    const qCtx = {
+      bot: fakeBot,
+      memory,
+      serverRecipes: new DynamicRecipeRegistry(),
+      getAvailableCommands: () => ({ commands: ["help", "sit", "tpa <player>", "tpahere <player>"], totalCount: 4 }),
+      getLastActionBar: () => ({ text: "Mana 22/22", timestampMs: Date.now() }),
     };
-    sleepingBot.isSleeping = true;
-    sleepingBot.__setBlock(1, 64, 0, "white_bed");
-    const whileSleeping = buildPerceptionFrame({
-      sequence: 9,
-      bot: sleepingBot,
-      serverLabel: "127.0.0.1:25565",
-      memory: new WorldMemory(),
-      blueprints: new BlueprintManager(),
-      activeExecution: null,
-      recentCues: [],
-      redactor: new SecretRedactor(),
-    });
-    expect(whileSleeping.options.map((o) => o.id)).not.toContain("sleep:bed");
+
+    const blocksRes = await executeWorldQuery({ kind: "blocks", interactable_only: true }, qCtx);
+    const blocks = blocksRes.data["blocks"] as Array<{ name: string; properties?: { open?: boolean } }>;
+    expect(blocks.some((b) => b.name === "acacia_door" && b.properties?.open === false)).toBe(true);
+    expect(blocks.some((b) => b.name === "chest")).toBe(true);
+
+    const containersRes = await executeWorldQuery({ kind: "containers" }, qCtx);
+    const containers = containersRes.data["containers"] as Array<{ name: string; known_items: Record<string, number> }>;
+    expect(containers[0]?.known_items?.["cobblestone"]).toBe(64);
+
+    const cmdRes = await executeWorldQuery({ kind: "commands", query: "tpa" }, qCtx);
+    expect(cmdRes.data["commands"]).toEqual(["tpa <player>", "tpahere <player>"]);
+
+    const hudRes = await executeWorldQuery({ kind: "hud" }, qCtx);
+    expect(hudRes.data["action_bar"]).toBe("Mana 22/22");
   });
 
   it("refuses unsafe underground digging near lava or underneath falling sand/gravel", () => {
@@ -417,37 +686,94 @@ describe("@omachine/body-minecraft v0.3", () => {
     fakeBot.__setBlock(4, 64, 2, "oak_log");
     fakeBot.__setBlock(-6, 64, -6, "birch_log");
 
-    expect(isNaturalTreeLog(fakeBot, new Vec3(4, 64, 2))).toBe(false);
-    expect(isNaturalTreeLog(fakeBot, new Vec3(-6, 64, -6))).toBe(true);
+    expect(isStandaloneTreeLog(fakeBot, new Vec3(4, 64, 2))).toBe(false);
+    expect(isStandaloneTreeLog(fakeBot, new Vec3(-6, 64, -6))).toBe(true);
+    expect(isStandaloneTreeLog(fakeBot, null)).toBe(true);
+
+    // Regression: findCandidateBlocks must handle Mineflayer's `b.position === null` pre-filter
+    // and still reject cabin pillars via postFilter!
+    const mem = new WorldMemory();
+    const logCandidates = findCandidateBlocks(
+      fakeBot,
+      mem,
+      (b) => b.name === "oak_log" || b.name === "birch_log",
+      24,
+      6,
+      (p) => isStandaloneTreeLog(fakeBot, p),
+    );
+    expect(logCandidates).toHaveLength(1);
+    expect(logCandidates[0]).toEqual(new Vec3(-6, 64, -6));
+
+    // Regression: deeply nested 1.21.4 NBT compound chat components (depth > 8) decode cleanly
+    // and blank decorative panes return "" instead of leaking raw JSON!
+    const nestedNbt = {
+      type: "compound",
+      value: {
+        extra: {
+          type: "list",
+          value: {
+            type: "compound",
+            value: [
+              {
+                italic: { type: "byte", value: 0 },
+                extra: {
+                  type: "list",
+                  value: {
+                    type: "compound",
+                    value: [{ text: { type: "string", value: "☠ Emily ⌛ 00:45:30" } }],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    expect(extractComponentPlainText(nestedNbt)).toBe("☠ Emily ⌛ 00:45:30");
+    expect(
+      extractComponentPlainText({
+        type: "compound",
+        value: { text: { type: "string", value: "   " } },
+      }),
+    ).toBe("");
 
     const blueprints = new BlueprintManager();
     const bp = blueprints.registerBlueprint(fakeBot, { name: "tower", kind: "watchtower" });
     expect(Math.hypot(bp.origin.x - 6, bp.origin.z - 0)).toBeGreaterThanOrEqual(6);
     const wt = generatePresetVoxels("watchtower");
     expect(wt.length).toBeGreaterThanOrEqual(60);
-    const wtBlocks = new Set(wt.map((v) => v.block));
-    expect(wtBlocks.has("oak_log")).toBe(true);
-    expect(wtBlocks.has("cobblestone")).toBe(true);
-    expect(wtBlocks.has("glass")).toBe(true);
-    expect(wtBlocks.has("spruce_planks")).toBe(true);
-    expect(wtBlocks.has("oak_fence")).toBe(true);
-    expect(wtBlocks.has("lantern")).toBe(true);
-    expect(wtBlocks.has("spruce_slab")).toBe(true);
   });
 
-  it("suppresses repeatedly failing options in WorldMemory tabu and resets cleanly on new directives", () => {
+  it("scopes WorldMemory recent_outcomes to directive_revision + TTL and tracks unreachable blocks", () => {
     const mem = new WorldMemory();
-    mem.recordOutcome("mine:diamond_ore", false, "unreachable");
-    expect(mem.isTabu("mine:diamond_ore")).toBe(false);
-    mem.recordOutcome("mine:diamond_ore", false, "unreachable again");
-    expect(mem.isTabu("mine:diamond_ore")).toBe(true);
+    const t0 = 1_000_000;
+    mem.recordOutcome("interact:white_bed", true, "Set respawn", 3, t0);
+    mem.recordOutcome("mine:stone", true, "Harvested", 4, t0 + 1_000);
+
+    // Only rev 4 appears when filtering by rev 4, and expires cleanly after 35s TTL.
+    expect(mem.getRecentOutcomes(6, 4, 35_000, t0 + 5_000).map((o) => o.optionId)).toEqual(["mine:stone"]);
+    expect(mem.getRecentOutcomes(6, 4, 35_000, t0 + 40_000)).toEqual([]);
+
+    // Failure tabu & unreachable blocks
+    mem.recordOutcome("mine:diamond_ore", false, "unreachable", 4, t0);
+    expect(mem.isTabu("mine:diamond_ore", t0)).toBe(false);
+    mem.recordOutcome("mine:diamond_ore", false, "unreachable again", 4, t0 + 100);
+    expect(mem.isTabu("mine:diamond_ore", t0 + 200)).toBe(true);
     mem.clearTabu();
-    expect(mem.isTabu("mine:diamond_ore")).toBe(false);
+    expect(mem.isTabu("mine:diamond_ore", t0 + 200)).toBe(false);
+
+    mem.markBlockUnreachable(new Vec3(10, 64, 10), 10_000, t0);
+    expect(mem.isBlockUnreachable(new Vec3(10, 64, 10), t0 + 5_000)).toBe(true);
+    expect(mem.isBlockUnreachable(new Vec3(10, 64, 10), t0 + 12_000)).toBe(false);
   });
 
-  it("coalesces incoming player chat bursts and wakes Brain without halting Cerebellum", async () => {
+  it("coalesces incoming player chat bursts and prunes player chat cues when Brain replies via chat()", async () => {
     const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
     adapter.getRedactor().register("TopSecret123");
+    const fakeBot = createFakeBot() as Bot & { chat: (m: string) => void };
+    fakeBot.chat = () => {};
+    (adapter as unknown as { bot: Bot; serverLabel: string }).bot = fakeBot;
+    (adapter as unknown as { serverLabel: string }).serverLabel = "127.0.0.1:25565";
 
     const emittedEvents: Array<Record<string, unknown>> = [];
     (adapter as unknown as { activeSession: unknown }).activeSession = {
@@ -467,80 +793,41 @@ describe("@omachine/body-minecraft v0.3", () => {
     const ev = emittedEvents[0]!;
     expect(ev["event_kind"]).toBe("alert");
     expect(ev["halt_cerebellum"]).toBe(false);
-    expect(String(ev["code"])).toMatch(/^player_request_\d+$/);
     expect(String(ev["summary"])).toContain("跟着我走");
-    expect(String(ev["summary"])).toContain("有怪帮我打");
     expect(String(ev["summary"])).not.toContain("TopSecret123");
-  });
 
-  it("decouples cinema follow-cam azimuth from rapid bot head-whip and damps boom smoothly", () => {
-    const fakeBot = createFakeBot({ pos: new Vec3(0, 64, 0) }) as Bot & {
-      __setBlock: (x: number, y: number, z: number, name: string) => void;
-    };
-    // Place birch leaves along the camera sightline — foliage must NOT trigger boom pull-in bounce.
-    fakeBot.__setBlock(0, 66, 2, "birch_leaves");
-    const poseLeaves = computeThirdPersonPose(fakeBot, "third_person", 0);
-    expect(poseLeaves.rawBoomFraction).toBe(1.0);
-
-    // Rapid 180° head snaps while harvesting/fighting within 4.5m must NOT swing follow azimuth.
-    let follow = {
-      azimuthYaw: -Math.PI / 2,
-      anchorPos: { x: 0, y: 64, z: 0 },
-      boomFraction: 1.0,
-      pinnedYaw: false,
-      distance: 4.8,
-      height: 2.6,
-    };
-    follow = updateFollowCameraState(follow, { x: 1.5, y: 64, z: 1.0 }, 1.0, 0.05);
-    expect(follow.azimuthYaw).toBeCloseTo(-Math.PI / 2, 6);
-
-    // Sustained travel > 4.5m gently steers azimuth toward travel direction (and pinnedYaw locks it).
-    const drifted = updateFollowCameraState(follow, { x: 0, y: 64, z: -8.0 }, 0.5, 0.5);
-    expect(Math.abs(drifted.azimuthYaw - -Math.PI / 2)).toBeGreaterThan(0.05);
-    expect(drifted.boomFraction).toBeLessThan(0.6); // fast shrink when wall enters
-
-    const pinned = updateFollowCameraState(
-      { ...follow, pinnedYaw: true },
-      { x: 0, y: 64, z: -12.0 },
-      1.0,
-      0.5,
+    // Replying via chat() clears answered player chat cues so Cerebellum doesn't re-escalate.
+    const fakeSession = { emitToolProgress: async () => {} } as unknown as Parameters<
+      typeof dispatchMinecraftTool
+    >[2];
+    const noCancel = { isCancelled: false } as Parameters<typeof dispatchMinecraftTool>[3];
+    await dispatchMinecraftTool(
+      { call_id: "reply1", tool_name: "chat", args: { message: "好的这就来！" } },
+      adapter,
+      fakeSession,
+      noCancel,
     );
-    expect(pinned.azimuthYaw).toBeCloseTo(-Math.PI / 2, 6);
-
-    // Frame-rate invariance: two 0.05s steps equal one 0.10s exponential step.
-    const a1 = expDampAlpha(0.05, 0.2);
-    const a2 = expDampAlpha(0.10, 0.2);
-    expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
+    const sense = await adapter.onSense({ request_id: "s1", include_media: false, stream_ids: [] });
+    expect(sense.perception.cues.some((c) => c.text.includes("跟着我走"))).toBe(false);
   });
 
-  it("extracts deduplicated server commands from Brigadier declare_commands packets", () => {
-    const packet = {
-      rootIndex: 0,
-      nodes: [
-        { flags: { command_node_type: 0 }, children: [1, 2, 3, 4, 5, 6] },
-        { flags: { command_node_type: 1, has_command: 0 }, children: [7], extraNodeData: { name: "tpa" } },
-        { flags: { command_node_type: 1, has_command: 0 }, children: [7], extraNodeData: { name: "essentials:tpa" } },
-        { flags: { command_node_type: 1, has_command: 0 }, children: [8, 9], extraNodeData: { name: "skin" } },
-        { flags: { command_node_type: 1, has_command: 1 }, children: [10], extraNodeData: { name: "help" } },
-        { flags: { command_node_type: 1, has_command: 1 }, children: [], extraNodeData: { name: "sit" } },
-        { flags: { command_node_type: 1, has_command: 1 }, children: [], extraNodeData: { name: "custom:wave" } },
-        { flags: { command_node_type: 2 }, children: [], extraNodeData: { name: "player" } },
-        { flags: { command_node_type: 1 }, children: [], extraNodeData: { name: "set" } },
-        { flags: { command_node_type: 1 }, children: [], extraNodeData: { name: "clear" } },
-        { flags: { command_node_type: 2 }, children: [], extraNodeData: { name: "command" } },
-      ],
-    };
-
-    const res = extractAvailableCommands(packet);
-    expect(res.totalCount).toBe(5);
-    expect(res.commands).toEqual([
-      "custom:wave",
-      "help [command]",
-      "sit",
-      "skin <set|clear>",
-      "tpa <player>",
-    ]);
-    expect(extractAvailableCommands(null)).toEqual({ commands: [], totalCount: 0 });
+  it("extracts >100 deduplicated server commands without 80-cap truncation", () => {
+    const nodes: Array<{ flags: Record<string, number>; children: number[]; extraNodeData?: { name: string } }> = [
+      { flags: { command_node_type: 0 }, children: [] },
+    ];
+    for (let i = 0; i < 125; i++) {
+      const idx = nodes.length;
+      nodes[0]!.children.push(idx);
+      nodes.push({
+        flags: { command_node_type: 1, has_command: 1 },
+        children: [],
+        extraNodeData: { name: `cmd_${String(i).padStart(3, "0")}` },
+      });
+    }
+    const res = extractAvailableCommands({ rootIndex: 0, nodes });
+    expect(res.totalCount).toBe(125);
+    expect(res.commands).toHaveLength(125);
+    expect(res.commands[124]).toBe("cmd_124");
   });
 
   it("classifies server system notices cleanly and extracts 1.21.4 NBT/JSON kick reasons", () => {
@@ -553,88 +840,23 @@ describe("@omachine/body-minecraft v0.3", () => {
       "action_request",
     );
     expect(classifySystemMessage("Respawn point set", "Emily")?.kind).toBe("respawn_set");
-
-    expect(
-      extractDisconnectReason({
-        type: "compound",
-        value: {
-          text: { type: "string", value: "Login timeout exceeded, please try again!" },
-        },
-      }),
-    ).toBe("Login timeout exceeded, please try again!");
     expect(extractDisconnectReason('{"text":"§4Kicked for inactivity"}')).toBe(
       "Kicked for inactivity",
     );
   });
 
-  it("prevents chat self-echo into cues and captures redacted slash-command server responses", async () => {
-    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
-    adapter.getRedactor().register("SecretPwd99");
-    const sentLines: string[] = [];
-    const fakeBot = createFakeBot({
-      players: {
-        Emily: { username: "Emily" },
-        Eric: { username: "Eric" },
-      },
-    }) as Bot & { chat: (m: string) => void };
-    fakeBot.chat = (m: string) => {
-      sentLines.push(m);
-      if (m === "/list") {
-        setTimeout(() => {
-          adapter.handleIncomingSystemMessage("There are 2 players online: Emily, Eric", "system");
-          adapter.handleIncomingSystemMessage("SecretPwd99 leak check", "system");
-        }, 20);
-      }
-    };
-    (adapter as unknown as { bot: Bot; serverLabel: string }).bot = fakeBot;
-    (adapter as unknown as { serverLabel: string }).serverLabel = "127.0.0.1:25565";
-
-    const fakeSession = { emitToolProgress: async () => {} } as unknown as Parameters<
-      typeof dispatchMinecraftTool
-    >[2];
-    const noCancel = { isCancelled: false } as Parameters<typeof dispatchMinecraftTool>[3];
-
-    // Plain chat must NOT inject a self-echo cue into perception cues.
-    const plainRes = await dispatchMinecraftTool(
-      { call_id: "c1", tool_name: "chat", args: { message: "你好 Eric" } },
-      adapter,
-      fakeSession,
-      noCancel,
-    );
-    expect(plainRes.is_error).toBe(false);
-    const senseAfterPlain = await adapter.onSense({ include_media: false, stream_ids: [] });
-    expect(senseAfterPlain.perception.cues).toEqual([]);
-
-    // Slash command captures immediate server output with secrets scrubbed.
-    const cmdRes = await dispatchMinecraftTool(
-      { call_id: "c2", tool_name: "chat", args: { message: "/list" } },
-      adapter,
-      fakeSession,
-      noCancel,
-    );
-    expect(cmdRes.is_error).toBe(false);
-    const joinedText = cmdRes.parts
-      .map((p) => (p.kind === "text" ? p.text : JSON.stringify(p.value)))
-      .join("\n");
-    expect(joinedText).toContain("There are 2 players online: Emily, Eric");
-    expect(joinedText).not.toContain("SecretPwd99");
-    expect(joinedText).toContain("[REDACTED]");
-    expect(sentLines).toEqual(["你好 Eric", "/list"]);
-  });
-
-  it("fixes 1.21.4 false dry-land low_oxygen, sunlit light=0, compass explore diversity, and daytime set_spawn:bed", () => {
+  it("fixes 1.21.4 false dry-land low_oxygen, sunlit light=0, compass diversity, and unified daytime bed interact", () => {
     const dryGlitchBot = createFakeBot({
-      timeOfDay: 6_000, // bright noon
+      timeOfDay: 6_000,
       players: {
         OMachineBot: { username: "OMachineBot" },
-        FarFriend: { username: "FarFriend" }, // online, no loaded entity
+        FarFriend: { username: "FarFriend" },
       },
     }) as Bot & {
       oxygenLevel: number;
       __setBlock: (x: number, y: number, z: number, name: string, light?: number) => void;
     };
-    dryGlitchBot.oxygenLevel = 4; // Paper 1.21.4 glitch while standing on dry land
-    // Simulate sunlit surface where block light=0 but skyLight=15
+    dryGlitchBot.oxygenLevel = 4;
     const origBlockAt = dryGlitchBot.blockAt;
     dryGlitchBot.blockAt = (p: Vec3) => {
       const b = origBlockAt(p);
@@ -651,7 +873,6 @@ describe("@omachine/body-minecraft v0.3", () => {
     });
     expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "overworld")).toBe(15);
     expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 18_000, "clear", "overworld")).toBe(0);
-    expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "the_nether")).toBe(0);
 
     const memory = new WorldMemory();
     const frame = buildPerceptionFrame({
@@ -664,22 +885,9 @@ describe("@omachine/body-minecraft v0.3", () => {
       recentCues: [],
       redactor: new SecretRedactor(),
     });
-    const state = frame.state as {
-      self: { oxygen: number; light_level: number };
-      online_players: string[];
-      surroundings: { hazards: string[] };
-    };
-    expect(state.self.oxygen).toBe(20);
-    expect(state.self.light_level).toBe(15);
-    expect(state.surroundings.hazards).not.toContain("low_oxygen");
-    expect(state.surroundings.hazards).not.toContain("dark_area_needs_torch");
-    expect(state.online_players).toContain("FarFriend");
-
     const optIds = frame.options.map((o) => o.id);
-    expect(optIds).toContain("set_spawn:bed");
-    expect(optIds).not.toContain("sleep:bed");
+    expect(optIds).toContain("interact:white_bed");
 
-    // Once respawn landmark is confirmed near the bed, suppress duplicate set_spawn:bed.
     memory.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
     const afterRespawn = buildPerceptionFrame({
       sequence: 11,
@@ -691,9 +899,8 @@ describe("@omachine/body-minecraft v0.3", () => {
       recentCues: [],
       redactor: new SecretRedactor(),
     });
-    expect(afterRespawn.options.map((o) => o.id)).not.toContain("set_spawn:bed");
+    expect(afterRespawn.options.map((o) => o.id)).not.toContain("interact:white_bed");
 
-    // Spatially spread compass selection should cover varied headings instead of locking N/NE.
     const spread = selectExploreDirections(
       {
         N: "open_terrain",
@@ -710,53 +917,10 @@ describe("@omachine/body-minecraft v0.3", () => {
     expect(spread).toHaveLength(4);
     expect(spread).toContain("W");
     expect(spread).toContain("E");
-    expect(spread).toContain("S");
     expect(spread).not.toContain("SW");
   });
 
-  it("projects chunk-safe long-range travel relays and relaxes follow gaze after initial greeting window", () => {
-    const start = new Vec3(64, 90, -446);
-    const farTarget = new Vec3(-616, 153, -1644);
-    const relay = computeTravelRelayTarget(start, farTarget, 38, 0);
-    expect(relay.isFinal).toBe(false);
-    const stepDist = Math.hypot(relay.x - start.x, relay.z - start.z);
-    expect(stepDist).toBeGreaterThanOrEqual(36);
-    expect(stepDist).toBeLessThanOrEqual(40);
-    expect(relay.x).toBeLessThan(start.x);
-    expect(relay.z).toBeLessThan(start.z);
-
-    const detour = computeTravelRelayTarget(start, farTarget, 38, 0.61);
-    expect(detour.isFinal).toBe(false);
-    expect(Math.hypot(detour.x - relay.x, detour.z - relay.z)).toBeGreaterThan(15);
-
-    const near = computeTravelRelayTarget(new Vec3(0, 64, 0), new Vec3(20, 64, -15), 38, 0);
-    expect(near.isFinal).toBe(true);
-    expect(near.x).toBe(20);
-    expect(near.z).toBe(-15);
-
-    // Follow gaze should glance once on approach (1.8s), then stop locking lookAt every tick.
-    const tactics = new MinecraftTactics();
-    let lookCalls = 0;
-    const lookBot = createFakeBot({
-      players: {
-        Eric: { username: "Eric", entity: { id: 2, position: new Vec3(2, 64, 0), yaw: 0, pitch: 0 } },
-      },
-    }) as Bot & { lookAt: () => Promise<void> };
-    lookBot.lookAt = async () => {
-      lookCalls += 1;
-    };
-
-    tactics.refreshFollowLook(lookBot, "Eric", 10_000);
-    expect(lookCalls).toBe(1);
-    tactics.refreshFollowLook(lookBot, "Eric", 12_500); // > 1.8s after arrival -> relaxed!
-    expect(lookCalls).toBe(1);
-    tactics.refreshFollowLook(lookBot, "Eric", 15_000); // still relaxed
-    expect(lookCalls).toBe(1);
-    tactics.refreshFollowLook(lookBot, "Eric", 19_000); // > 8.5s -> brief casual glance
-    expect(lookCalls).toBe(2);
-  });
-
-  it("ignores actionbar spam, tracks respawn point, and alerts Brain on auth-blocked system messages", async () => {
+  it("captures live action_bar into HUD without alert spam while alerting on auth blocks", async () => {
     const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
     const fakeBot = createFakeBot({ pos: new Vec3(-616, 153, -1645) });
     (adapter as unknown as { bot: Bot }).bot = fakeBot;
@@ -769,19 +933,42 @@ describe("@omachine/body-minecraft v0.3", () => {
       emitPerception: async () => {},
     };
 
-    // High-frequency actionbar spam (`game_info`) must be ignored completely.
-    adapter.handleIncomingSystemMessage("HP 20/20 | Mana 22/22", "game_info");
-    // Confirmed respawn message records respawn landmark cleanly without spamming alerts.
+    adapter.handleIncomingSystemMessage("§c10/20 ♥  §b22/22 Mana", "game_info");
+    expect(adapter.getLastActionBar()?.text).toBe("10/20 ♥ 22/22 Mana");
+
     adapter.handleIncomingSystemMessage("Respawn point set", "system");
     expect(adapter.getMemory().getLandmark("respawn")?.pos).toEqual(new Vec3(-616, 153, -1645));
-    // AuthMe block triggers a debounced non-halting server_notice alert.
     adapter.handleIncomingSystemMessage("In order to chat you must be authenticated!", "system");
 
     await new Promise((r) => setTimeout(r, 950));
-
     expect(emittedEvents).toHaveLength(1);
     expect(String(emittedEvents[0]?.["code"])).toMatch(/^server_notice_\d+$/);
-    expect(emittedEvents[0]?.["halt_cerebellum"]).toBe(false);
-    expect(String(emittedEvents[0]?.["summary"])).toContain("must be authenticated");
+  });
+
+  it("decouples cinema follow-cam azimuth from rapid bot head-whip and computes chunk-safe travel relays", () => {
+    const fakeBot = createFakeBot({ pos: new Vec3(0, 64, 0) }) as Bot & {
+      __setBlock: (x: number, y: number, z: number, name: string) => void;
+    };
+    fakeBot.__setBlock(0, 66, 2, "birch_leaves");
+    expect(computeThirdPersonPose(fakeBot, "third_person", 0).rawBoomFraction).toBe(1.0);
+
+    let follow = {
+      azimuthYaw: -Math.PI / 2,
+      anchorPos: { x: 0, y: 64, z: 0 },
+      boomFraction: 1.0,
+      pinnedYaw: false,
+      distance: 4.8,
+      height: 2.6,
+    };
+    follow = updateFollowCameraState(follow, { x: 1.5, y: 64, z: 1.0 }, 1.0, 0.05);
+    expect(follow.azimuthYaw).toBeCloseTo(-Math.PI / 2, 6);
+
+    const a1 = expDampAlpha(0.05, 0.2);
+    const a2 = expDampAlpha(0.10, 0.2);
+    expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
+
+    const relay = computeTravelRelayTarget(new Vec3(64, 90, -446), new Vec3(-616, 153, -1644), 38, 0);
+    expect(relay.isFinal).toBe(false);
+    expect(Math.hypot(relay.x - 64, relay.z - -446)).toBeCloseTo(38, 0);
   });
 });

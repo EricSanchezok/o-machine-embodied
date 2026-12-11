@@ -2,9 +2,9 @@
  * Compact per-session world memory for `@omachine/body-minecraft`.
  *
  * Tracks named landmarks (spawn, shelter, Brain-pinned waypoints, last-seen player positions,
- * death recovery coordinates, placed stations), a short-lived ChestLedger for base supply
- * logistics, recent System-1 action outcomes, and a short-term failure tabu so TypeSafe Jev
- * avoids repeating unreachable actions.
+ * death recovery coordinates, placed stations), a ChestLedger for base supply logistics,
+ * directive-revision-scoped action outcomes (with TTL to prevent repeated escalation spam),
+ * short-term option failure tabu, and unreachable block coordinates for multi-candidate skipping.
  */
 
 import { unixNowMs } from "@omachine/body-sdk";
@@ -29,6 +29,7 @@ export interface ActionOutcomeRecord {
   optionId: string;
   ok: boolean;
   detail: string;
+  directiveRevision: number;
   timestampMs: number;
 }
 
@@ -37,22 +38,25 @@ interface FailureTracker {
   suppressedUntilMs: number;
 }
 
-const MAX_OUTCOMES = 8;
+const MAX_OUTCOMES = 12;
 const TABU_DURATION_MS = 20_000;
-const CHEST_TTL_MS = 10 * 60_000;
-const MAX_CHESTS = 8;
+const DEFAULT_OUTCOME_TTL_MS = 35_000;
+const CHEST_TTL_MS = 15 * 60_000;
+const MAX_CHESTS = 16;
 
 export class WorldMemory {
   private readonly landmarks = new Map<string, LandmarkRecord>();
   private readonly chests = new Map<string, ChestRecord>();
   private readonly outcomes: ActionOutcomeRecord[] = [];
   private readonly failures = new Map<string, FailureTracker>();
+  private readonly unreachableBlocks = new Map<string, number>();
 
   reset(): void {
     this.landmarks.clear();
     this.chests.clear();
     this.outcomes.length = 0;
     this.failures.clear();
+    this.unreachableBlocks.clear();
   }
 
   setLandmark(
@@ -94,7 +98,7 @@ export class WorldMemory {
   }
 
   /**
-   * Records observed item counts inside a chest/barrel at `pos` for team supply retrieval.
+   * Records observed item counts inside a container at `pos` for team supply retrieval.
    */
   recordChestContents(pos: Vec3, items: Record<string, number>): void {
     const floored = pos.floored();
@@ -109,6 +113,18 @@ export class WorldMemory {
       const oldest = [...this.chests.values()].sort((a, b) => a.updatedAtMs - b.updatedAtMs)[0];
       if (oldest) this.chests.delete(oldest.key);
     }
+  }
+
+  getChestAt(pos: Vec3, nowMs = unixNowMs()): ChestRecord | undefined {
+    const floored = pos.floored();
+    const key = `${floored.x},${floored.y},${floored.z}`;
+    const rec = this.chests.get(key);
+    if (!rec) return undefined;
+    if (nowMs - rec.updatedAtMs > CHEST_TTL_MS) {
+      this.chests.delete(key);
+      return undefined;
+    }
+    return rec;
   }
 
   listKnownChests(nowMs = unixNowMs()): ChestRecord[] {
@@ -130,9 +146,14 @@ export class WorldMemory {
     return candidates[0] ?? null;
   }
 
-  recordOutcome(optionId: string, ok: boolean, detail: string): void {
-    const now = unixNowMs();
-    this.outcomes.push({ optionId, ok, detail, timestampMs: now });
+  recordOutcome(
+    optionId: string,
+    ok: boolean,
+    detail: string,
+    directiveRevision = 0,
+    nowMs = unixNowMs(),
+  ): void {
+    this.outcomes.push({ optionId, ok, detail, directiveRevision, timestampMs: nowMs });
     if (this.outcomes.length > MAX_OUTCOMES) {
       this.outcomes.splice(0, this.outcomes.length - MAX_OUTCOMES);
     }
@@ -146,7 +167,7 @@ export class WorldMemory {
     const count = (prev?.consecutiveFailures ?? 0) + 1;
     this.failures.set(optionId, {
       consecutiveFailures: count,
-      suppressedUntilMs: count >= 2 ? now + TABU_DURATION_MS : 0,
+      suppressedUntilMs: count >= 2 ? nowMs + TABU_DURATION_MS : 0,
     });
   }
 
@@ -166,8 +187,54 @@ export class WorldMemory {
     this.failures.clear();
   }
 
-  getRecentOutcomes(limit = 6): ActionOutcomeRecord[] {
-    return this.outcomes.slice(-limit);
+  markBlockUnreachable(pos: Vec3, ttlMs = 60_000, nowMs = unixNowMs()): void {
+    const f = pos.floored();
+    this.unreachableBlocks.set(`${f.x},${f.y},${f.z}`, nowMs + ttlMs);
+    if (this.unreachableBlocks.size > 64) {
+      for (const [k, exp] of this.unreachableBlocks.entries()) {
+        if (exp <= nowMs) this.unreachableBlocks.delete(k);
+      }
+    }
+  }
+
+  isBlockUnreachable(pos: Vec3, nowMs = unixNowMs()): boolean {
+    const f = pos.floored();
+    const key = `${f.x},${f.y},${f.z}`;
+    const exp = this.unreachableBlocks.get(key);
+    if (exp === undefined) return false;
+    if (exp <= nowMs) {
+      this.unreachableBlocks.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  clearUnreachableBlocks(): void {
+    this.unreachableBlocks.clear();
+  }
+
+  /**
+   * Returns recent outcomes scoped to `currentDirectiveRevision` (when > 0) and within `maxAgeMs`,
+   * eliminating stale `subtask_succeeded` escalation loops across directives or old completions.
+   */
+  getRecentOutcomes(
+    limit = 6,
+    currentDirectiveRevision?: number,
+    maxAgeMs = DEFAULT_OUTCOME_TTL_MS,
+    nowMs = unixNowMs(),
+  ): ActionOutcomeRecord[] {
+    const filtered = this.outcomes.filter((o) => {
+      if (nowMs - o.timestampMs > maxAgeMs) return false;
+      if (
+        currentDirectiveRevision !== undefined &&
+        currentDirectiveRevision > 0 &&
+        o.directiveRevision !== currentDirectiveRevision
+      ) {
+        return false;
+      }
+      return true;
+    });
+    return filtered.slice(-limit);
   }
 }
 

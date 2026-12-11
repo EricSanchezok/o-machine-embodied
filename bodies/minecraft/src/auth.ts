@@ -124,12 +124,14 @@ export async function performAuthMeHandshake(
     let actionTaken: AuthMeResult["actionTaken"] = "none";
     let sentRegister = false;
     let sentLogin = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (res: AuthMeResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      clearTimeout(fallbackTimer);
+      if (timer) clearTimeout(timer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       bot.off("messagestr", onMessage);
       resolve({
         ...res,
@@ -179,10 +181,11 @@ export async function performAuthMeHandshake(
       if (settled) break;
       onMessage(early);
     }
+    if (settled) return;
 
     // If the server doesn't emit a prompt within 2.5s, proactively try /login
     // once (covers custom-localized AuthMe plugins or silent servers).
-    const fallbackTimer = setTimeout(() => {
+    fallbackTimer = setTimeout(() => {
       if (!settled && !sentRegister && !sentLogin) {
         sentLogin = true;
         actionTaken = "logged_in";
@@ -191,7 +194,7 @@ export async function performAuthMeHandshake(
     }, 2_500);
 
     // If the server has no AuthMe plugin at all, finish gracefully after timeout.
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       finish({
         authenticated: true,
         actionTaken,

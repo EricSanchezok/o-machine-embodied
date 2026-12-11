@@ -191,10 +191,11 @@ export class MinecraftVisionCapturer {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private captureQueue: Promise<unknown> = Promise.resolve();
   private warnedNoChrome = false;
+  private recentStderr: string[] = [];
 
   constructor(options: VisionCapturerOptions = {}) {
     this.chromeBin = detectChromeBinary(options.chromeBin);
-    this.idleShutdownMs = options.idleShutdownMs ?? 90_000;
+    this.idleShutdownMs = options.idleShutdownMs ?? 300_000;
     this.width = options.width ?? 960;
     this.height = options.height ?? 540;
     this.log = options.logger ?? ((m) => console.error(`[om-mc-vision] ${m}`));
@@ -205,13 +206,40 @@ export class MinecraftVisionCapturer {
   }
 
   /**
-   * Captures one or more requested visual streams serially on the dedicated virtual camera socket.
+   * Non-blocking background pre-warm after joining a server so the first `observe(include_media=true)`
+   * renders well inside the 10 s `body.sense` timeout even on software-WebGL Linux hosts.
+   */
+  warmUp(viewer: ViewerHandle): void {
+    if (!this.chromeBin) return;
+    const task = async () => {
+      try {
+        await this.ensureBrowserReady(viewer);
+        this.bumpIdleTimer();
+      } catch (err) {
+        const tail = this.recentStderr.slice(-3).join(" | ");
+        this.log(
+          `vision warmUp skipped: ${err instanceof Error ? err.message : String(err)}${tail ? ` (${tail})` : ""}`,
+        );
+        this.close();
+      }
+    };
+    const next = this.captureQueue.then(task, task);
+    this.captureQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  /**
+   * Captures one or more requested visual streams serially on the dedicated virtual camera socket,
+   * bounded cleanly to `maxCaptureMs` (default 7,500 ms) so `body.sense` never times out.
    */
   async captureStreams(
     bot: Bot,
     viewer: ViewerHandle,
     requestedStreamIds: readonly string[],
     biomeLabel?: string,
+    maxCaptureMs = 7_500,
   ): Promise<CapturedVisionFrame[]> {
     const streams = resolveRequestedStreams(requestedStreamIds);
     if (streams.length === 0) return [];
@@ -246,11 +274,13 @@ export class MinecraftVisionCapturer {
             });
           }
         }
-        // Reset virtual camera back to live first-person after capture.
         viewer.setClientCamera(this.clientId, null);
         return frames;
       } catch (err) {
-        this.log(`vision capture error: ${err instanceof Error ? err.message : String(err)}`);
+        const tail = this.recentStderr.slice(-3).join(" | ");
+        this.log(
+          `vision capture error: ${err instanceof Error ? err.message : String(err)}${tail ? ` (${tail})` : ""}`,
+        );
         this.close();
         return [];
       }
@@ -261,7 +291,23 @@ export class MinecraftVisionCapturer {
       () => undefined,
       () => undefined,
     );
-    return next;
+
+    return new Promise<CapturedVisionFrame[]>((resolve) => {
+      const budget = setTimeout(() => {
+        this.log(`vision capture exceeded ${maxCaptureMs}ms budget; returning empty media cleanly.`);
+        resolve([]);
+      }, Math.max(1_000, maxCaptureMs));
+      next.then(
+        (frames) => {
+          clearTimeout(budget);
+          resolve(frames);
+        },
+        () => {
+          clearTimeout(budget);
+          resolve([]);
+        },
+      );
+    });
   }
 
   close(): void {
@@ -313,6 +359,7 @@ export class MinecraftVisionCapturer {
       "--headless=new",
       "--no-sandbox",
       "--disable-gpu-sandbox",
+      "--disable-dev-shm-usage",
       "--enable-webgl",
       "--ignore-gpu-blocklist",
       ...(process.platform === "linux" ? ["--enable-unsafe-swiftshader"] : []),
@@ -323,7 +370,19 @@ export class MinecraftVisionCapturer {
       targetUrl,
     ];
 
-    this.chrome = spawn(this.chromeBin!, chromeArgs, { stdio: "ignore" });
+    this.recentStderr = [];
+    this.chrome = spawn(this.chromeBin!, chromeArgs, { stdio: ["ignore", "ignore", "pipe"] });
+    this.chrome.stderr?.on("data", (chunk: Buffer) => {
+      const lines = chunk
+        .toString("utf8")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      for (const line of lines) {
+        this.recentStderr.push(line.slice(0, 200));
+        if (this.recentStderr.length > 20) this.recentStderr.shift();
+      }
+    });
 
     const jsonListUrl = `http://127.0.0.1:${cdpPort}/json/list`;
     const cdpReady = await waitForHttpJson(jsonListUrl, 12_000);

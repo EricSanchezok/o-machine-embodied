@@ -1,17 +1,30 @@
 /**
- * Live crafting/smelting planner and hardened PaperMC 1.21.4 execution primitives.
+ * Pure low-level block placement, 2-block bed placement, dig hazard checks, crop harvesting,
+ * and PaperMC 1.21.4 crafting/smelting execution primitives for `@omachine/body-minecraft`.
  *
- * Uses `minecraft-data` to inspect what useful items are craftable/smeltable right now
- * (zero hardcoded wood assumptions), and handles PaperMC 1.21.4 container `stateId` settling
- * plus cursor stack put-away so consecutive crafts never lose materials.
+ * Zero hardcoded item/recipe/house-block whitelists: all recipes, smelt mappings, fuels,
+ * and interactable checks are driven dynamically by `catalog.ts`, navigation uses
+ * `navigation.ts` (`canDig = false` + door-aware), and every mutating operation enforces
+ * authoritative `syncInventoryWithServer` synchronization.
  */
 
 import type { Bot } from "mineflayer";
-import minecraftData from "minecraft-data";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-const { Movements, goals } = pathfinderPkg;
+import {
+  classifyInteractableBlock,
+  CROP_REPLANT_SEED,
+  getMcData,
+  getSmeltOutput,
+  isFurnaceBlock,
+  MATURE_CROP_MAX_AGE,
+  pickBestFuelInInventory,
+} from "./catalog.js";
+import { syncInventoryWithServer } from "./inventory_sync.js";
+import { navigateToGoal } from "./navigation.js";
+
+const { goals } = pathfinderPkg;
 
 export const REPLACEABLE_BLOCKS = new Set([
   "air",
@@ -32,35 +45,6 @@ export const REPLACEABLE_BLOCKS = new Set([
   "water",
 ]);
 
-/**
- * Blocks that pathfinder should walk around / open rather than smash through while traveling.
- * Keeps movement natural around player-built cabins, doors, chests, beds, and crops.
- */
-const PASSIVE_AVOID_BREAK_NAMES = [
-  "chest",
-  "trapped_chest",
-  "barrel",
-  "furnace",
-  "blast_furnace",
-  "smoker",
-  "crafting_table",
-  "anvil",
-  "enchanting_table",
-  "bookshelf",
-  "glass",
-  "glass_pane",
-  "torch",
-  "wall_torch",
-  "lantern",
-  "farmland",
-  "wheat",
-  "carrots",
-  "potatoes",
-  "beetroots",
-  "campfire",
-  "bell",
-];
-
 const CARDINAL_NEIGHBORS: Array<{ offset: Vec3; face: Vec3 }> = [
   { offset: new Vec3(0, -1, 0), face: new Vec3(0, 1, 0) },
   { offset: new Vec3(1, 0, 0), face: new Vec3(-1, 0, 0) },
@@ -69,161 +53,6 @@ const CARDINAL_NEIGHBORS: Array<{ offset: Vec3; face: Vec3 }> = [
   { offset: new Vec3(0, 0, -1), face: new Vec3(0, 0, 1) },
   { offset: new Vec3(0, 1, 0), face: new Vec3(0, -1, 0) },
 ];
-
-const USEFUL_CRAFT_PRIORITY = [
-  "crafting_table",
-  "stick",
-  "wooden_pickaxe",
-  "wooden_sword",
-  "wooden_axe",
-  "stone_pickaxe",
-  "stone_sword",
-  "stone_axe",
-  "stone_shovel",
-  "furnace",
-  "torch",
-  "lantern",
-  "bow",
-  "arrow",
-  "iron_pickaxe",
-  "iron_sword",
-  "iron_axe",
-  "iron_shovel",
-  "shield",
-  "iron_chestplate",
-  "iron_helmet",
-  "iron_leggings",
-  "iron_boots",
-  "chest",
-  "bread",
-  "white_bed",
-  "oak_door",
-  "birch_door",
-  "spruce_door",
-  "oak_planks",
-  "birch_planks",
-  "spruce_planks",
-  "jungle_planks",
-  "acacia_planks",
-  "dark_oak_planks",
-  "mangrove_planks",
-  "cherry_planks",
-  "charcoal",
-];
-
-const CROP_REPLANT_SEED: Record<string, string> = {
-  wheat: "wheat_seeds",
-  carrots: "carrot",
-  potatoes: "potato",
-  beetroots: "beetroot_seeds",
-};
-
-const CROP_MAX_AGE: Record<string, number> = {
-  wheat: 7,
-  carrots: 7,
-  potatoes: 7,
-  beetroots: 3,
-};
-
-const SMELT_OUTPUT_MAP: Record<string, string> = {
-  raw_iron: "iron_ingot",
-  raw_gold: "gold_ingot",
-  raw_copper: "copper_ingot",
-  beef: "cooked_beef",
-  porkchop: "cooked_porkchop",
-  mutton: "cooked_mutton",
-  chicken: "cooked_chicken",
-  cod: "cooked_cod",
-  salmon: "cooked_salmon",
-  potato: "baked_potato",
-  sand: "glass",
-  cobblestone: "stone",
-  oak_log: "charcoal",
-  birch_log: "charcoal",
-  spruce_log: "charcoal",
-};
-
-const FUEL_CANDIDATES = [
-  "coal",
-  "charcoal",
-  "oak_planks",
-  "birch_planks",
-  "spruce_planks",
-  "dark_oak_planks",
-  "jungle_planks",
-  "acacia_planks",
-  "stick",
-];
-
-export interface CraftCandidate {
-  item: string;
-  needsTable: boolean;
-  haveCount: number;
-}
-
-export interface SmeltCandidate {
-  input: string;
-  output: string;
-  haveInput: number;
-}
-
-/**
- * Configures Mineflayer `Movements` to walk naturally: opens doors instead of breaking them,
- * avoids lava/fire/crops, and refrains from digging through player-built blocks (planks, doors,
- * glass, beds, chests, stairs, slabs, fences, bricks) while pathfinding.
- */
-export function buildNaturalMovements(
-  bot: Bot,
-  pace = "normal",
-  options: { allowDig?: boolean } = {},
-): unknown {
-  const moves = new Movements(bot);
-  moves.canDig = options.allowDig ?? true;
-  moves.canOpenDoors = true;
-  // Never litter player-built worlds or blueprints with random cobblestone/dirt pillar scaffolding.
-  moves.scafoldingBlocks = [];
-  moves.allowSprinting = pace !== "cautious";
-  moves.allowParkour = pace === "urgent";
-  moves.maxDropDown = pace === "cautious" ? 2 : 3;
-
-  const mcData = minecraftData(bot.version);
-  for (const [name, block] of Object.entries(mcData.blocksByName)) {
-    if (!block) continue;
-    const isConstructed =
-      PASSIVE_AVOID_BREAK_NAMES.includes(name) ||
-      name.endsWith("_planks") ||
-      name.endsWith("_door") ||
-      name.endsWith("_trapdoor") ||
-      name.endsWith("_fence") ||
-      name.endsWith("_fence_gate") ||
-      name.endsWith("_stairs") ||
-      name.endsWith("_slab") ||
-      name.endsWith("_bed") ||
-      name.endsWith("_wool") ||
-      name.endsWith("_glass") ||
-      name.endsWith("_glass_pane") ||
-      name.endsWith("_wall") ||
-      name.endsWith("_sign") ||
-      name.endsWith("_concrete") ||
-      name.endsWith("_terracotta") ||
-      name.includes("bricks");
-    if (isConstructed) {
-      moves.blocksCantBreak.add(block.id);
-    }
-    if (
-      name === "lava" ||
-      name === "fire" ||
-      name === "soul_fire" ||
-      name === "magma_block" ||
-      name === "cactus" ||
-      name === "sweet_berry_bush" ||
-      name === "farmland"
-    ) {
-      moves.blocksToAvoid.add(block.id);
-    }
-  }
-  return moves;
-}
 
 export function countInventoryItem(bot: Bot, itemName: string): number {
   return bot.inventory
@@ -265,29 +94,121 @@ export function isDigSafe(bot: Bot, targetPos: Vec3): boolean {
 }
 
 /**
- * Places a complete 2-block Minecraft bed on flat adjacent ground with 2-block horizontal
- * clearance, facing along the open head direction so both foot and head halves spawn cleanly.
+ * Places `itemName` cleanly at exact coordinate `targetPos`.
+ * Sneaks automatically when placing against an interactable reference block (chest, table, door,
+ * furnace, bed) so Minecraft places the block instead of opening/toggling the neighbor.
+ */
+export async function placeBlockNear(
+  bot: Bot,
+  targetPos: Vec3,
+  itemName: string,
+  isCancelled: () => boolean,
+): Promise<boolean> {
+  if (isCancelled() || !bot.entity) return false;
+  const floored = targetPos.floored();
+  const existing = bot.blockAt(floored);
+  if (!existing) return false;
+  if (!REPLACEABLE_BLOCKS.has(existing.name)) {
+    return existing.name === itemName;
+  }
+
+  if (existing.name !== "air" && existing.name !== "cave_air" && existing.name !== "void_air" && existing.name !== "water") {
+    await bot.dig(existing).catch(() => {});
+  }
+
+  let refBlock: ReturnType<Bot["blockAt"]> = null;
+  let faceVec: Vec3 | null = null;
+  for (const dir of CARDINAL_NEIGHBORS) {
+    const neighbor = bot.blockAt(floored.plus(dir.offset));
+    if (neighbor && !REPLACEABLE_BLOCKS.has(neighbor.name)) {
+      refBlock = neighbor;
+      faceVec = dir.face;
+      break;
+    }
+  }
+  if (!refBlock || !faceVec) return false;
+
+  const pos = bot.entity.position;
+  const center = floored.offset(0.5, 0.5, 0.5);
+  const dist = pos.distanceTo(center);
+  const overlapsSelf =
+    Math.abs(pos.x - center.x) < 0.85 &&
+    Math.abs(pos.z - center.z) < 0.85 &&
+    pos.y >= floored.y - 1.8 &&
+    pos.y <= floored.y + 1.0;
+
+  if (overlapsSelf) {
+    // Step cleanly off the exact target block so Minecraft allows placing into it.
+    const stepOffsets = [
+      [1.8, 0],
+      [-1.8, 0],
+      [0, 1.8],
+      [0, -1.8],
+      [1.5, 1.5],
+      [-1.5, -1.5],
+    ] as const;
+    for (const [ox, oz] of stepOffsets) {
+      const dest = floored.offset(ox, 0, oz);
+      const moved = await navigateToGoal(bot, new goals.GoalNear(dest.x, floored.y, dest.z, 0.8), {
+        timeoutMs: 2_500,
+        isCancelled,
+      });
+      if (moved) break;
+    }
+  } else if (dist > 4.2) {
+    const verticalDelta = floored.y - pos.y;
+    const moveGoal =
+      verticalDelta >= -1 && verticalDelta <= 4
+        ? new goals.GoalNear(floored.x, floored.y, floored.z, 3.0)
+        : new goals.GoalNear(floored.x, floored.y, floored.z, 3.5);
+    await navigateToGoal(bot, moveGoal, { timeoutMs: 5_000, isCancelled });
+  }
+
+  if (isCancelled() || !bot.entity) return false;
+  if (bot.entity.position.distanceTo(center) > 4.8) return false;
+
+  const item = bot.inventory.items().find((i) => i.name === itemName);
+  if (!item) return false;
+
+  await bot.equip(item, "hand");
+  const needSneak = classifyInteractableBlock(refBlock.name) !== null;
+  if (needSneak) bot.setControlState("sneak", true);
+  try {
+    await bot.placeBlock(refBlock, faceVec);
+    await syncInventoryWithServer(bot);
+    return true;
+  } catch {
+    await sleep(140);
+    await syncInventoryWithServer(bot);
+    const check = bot.blockAt(floored);
+    return Boolean(check && !REPLACEABLE_BLOCKS.has(check.name));
+  } finally {
+    if (needSneak) bot.setControlState("sneak", false);
+  }
+}
+
+/**
+ * Places a complete 2-block Minecraft bed (`*_bed`) on flat adjacent ground with 2-block
+ * horizontal clearance, facing along the open head direction.
  */
 export async function placeBedSafely(
   bot: Bot,
   isCancelled: () => boolean,
+  preferredBedName?: string,
 ): Promise<Vec3 | null> {
   if (!bot.entity || isCancelled()) return null;
-  const bedItem = bot.inventory.items().find((i) => i.name.endsWith("_bed"));
+  const bedItem = preferredBedName
+    ? bot.inventory.items().find((i) => i.name === preferredBedName)
+    : bot.inventory.items().find((i) => i.name.endsWith("_bed"));
   if (!bedItem) return null;
 
   const base = bot.entity.position.floored();
   const dirs: Array<{ dx: number; dz: number; yaw: number }> = [
-    { dx: 0, dz: -1, yaw: 0 }, // North (-Z)
-    { dx: 1, dz: 0, yaw: -Math.PI / 2 }, // East (+X)
-    { dx: 0, dz: 1, yaw: Math.PI }, // South (+Z)
-    { dx: -1, dz: 0, yaw: Math.PI / 2 }, // West (-X)
+    { dx: 0, dz: -1, yaw: 0 },
+    { dx: 1, dz: 0, yaw: -Math.PI / 2 },
+    { dx: 0, dz: 1, yaw: Math.PI },
+    { dx: -1, dz: 0, yaw: Math.PI / 2 },
   ];
-  const pf = (
-    bot as unknown as {
-      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
-    }
-  ).pathfinder;
 
   for (let r = 1; r <= 4; r++) {
     for (let ox = -r; ox <= r; ox++) {
@@ -323,7 +244,6 @@ export async function placeBedSafely(
             ) {
               continue;
             }
-            // Ensure neither half overlaps the bot's standing tile.
             const botPos = bot.entity.position.floored();
             if (
               (foot.x === botPos.x && foot.z === botPos.z) ||
@@ -332,41 +252,36 @@ export async function placeBedSafely(
               continue;
             }
 
-            if (pf && bot.entity.position.distanceTo(foot.offset(0.5, 0, 0.5)) > 3.4) {
-              pf.setMovements(buildNaturalMovements(bot, "normal"));
-              await raceTimeout(pf.goto(new goals.GoalNear(foot.x, foot.y, foot.z, 2.4)), 4_000).catch(
-                () => {},
-              );
+            if (bot.entity.position.distanceTo(foot.offset(0.5, 0, 0.5)) > 3.4) {
+              await navigateToGoal(bot, new goals.GoalNear(foot.x, foot.y, foot.z, 2.4), {
+                timeoutMs: 4_000,
+                isCancelled,
+              });
             }
             if (isCancelled()) return null;
 
-            // Clear short grass on both halves if present.
             for (const cell of [foot, head]) {
               const b = bot.blockAt(cell);
-              if (b && b.name !== "air" && b.name !== "cave_air") {
+              if (b && b.name !== "air" && b.name !== "cave_air" && b.name !== "void_air") {
                 await bot.dig(b).catch(() => {});
               }
             }
 
             await bot.equip(bedItem, "hand");
-            // Face along `dir` so Minecraft places the head block at `foot + dir`.
             await bot.look(dir.yaw, -0.35, true);
             await sleep(100);
             const floorRef = bot.blockAt(foot.offset(0, -1, 0));
             if (!floorRef) continue;
             try {
               await bot.placeBlock(floorRef, new Vec3(0, 1, 0));
-              await sleep(160);
-              const placed = bot.blockAt(foot);
-              if (placed && placed.name.endsWith("_bed")) {
-                return foot;
-              }
             } catch {
-              await sleep(120);
-              const placed = bot.blockAt(foot);
-              if (placed && placed.name.endsWith("_bed")) {
-                return foot;
-              }
+              // Paper may reject packet ACK slightly after server places block
+            }
+            await sleep(160);
+            await syncInventoryWithServer(bot);
+            const placed = bot.blockAt(foot);
+            if (placed && placed.name.endsWith("_bed")) {
+              return foot;
             }
           }
         }
@@ -377,27 +292,24 @@ export async function placeBedSafely(
 }
 
 /**
- * Places a carried utility station (`crafting_table`, `furnace`, `chest`, or complete 2-block `bed`)
- * on nearby flat solid ground (walking off farmland/water up to 4 blocks away if needed).
+ * Places ANY carried placeable item cleanly on nearby flat ground (or full 2-block bed).
  */
-export async function placeStationNearby(
+export async function placeItemNearby(
   bot: Bot,
-  station: "crafting_table" | "furnace" | "chest" | "bed",
+  itemName: string,
   isCancelled: () => boolean,
 ): Promise<Vec3 | null> {
-  if (station === "bed") {
-    return placeBedSafely(bot, isCancelled);
-  }
-  if (!bot.entity || countInventoryItem(bot, station) === 0 || isCancelled()) {
+  if (!bot.entity || countInventoryItem(bot, itemName) === 0 || isCancelled()) {
     return null;
   }
+  if (itemName.endsWith("_bed")) {
+    return placeBedSafely(bot, isCancelled, itemName);
+  }
   const base = bot.entity.position.floored();
-  const pf = (
-    bot as unknown as {
-      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
-    }
-  ).pathfinder;
-  for (let r = 1; r <= 4; r++) {
+  const isTorch = itemName === "torch" || itemName === "soul_torch" || itemName === "redstone_torch";
+  const radii = isTorch ? [0, 1, 2] : [1, 2, 3, 4];
+
+  for (const r of radii) {
     for (let ox = -r; ox <= r; ox++) {
       for (let oz = -r; oz <= r; oz++) {
         if (Math.abs(ox) !== r && Math.abs(oz) !== r) continue;
@@ -417,17 +329,9 @@ export async function placeStationNearby(
           ) {
             continue;
           }
-          if (pf && bot.entity.position.distanceTo(pos.offset(0.5, 0, 0.5)) > 3.2) {
-            pf.setMovements(buildNaturalMovements(bot, "normal"));
-            await raceTimeout(pf.goto(new goals.GoalNear(pos.x, pos.y, pos.z, 2.2)), 4_000).catch(
-              () => {},
-            );
-            if (isCancelled()) return null;
-          }
-          const ok = await placeBlockNear(bot, pos, station, isCancelled);
+          const ok = await placeBlockNear(bot, pos, itemName, isCancelled);
           if (ok) {
-            const placed = bot.blockAt(pos);
-            if (placed && placed.name === station) return pos;
+            return pos;
           }
         }
       }
@@ -437,8 +341,8 @@ export async function placeStationNearby(
 }
 
 /**
- * Harvests up to `maxCrops` mature crops (`wheat`, `carrots`, `potatoes`, `beetroots`)
- * and immediately replants the matching seeds without jumping on farmland.
+ * Harvests up to `maxCrops` mature crops (`wheat`, `carrots`, `potatoes`, `beetroots`,
+ * `nether_wart`) and immediately replants the matching seeds without trampling farmland.
  */
 export async function harvestAndReplantCrops(
   bot: Bot,
@@ -446,14 +350,9 @@ export async function harvestAndReplantCrops(
   isCancelled: () => boolean,
 ): Promise<{ harvested: number; replanted: number }> {
   if (!bot.entity) return { harvested: 0, replanted: 0 };
-  const pf = (
-    bot as unknown as {
-      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
-    }
-  ).pathfinder;
 
   const candidates = bot.findBlocks({
-    matching: (b) => Object.prototype.hasOwnProperty.call(CROP_MAX_AGE, b.name),
+    matching: (b) => Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, b.name),
     maxDistance: 18,
     count: 24,
   });
@@ -462,7 +361,7 @@ export async function harvestAndReplantCrops(
   for (const p of candidates) {
     const b = bot.blockAt(p);
     if (!b) continue;
-    const maxAge = CROP_MAX_AGE[b.name];
+    const maxAge = MATURE_CROP_MAX_AGE[b.name];
     if (maxAge !== undefined && (b.metadata ?? 0) >= maxAge) {
       mature.push({ pos: p.clone(), name: b.name });
     }
@@ -475,12 +374,12 @@ export async function harvestAndReplantCrops(
   let replanted = 0;
   for (const crop of mature.slice(0, maxCrops)) {
     if (isCancelled()) break;
-    if (pf && bot.entity.position.distanceTo(crop.pos) > 3.0) {
-      pf.setMovements(buildNaturalMovements(bot, "cautious"));
-      await raceTimeout(
-        pf.goto(new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 2.2)),
-        5_000,
-      ).catch(() => {});
+    if (bot.entity.position.distanceTo(crop.pos) > 3.0) {
+      await navigateToGoal(bot, new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 2.2), {
+        pace: "cautious",
+        timeoutMs: 5_000,
+        isCancelled,
+      });
     }
     if (isCancelled()) break;
 
@@ -488,18 +387,19 @@ export async function harvestAndReplantCrops(
     if (!fresh || fresh.name !== crop.name) continue;
     await bot.dig(fresh).catch(() => {});
     harvested += 1;
-    await sleep(260);
+    await sleep(220);
 
-    // Step gently closer to absorb seed/crop drops if needed.
     const seedName = CROP_REPLANT_SEED[crop.name];
     if (seedName) {
       let seedItem = bot.inventory.items().find((i) => i.name === seedName);
-      if (!seedItem && pf) {
-        await raceTimeout(
-          pf.goto(new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 0.9)),
-          2_000,
-        ).catch(() => {});
-        await sleep(220);
+      if (!seedItem) {
+        await navigateToGoal(bot, new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 0.9), {
+          pace: "cautious",
+          timeoutMs: 2_000,
+          isCancelled,
+        });
+        await sleep(180);
+        await syncInventoryWithServer(bot);
         seedItem = bot.inventory.items().find((i) => i.name === seedName);
       }
       const farmland = bot.blockAt(crop.pos.offset(0, -1, 0));
@@ -507,7 +407,7 @@ export async function harvestAndReplantCrops(
       if (
         seedItem &&
         farmland &&
-        farmland.name === "farmland" &&
+        (farmland.name === "farmland" || farmland.name === "soul_sand") &&
         nowAir &&
         (nowAir.name === "air" || nowAir.name === "cave_air")
       ) {
@@ -522,164 +422,29 @@ export async function harvestAndReplantCrops(
     }
   }
 
+  if (harvested > 0) {
+    await syncInventoryWithServer(bot);
+  }
   return { harvested, replanted };
 }
 
 /**
- * Returns prioritized useful items that can be crafted immediately given current inventory
- * and either a nearby placed `crafting_table` or one carried in inventory.
+ * Crafts ANY valid Minecraft recipe (`batches` iterations) using 2x2 inventory or a nearby /
+ * carried `crafting_table`, with PaperMC 1.21.4 cursor put-away and authoritative resync.
  */
-export function scanCraftableItems(bot: Bot, limit = 10): CraftCandidate[] {
-  const mcData = minecraftData(bot.version);
-  const tableNearby = bot.findBlock({
-    matching: (b) => b.name === "crafting_table",
-    maxDistance: 20,
-  });
-  const hasTableInInv = countInventoryItem(bot, "crafting_table") > 0;
-  // Synthetic marker block lets `recipesFor` check 3x3 recipes when a table is carried or nearby.
-  const canUseTable = Boolean(tableNearby || hasTableInInv);
-
-  const results: CraftCandidate[] = [];
-  for (const itemName of USEFUL_CRAFT_PRIORITY) {
-    if (results.length >= limit) break;
-    const def = mcData.itemsByName[itemName];
-    if (!def) continue;
-
-    const haveCount = countInventoryItem(bot, itemName);
-    // Skip redundant single-use craft suggestions when we already carry plenty.
-    if (itemName === "crafting_table" && (haveCount >= 1 || tableNearby)) continue;
-    if (itemName === "furnace" && haveCount >= 1) continue;
-    if (itemName === "shield" && haveCount >= 1) continue;
-    if (itemName.endsWith("_planks") && haveCount >= 64) continue;
-    if (itemName === "stick" && haveCount >= 24) continue;
-
-    const twoByTwo = bot.recipesFor(def.id, null, 1, null);
-    if (twoByTwo.length > 0) {
-      results.push({ item: itemName, needsTable: false, haveCount });
-      continue;
-    }
-    if (canUseTable) {
-      const threeByThree = bot.recipesFor(
-        def.id,
-        null,
-        1,
-        tableNearby ?? ({ name: "crafting_table" } as unknown as NonNullable<ReturnType<Bot["blockAt"]>>),
-      );
-      if (threeByThree.length > 0) {
-        results.push({ item: itemName, needsTable: true, haveCount });
-      }
-    }
-  }
-  return results;
-}
-
-export function scanSmeltableItems(bot: Bot, limit = 4): SmeltCandidate[] {
-  const hasFurnace =
-    countInventoryItem(bot, "furnace") > 0 ||
-    Boolean(bot.findBlock({ matching: (b) => b.name === "furnace", maxDistance: 20 }));
-  if (!hasFurnace) return [];
-
-  const hasFuel = FUEL_CANDIDATES.some((f) => countInventoryItem(bot, f) > 0);
-  if (!hasFuel) return [];
-
-  const results: SmeltCandidate[] = [];
-  for (const [input, output] of Object.entries(SMELT_OUTPUT_MAP)) {
-    if (results.length >= limit) break;
-    const haveInput = countInventoryItem(bot, input);
-    if (haveInput > 0) {
-      results.push({ input, output, haveInput });
-    }
-  }
-  return results;
-}
-
-export async function placeBlockNear(
-  bot: Bot,
-  targetPos: Vec3,
-  itemName: string,
-  isCancelled: () => boolean,
-): Promise<boolean> {
-  if (isCancelled() || !bot.entity) return false;
-  const existing = bot.blockAt(targetPos);
-  if (!existing) return false;
-  if (!REPLACEABLE_BLOCKS.has(existing.name)) {
-    return existing.name === itemName;
-  }
-
-  if (existing.name !== "air" && existing.name !== "cave_air" && existing.name !== "water") {
-    await bot.dig(existing).catch(() => {});
-  }
-
-  let refBlock: ReturnType<Bot["blockAt"]> = null;
-  let faceVec: Vec3 | null = null;
-  for (const dir of CARDINAL_NEIGHBORS) {
-    const neighbor = bot.blockAt(targetPos.plus(dir.offset));
-    if (neighbor && !REPLACEABLE_BLOCKS.has(neighbor.name)) {
-      refBlock = neighbor;
-      faceVec = dir.face;
-      break;
-    }
-  }
-  if (!refBlock || !faceVec) return false;
-
-  const pf = (
-    bot as unknown as {
-      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
-    }
-  ).pathfinder;
-
-  const pos = bot.entity.position;
-  const dist = pos.distanceTo(targetPos.offset(0.5, 0.5, 0.5));
-  const overlapsSelf =
-    Math.abs(pos.x - (targetPos.x + 0.5)) < 0.9 &&
-    Math.abs(pos.z - (targetPos.z + 0.5)) < 0.9 &&
-    pos.y >= targetPos.y - 1.8 &&
-    pos.y <= targetPos.y + 1.0;
-
-  if (pf) {
-    pf.setMovements(buildNaturalMovements(bot, "normal"));
-    if (overlapsSelf) {
-      await raceTimeout(
-        pf.goto(new goals.GoalNearXZ(targetPos.x + 2, targetPos.z + 2, 1)),
-        2_500,
-      ).catch(() => {});
-    } else if (dist > 4.2) {
-      const verticalDelta = targetPos.y - pos.y;
-      const moveGoal =
-        verticalDelta >= 0 && verticalDelta <= 5
-          ? new goals.GoalNearXZ(targetPos.x, targetPos.z, 2)
-          : new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 3);
-      await raceTimeout(pf.goto(moveGoal), 3_200).catch(() => {});
-    }
-  }
-
-  if (isCancelled()) return false;
-  const item = bot.inventory.items().find((i) => i.name === itemName);
-  if (!item) return false;
-
-  await bot.equip(item, "hand");
-  try {
-    await bot.placeBlock(refBlock, faceVec);
-    return true;
-  } catch {
-    await sleep(120);
-    const check = bot.blockAt(targetPos);
-    return Boolean(check && !REPLACEABLE_BLOCKS.has(check.name));
-  }
-}
-
 export async function craftItemOnce(
   bot: Bot,
   itemName: string,
   batches: number,
   isCancelled: () => boolean,
-): Promise<{ crafted: number; total: number }> {
-  const mcData = minecraftData(bot.version);
+): Promise<{ crafted: number; delta: number; total: number }> {
+  const mcData = getMcData(bot);
   const def = mcData.itemsByName[itemName];
   if (!def) {
     throw new Error(`Unknown item '${itemName}'`);
   }
 
+  await syncInventoryWithServer(bot);
   let tableBlock: ReturnType<Bot["blockAt"]> = null;
   let recipes = bot.recipesFor(def.id, null, 1, null);
 
@@ -690,19 +455,20 @@ export async function craftItemOnce(
     }
   }
   if (recipes.length === 0) {
-    throw new Error(`Recipe for '${itemName}' unavailable right now`);
+    throw new Error(
+      `No craftable recipe for '${itemName}' with current inventory${tableBlock ? " (even with crafting_table)" : " (check ingredients or place a crafting_table)"}.`,
+    );
   }
 
   const before = countInventoryItem(bot, itemName);
   let crafted = 0;
-  for (let i = 0; i < batches; i++) {
+  for (let i = 0; i < Math.max(1, batches); i++) {
     if (isCancelled()) break;
     const current = bot.recipesFor(def.id, null, 1, tableBlock);
     const recipe = current[0];
     if (!recipe) break;
     await bot.craft(recipe, 1, tableBlock ?? undefined);
-    // PaperMC 1.21.4 container stateId settlement + cursor put-away prevents stack loss.
-    await sleep(180);
+    await sleep(160);
     if (bot.inventory.selectedItem) {
       await bot
         .putSelectedItemRange(
@@ -712,66 +478,111 @@ export async function craftItemOnce(
           null,
         )
         .catch(() => {});
-      await sleep(120);
+      await sleep(100);
     }
     crafted += 1;
   }
 
-  const after = countInventoryItem(bot, itemName);
+  // Always force Paper 1.21.4 authoritative sync after 3x3 or when local slot cache lags!
+  let after = countInventoryItem(bot, itemName);
+  if (tableBlock || after <= before) {
+    await syncInventoryWithServer(bot);
+    after = countInventoryItem(bot, itemName);
+  }
   if (crafted > 0 && after <= before) {
     throw new Error(`Craft '${itemName}' did not increase inventory (${before} -> ${after})`);
   }
-  return { crafted, total: after };
+  return { crafted, delta: Math.max(0, after - before), total: after };
 }
 
+/**
+ * Smelts/cooks ANY smeltable item in a nearby `furnace`, `blast_furnace`, or `smoker`
+ * (or places a carried furnace), using dynamic fuel selection and authoritative resync.
+ */
 export async function smeltItemBurst(
   bot: Bot,
   inputName: string,
   count: number,
   isCancelled: () => boolean,
+  preferredFuel?: string,
 ): Promise<{ smelted: number; output: string }> {
-  const mcData = minecraftData(bot.version);
+  const mcData = getMcData(bot);
   const inputDef = mcData.itemsByName[inputName];
   if (!inputDef) throw new Error(`Unknown smelt input '${inputName}'`);
 
-  const fuelName = FUEL_CANDIDATES.find((f) => countInventoryItem(bot, f) > 0);
-  if (!fuelName) throw new Error("No furnace fuel in inventory");
-  const fuelDef = mcData.itemsByName[fuelName]!;
+  const expectedOutput = getSmeltOutput(inputName);
+  if (!expectedOutput) {
+    throw new Error(`'${inputName}' is not a known smeltable/cookable input.`);
+  }
 
-  const furnaceBlock = await ensureStationNearby(bot, "furnace", isCancelled);
-  if (!furnaceBlock) throw new Error("No furnace available nearby or in inventory");
+  await syncInventoryWithServer(bot);
+  const fuelName = pickBestFuelInInventory(bot, preferredFuel);
+  if (!fuelName) throw new Error("No valid furnace fuel in inventory");
+  const fuelDef = mcData.itemsByName[fuelName];
+  if (!fuelDef) throw new Error(`Unknown fuel item '${fuelName}'`);
+
+  const furnaceBlock = await ensureFurnaceNearby(bot, isCancelled);
+  if (!furnaceBlock) throw new Error("No furnace/blast_furnace/smoker available nearby or in inventory");
 
   const furnace = await bot.openFurnace(furnaceBlock);
   try {
-    // Allow PaperMC 1.21.4 container window slots to settle before transferring fuel & input.
     await sleep(220);
-    const batch = Math.min(count, countInventoryItem(bot, inputName), 4);
+    const batch = Math.min(Math.max(1, count), countInventoryItem(bot, inputName), 8);
     if (batch <= 0) {
       throw new Error(`No '${inputName}' available in inventory for smelting`);
     }
-    await furnace.putFuel(fuelDef.id, null, Math.min(batch, 2));
-    await sleep(200);
+
+    // Reuse existing fuel already burning or sitting in the furnace fuel slot instead of
+    // throwing `destination full` when trying to stack a different fuel type on top of it!
+    const existingFuel = furnace.fuelItem();
+    const hasActiveBurn = typeof furnace.fuel === "number" && furnace.fuel > 0;
+    const fuelCount = Math.min(Math.max(1, Math.ceil(batch / 4)), countInventoryItem(bot, fuelName));
+    if (!existingFuel && !hasActiveBurn) {
+      await furnace.putFuel(fuelDef.id, null, fuelCount);
+      await sleep(180);
+    } else if (existingFuel && existingFuel.type === fuelDef.id && existingFuel.count < fuelCount) {
+      await furnace.putFuel(fuelDef.id, null, fuelCount - existingFuel.count).catch(() => {});
+      await sleep(160);
+    }
+
+    // If a different item is already occupying the input or output slot, clear it cleanly first.
+    const existingInput = furnace.inputItem();
+    if (existingInput && existingInput.type !== inputDef.id) {
+      await furnace.takeInput();
+      await sleep(160);
+    }
+    const existingOutput = furnace.outputItem();
+    if (existingOutput && existingOutput.name !== expectedOutput) {
+      await furnace.takeOutput();
+      await sleep(160);
+    }
+
+    const beforeOut = furnace.outputItem()?.name === expectedOutput ? (furnace.outputItem()?.count ?? 0) : 0;
     await furnace.putInput(inputDef.id, null, batch);
 
     let smelted = 0;
-    const deadline = Date.now() + batch * 11_500 + 3_000;
+    const deadline = Date.now() + batch * 11_500 + 3_500;
     while (smelted < batch && Date.now() < deadline && !isCancelled()) {
-      await sleep(1_200);
+      await sleep(1_100);
       const out = furnace.outputItem();
-      if (out && out.count >= batch) {
+      if (out && out.count >= beforeOut + batch) {
         await furnace.takeOutput();
-        smelted = out.count;
+        smelted = out.count - beforeOut;
         break;
       }
     }
     if (smelted === 0 && furnace.outputItem()) {
       const out = furnace.outputItem()!;
-      await furnace.takeOutput();
-      smelted = out.count;
+      if (out.count > beforeOut) {
+        await furnace.takeOutput();
+        smelted = out.count - beforeOut;
+      }
     }
-    return { smelted, output: SMELT_OUTPUT_MAP[inputName] ?? "smelted_item" };
+    return { smelted, output: expectedOutput };
   } finally {
     furnace.close();
+    await sleep(120);
+    await syncInventoryWithServer(bot);
   }
 }
 
@@ -780,55 +591,48 @@ async function ensureStationNearby(
   stationName: "crafting_table" | "furnace",
   isCancelled: () => boolean,
 ): Promise<ReturnType<Bot["blockAt"]>> {
-  let block = bot.findBlock({
+  const block = bot.findBlock({
     matching: (b) => b.name === stationName,
-    maxDistance: 18,
+    maxDistance: 20,
   });
-  const pf = (
-    bot as unknown as {
-      pathfinder?: { goto: (g: unknown) => Promise<void>; setMovements: (m: unknown) => void };
-    }
-  ).pathfinder;
-
   if (block) {
-    if (pf && bot.entity.position.distanceTo(block.position) > 3.2) {
-      pf.setMovements(buildNaturalMovements(bot, "normal"));
-      await raceTimeout(
-        pf.goto(new goals.GoalNear(block.position.x, block.position.y, block.position.z, 2)),
-        8_000,
-      ).catch(() => {});
+    if (bot.entity.position.distanceTo(block.position) > 3.5) {
+      await navigateToGoal(bot, new goals.GoalNear(block.position.x, block.position.y, block.position.z, 2.2), {
+        timeoutMs: 8_000,
+        isCancelled,
+      });
     }
     return block;
   }
-
   if (countInventoryItem(bot, stationName) === 0 || isCancelled()) {
     return null;
   }
+  const placedPos = await placeItemNearby(bot, stationName, isCancelled);
+  return placedPos ? bot.blockAt(placedPos) : null;
+}
 
-  const base = bot.entity.position.floored();
-  const offsets = [
-    new Vec3(1, 0, 0),
-    new Vec3(-1, 0, 0),
-    new Vec3(0, 0, 1),
-    new Vec3(0, 0, -1),
-    new Vec3(2, 0, 0),
-    new Vec3(0, 0, 2),
-  ];
-  for (const off of offsets) {
-    const pos = base.plus(off);
-    const cur = bot.blockAt(pos);
-    const below = bot.blockAt(pos.offset(0, -1, 0));
-    if (
-      cur &&
-      REPLACEABLE_BLOCKS.has(cur.name) &&
-      below &&
-      !REPLACEABLE_BLOCKS.has(below.name)
-    ) {
-      const ok = await placeBlockNear(bot, pos, stationName, isCancelled);
-      if (ok) {
-        block = bot.blockAt(pos);
-        if (block && block.name === stationName) return block;
-      }
+async function ensureFurnaceNearby(
+  bot: Bot,
+  isCancelled: () => boolean,
+): Promise<ReturnType<Bot["blockAt"]>> {
+  const existing = bot.findBlock({
+    matching: (b) => isFurnaceBlock(b.name),
+    maxDistance: 20,
+  });
+  if (existing) {
+    if (bot.entity.position.distanceTo(existing.position) > 3.5) {
+      await navigateToGoal(
+        bot,
+        new goals.GoalNear(existing.position.x, existing.position.y, existing.position.z, 2.2),
+        { timeoutMs: 8_000, isCancelled },
+      );
+    }
+    return existing;
+  }
+  for (const name of ["furnace", "smoker", "blast_furnace"] as const) {
+    if (countInventoryItem(bot, name) > 0 && !isCancelled()) {
+      const placedPos = await placeItemNearby(bot, name, isCancelled);
+      if (placedPos) return bot.blockAt(placedPos);
     }
   }
   return null;
@@ -836,20 +640,4 @@ async function ensureStationNearby(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout")), ms);
-    promise.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(timer);
-        reject(e);
-      },
-    );
-  });
 }

@@ -141,7 +141,7 @@ function formatCommandSignature(
  */
 export function extractAvailableCommands(
   packet: DeclareCommandsPacket | null | undefined,
-  maxCommands = 80,
+  maxCommands = 250,
 ): ExtractedCommands {
   const nodes = packet?.nodes;
   if (!Array.isArray(nodes) || nodes.length === 0) {
@@ -236,7 +236,7 @@ export function classifySystemMessage(
 }
 
 function collectComponentText(node: unknown, out: string[], depth: number): void {
-  if (depth > 8 || node === null || node === undefined) return;
+  if (depth > 28 || node === null || node === undefined) return;
   if (typeof node === "string") {
     const trimmed = cleanMinecraftText(node);
     if (trimmed) out.push(trimmed);
@@ -256,8 +256,12 @@ function collectComponentText(node: unknown, out: string[], depth: number): void
     const rec = node as Record<string, unknown>;
     // 1.21.4 prismarine-nbt wrapper: `{ type: "string"|"compound"|"list", value: ... }`
     if ("type" in rec && "value" in rec) {
+      const tagType = rec["type"];
+      if (tagType === "byte" || tagType === "short" || tagType === "int" || tagType === "long" || tagType === "float" || tagType === "double") {
+        return;
+      }
       const inner = rec["value"];
-      if (rec["type"] === "list" && inner && typeof inner === "object" && "value" in (inner as Record<string, unknown>)) {
+      if (tagType === "list" && inner && typeof inner === "object" && "value" in (inner as Record<string, unknown>)) {
         collectComponentText((inner as Record<string, unknown>)["value"], out, depth + 1);
         return;
       }
@@ -268,12 +272,14 @@ function collectComponentText(node: unknown, out: string[], depth: number): void
     if ("text" in rec) {
       collectComponentText(rec["text"], out, depth + 1);
     }
-    if ("translate" in rec && typeof rec["translate"] === "string") {
-      const hasWith = Array.isArray(rec["with"]) && rec["with"].length > 0;
-      if (!("text" in rec)) {
-        out.push(cleanMinecraftText(rec["translate"]));
+    if ("translate" in rec) {
+      const trParts: string[] = [];
+      collectComponentText(rec["translate"], trParts, depth + 1);
+      const hasText = "text" in rec;
+      if (!hasText && trParts.length > 0) {
+        out.push(trParts.join(" "));
       }
-      if (hasWith) {
+      if ("with" in rec) {
         collectComponentText(rec["with"], out, depth + 1);
       }
     }
@@ -284,6 +290,33 @@ function collectComponentText(node: unknown, out: string[], depth: number): void
 }
 
 /**
+ * Extracts clean plain text from strings, JSON chat components, or deeply nested
+ * Minecraft 1.21.4 NBT compound chat components. Returns `""` for whitespace-only/empty
+ * decorative components instead of leaking raw NBT JSON.
+ */
+export function extractComponentPlainText(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const parts: string[] = [];
+        collectComponentText(parsed, parts, 0);
+        return parts.join(" ").replace(/\s+/g, " ").trim();
+      } catch {
+        return cleanMinecraftText(trimmed);
+      }
+    }
+    return cleanMinecraftText(trimmed);
+  }
+  const parts: string[] = [];
+  collectComponentText(raw, parts, 0);
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/**
  * Extracts a human-readable disconnect/kick message from strings, JSON chat components,
  * or Minecraft 1.21.4 NBT compound packets (preventing `[object Object]`).
  */
@@ -291,27 +324,11 @@ export function extractDisconnectReason(reason: unknown): string {
   if (reason === null || reason === undefined) {
     return "disconnected by server";
   }
+  const plain = extractComponentPlainText(reason);
+  if (plain) return plain;
   if (typeof reason === "string") {
-    const trimmed = reason.trim();
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-      try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        const parts: string[] = [];
-        collectComponentText(parsed, parts, 0);
-        const joined = parts.join(" ").replace(/\s+/g, " ").trim();
-        if (joined) return joined;
-      } catch {
-        // Fall through to cleaned plain string.
-      }
-    }
-    return cleanMinecraftText(trimmed) || "disconnected by server";
+    return cleanMinecraftText(reason) || "disconnected by server";
   }
-
-  const parts: string[] = [];
-  collectComponentText(reason, parts, 0);
-  const joined = parts.join(" ").replace(/\s+/g, " ").trim();
-  if (joined) return joined;
-
   try {
     return cleanMinecraftText(JSON.stringify(reason)).slice(0, 240);
   } catch {

@@ -1,11 +1,11 @@
 /**
- * Lean System-2 Brain tool dispatcher (`body.invoke_tool`) for `@omachine/body-minecraft` v0.2.
+ * System-2 Brain tool dispatcher (`body.invoke_tool`) for `@omachine/body-minecraft` v0.5.
  *
- * Intentionally limited to 6 instant, non-blocking tools (`join_server`, `leave_server`,
- * `server_status`, `chat`, `pin_waypoint`, `design_blueprint`). All physical in-world actions
- * (following, combat, mining, crafting, item handovers, sleeping, torching, building, travel)
- * execute inside System-1 Cerebellum (`CerebellumActive`) steered by pure natural-language
- * `set_directive(intent)` so TypeSafe Jev stays awake and can preempt on threats every tick.
+ * Exposes 8 clean, orthogonal domain tools:
+ * - Lifecycle & comms: `join_server`, `leave_server`, `server_status`, `chat`
+ * - Spatial planning: `pin_waypoint`, `design_blueprint`
+ * - Lossless discovery & precision execution: `query` (read-only), `act` (short atomic step
+ *   coordinated with System-1 Jev via execution lock while preserving System-0 safety reflexes)
  */
 
 import {
@@ -19,10 +19,18 @@ import {
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import {
+  type AtomicActionName,
+  type AtomicActionParams,
+  executeAtomicAction,
+} from "./actions.js";
 import type { AuthMode, ProfileStore, SecretRedactor } from "./auth.js";
 import type { BlueprintKind, BlueprintManager, VoxelSpec } from "./blueprint.js";
+import { captureHudSnapshot, type DynamicRecipeRegistry } from "./catalog.js";
+import { syncInventoryWithServer } from "./inventory_sync.js";
 import type { WorldMemory } from "./memory.js";
 import { summarizeInventory } from "./perception.js";
+import { executeWorldQuery, type QueryKind } from "./query.js";
 
 export interface JoinServerParams {
   host?: string;
@@ -42,18 +50,54 @@ export interface MinecraftToolHost {
   getBlueprints(): BlueprintManager;
   getProfiles(): ProfileStore;
   getRedactor(): SecretRedactor;
+  getServerRecipes(): DynamicRecipeRegistry;
   getAvailableCommands(): { commands: string[]; totalCount: number };
   getOnlinePlayers(): string[];
+  getLastActionBar(): { text: string; timestampMs: number } | null;
   isVisionReady(): boolean;
   getLastDisconnectReason(): string | null;
   sendCommandAndCapture(command: string, maxWaitMs?: number): Promise<string[]>;
+  prunePlayerChatCues(): void;
   pushCue(text: string): void;
+  notifyGiftTossed(): void;
+  runBrainAction<T>(
+    label: string,
+    fn: (isCancelled: () => boolean) => Promise<T>,
+    externalCancelled?: () => boolean,
+  ): Promise<T>;
   joinServer(
     params: JoinServerParams,
     onProgress: (msg: string) => Promise<void>,
   ): Promise<Record<string, unknown>>;
   leaveServer(reason?: string): Promise<string>;
 }
+
+const VALID_QUERY_KINDS = new Set<QueryKind>([
+  "recipes",
+  "blocks",
+  "entities",
+  "containers",
+  "inventory",
+  "commands",
+  "hud",
+  "window",
+]);
+
+const VALID_ACT_NAMES = new Set<AtomicActionName>([
+  "interact",
+  "dismount",
+  "mine",
+  "place",
+  "craft",
+  "smelt",
+  "chest",
+  "give",
+  "drop",
+  "equip",
+  "use",
+  "move_to",
+  "window",
+]);
 
 function okResult(callId: string, summary: string, data?: Record<string, unknown>): BodyToolResult {
   const parts = [textPart(summary)];
@@ -75,6 +119,18 @@ function requireBot(host: MinecraftToolHost): Bot {
     );
   }
   return bot;
+}
+
+function parsePosArg(raw: unknown): { x: number; y: number; z: number } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  const x = Number(o["x"]);
+  const y = Number(o["y"]);
+  const z = Number(o["z"]);
+  if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+    return { x, y, z };
+  }
+  return undefined;
 }
 
 export async function dispatchMinecraftTool(
@@ -142,6 +198,7 @@ export async function dispatchMinecraftTool(
             last_disconnect_reason: lastDisconnect,
           });
         }
+        await syncInventoryWithServer(bot);
         const pos = bot.entity.position;
         const bp = host.getBlueprints().evaluateProgress(bot);
         const landmarks = host.getMemory().listLandmarks().map((lm) => ({
@@ -149,13 +206,18 @@ export async function dispatchMinecraftTool(
           kind: lm.kind,
           pos: { x: lm.pos.x, y: lm.pos.y, z: lm.pos.z },
         }));
+        const knownContainers = host.getMemory().listKnownChests().map((c) => ({
+          pos: { x: c.pos.x, y: c.pos.y, z: c.pos.z },
+          items: c.items,
+        }));
         const respawnLm = host.getMemory().getLandmark("respawn");
         const { commands: availableCommands, totalCount: totalCommands } =
           host.getAvailableCommands();
         const onlinePlayers = host.getOnlinePlayers();
+        const hud = captureHudSnapshot(bot, host.getLastActionBar(), Date.now());
         return okResult(
           cmd.call_id,
-          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}.`,
+          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}/${totalCommands}.`,
           {
             connected: true,
             server: host.getServerLabel(),
@@ -171,6 +233,8 @@ export async function dispatchMinecraftTool(
             respawn_point: respawnLm
               ? { x: respawnLm.pos.x, y: respawnLm.pos.y, z: respawnLm.pos.z }
               : null,
+            known_containers: knownContainers,
+            hud,
             vision_ready: host.isVisionReady(),
             active_blueprint: bp,
             landmarks,
@@ -199,18 +263,94 @@ export async function dispatchMinecraftTool(
           });
         }
         bot.chat(safeMessage);
+        // Clear already-answered player chat cues so Cerebellum doesn't re-escalate player_request.
+        host.prunePlayerChatCues();
         return okResult(cmd.call_id, `Sent chat message: ${safeMessage}`, {
           sent: safeMessage,
           is_command: false,
         });
       }
 
+      case "query": {
+        const bot = requireBot(host);
+        const kind = String(args["kind"] ?? "").trim() as QueryKind;
+        if (!VALID_QUERY_KINDS.has(kind)) {
+          return errResult(
+            cmd.call_id,
+            `Invalid query kind '${kind}'. Use one of: recipes, blocks, entities, containers, inventory, commands, hud, window.`,
+          );
+        }
+        const res = await executeWorldQuery(
+          {
+            kind,
+            query: typeof args["query"] === "string" ? args["query"] : undefined,
+            radius: typeof args["radius"] === "number" ? args["radius"] : undefined,
+            craftable_only: typeof args["craftable_only"] === "boolean" ? args["craftable_only"] : undefined,
+            interactable_only: typeof args["interactable_only"] === "boolean" ? args["interactable_only"] : undefined,
+            limit: typeof args["limit"] === "number" ? args["limit"] : undefined,
+          },
+          {
+            bot,
+            memory: host.getMemory(),
+            serverRecipes: host.getServerRecipes(),
+            getAvailableCommands: () => host.getAvailableCommands(),
+            getLastActionBar: () => host.getLastActionBar(),
+          },
+        );
+        return okResult(cmd.call_id, redactor.scrub(res.summary), res.data);
+      }
+
+      case "act": {
+        const bot = requireBot(host);
+        const action = String(args["action"] ?? "").trim() as AtomicActionName;
+        if (!VALID_ACT_NAMES.has(action)) {
+          return errResult(
+            cmd.call_id,
+            `Invalid act action '${action}'. Use one of: interact, dismount, mine, place, craft, smelt, chest, give, drop, equip, use, move_to, window.`,
+          );
+        }
+
+        const actParams: AtomicActionParams = {
+          action,
+          target: typeof args["target"] === "string" ? args["target"] : undefined,
+          player: typeof args["player"] === "string" ? args["player"] : undefined,
+          pos: parsePosArg(args["pos"]),
+          entity_id: typeof args["entity_id"] === "number" ? Math.round(args["entity_id"]) : undefined,
+          count: typeof args["count"] === "number" ? Math.round(args["count"]) : undefined,
+          mode: typeof args["mode"] === "string" ? args["mode"] : undefined,
+          slot:
+            typeof args["slot"] === "string" || typeof args["slot"] === "number"
+              ? args["slot"]
+              : undefined,
+          fuel: typeof args["fuel"] === "string" ? args["fuel"] : undefined,
+          replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
+          item: typeof args["item"] === "string" ? args["item"] : undefined,
+        };
+
+        const outcome = await host.runBrainAction(
+          `${action}${actParams.target ? `:${actParams.target}` : ""}`,
+          async (isCancelled) =>
+            executeAtomicAction(bot, actParams, {
+              memory: host.getMemory(),
+              isCancelled,
+              onCue: (text) => host.pushCue(text),
+              onGiftTossed: () => host.notifyGiftTossed(),
+            }),
+          () => cancel.isCancelled,
+        );
+
+        const cleanSummary = redactor.scrub(outcome.summary);
+        if (!outcome.ok) {
+          return errResult(cmd.call_id, cleanSummary);
+        }
+        return okResult(cmd.call_id, cleanSummary, outcome.data);
+      }
+
       case "pin_waypoint": {
-        requireBot(host);
+        const bot = requireBot(host);
         const name = String(args["name"] ?? "").trim();
         const x = Number(args["x"]);
         const z = Number(args["z"]);
-        const bot = host.getBot()!;
         const y = typeof args["y"] === "number" ? Number(args["y"]) : Math.round(bot.entity.position.y);
         if (!name || !Number.isFinite(x) || !Number.isFinite(z)) {
           return errResult(cmd.call_id, "pin_waypoint requires non-empty name and numeric x, z.");
