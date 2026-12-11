@@ -74,14 +74,15 @@ Recommended host specs:
 Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (...)!`):
 
 ```sh
-# Applies AuthMe maxRegPerIp=10, AxGraves despawn=-1, BlueMap accept-download=true,
-# Chunky continue-on-restart, DHSupport low-CPU LOD config, EssentialsXProtect anti-grief
-# (no creeper/enderman/ghast terrain damage or fire spread, villagers & piglins intact),
-# LevelledMobs named-elite guard, ExcellentEnchants dedup, Paper smoothness tuning,
-# survival gamerules (playersSleepingPercentage=1, doFireTick=false, disableElytraMovementCheck=true),
-# non-OP LuckPerms permissions, verifies `/datapack list`, and restarts cleanly once:
+# Applies AuthMe multi-bot limits (maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20, sessions=true,
+# optional `--authme-private` admin-only registration lockdown), AxGraves despawn=-1,
+# BlueMap accept-download=true, Chunky continue-on-restart, DHSupport low-CPU LOD config,
+# EssentialsXProtect anti-grief (no creeper/enderman/ghast terrain damage or fire spread,
+# villagers & piglins intact), LevelledMobs v4 rules, ExcellentEnchants dedup, Paper smoothness
+# tuning, survival gamerules, non-OP LuckPerms permissions (`tpa`/`tpahere`/`gsit`/`skins`/
+# `graves`/`waystones`/`imageframe`), verifies `/datapack list`, and restarts cleanly once:
 ./scripts/mc.sh init
-# Optional: pass `--waystones-only` to disable EssentialsX `/sethome` & `/home`
+# Optional flags: `--waystones-only` (disable `/sethome`/`/home`), `--authme-private` (kick unregistered strangers)
 
 # Pre-generate a 3,000-block radius (6000x6000) around spawn so exploration stays lag-free:
 ./scripts/mc.sh chunky 3000
@@ -97,10 +98,10 @@ Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (
 
 | Concern | Built-in Protection |
 | --- | --- |
-| **Offline-mode impersonation** | Whitelist enabled (`MC_ENABLE_WHITELIST=TRUE`) + `AuthMeReloaded` passwords (`maxRegPerIp=10` for shared human/bot IP). |
+| **Offline-mode impersonation** | Whitelist (`MC_ENABLE_WHITELIST=TRUE`) or AuthMe private lockdown (`MC_AUTHME_PRIVATE=true` / `--authme-private`: disables self-registration & kicks unregistered logins immediately) + `AuthMeReloaded` passwords (`maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20` for multi-bot hosts). |
 | **RCON exposure** | `25575` is hard-bound to `127.0.0.1` in `docker-compose.yml`. Run admin commands over SSH via `./scripts/mc.sh console`. |
 | **BlueMap 3D map exposure** | `8100` defaults to `127.0.0.1`. Expose only via SSH tunnel (`ssh -L 8100:127.0.0.1:8100 user@host`), VPN, or a password-protected reverse proxy (Caddy/Nginx). |
-| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; `./scripts/mc.sh init` grants clean `LuckPerms` non-OP permissions (`gsit`, `tpa`, `skins`, `graves`, `waystones`). |
+| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; `./scripts/mc.sh init` grants clean `LuckPerms` non-OP permissions (`gsit`, `tpa`/`tpahere`, `skins`, `graves`, `waystones`, `imageframe`). |
 | **Grief / Creeper accidents** | `CoreProtect` logs every block/chest change; roll back anytime with `/co rollback t:10m r:25`. |
 | **Automated hot backups** | `backups` sidecar flushes via RCON every `12h` and keeps 14 days / 20 archives in `./backups/`. Run `./scripts/mc.sh backup` for an immediate snapshot. |
 

@@ -20,20 +20,101 @@ def _backup_once(path: Path) -> None:
         shutil.copy2(path, backup)
 
 
-def _patch_authme(plugins_dir: Path, max_reg_per_ip: int) -> str:
+def _patch_authme(
+    plugins_dir: Path,
+    max_reg_per_ip: int,
+    max_login_per_ip: int,
+    private_server: bool,
+) -> str:
     cfg = plugins_dir / "AuthMe" / "config.yml"
     if not cfg.exists():
         return "AuthMe: config.yml not generated yet (skipped)"
     text = cfg.read_text(encoding="utf-8")
-    pattern = re.compile(r"^(\s*maxRegPerIp:\s*)\d+(\s*)$", re.MULTILINE)
-    if not pattern.search(text):
-        return "AuthMe: maxRegPerIp key not found (check plugins/AuthMe/config.yml manually)"
-    updated = pattern.sub(rf"\g<1>{max_reg_per_ip}\g<2>", text, count=1)
-    if updated == text:
-        return f"AuthMe: already maxRegPerIp={max_reg_per_ip}"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
-    return f"AuthMe: set maxRegPerIp={max_reg_per_ip}"
+    updated = text
+    updated = re.sub(
+        r"^(\s*maxRegPerIp:\s*)\d+(\s*)$",
+        rf"\g<1>{max_reg_per_ip}\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^(\s*maxLoginPerIp:\s*)\d+(\s*)$",
+        rf"\g<1>{max_login_per_ip}\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^(\s*maxJoinPerIp:\s*)\d+(\s*)$",
+        rf"\g<1>{max_login_per_ip}\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^(\s*minPasswordLength:\s*)\d+(\s*)$",
+        r"\g<1>8\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"(^    sessions:\n(?:        #.*\n)*        enabled:\s*)(?:true|false)(\s*$)",
+        r"\g<1>true\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+
+    msg_changed = False
+    if private_server:
+        updated = re.sub(
+            r"^(\s*kickNonRegistered:\s*)(?:true|false)(\s*)$",
+            r"\g<1>true\g<2>",
+            updated,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        updated = re.sub(
+            r"(^    registration:\n(?:        #.*\n)*        enabled:\s*)(?:true|false)(\s*$)",
+            r"\g<1>false\g<2>",
+            updated,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        msg_file = plugins_dir / "AuthMe" / "messages" / "messages_en.yml"
+        if msg_file.exists():
+            mtext = msg_file.read_text(encoding="utf-8")
+            mupdated = re.sub(
+                r"^(\s*reg_only:\s*).*$",
+                r"\g<1>'&cThis is a private server.'",
+                mtext,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if mupdated != mtext:
+                _backup_once(msg_file)
+                msg_file.write_text(mupdated, encoding="utf-8")
+                msg_changed = True
+
+    mode_note = (
+        ", private_server=true (kickNonRegistered+no-self-reg)"
+        if private_server
+        else ""
+    )
+    if updated == text and not msg_changed:
+        return (
+            f"AuthMe: already tuned (maxRegPerIp={max_reg_per_ip}, "
+            f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, sessions=true{mode_note})"
+        )
+    if updated != text:
+        _backup_once(cfg)
+        cfg.write_text(updated, encoding="utf-8")
+    return (
+        f"AuthMe: tuned maxRegPerIp={max_reg_per_ip}, "
+        f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, minPasswordLength=8, sessions=true{mode_note}"
+    )
 
 
 def _patch_bluemap(plugins_dir: Path, render_threads: int) -> str:
@@ -353,7 +434,13 @@ def main() -> int:
         default=Path("data"),
         help="Path to the mounted Minecraft /data directory",
     )
-    parser.add_argument("--authme-max-reg-per-ip", type=int, default=10)
+    parser.add_argument("--authme-max-reg-per-ip", type=int, default=20)
+    parser.add_argument("--authme-max-login-per-ip", type=int, default=20)
+    parser.add_argument(
+        "--authme-private",
+        action="store_true",
+        help="Disable self-registration and kick unregistered logins immediately (admin-registered accounts only)",
+    )
     parser.add_argument("--bluemap-threads", type=int, default=2)
     parser.add_argument("--dhs-threads", type=int, default=2)
     parser.add_argument(
@@ -371,7 +458,12 @@ def main() -> int:
         return 1
 
     results = [
-        _patch_authme(plugins_dir, args.authme_max_reg_per_ip),
+        _patch_authme(
+            plugins_dir,
+            args.authme_max_reg_per_ip,
+            args.authme_max_login_per_ip,
+            args.authme_private,
+        ),
         _patch_axgraves(plugins_dir),
         _patch_bluemap(plugins_dir, args.bluemap_threads),
         _patch_chunky(plugins_dir),

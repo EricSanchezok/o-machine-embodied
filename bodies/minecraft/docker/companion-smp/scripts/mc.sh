@@ -54,7 +54,8 @@ Lifecycle:
   status                      Show container health, resource usage, and online players
 
 First-Boot & Operations:
-  init [--waystones-only]     Patch plugin configs, set gamerules & LuckPerms defaults, verify datapacks
+  init [--waystones-only] [--authme-private]
+                              Patch plugin configs, set gamerules & LuckPerms defaults, verify datapacks
   chunky [radius]             Pre-generate Overworld chunks around spawn (default radius: 3000)
   chunky-status               Show Chunky pre-generation progress
   backup                      Trigger an immediate RCON-safe hot backup via mc-backup
@@ -126,10 +127,26 @@ case "${cmd}" in
 
   init)
     require_env
-    waystones_flag=()
-    if [[ "${1:-}" == "--waystones-only" ]]; then
-      waystones_flag=(--waystones-only)
+    extra_flags=()
+    if [[ "${MC_AUTHME_PRIVATE:-false}" == "true" || "${MC_AUTHME_PRIVATE:-false}" == "TRUE" ]]; then
+      extra_flags+=(--authme-private)
     fi
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --waystones-only)
+          extra_flags+=(--waystones-only)
+          shift
+          ;;
+        --authme-private)
+          extra_flags+=(--authme-private)
+          shift
+          ;;
+        *)
+          echo "Unknown init option: $1" >&2
+          exit 1
+          ;;
+      esac
+    done
 
     echo "[mc] waiting for ${CONTAINER} to report healthy ..."
     for _ in $(seq 1 40); do
@@ -143,10 +160,11 @@ case "${cmd}" in
     echo "[mc] applying idempotent plugin configs in ${DATA_DIR} ..."
     python3 "${SCRIPT_DIR}/apply-configs.py" \
       --data-dir "${DATA_DIR}" \
-      --authme-max-reg-per-ip "${MC_AUTHME_MAX_REG_PER_IP:-10}" \
+      --authme-max-reg-per-ip "${MC_AUTHME_MAX_REG_PER_IP:-20}" \
+      --authme-max-login-per-ip "${MC_AUTHME_MAX_LOGIN_PER_IP:-20}" \
       --bluemap-threads "${MC_BLUEMAP_RENDER_THREADS:-2}" \
       --dhs-threads "${MC_DHS_THREADS:-2}" \
-      "${waystones_flag[@]}"
+      "${extra_flags[@]}"
 
     echo "[mc] applying recommended survival gamerules and non-OP LuckPerms defaults ..."
     rcon "gamerule playersSleepingPercentage 1" || true
@@ -160,6 +178,7 @@ case "${cmd}" in
       "gsit.lay" \
       "gsit.crawl" \
       "essentials.tpa" \
+      "essentials.tpahere" \
       "essentials.tpaccept" \
       "essentials.tpdeny" \
       "essentials.back" \
