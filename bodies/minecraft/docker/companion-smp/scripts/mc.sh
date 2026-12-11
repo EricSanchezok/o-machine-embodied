@@ -145,6 +145,7 @@ case "${cmd}" in
       --data-dir "${DATA_DIR}" \
       --authme-max-reg-per-ip "${MC_AUTHME_MAX_REG_PER_IP:-10}" \
       --bluemap-threads "${MC_BLUEMAP_RENDER_THREADS:-2}" \
+      --dhs-threads "${MC_DHS_THREADS:-2}" \
       "${waystones_flag[@]}"
 
     echo "[mc] applying recommended survival gamerules and non-OP LuckPerms defaults ..."
@@ -169,7 +170,7 @@ case "${cmd}" in
     echo "[mc] verifying datapack load order (later packs override earlier packs):"
     rcon "datapack list enabled" || true
 
-    echo "[mc] restarting minecraft once so patched plugin configs (AuthMe, BlueMap, LevelledMobs, ExcellentEnchants) take effect ..."
+    echo "[mc] restarting minecraft once so patched plugin configs (AuthMe, BlueMap, DHSupport, LevelledMobs, ExcellentEnchants) take effect ..."
     docker compose restart minecraft
     echo "[mc] init complete! Next: run './scripts/mc.sh chunky 3000' once to pre-generate world chunks."
     ;;

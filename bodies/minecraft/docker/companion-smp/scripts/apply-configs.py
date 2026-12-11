@@ -165,6 +165,48 @@ def _patch_essentials_waystones_only(plugins_dir: Path) -> str:
     return "EssentialsX: disabled /sethome & /home (kept /tpa, /back, /spawn for Waystones travel)"
 
 
+def _patch_dh_support(plugins_dir: Path, scheduler_threads: int) -> str:
+    cfg = plugins_dir / "DHSupport" / "config.yml"
+    if not cfg.exists():
+        return "DHSupport: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = re.sub(
+        r"^#?generate_new_chunks:\s*(?:true|false)\s*$",
+        "generate_new_chunks: false",
+        text,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^scheduler_threads:\s*\d+\s*$",
+        f"scheduler_threads: {scheduler_threads}",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^(\s*)#?scan_to_sea_level:\s*(?:true|false)\s*$",
+        r"\g<1>scan_to_sea_level: true",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^#?check_for_updates:\s*(?:true|false)\s*$",
+        "check_for_updates: false",
+        updated,
+        flags=re.MULTILINE,
+    )
+    if updated == text:
+        return (
+            "DHSupport: already tuned "
+            f"(generate_new_chunks=false, scheduler_threads={scheduler_threads}, scan_to_sea_level=true)"
+        )
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return (
+        "DHSupport: set generate_new_chunks=false, "
+        f"scheduler_threads={scheduler_threads}, scan_to_sea_level=true"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Apply safe, idempotent plugin configuration overrides after first boot."
@@ -177,6 +219,7 @@ def main() -> int:
     )
     parser.add_argument("--authme-max-reg-per-ip", type=int, default=10)
     parser.add_argument("--bluemap-threads", type=int, default=2)
+    parser.add_argument("--dhs-threads", type=int, default=2)
     parser.add_argument(
         "--waystones-only",
         action="store_true",
@@ -194,6 +237,7 @@ def main() -> int:
     results = [
         _patch_authme(plugins_dir, args.authme_max_reg_per_ip),
         _patch_bluemap(plugins_dir, args.bluemap_threads),
+        _patch_dh_support(plugins_dir, args.dhs_threads),
         _patch_excellent_enchants(plugins_dir),
         _patch_levelled_mobs(plugins_dir),
     ]

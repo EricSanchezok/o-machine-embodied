@@ -81,8 +81,8 @@ services:
       PAUSE_IF_NO_PLAYERS: "${MC_BACKUP_PAUSE_IF_IDLE:-true}"
       PRUNE_BACKUPS_DAYS: "${MC_BACKUP_PRUNE_DAYS:-14}"
       PRUNE_BACKUPS_COUNT: "${MC_BACKUP_PRUNE_COUNT:-20}"
-      # Skip BlueMap's regenerable web tile cache to keep backup archives small and fast.
-      EXCLUDES: "*.jar,cache,logs,bluemap/web/maps"
+      # Skip regenerable BlueMap tile cache and Distant Horizons LOD SQLite DB to keep backups small and fast.
+      EXCLUDES: "*.jar,cache,logs,bluemap/web/maps,plugins/DHSupport/*.sqlite*"
     volumes:
       - "${MC_DATA_DIR:-./data}:/data:ro"
       - "${MC_BACKUP_DIR:-./backups}:/backups"

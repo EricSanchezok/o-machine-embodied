@@ -732,6 +732,24 @@
       "size": 262828,
       "install_filename": "clickvillagers.jar",
       "category": "cozy-life"
+    },
+    {
+      "slug": "distant-horizons-support",
+      "version_id": "R1UjEyjz",
+      "version_number": "0.14.0",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "DistantHorizonsSupport-0.14.0.jar",
+      "url": "https://cdn.modrinth.com/data/IjY7seTG/versions/R1UjEyjz/DistantHorizonsSupport-0.14.0.jar",
+      "sha512": "b210b81df67ee36fa048406096fbc90805af81d978d6aa53f0bda91f4120d76b1b4fe6367b980b3c2036eac233c30cf86f881cf5c574b809c8635607c9ff991a",
+      "size": 454213,
+      "install_filename": "distant-horizons-support.jar",
+      "category": "visuals-lod"
     }
   ]
 }
