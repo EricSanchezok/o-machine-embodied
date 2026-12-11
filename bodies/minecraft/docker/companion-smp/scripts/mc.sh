@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Cloud-agnostic operator CLI for O-Machine Companion SMP (Paper 1.21.4).
+#
+# Run from `bodies/minecraft/docker/companion-smp/` (or anywhere — resolves own root).
+# Requires: docker (with `docker compose`), and python3 for `init`.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${ROOT_DIR}"
+
+if [[ -f ".env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source ".env"
+  set +a
+fi
+
+IMAGE_TAG="${MC_IMAGE:-omachine-mc-companion-smp:1.21.4}"
+CONTAINER="${MC_CONTAINER_NAME:-omachine-mc-smp}"
+BACKUP_CONTAINER="${MC_BACKUP_CONTAINER_NAME:-omachine-mc-smp-backups}"
+DATA_DIR="${MC_DATA_DIR:-./data}"
+
+require_env() {
+  if [[ ! -f ".env" ]]; then
+    echo "Error: .env not found in ${ROOT_DIR}." >&2
+    echo "Run: cp env.example .env  (then set MC_RCON_PASSWORD, MC_OPS, MC_WHITELIST)" >&2
+    exit 1
+  fi
+  if [[ "${MC_RCON_PASSWORD:-}" == "" || "${MC_RCON_PASSWORD:-}" == "CHANGE_ME_STRONG_RANDOM_RCON_PASSWORD" ]]; then
+    echo "Error: please set a strong unique MC_RCON_PASSWORD in .env first." >&2
+    exit 1
+  fi
+}
+
+rcon() {
+  docker exec -i "${CONTAINER}" rcon-cli "$@"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/mc.sh <command> [args]
+
+Build & Distribution:
+  build [--platform <arch>]   Build the pre-baked thin image (e.g. --platform linux/amd64)
+  export-image [file.tar.gz]  Export the built image as a single portable .tar.gz archive
+
+Lifecycle:
+  up                          Start Minecraft server + RCON hot-backup sidecar
+  down                        Stop containers cleanly (keeps ./data and ./backups intact)
+  restart                     Restart the Minecraft server container
+  logs                        Tail live server logs (Ctrl-C to exit)
+  status                      Show container health, resource usage, and online players
+
+First-Boot & Operations:
+  init [--waystones-only]     Patch plugin configs, set gamerules & LuckPerms defaults, verify datapacks
+  chunky [radius]             Pre-generate Overworld chunks around spawn (default radius: 3000)
+  chunky-status               Show Chunky pre-generation progress
+  backup                      Trigger an immediate RCON-safe hot backup via mc-backup
+  console [rcon command...]   Run an RCON command (or open interactive RCON shell if omitted)
+EOF
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "${cmd}" in
+  build)
+    platform=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --platform)
+          platform="${2:?missing platform value (e.g. linux/amd64)}"
+          shift 2
+          ;;
+        *)
+          echo "Unknown build option: $1" >&2
+          exit 1
+          ;;
+      esac
+    done
+    if [[ -n "${platform}" ]]; then
+      echo "[mc] building thin image ${IMAGE_TAG} for ${platform} ..."
+      docker buildx build --platform "${platform}" --load -t "${IMAGE_TAG}" .
+    else
+      echo "[mc] building thin image ${IMAGE_TAG} for host architecture ..."
+      docker build -t "${IMAGE_TAG}" .
+    fi
+    ;;
+
+  export-image)
+    out_file="${1:-omachine-mc-companion-smp-1.21.4.tar.gz}"
+    echo "[mc] exporting ${IMAGE_TAG} -> ${out_file} ..."
+    docker save "${IMAGE_TAG}" | gzip -c > "${out_file}"
+    ls -lh "${out_file}"
+    echo "[mc] on the target server run: gunzip -c $(basename "${out_file}") | docker load"
+    ;;
+
+  up)
+    require_env
+    mkdir -p "${DATA_DIR}" "${MC_BACKUP_DIR:-./backups}"
+    docker compose up -d --no-build
+    echo "[mc] stack started. Run './scripts/mc.sh logs' to watch startup, then './scripts/mc.sh init' on first boot."
+    ;;
+
+  down)
+    docker compose down
+    ;;
+
+  restart)
+    docker compose restart minecraft
+    ;;
+
+  logs)
+    docker compose logs -f --tail=150 minecraft
+    ;;
+
+  status)
+    docker compose ps
+    echo "--- container resources ---"
+    docker stats --no-stream "${CONTAINER}" "${BACKUP_CONTAINER}" 2>/dev/null || true
+    echo "--- online players ---"
+    rcon "list" 2>/dev/null || echo "(server not reachable via RCON yet)"
+    ;;
+
+  init)
+    require_env
+    waystones_flag=()
+    if [[ "${1:-}" == "--waystones-only" ]]; then
+      waystones_flag=(--waystones-only)
+    fi
+
+    echo "[mc] waiting for ${CONTAINER} to report healthy ..."
+    for _ in $(seq 1 40); do
+      health="$(docker inspect --format '{{.State.Health.Status}}' "${CONTAINER}" 2>/dev/null || echo "starting")"
+      if [[ "${health}" == "healthy" ]]; then
+        break
+      fi
+      sleep 5
+    done
+
+    echo "[mc] applying idempotent plugin configs in ${DATA_DIR} ..."
+    python3 "${SCRIPT_DIR}/apply-configs.py" \
+      --data-dir "${DATA_DIR}" \
+      --authme-max-reg-per-ip "${MC_AUTHME_MAX_REG_PER_IP:-10}" \
+      --bluemap-threads "${MC_BLUEMAP_RENDER_THREADS:-2}" \
+      "${waystones_flag[@]}"
+
+    echo "[mc] applying recommended survival gamerules and non-OP LuckPerms defaults ..."
+    rcon "gamerule playersSleepingPercentage 1" || true
+    for perm in \
+      "gsit.sit" \
+      "gsit.lay" \
+      "gsit.crawl" \
+      "essentials.tpa" \
+      "essentials.tpaccept" \
+      "essentials.tpdeny" \
+      "essentials.back" \
+      "essentials.spawn" \
+      "skinsrestorer.command.set" \
+      "skinsrestorer.command.clear" \
+      "axgraves.tp" \
+      "teawaystones.use" \
+      "teawaystones.craft"; do
+      rcon "lp group default permission set ${perm} true" >/dev/null || true
+    done
+
+    echo "[mc] verifying datapack load order (later packs override earlier packs):"
+    rcon "datapack list enabled" || true
+
+    echo "[mc] restarting minecraft once so patched plugin configs (AuthMe, BlueMap, LevelledMobs, ExcellentEnchants) take effect ..."
+    docker compose restart minecraft
+    echo "[mc] init complete! Next: run './scripts/mc.sh chunky 3000' once to pre-generate world chunks."
+    ;;
+
+  chunky)
+    radius="${1:-3000}"
+    echo "[mc] starting Chunky pre-generation for 'world' (radius=${radius}) ..."
+    rcon "chunky world world"
+    rcon "chunky center 0 0"
+    rcon "chunky radius ${radius}"
+    rcon "chunky start"
+    echo "[mc] pre-generation started in background. Check progress via './scripts/mc.sh chunky-status'."
+    ;;
+
+  chunky-status)
+    rcon "chunky progress"
+    ;;
+
+  backup)
+    echo "[mc] triggering immediate RCON-safe hot backup via ${BACKUP_CONTAINER} ..."
+    docker exec "${BACKUP_CONTAINER}" backup now
+    ls -lh "${MC_BACKUP_DIR:-./backups}" | tail -n 10
+    ;;
+
+  console)
+    if [[ $# -eq 0 ]]; then
+      docker exec -it "${CONTAINER}" rcon-cli
+    else
+      rcon "$*"
+    fi
+    ;;
+
+  help|-h|--help)
+    usage
+    ;;
+
+  *)
+    echo "Unknown command: ${cmd}" >&2
+    usage
+    exit 1
+    ;;
+esac

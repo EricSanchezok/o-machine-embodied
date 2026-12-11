@@ -1,0 +1,752 @@
+{
+  "schema_version": 1,
+  "minecraft_version": "1.21.4",
+  "paper": {
+    "version": "1.21.4",
+    "build": 232,
+    "channel": "STABLE",
+    "filename": "paper-1.21.4-232.jar",
+    "sha256": "5ee4f542f628a14c644410b08c94ea42e772ef4d29fe92973636b6813d4eaffc",
+    "size": 51437498,
+    "url": "https://fill-data.papermc.io/v1/objects/5ee4f542f628a14c644410b08c94ea42e772ef4d29fe92973636b6813d4eaffc/paper-1.21.4-232.jar"
+  },
+  "datapacks": [
+    {
+      "slug": "geophilic",
+      "version_id": "SVRy1ecx",
+      "version_number": "3.7",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Geophilic v3.7.dp.zip",
+      "url": "https://cdn.modrinth.com/data/hl5OLM95/versions/SVRy1ecx/Geophilic%20v3.7.dp.zip",
+      "sha512": "7a361ddcc8d82a3d7a50611a8eb548f88e781fb856097ace222304558ccf06efcf99814872f2af3a0747b105467839ef6c557557c01caece2678ef4cf060161b",
+      "size": 1114215,
+      "install_filename": "10_geophilic.zip",
+      "category": "worldgen-overworld"
+    },
+    {
+      "slug": "terralith",
+      "version_id": "urbokcOc",
+      "version_number": "2.5.8",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Terralith_1.21_v2.5.8.zip",
+      "url": "https://cdn.modrinth.com/data/8oi3bsk5/versions/urbokcOc/Terralith_1.21_v2.5.8.zip",
+      "sha512": "31dfba2a60d144ca3af3c0aa8662db84f3e966fdb555b9eadbd5bdf4e4d864d2e4a8393b99388c0eaa0f03052bf35b6ae44b1858fa046fae35d408c40b789166",
+      "size": 3112105,
+      "install_filename": "20_terralith.zip",
+      "category": "worldgen-overworld"
+    },
+    {
+      "slug": "terratonic",
+      "version_id": "BE3gZYQ5",
+      "version_number": "3.2",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "terratonic-datapack-v3.2.zip",
+      "url": "https://cdn.modrinth.com/data/3L2L6sWL/versions/BE3gZYQ5/terratonic-datapack-v3.2.zip",
+      "sha512": "44ac5d824b691af40101c254096228e941dc989f5d84abb640aad0a16baa0d26d381a7e4263c800d0201fd48d2634ba535377f37f6f080468ceac4e868c6a7b5",
+      "size": 94218,
+      "install_filename": "30_terratonic.zip",
+      "category": "worldgen-overworld-bridge"
+    },
+    {
+      "slug": "terraphilic",
+      "version_id": "KBOxtBzr",
+      "version_number": "1.2.0",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Terraphilic v1.2.0.zip",
+      "url": "https://cdn.modrinth.com/data/8T4mO5eV/versions/KBOxtBzr/Terraphilic%20v1.2.0.zip",
+      "sha512": "0f5eae3dee3a8c6f46994c26f1d1e29e48cda0103ee694a0f4cbc8f8ffe12a64942c699c5c61e1462e05db1ef92ee2f42e37b9457cfb8c12f2a8af7344daf403",
+      "size": 282322,
+      "install_filename": "40_terraphilic.zip",
+      "category": "worldgen-overworld-bridge"
+    },
+    {
+      "slug": "incendium",
+      "version_id": "pwe1kTJE",
+      "version_number": "5.4.4",
+      "version_type": "alpha",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Incendium_1.21_UNSUPPORTED_PORT_v5.4.4.zip",
+      "url": "https://cdn.modrinth.com/data/ZVzW5oNS/versions/pwe1kTJE/Incendium_1.21_UNSUPPORTED_PORT_v5.4.4.zip",
+      "sha512": "926bd6e7418548ab475fa66681c57998c638a8abed92688a289def0220c833d4257f4d20046f29d8801d14f3a63156b38624968e05423cac8d58f0897cd1126b",
+      "size": 4264341,
+      "install_filename": "50_incendium.zip",
+      "category": "worldgen-nether"
+    },
+    {
+      "slug": "amplified-nether",
+      "version_id": "xIayvf8F",
+      "version_number": "1.2.15",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Amplified_Nether_v1.2.15.zip",
+      "url": "https://cdn.modrinth.com/data/wXiGiyGX/versions/xIayvf8F/Amplified_Nether_v1.2.15.zip",
+      "sha512": "686edbd22e5cfc0956e6d5b2c606400480e6ec19c1b287cddbe59a0840836160ef2291224a411d23687c4e342bc322ecf19ffad763259db99f56ebb83f8200af",
+      "size": 105555,
+      "install_filename": "51_amplified-nether.zip",
+      "category": "worldgen-nether"
+    },
+    {
+      "slug": "nullscape",
+      "version_id": "JuMNLwUQ",
+      "version_number": "1.2.14",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Nullscape_1.21_v1.2.14.zip",
+      "url": "https://cdn.modrinth.com/data/LPjGiSO4/versions/JuMNLwUQ/Nullscape_1.21_v1.2.14.zip",
+      "sha512": "8ddda5cba105198408dbdba72566ec272590be0969155d4cb747a729bc93a897bfc1604df091b0e3d4062e635f4ecc733a522b68f24f1b9742adcaadb23ca0f9",
+      "size": 352598,
+      "install_filename": "52_nullscape.zip",
+      "category": "worldgen-end"
+    },
+    {
+      "slug": "stellarity-lite",
+      "version_id": "IXyMjdUK",
+      "version_number": "3.0.5.6",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "stellarity_lite_3.0.5.6.zip",
+      "url": "https://cdn.modrinth.com/data/NsYxnUJm/versions/IXyMjdUK/stellarity_lite_3.0.5.6.zip",
+      "sha512": "20b879731479cae81682bf7e364658af02bb980e242358044f71497b0c348757a1d9c65974bd16245cab75af86b510df3782da1d1e8e13ac34aed74315bb9800",
+      "size": 4418165,
+      "install_filename": "53_stellarity-lite.zip",
+      "category": "worldgen-end"
+    },
+    {
+      "slug": "stellarity-x-nullscape",
+      "version_id": "HJ170LXl",
+      "version_number": "1.21",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Stellarity x Nullscape (1.21).zip",
+      "url": "https://cdn.modrinth.com/data/bxgn7qmu/versions/HJ170LXl/Stellarity%20x%20Nullscape%20%281.21%29.zip",
+      "sha512": "322f04fed30fcaaf78feca9b5ff0a6324196e409d23e2f8eac0f30739887f39cf255b106159c1fd8d1108ed1cd5cfeb10c286500924715bd8636f1c087236b91",
+      "size": 8255,
+      "install_filename": "54_zz_stellarity-x-nullscape.zip",
+      "category": "worldgen-end-bridge"
+    },
+    {
+      "slug": "dungeons-and-taverns",
+      "version_id": "Gu9qNQfD",
+      "version_number": "v4.6.3",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Dungeons and Taverns v4.6.3.zip",
+      "url": "https://cdn.modrinth.com/data/tpehi7ww/versions/Gu9qNQfD/Dungeons%20and%20Taverns%20v4.6.3.zip",
+      "sha512": "32f8470fbc5912983167e1b7572961581ec3eb34e9cff57772b7ef53410a4446dfa6a1a2b21d259b3a0a595d138aea1550d96a6f50f207be115a48d6fc78e98f",
+      "size": 14769690,
+      "install_filename": "60_dungeons-and-taverns.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "structory",
+      "version_id": "OIcllpSf",
+      "version_number": "1.3.17",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Structory_v1.3.7.zip",
+      "url": "https://cdn.modrinth.com/data/aKCwCJlY/versions/OIcllpSf/Structory_v1.3.7.zip",
+      "sha512": "ac7d415d2000b531b82f3dc15eec598e13756f8c7d4de02bda02d40c85ef86e45da0f39a64500ad76952b20333e0d34765c99e3e23c172f089385bd206843fa6",
+      "size": 1258400,
+      "install_filename": "61_structory.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "structory-towers",
+      "version_id": "uxUF2h4B",
+      "version_number": "1.0.17",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Structory_Towers_v1.0.17.zip",
+      "url": "https://cdn.modrinth.com/data/j3FONRYr/versions/uxUF2h4B/Structory_Towers_v1.0.17.zip",
+      "sha512": "1c300616f0f5c7dd919f94d510773e450194ecfeeb8e1a41fb0cb3d3b88adb8ee51bb01b545756524d2c6d1098382b926bc500becec30979cc6be267003477fe",
+      "size": 488685,
+      "install_filename": "62_structory-towers.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "trek",
+      "version_id": "c92jt3Xd",
+      "version_number": "B0.6.2",
+      "version_type": "beta",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "Trek 1.21-26.2 B0.6.2.zip",
+      "url": "https://cdn.modrinth.com/data/h2jngREY/versions/c92jt3Xd/Trek%201.21-26.2%20B0.6.2.zip",
+      "sha512": "36be4f658dd2d00fde30c228c946e74cc9a3187e3c48ae052e8a720c2d1739616838d79e2c7dab9d2ae10961320fdb749a8b1a2dbc43c3cf018b62889a3c183f",
+      "size": 5962209,
+      "install_filename": "63_trek.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "tidal-towns",
+      "version_id": "zUTMZpiw",
+      "version_number": "2.0",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "tidal_towns_2.0_1.20-26.3.zip",
+      "url": "https://cdn.modrinth.com/data/EEIwvQVo/versions/zUTMZpiw/tidal_towns_2.0_1.20-26.3.zip",
+      "sha512": "d96ee04a373294ebc91b38ca5dbeb6e9e83b2baecdb2c930e9975919a077c059d63e32d5fc8f233b71363a43326a144773b828bbf57b8d5615c44accbda47ada",
+      "size": 334026,
+      "install_filename": "64_tidal-towns.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "hopo-better-mineshaft",
+      "version_id": "MuQUUVpL",
+      "version_number": "1.3.0-datapack",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "hopobettermineshaft-1-21-4-1-3-0.zip",
+      "url": "https://cdn.modrinth.com/data/9IxCUYAP/versions/MuQUUVpL/hopobettermineshaft-1-21-4-1-3-0.zip",
+      "sha512": "0dd145783151e9404606d22f9e407fe430c541b03f048cd6b311fc121f6210b2a7a1c6d4ed73f2d75efde208b37d4a722e884d46b1986ba9e1c2e680d019c8ab",
+      "size": 4427911,
+      "install_filename": "65_hopo-better-mineshaft.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "hopo-better-underwater-ruins",
+      "version_id": "E9Asuslw",
+      "version_number": "1.2.2-datapack",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "hopobetterunderwaterruins-1-21-4-1-2-2.zip",
+      "url": "https://cdn.modrinth.com/data/BuWCQzqf/versions/E9Asuslw/hopobetterunderwaterruins-1-21-4-1-2-2.zip",
+      "sha512": "4d789370d0132adfdbbea168c2878806631832f2eaa6c5bef8b4910245b5ac09e499eac53b5aecce0c74e79162be6fcb1478893fb790c7afb4ae6d35d766c1fa",
+      "size": 686436,
+      "install_filename": "66_hopo-better-underwater-ruins.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "hopo-better-ruined-portals",
+      "version_id": "RJzZTV8i",
+      "version_number": "1.4.5-datapack",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "hopobetterruinedportals-1-21-4-1-4-5.zip",
+      "url": "https://cdn.modrinth.com/data/hIpLSyga/versions/RJzZTV8i/hopobetterruinedportals-1-21-4-1-4-5.zip",
+      "sha512": "23b992e623827abaafc1b20b06264fc2b700e29071cec2de327c05abd1b16873126ea292cdbf4f5e2120bbef39851d5cd0ae90b867887030ec98af4db0b5ee3c",
+      "size": 466088,
+      "install_filename": "67_hopo-better-ruined-portals.zip",
+      "category": "structures"
+    },
+    {
+      "slug": "spawn-animations",
+      "version_id": "FYh6BhAO",
+      "version_number": "1.11.7",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "spawnanimations-v1.11.7-mc1.17-26.4.9-datapack.zip",
+      "url": "https://cdn.modrinth.com/data/zrzYrlm0/versions/FYh6BhAO/spawnanimations-v1.11.7-mc1.17-26.4.9-datapack.zip",
+      "sha512": "73a3f17ed4cd3f81383874b0b24e83c785aff47ee486cdb65659d64b7aa11a4a89713273e593acc9ca362479b6a9bf5a9347ba76490c05e908b1cd741d5054db",
+      "size": 210392,
+      "install_filename": "70_spawn-animations.zip",
+      "category": "visuals"
+    },
+    {
+      "slug": "gardeners-dream",
+      "version_id": "mTBKJxr3",
+      "version_number": "2.6.1",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "gardeners-dream-v2.6.1-1.21.4-1.21.5.zip",
+      "url": "https://cdn.modrinth.com/data/cPfmk5E3/versions/mTBKJxr3/gardeners-dream-v2.6.1-1.21.4-1.21.5.zip",
+      "sha512": "04947bf5e0e5818409265b6f1cfc17f5d0721557340f9344e051e98cc1e844691f36a3e10ab167731398433cbd85a8ce2a544a578b0da042a15604df2f1a5e84",
+      "size": 139796,
+      "install_filename": "71_gardeners-dream.zip",
+      "category": "visuals"
+    },
+    {
+      "slug": "true-ending",
+      "version_id": "MXuwvh7a",
+      "version_number": "1.1.4d",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "tru.e-ending-1.1.4d.zip",
+      "url": "https://cdn.modrinth.com/data/MCnBYP0b/versions/MXuwvh7a/tru.e-ending-1.1.4d.zip",
+      "sha512": "a1889db38962dd5a9358e5731f8c12326e80abf4352064fb2d40623aecdc42872651debb946f9996da9d4cf263dcedda20ec5fbd4aaec8cdb5d7bc1da0c40d79",
+      "size": 5552734,
+      "install_filename": "80_true-ending.zip",
+      "category": "combat-bosses"
+    },
+    {
+      "slug": "mob-captains",
+      "version_id": "c8eCq4Tq",
+      "version_number": "v3.4.0",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "MobCaptains-v3.4.0.zip",
+      "url": "https://cdn.modrinth.com/data/7tKn1fLd/versions/c8eCq4Tq/MobCaptains-v3.4.0.zip",
+      "sha512": "edc8d20648952def2bbaa0a453baea62744976cde652ffb40e6905813cb80bc959e7dabc0cb9d18e4469d6e5f796933676ad9b12a6efa29700c5053a60d32095",
+      "size": 153676,
+      "install_filename": "81_mob-captains.zip",
+      "category": "combat-bosses"
+    },
+    {
+      "slug": "blood-moon",
+      "version_id": "iBKLNRkJ",
+      "version_number": "1.3.15",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "[1.21.x] Horde Nights v1.3.15.zip",
+      "url": "https://cdn.modrinth.com/data/jGO2ac1X/versions/iBKLNRkJ/%5B1.21.x%5D%20Horde%20Nights%20v1.3.15.zip",
+      "sha512": "f6d725197bb98f64ddc86cc426234e35b73ee9a3f1d6db5e99da895652608d10c2e2de5fc38d2dde0e701f5dd6ad9e4c78e0d588709f2a856bda20b321e47135",
+      "size": 495190,
+      "install_filename": "82_blood-moon.zip",
+      "category": "combat-bosses"
+    },
+    {
+      "slug": "blazeandcaves-advancements-pack",
+      "version_id": "i8N5hYLH",
+      "version_number": "1.18.1",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "BlazeandCave's Advancements Pack 1.18.1.zip",
+      "url": "https://cdn.modrinth.com/data/VoVJ47kN/versions/i8N5hYLH/BlazeandCave%27s%20Advancements%20Pack%201.18.1.zip",
+      "sha512": "a8c3fb54ba5651719e6b281676ecc0e4c7e864a7f789dabe5cf0d4190d11ec4ecfab7c4b85a08f0acf97f0a8717f069bb4caa952b9f2c7e45462e6ab9ff89947",
+      "size": 3864991,
+      "install_filename": "83_blazeandcaves-advancements-pack.zip",
+      "category": "progression"
+    }
+  ],
+  "plugins": [
+    {
+      "slug": "nightcore",
+      "version_id": "oqVrtZTo",
+      "version_number": "2.10.2",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "nightcore-2.10.2.jar",
+      "install_filename": "nightcore.jar",
+      "url": "https://cdn.modrinth.com/data/Y4NRwMW5/versions/oqVrtZTo/nightcore-2.10.2.jar",
+      "sha512": "f3ce723ad66306c94377b22de0a1b3759248d7a55d6d6a5eb0fd27edd74393ba7edccdc60192e0219ce13e6cc6225a07d6384472f5695eabe52385316f55a550",
+      "size": 1301638,
+      "category": "dependency"
+    },
+    {
+      "slug": "packetevents",
+      "version_id": "p66aDgeL",
+      "version_number": "2.15.0+spigot",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "packetevents-spigot-2.15.0.jar",
+      "url": "https://cdn.modrinth.com/data/HYKaKraK/versions/p66aDgeL/packetevents-spigot-2.15.0.jar",
+      "sha512": "da195d4ec1c83a13a3d9c93c16e54f0c0800f80f9cd6a17512dcefe4191cea3b1682cc56713a32c8a9d8b570e865d6b43820f5148c7bc2a0d219d628fa8f3046",
+      "size": 5979063,
+      "install_filename": "packetevents.jar",
+      "category": "dependency"
+    },
+    {
+      "slug": "luckperms",
+      "version_id": "kDV5uNjT",
+      "version_number": "v5.5.95-bukkit",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "LuckPerms-Bukkit-5.5.95.jar",
+      "url": "https://cdn.modrinth.com/data/Vebnzrzj/versions/kDV5uNjT/LuckPerms-Bukkit-5.5.95.jar",
+      "sha512": "4d9fab157dafa710fb3277b2b5ade1d01590e14cef17e0210acc36360aa3d5a0987d5878424c8c4f643ea1922870c63e2026180092a49cf33d6eaa0db111648f",
+      "size": 1509558,
+      "install_filename": "luckperms.jar",
+      "category": "infrastructure"
+    },
+    {
+      "slug": "authmerereloaded",
+      "version_id": "oezVemzR",
+      "version_number": "5.7.0-FORK-b53",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "AuthMe-5.7.0-FORK-Universal.jar",
+      "url": "https://cdn.modrinth.com/data/3IEZ9vol/versions/oezVemzR/AuthMe-5.7.0-FORK-Universal.jar",
+      "sha512": "3af6f1018e93d97d928c5141819dd2d17390280d76430303a14f01257eecc651a2b21243f86fdb13453d32c4f287345333b015001e918827df576589b6d4e390",
+      "size": 23107304,
+      "install_filename": "authmerereloaded.jar",
+      "category": "infrastructure"
+    },
+    {
+      "slug": "chunky",
+      "version_id": "P3y2MXnd",
+      "version_number": "1.4.40",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "Chunky-Bukkit-1.4.40.jar",
+      "url": "https://cdn.modrinth.com/data/fALzjamp/versions/P3y2MXnd/Chunky-Bukkit-1.4.40.jar",
+      "sha512": "b017fd180141b5c14c38dfb10128d5f5a1072a68ff93ee486d4465953331f5851f09a09b4a159364837a95d192198d8e9885ce39c46eed32dacbf1fd65c6f30f",
+      "size": 296244,
+      "install_filename": "chunky.jar",
+      "category": "infrastructure"
+    },
+    {
+      "slug": "coreprotect",
+      "version_id": "PTDli43x",
+      "version_number": "25.0",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "CoreProtect-CE-25.0.jar",
+      "url": "https://cdn.modrinth.com/data/Lu3KuzdV/versions/PTDli43x/CoreProtect-CE-25.0.jar",
+      "sha512": "b133bc0b06f267928a8ba0ce2e7ac8fea657db234b06185fa6ab620b5366f2688eaff7ba2a88d64c418d86c0fe1f7ce0211bc0cd38dd522288aa03010b17b911",
+      "size": 14177875,
+      "install_filename": "coreprotect.jar",
+      "category": "infrastructure"
+    },
+    {
+      "slug": "axgraves",
+      "version_id": "MdUKntqn",
+      "version_number": "1.32.2",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "AxGraves-1.32.2.jar",
+      "url": "https://cdn.modrinth.com/data/Cz6msz34/versions/MdUKntqn/AxGraves-1.32.2.jar",
+      "sha512": "f2e528e558d027da18f9a442a80cc74b083d1c6c74b4a914b22385df8709c3e6bf8697fc032fa5cd8137e5b81c09e958bb7fdd8c34f1bac6558137736ce75f41",
+      "size": 3919412,
+      "install_filename": "axgraves.jar",
+      "category": "infrastructure"
+    },
+    {
+      "slug": "essentialsx",
+      "version_id": "SKQwLLoQ",
+      "version_number": "2.21.0",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "EssentialsX-2.21.0.jar",
+      "url": "https://cdn.modrinth.com/data/hXiIvTyT/versions/SKQwLLoQ/EssentialsX-2.21.0.jar",
+      "sha512": "b9ebac202a129cda3bcdce4c553519425d0aad55ef585b5197367cc868d3a80ee6917b9069cff0f320b1e6daf5699ef3b5a395e23b19ce453d7ac502c4e8b34f",
+      "size": 4605977,
+      "install_filename": "essentialsx.jar",
+      "category": "infrastructure"
+    },
+    {
+      "slug": "veinminer",
+      "version_id": "xyKcAltm",
+      "version_number": "2.6.0",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "veinminer-paper-2.6.0.jar",
+      "url": "https://cdn.modrinth.com/data/OhduvhIc/versions/xyKcAltm/veinminer-paper-2.6.0.jar",
+      "sha512": "26a985bbaad6534e6e9fa2db95fc487a3706437e7be64c1d30d290c118dff3949d5b0be999fdb74413a2800a826d1e0de3975f98f9b0d3441511c593a437d123",
+      "size": 245806,
+      "install_filename": "veinminer.jar",
+      "category": "qol"
+    },
+    {
+      "slug": "timberreplant",
+      "version_id": "hJqjBigc",
+      "version_number": "1.2",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "TimberReplant-1.2.jar",
+      "url": "https://cdn.modrinth.com/data/nd3r1Uep/versions/hJqjBigc/TimberReplant-1.2.jar",
+      "sha512": "25d5e11e6085f0f4487bd7d042ad5aeec030a095d60775aff015e0e0c5ad159f31508006336f6e517d8f7c084e24d391f0935d10ecceea6b1dec6280cfd03613",
+      "size": 29717,
+      "install_filename": "timberreplant.jar",
+      "category": "qol"
+    },
+    {
+      "slug": "teawaystones",
+      "version_id": "fGfG40o4",
+      "version_number": "1.0.8",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "Waystones-1.0.8-pre1.21.5.jar",
+      "url": "https://cdn.modrinth.com/data/P9hapbJh/versions/fGfG40o4/Waystones-1.0.8-pre1.21.5.jar",
+      "sha512": "e623812e12765974e76b212513a53104b5a06b108841ddbcf3c682c58ef9bbf46678482216e5ae7826bdbe9e541c19a23db67e7f85d13c53bc8dfeb4da4e08ac",
+      "size": 27201,
+      "install_filename": "teawaystones.jar",
+      "category": "qol"
+    },
+    {
+      "slug": "bluemap",
+      "version_id": "rUyuQba7",
+      "version_number": "5.14-paper",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "bluemap-5.14-paper.jar",
+      "install_filename": "bluemap.jar",
+      "url": "https://cdn.modrinth.com/data/swbUV1cr/versions/rUyuQba7/bluemap-5.14-paper.jar",
+      "sha512": "2ba894c5eb57473d445cd4f13534e7fa2a8c9da5dfb02bbf4aa5f9105e98deb44571aa604a965d146258155f1157decd519e019d5283a645844aad3bcd35670f",
+      "size": 5695393,
+      "category": "visuals"
+    },
+    {
+      "slug": "skinsrestorer",
+      "version_id": "kDI5xf0m",
+      "version_number": "15.12.7",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "bungeecord",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot",
+        "velocity",
+        "waterfall"
+      ],
+      "original_filename": "SkinsRestorer.jar",
+      "url": "https://cdn.modrinth.com/data/TsLS8Py5/versions/kDI5xf0m/SkinsRestorer.jar",
+      "sha512": "d1c94139236f5a436502fd0fe4f28418b6971d92d5dec957776ecaeb49ad279bdc39820c54b89e1a79ba40aaee1a0716e3ff4f56127f4fbf205002f66f159628",
+      "size": 8127194,
+      "install_filename": "skinsrestorer.jar",
+      "category": "visuals"
+    },
+    {
+      "slug": "gsit",
+      "version_id": "qANr4L2u",
+      "version_number": "3.9.0",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "GSit-3.9.0.jar",
+      "url": "https://cdn.modrinth.com/data/GOHbQGyX/versions/qANr4L2u/GSit-3.9.0.jar",
+      "sha512": "482d2efdd861cb61e3917c5a0a7c8d05b710177c2d3a95003f4ecdd625db44e08437cf6b92e008457ad6f1e4cefe21565cdf251a82152db89973ad58198f4ee7",
+      "size": 861357,
+      "install_filename": "gsit.jar",
+      "category": "social"
+    },
+    {
+      "slug": "armorstandeditor-reborn",
+      "version_id": "MTvYDj6T",
+      "version_number": "1.21.11-50.1",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper"
+      ],
+      "original_filename": "armorstandeditor-1.21.11-50.1.jar",
+      "install_filename": "armorstandeditor-reborn.jar",
+      "url": "https://cdn.modrinth.com/data/oIBGjZ77/versions/MTvYDj6T/armorstandeditor-1.21.11-50.1.jar",
+      "sha512": "8c0256d032e0345b42a249d79c8bebd60c6bfdab84950015ed9bc0849024d69f581301d542d8d516a6acf0f66210f9578d8812917179db4810f8441704b0c893",
+      "size": 258629,
+      "category": "visuals"
+    },
+    {
+      "slug": "imageframe",
+      "version_id": "6krhHOy4",
+      "version_number": "2026.1.6",
+      "version_type": "release",
+      "loaders": [
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "ImageFrame-2026.1.6.0.jar",
+      "url": "https://cdn.modrinth.com/data/lJFOpcEj/versions/6krhHOy4/ImageFrame-2026.1.6.0.jar",
+      "sha512": "ac4ff0eba72ebdfcf4fa93a4075a97071cb3d2201d60a441d5baa71d073aa27d247fc1a4c4b6d9422a9039a8f1b5a9c16b1e84418cfb03c17082987159714520",
+      "size": 4780882,
+      "install_filename": "imageframe.jar",
+      "category": "visuals"
+    },
+    {
+      "slug": "levelledmobs",
+      "version_id": "dSBu3PRW",
+      "version_number": "4.5.3.2",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "LevelledMobs-4.5.3.2 b159.jar",
+      "url": "https://cdn.modrinth.com/data/eX8JZ3Zr/versions/dSBu3PRW/LevelledMobs-4.5.3.2%20b159.jar",
+      "sha512": "65e3363d5b0df70519e49d95c31e2c5df405f8c64018019eefdd1b710de134835602a0f350b0b67fc927b6217006ff92cb9be6e01238e49132896014c7e1776a",
+      "size": 2409763,
+      "install_filename": "levelledmobs.jar",
+      "category": "combat"
+    },
+    {
+      "slug": "auraskills",
+      "version_id": "9rSJ3THD",
+      "version_number": "2.4.0",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "AuraSkills-2.4.0.jar",
+      "url": "https://cdn.modrinth.com/data/uDdZAVls/versions/9rSJ3THD/AuraSkills-2.4.0.jar",
+      "sha512": "47b9cd79efcb244f93e839abd8f5f27dce6945ca8ee23590d3fca194326defada28fe3b95d210b1f7ae5923d6c9dee53db3f62236a6a463c0d9c5f270bd18e77",
+      "size": 3862638,
+      "install_filename": "auraskills.jar",
+      "category": "rpg"
+    },
+    {
+      "slug": "excellentenchants",
+      "version_id": "qVFpHDlC",
+      "version_number": "5.3.0",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "ExcellentEnchants-5.3.0.jar",
+      "url": "https://cdn.modrinth.com/data/QufNAmjx/versions/qVFpHDlC/ExcellentEnchants-5.3.0.jar",
+      "sha512": "63e22d33e90fe173f22ccebcf95afc8f6ece405506095cfbb0b16a46105705d7449e4e9e0188ea7b2113a0cee4eebabdd58ed54fb5117cfbff68edff3844cbed",
+      "size": 460563,
+      "install_filename": "excellentenchants.jar",
+      "category": "rpg"
+    },
+    {
+      "slug": "breweryx",
+      "version_id": "XmLbPZhp",
+      "version_number": "3.7.1",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "BreweryX-3.7.1.jar",
+      "url": "https://cdn.modrinth.com/data/gvXaGv1n/versions/XmLbPZhp/BreweryX-3.7.1.jar",
+      "sha512": "e1ccd1958e614b130762e2a6ff5fe7f9eff9702e63e89b7d4db458a5b8f9c9050b52829b742deac9088ceef25d4ffe550e04b3ec9e4eff02d0af67ae6715159b",
+      "size": 3991513,
+      "install_filename": "breweryx.jar",
+      "category": "cozy-life"
+    },
+    {
+      "slug": "evenmorefish",
+      "version_id": "wiNW1s74",
+      "version_number": "2.5.5",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper"
+      ],
+      "original_filename": "EvenMoreFish-2.5.5.jar",
+      "url": "https://cdn.modrinth.com/data/vlh7rLCf/versions/wiNW1s74/EvenMoreFish-2.5.5.jar",
+      "sha512": "c75d228fcd68c4783eaff2653b48c8733bb0550068d8d943a1662c96da58b02ae30346069aa268f300485bda1a7e6feab9190738a80ba275fc25ed067f43c62d",
+      "size": 2854098,
+      "install_filename": "evenmorefish.jar",
+      "category": "cozy-life"
+    },
+    {
+      "slug": "clickvillagers",
+      "version_id": "doOhiqAV",
+      "version_number": "paper-1.6.4",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "ClickVillagers-paper-1.6.4.jar",
+      "url": "https://cdn.modrinth.com/data/BITzwT7B/versions/doOhiqAV/ClickVillagers-paper-1.6.4.jar",
+      "sha512": "281e8bb744ccf0fd1b55f47e90220b03d2591d4f4593b3fc1341308890113d9bfe53e3d9abc74fa0b9251cdadab4713c61ecc7fbe80ee3c25d731e3332f34b0f",
+      "size": 262828,
+      "install_filename": "clickvillagers.jar",
+      "category": "cozy-life"
+    }
+  ]
+}

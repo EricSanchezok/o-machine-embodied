@@ -1,0 +1,7 @@
+# Never commit runtime secrets, world saves, backups, or exported image archives.
+.env
+.env.*
+data/
+backups/
+*.tar
+*.tar.gz

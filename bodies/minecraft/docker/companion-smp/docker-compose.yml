@@ -1,0 +1,87 @@
+# Cloud-agnostic Paper 1.21.4 Companion SMP stack (Main Server + RCON Hot Backup).
+#
+# Usage:
+#   cp env.example .env    # Edit secrets, OPS, WHITELIST, RAM, and bind hosts
+#   ./scripts/mc.sh build  # Build pre-baked thin image (zero runtime Modrinth downloads)
+#   ./scripts/mc.sh up     # Start server + rolling hot-backup sidecar
+#   ./scripts/mc.sh init   # Apply recommended plugin configs, gamerules, and LuckPerms
+#
+# Zero vendor lock-in: runs identically on any Docker host (cloud VPS, home Linux, macOS).
+
+services:
+  minecraft:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${MC_IMAGE:-omachine-mc-companion-smp:1.21.4}
+    container_name: ${MC_CONTAINER_NAME:-omachine-mc-smp}
+    restart: unless-stopped
+    tty: true
+    stdin_open: true
+    ports:
+      - "${MC_GAME_BIND:-0.0.0.0}:${MC_GAME_PORT:-25565}:25565"
+      # Security: keep RCON bound to loopback only; use `./scripts/mc.sh console` over SSH.
+      - "127.0.0.1:${MC_RCON_PORT:-25575}:25575"
+      # BlueMap 3D web map: defaults to loopback; expose behind a reverse proxy or firewall allowlist.
+      - "${MC_BLUEMAP_BIND:-127.0.0.1}:${MC_BLUEMAP_PORT:-8100}:8100"
+    environment:
+      EULA: "${MC_EULA:-TRUE}"
+      TZ: "${TZ:-UTC}"
+      UID: "${MC_UID:-1000}"
+      GID: "${MC_GID:-1000}"
+      TYPE: "CUSTOM"
+      CUSTOM_SERVER: "/opt/omachine-mc/server/paper-1.21.4-232.jar"
+      USE_AIKAR_FLAGS: "true"
+      MEMORY: "${MC_MEMORY:-4G}"
+      ONLINE_MODE: "${MC_ONLINE_MODE:-FALSE}"
+      ENABLE_WHITELIST: "${MC_ENABLE_WHITELIST:-TRUE}"
+      ENFORCE_WHITELIST: "${MC_ENABLE_WHITELIST:-TRUE}"
+      WHITELIST: "${MC_WHITELIST:-}"
+      OPS: "${MC_OPS:-}"
+      MODE: "${MC_GAMEMODE:-survival}"
+      DIFFICULTY: "${MC_DIFFICULTY:-normal}"
+      MAX_PLAYERS: "${MC_MAX_PLAYERS:-10}"
+      VIEW_DISTANCE: "${MC_VIEW_DISTANCE:-10}"
+      SIMULATION_DISTANCE: "${MC_SIMULATION_DISTANCE:-7}"
+      SPAWN_PROTECTION: "0"
+      ALLOW_FLIGHT: "TRUE"
+      SEED: "${MC_SEED:-}"
+      MOTD: "${MC_MOTD:-O-Machine Companion SMP (Paper 1.21.4)}"
+      ENABLE_RCON: "true"
+      RCON_PORT: "25575"
+      RCON_PASSWORD: "${MC_RCON_PASSWORD:?Set MC_RCON_PASSWORD in .env}"
+      OMACHINE_SYNC_MANAGED_ADDONS: "${OMACHINE_SYNC_MANAGED_ADDONS:-true}"
+    volumes:
+      - "${MC_DATA_DIR:-./data}:/data"
+    healthcheck:
+      test: ["CMD", "mc-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+  backups:
+    image: itzg/mc-backup:latest
+    container_name: ${MC_BACKUP_CONTAINER_NAME:-omachine-mc-smp-backups}
+    restart: unless-stopped
+    depends_on:
+      minecraft:
+        condition: service_healthy
+    environment:
+      TZ: "${TZ:-UTC}"
+      RCON_HOST: minecraft
+      RCON_PORT: "25575"
+      RCON_PASSWORD: "${MC_RCON_PASSWORD:?Set MC_RCON_PASSWORD in .env}"
+      BACKUP_NAME: "${MC_BACKUP_NAME:-companion-smp}"
+      BACKUP_METHOD: "tar"
+      TAR_COMPRESS_METHOD: "gzip"
+      INITIAL_DELAY: "${MC_BACKUP_INITIAL_DELAY:-10m}"
+      BACKUP_INTERVAL: "${MC_BACKUP_INTERVAL:-12h}"
+      PAUSE_IF_NO_PLAYERS: "${MC_BACKUP_PAUSE_IF_IDLE:-true}"
+      PRUNE_BACKUPS_DAYS: "${MC_BACKUP_PRUNE_DAYS:-14}"
+      PRUNE_BACKUPS_COUNT: "${MC_BACKUP_PRUNE_COUNT:-20}"
+      # Skip BlueMap's regenerable web tile cache to keep backup archives small and fast.
+      EXCLUDES: "*.jar,cache,logs,bluemap/web/maps"
+    volumes:
+      - "${MC_DATA_DIR:-./data}:/data:ro"
+      - "${MC_BACKUP_DIR:-./backups}:/backups"
