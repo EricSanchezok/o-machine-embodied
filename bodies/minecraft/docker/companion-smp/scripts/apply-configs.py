@@ -65,8 +65,24 @@ def _patch_excellent_enchants(plugins_dir: Path) -> str:
     if not ee_dir.exists():
         return "ExcellentEnchants: directory not generated yet (skipped)"
 
-    # ExcellentEnchants v5 stores per-enchantment files or a disabled list in config.yml.
     changed: list[str] = []
+    cfg = ee_dir / "config.yml"
+    if cfg.exists():
+        text = cfg.read_text(encoding="utf-8")
+        # ExcellentEnchants 4.3.3 removes disabled enchants from loot/villagers via Disabled.List.
+        if not re.search(r"^\s*-\s*veinminer\s*$", text, re.MULTILINE):
+            updated = re.sub(
+                r"^(\s*List:\s*\n)",
+                r"\g<1>    - veinminer\n",
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if updated != text:
+                _backup_once(cfg)
+                cfg.write_text(updated, encoding="utf-8")
+                changed.append("config.yml (Disabled.List += veinminer)")
+
     for target in ("veinminer", "treecapitator", "tree_feller", "timber"):
         for yml in ee_dir.rglob(f"*{target}*.yml"):
             text = yml.read_text(encoding="utf-8")
@@ -77,28 +93,9 @@ def _patch_excellent_enchants(plugins_dir: Path) -> str:
                 flags=re.MULTILINE | re.IGNORECASE,
             )
             if updated != text:
-                _backup_once(yml)
+                # Avoid leaving .omachine.bak inside enchants/ where plugin scanners may inspect it.
                 yml.write_text(updated, encoding="utf-8")
                 changed.append(yml.name)
-
-    cfg = ee_dir / "config.yml"
-    if not changed and cfg.exists():
-        text = cfg.read_text(encoding="utf-8")
-        # Also support `Disabled:` list in config.yml when per-file Enabled toggle is absent.
-        if "veinminer" not in text.lower() and re.search(
-            r"^\s*Disabled:\s*\[\s*\]\s*$", text, re.MULTILINE
-        ):
-            updated = re.sub(
-                r"^(\s*)Disabled:\s*\[\s*\]\s*$",
-                r"\g<1>Disabled:\n\g<1>- veinminer\n\g<1>- treecapitator",
-                text,
-                count=1,
-                flags=re.MULTILINE,
-            )
-            if updated != text:
-                _backup_once(cfg)
-                cfg.write_text(updated, encoding="utf-8")
-                changed.append("config.yml (Disabled list)")
 
     if changed:
         return f"ExcellentEnchants: disabled duplicate enchantments in {', '.join(changed)}"
@@ -112,37 +109,38 @@ def _patch_levelled_mobs(plugins_dir: Path) -> str:
     if not rules.exists():
         return "LevelledMobs: rules.yml not generated yet (skipped)"
     text = rules.read_text(encoding="utf-8")
-    marker = "omachine-protect-named-elites"
-    if marker in text:
-        return "LevelledMobs: custom named-elite exclusion already present"
-    if not re.search(r"^custom-rules:\s*$", text, re.MULTILINE):
-        return "LevelledMobs: custom-rules section not found (check rules.yml manually)"
-
-    snippet = (
-        "custom-rules:\n"
-        f"  - custom-rule: '{marker}'\n"
-        "    is-enabled: true\n"
-        "    use-preset: allowed_to_be_levelled\n"
-        "    conditions:\n"
-        "      apply-above-y: -64\n"
-        "      excluded-entities:\n"
-        "        - CUSTOM_NAMED\n"
-        "        - NAMED\n"
-        "    apply-settings:\n"
-        "      multipliers:\n"
-        "        max-health: 0.65\n"
-        "        attack-damage: 0.55\n"
+    updated = re.sub(
+        r"  - custom-rule: 'omachine-protect-named-elites'\n(?:    .*\n)*?(?=  - custom-rule:|\Z)",
+        "",
+        text,
+    )
+    # LevelledMobs v4 native default-rule: balanced bronze scaling + exclude named/tamed mobs.
+    updated = re.sub(
+        r"^(\s*)#- challenge-bronze\n(\s*)- challenge-silver\s*$",
+        r"\g<1>- challenge-bronze\n\g<2>#- challenge-silver",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
     )
     updated = re.sub(
-        r"^custom-rules:\s*$", snippet.rstrip("\n"), text, count=1, flags=re.MULTILINE
+        r"^(\s*mob-customname-status:\s*)\S+\s*$",
+        r"\g<1>NOT_NAMETAGGED",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^(\s*mob-tamed-status:\s*)\S+\s*$",
+        r"\g<1>NOT_TAMED",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
     )
     if updated == text:
-        return "LevelledMobs: unchanged"
+        return "LevelledMobs: v4 rules already tuned (challenge-bronze, NOT_NAMETAGGED, NOT_TAMED)"
     _backup_once(rules)
     rules.write_text(updated, encoding="utf-8")
-    return (
-        "LevelledMobs: added named-elite protection and companion-friendly scaling rule"
-    )
+    return "LevelledMobs: set v4 default-rule challenge-bronze + NOT_NAMETAGGED + NOT_TAMED"
 
 
 def _patch_essentials_waystones_only(plugins_dir: Path) -> str:

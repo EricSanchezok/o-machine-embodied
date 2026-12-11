@@ -168,7 +168,14 @@ case "${cmd}" in
       "skinsrestorer.command.clear" \
       "axgraves.tp" \
       "teawaystones.use" \
-      "teawaystones.craft"; do
+      "teawaystones.craft" \
+      "imageframe.create" \
+      "imageframe.create.animated" \
+      "imageframe.overlay" \
+      "imageframe.clone" \
+      "imageframe.playback" \
+      "imageframe.select" \
+      "imageframe.marker"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
 
