@@ -6,10 +6,18 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it } from "vitest";
 
-import { findCandidateBlocks, isStandaloneTreeLog } from "../src/actions.js";
-import { MinecraftBodyAdapter } from "../src/adapter.js";
-import { performAuthMeHandshake, ProfileStore, SecretRedactor } from "../src/auth.js";
-import { BlueprintManager, generatePresetVoxels } from "../src/blueprint.js";
+import { buildPerceptionFrame } from "../src/control/options.js";
+import { executeWorldQuery } from "../src/control/query.js";
+import { MinecraftTactics } from "../src/control/tactics.js";
+import { dispatchMinecraftTool } from "../src/control/tools.js";
+import { findReachableBlocks, isDigSafe } from "../src/motor/blocks.js";
+import { BlueprintManager, generatePresetVoxels } from "../src/motor/blueprint.js";
+import {
+  buildDoorAwareMovements,
+  computeChunkSafeTravelRelay,
+  computeDoorClearCenter,
+  normalizeDoorWaypoints,
+} from "../src/motor/navigation.js";
 import {
   canHarvestBlockDynamic,
   classifyInteractableBlock,
@@ -17,35 +25,24 @@ import {
   extractEntityDisplayName,
   extractItemRichInfo,
   findBestSafeFood,
-  getMcData,
+  getMinecraftRegistry,
   getSmeltOutput,
   isHostileMob,
   isVehicleOrMount,
   searchAllRecipes,
-} from "../src/catalog.js";
+} from "../src/perception/catalog.js";
+import { WorldMemory } from "../src/perception/memory.js";
 import {
-  classifySystemMessage,
-  extractAvailableCommands,
-  extractComponentPlainText,
-  extractDisconnectReason,
-} from "../src/commands.js";
-import { isDigSafe } from "../src/crafting.js";
-import { buildHandshake } from "../src/handshake.js";
-import { WorldMemory } from "../src/memory.js";
-import {
-  buildDoorAwareMovements,
-  computeDoorClearCenter,
-  normalizeDoorWaypoints,
-} from "../src/navigation.js";
-import {
-  buildPerceptionFrame,
   computeEffectiveLightLevel,
   computeEffectiveOxygen,
+  isWildTreeLog,
   selectExploreDirections,
-} from "../src/perception.js";
-import { executeWorldQuery } from "../src/query.js";
-import { computeTravelRelayTarget, MinecraftTactics } from "../src/tactics.js";
-import { dispatchMinecraftTool } from "../src/tools.js";
+} from "../src/perception/sensors.js";
+import { performAuthMeHandshake, ProfileStore, SecretRedactor } from "../src/protocol/auth.js";
+import { classifySystemMessage, extractAvailableCommands } from "../src/protocol/commands.js";
+import { extractComponentPlainText, extractDisconnectReason } from "../src/protocol/text.js";
+import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
+import { buildHandshake } from "../src/runtime/handshake.js";
 import {
   computeAtmosphereState,
   computeLookAngles,
@@ -54,8 +51,8 @@ import {
   dampCameraPose,
   expDampAlpha,
   updateFollowCameraState,
-} from "../src/viewer.js";
-import { resolveRequestedStreams } from "../src/vision.js";
+} from "../src/runtime/viewer.js";
+import { resolveRequestedStreams } from "../src/runtime/vision.js";
 
 function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
   const blocks = new Map<
@@ -110,7 +107,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     }
   }
 
-  const mcData = getMcData(null);
+  const mcData = getMinecraftRegistry(null);
   const invItems = (overrides["invItems"] as Array<Record<string, unknown>>) ?? [
     { name: "stone_pickaxe", count: 1, type: mcData.itemsByName["stone_pickaxe"]?.id ?? 856 },
     { name: "cooked_beef", count: 6, type: mcData.itemsByName["cooked_beef"]?.id ?? 950 },
@@ -239,7 +236,7 @@ describe("@omachine/body-minecraft v0.5", () => {
   });
 
   it("drives foods, hostiles, vehicles, harvestability, 803+ recipes, smelting, and 1.21.4 item/entity metadata dynamically without whitelists", () => {
-    const mcData = getMcData(null);
+    const mcData = getMinecraftRegistry(null);
     const bot = createFakeBot({
       invItems: [
         { name: "iron_pickaxe", count: 1, type: mcData.itemsByName["iron_pickaxe"]!.id },
@@ -525,7 +522,7 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("builds dynamic orthogonal v0.5 options (interact:*, place:*, take:*, give without whitelist) with zero legacy macros", () => {
     const ericPos = new Vec3(4, 64, 0);
     const zombiePos = new Vec3(6, 64, 0);
-    const mcData = getMcData(null);
+    const mcData = getMinecraftRegistry(null);
     const fakeBot = createFakeBot({
       timeOfDay: 12_400,
       light: 5,
@@ -569,7 +566,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     const memory = new WorldMemory();
     memory.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
-    memory.recordChestContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
+    memory.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
 
     const blueprints = new BlueprintManager();
     blueprints.registerBlueprint(fakeBot, {
@@ -632,7 +629,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     fakeBot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: false, facing: "north" });
     fakeBot.__setBlock(3, 64, 1, "chest", 15);
     const memory = new WorldMemory();
-    memory.recordChestContents(new Vec3(3, 64, 1), { cobblestone: 64, acacia_log: 16 });
+    memory.recordContainerContents(new Vec3(3, 64, 1), { cobblestone: 64, acacia_log: 16 });
 
     const qCtx = {
       bot: fakeBot,
@@ -686,20 +683,20 @@ describe("@omachine/body-minecraft v0.5", () => {
     fakeBot.__setBlock(4, 64, 2, "oak_log");
     fakeBot.__setBlock(-6, 64, -6, "birch_log");
 
-    expect(isStandaloneTreeLog(fakeBot, new Vec3(4, 64, 2))).toBe(false);
-    expect(isStandaloneTreeLog(fakeBot, new Vec3(-6, 64, -6))).toBe(true);
-    expect(isStandaloneTreeLog(fakeBot, null)).toBe(true);
+    expect(isWildTreeLog(fakeBot, new Vec3(4, 64, 2))).toBe(false);
+    expect(isWildTreeLog(fakeBot, new Vec3(-6, 64, -6))).toBe(true);
+    expect(isWildTreeLog(fakeBot, null)).toBe(true);
 
-    // Regression: findCandidateBlocks must handle Mineflayer's `b.position === null` pre-filter
+    // Regression: findReachableBlocks must handle Mineflayer's `b.position === null` pre-filter
     // and still reject cabin pillars via postFilter!
     const mem = new WorldMemory();
-    const logCandidates = findCandidateBlocks(
+    const logCandidates = findReachableBlocks(
       fakeBot,
       mem,
       (b) => b.name === "oak_log" || b.name === "birch_log",
       24,
       6,
-      (p) => isStandaloneTreeLog(fakeBot, p),
+      (p) => isWildTreeLog(fakeBot, p),
     );
     expect(logCandidates).toHaveLength(1);
     expect(logCandidates[0]).toEqual(new Vec3(-6, 64, -6));
@@ -967,7 +964,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     const a2 = expDampAlpha(0.10, 0.2);
     expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
 
-    const relay = computeTravelRelayTarget(new Vec3(64, 90, -446), new Vec3(-616, 153, -1644), 38, 0);
+    const relay = computeChunkSafeTravelRelay(new Vec3(64, 90, -446), new Vec3(-616, 153, -1644), 38, 0);
     expect(relay.isFinal).toBe(false);
     expect(Math.hypot(relay.x - 64, relay.z - -446)).toBeCloseTo(38, 0);
   });

@@ -17,6 +17,17 @@ Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition com
 - **System-0 Local Spinal Reflexes (4 Hz / 250 ms) — Strictly Life-Saving & Equipment Muscle Memory**:
   - Instant local escape from lava/fire, true drowning rescue, point-blank creeper (`< 5.5 m`) and vulnerable melee (`< 3.5 m`) evasion, and auto-equipping strictly superior picked-up armor/shields. Never opens closed doors autonomously.
 
+### Source Module Layers (Strict Unidirectional L0 → L4)
+
+All source files under `bodies/minecraft/src/` follow a 5-layer unidirectional DAG mechanically enforced by `tests/architecture.test.ts` (zero upward imports, zero circular dependencies):
+
+- **L0 `src/protocol/`** — Wire text/NBT decoding (`text.ts`), Brigadier command discovery & system-message classification (`commands.ts`), Paper 1.21.4 inventory resync (`inventory_sync.ts`), AuthMe/profile/secret redaction (`auth.ts`).
+- **L1 `src/perception/`** — Dynamic zero-whitelist game catalog & recipes (`catalog.ts`), spatial/container memory (`memory.ts`), single-source live world sensors shared by System-1 and System-2 (`sensors.ts`), and pure read-only world snapshot assembly (`snapshot.ts`).
+- **L2 `src/motor/`** — Door-aware navigation & relays (`navigation.ts`), terrain/block placement & mining (`blocks.ts`), crafting/smelting/containers/gear/GUI (`items.ts`), unified entity & block interaction (`interaction.ts`), combat & threat retreat (`combat.ts`), blueprints (`blueprint.ts`), and atomic action router (`actions.ts`).
+- **L3 `src/control/`** — System-0 spinal reflexes (`reflex.ts`), System-1 dynamic ≤40 option projector (`options.ts`), System-1 scheduler & Brain/Cerebellum lock (`tactics.ts`), System-2 read-only `query` (`query.ts`), and System-2 8-tool dispatcher (`tools.ts`).
+- **L4 `src/runtime/`** — Chat & system-notice bridge (`chat_bridge.ts`), `om-body/0-alpha` handshake (`handshake.ts`), Three.js 3D viewer (`viewer.ts`), headless Chrome multi-angle vision (`vision.ts`), and top-level `MinecraftBodyAdapter` shell (`adapter.ts`).
+- **Root `src/{index,main}.ts`** — Public barrel and `om-body-minecraft` CLI entrypoint (`dist/main.js`).
+
 ## Quick Start (Managed `stdio` — Recommended, Just Like MCP)
 
 Because `@omachine/body-minecraft` is a pure network client, `oms-ext-embodied` can launch and supervise it automatically over `stdio` — **no separate terminal process and no Bearer token needed**:

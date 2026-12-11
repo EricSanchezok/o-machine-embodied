@@ -1,11 +1,14 @@
 /**
- * System-2 Brain tool dispatcher (`body.invoke_tool`) for `@omachine/body-minecraft` v0.5.
+ * Layer 3 (`control/tools.ts`) — System-2 Brain tool dispatcher (`body.invoke_tool`) for
+ * `@omachine/body-minecraft`.
  *
  * Exposes 8 clean, orthogonal domain tools:
  * - Lifecycle & comms: `join_server`, `leave_server`, `server_status`, `chat`
  * - Spatial planning: `pin_waypoint`, `design_blueprint`
- * - Lossless discovery & precision execution: `query` (read-only), `act` (short atomic step
- *   coordinated with System-1 Jev via execution lock while preserving System-0 safety reflexes)
+ * - Lossless discovery & precision execution: `query`, `act`
+ *
+ * Imports ONLY Layer 0–2 (`protocol/`, `perception/`, `motor/`) and `control/query.ts`.
+ * Never imports `runtime/`.
  */
 
 import {
@@ -23,13 +26,13 @@ import {
   type AtomicActionName,
   type AtomicActionParams,
   executeAtomicAction,
-} from "./actions.js";
-import type { AuthMode, ProfileStore, SecretRedactor } from "./auth.js";
-import type { BlueprintKind, BlueprintManager, VoxelSpec } from "./blueprint.js";
-import { captureHudSnapshot, type DynamicRecipeRegistry } from "./catalog.js";
-import { syncInventoryWithServer } from "./inventory_sync.js";
-import type { WorldMemory } from "./memory.js";
-import { summarizeInventory } from "./perception.js";
+} from "../motor/actions.js";
+import type { BlueprintKind, BlueprintManager, VoxelSpec } from "../motor/blueprint.js";
+import type { DynamicRecipeRegistry } from "../perception/catalog.js";
+import type { WorldMemory } from "../perception/memory.js";
+import { captureHudSnapshot, summarizeInventory } from "../perception/sensors.js";
+import type { AuthMode, ProfileStore, SecretRedactor } from "../protocol/auth.js";
+import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
 import { executeWorldQuery, type QueryKind } from "./query.js";
 
 export interface JoinServerParams {
@@ -62,12 +65,12 @@ export interface MinecraftToolHost {
   notifyGiftTossed(): void;
   runBrainAction<T>(
     label: string,
-    fn: (isCancelled: () => boolean) => Promise<T>,
+    action: (isCancelled: () => boolean) => Promise<T>,
     externalCancelled?: () => boolean,
   ): Promise<T>;
   joinServer(
     params: JoinServerParams,
-    onProgress: (msg: string) => Promise<void>,
+    onProgress: (message: string) => Promise<void>,
   ): Promise<Record<string, unknown>>;
   leaveServer(reason?: string): Promise<string>;
 }
@@ -83,7 +86,7 @@ const VALID_QUERY_KINDS = new Set<QueryKind>([
   "window",
 ]);
 
-const VALID_ACT_NAMES = new Set<AtomicActionName>([
+const VALID_ACTION_NAMES = new Set<AtomicActionName>([
   "interact",
   "dismount",
   "mine",
@@ -99,7 +102,11 @@ const VALID_ACT_NAMES = new Set<AtomicActionName>([
   "window",
 ]);
 
-function okResult(callId: string, summary: string, data?: Record<string, unknown>): BodyToolResult {
+function okToolResult(
+  callId: string,
+  summary: string,
+  data?: Record<string, unknown>,
+): BodyToolResult {
   const parts = [textPart(summary)];
   if (data !== undefined) {
     parts.push(jsonPart(data));
@@ -107,11 +114,11 @@ function okResult(callId: string, summary: string, data?: Record<string, unknown
   return { call_id: callId, parts, is_error: false };
 }
 
-function errResult(callId: string, message: string): BodyToolResult {
+function errorToolResult(callId: string, message: string): BodyToolResult {
   return { call_id: callId, parts: [textPart(message)], is_error: true };
 }
 
-function requireBot(host: MinecraftToolHost): Bot {
+function requireConnectedBot(host: MinecraftToolHost): Bot {
   const bot = host.getBot();
   if (!bot || !bot.entity) {
     throw new Error(
@@ -121,12 +128,14 @@ function requireBot(host: MinecraftToolHost): Bot {
   return bot;
 }
 
-function parsePosArg(raw: unknown): { x: number; y: number; z: number } | undefined {
+function parseCoordinateArgument(
+  raw: unknown,
+): { x: number; y: number; z: number } | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const o = raw as Record<string, unknown>;
-  const x = Number(o["x"]);
-  const y = Number(o["y"]);
-  const z = Number(o["z"]);
+  const record = raw as Record<string, unknown>;
+  const x = Number(record["x"]);
+  const y = Number(record["y"]);
+  const z = Number(record["z"]);
   if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
     return { x, y, z };
   }
@@ -134,24 +143,24 @@ function parsePosArg(raw: unknown): { x: number; y: number; z: number } | undefi
 }
 
 export async function dispatchMinecraftTool(
-  cmd: BodyInvokeToolCommand,
+  command: BodyInvokeToolCommand,
   host: MinecraftToolHost,
   session: BodySessionHandle,
-  cancel: ToolCancelToken,
+  cancelToken: ToolCancelToken,
 ): Promise<BodyToolResult> {
-  const args = cmd.args ?? {};
+  const args = command.args ?? {};
   const redactor = host.getRedactor();
 
-  const progress = async (msg: string) => {
-    await session.emitToolProgress(cmd.call_id, redactor.scrub(msg));
+  const reportProgress = async (message: string) => {
+    await session.emitToolProgress(command.call_id, redactor.scrub(message));
   };
 
   try {
-    if (cancel.isCancelled) {
-      return errResult(cmd.call_id, `cancelled: ${cancel.reason ?? "aborted"}`);
+    if (cancelToken.isCancelled) {
+      return errorToolResult(command.call_id, `cancelled: ${cancelToken.reason ?? "aborted"}`);
     }
 
-    switch (cmd.tool_name) {
+    switch (command.tool_name) {
       case "join_server": {
         const result = await host.joinServer(
           {
@@ -166,10 +175,10 @@ export async function dispatchMinecraftTool(
             save_profile:
               typeof args["save_profile"] === "string" ? args["save_profile"] : undefined,
           },
-          progress,
+          reportProgress,
         );
-        return okResult(
-          cmd.call_id,
+        return okToolResult(
+          command.call_id,
           redactor.scrub(
             `Connected to Minecraft server ${String(result["server"])} as ${String(result["username"])} (authme=${String(result["authme_action"])}).`,
           ),
@@ -179,75 +188,83 @@ export async function dispatchMinecraftTool(
 
       case "leave_server": {
         const reason = typeof args["reason"] === "string" ? args["reason"] : "requested by Brain";
-        const msg = await host.leaveServer(reason);
-        return okResult(cmd.call_id, msg, { connected: false });
+        const note = await host.leaveServer(reason);
+        return okToolResult(command.call_id, note, { connected: false });
       }
 
       case "server_status": {
         const bot = host.getBot();
-        const profiles = Object.keys(host.getProfiles().loadAll());
-        const lastDisconnect = host.getLastDisconnectReason();
+        const savedProfiles = Object.keys(host.getProfiles().loadAll());
+        const lastDisconnectReason = host.getLastDisconnectReason();
         if (!bot || !bot.entity) {
-          const lobbyNote = lastDisconnect
-            ? `Currently in Lobby (not connected; last disconnect: ${lastDisconnect}).`
+          const lobbySummary = lastDisconnectReason
+            ? `Currently in Lobby (not connected; last disconnect: ${lastDisconnectReason}).`
             : "Currently in Lobby (not connected to a Minecraft server).";
-          return okResult(cmd.call_id, lobbyNote, {
+          return okToolResult(command.call_id, lobbySummary, {
             connected: false,
-            saved_profiles: profiles,
+            saved_profiles: savedProfiles,
             vision_ready: host.isVisionReady(),
-            last_disconnect_reason: lastDisconnect,
+            last_disconnect_reason: lastDisconnectReason,
           });
         }
         await syncInventoryWithServer(bot);
-        const pos = bot.entity.position;
-        const bp = host.getBlueprints().evaluateProgress(bot);
-        const landmarks = host.getMemory().listLandmarks().map((lm) => ({
-          name: lm.name,
-          kind: lm.kind,
-          pos: { x: lm.pos.x, y: lm.pos.y, z: lm.pos.z },
+        const position = bot.entity.position;
+        const blueprintProgress = host.getBlueprints().evaluateProgress(bot);
+        const landmarks = host.getMemory().listLandmarks().map((landmark) => ({
+          name: landmark.name,
+          kind: landmark.kind,
+          pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
         }));
-        const knownContainers = host.getMemory().listKnownChests().map((c) => ({
-          pos: { x: c.pos.x, y: c.pos.y, z: c.pos.z },
-          items: c.items,
+        const knownContainers = host.getMemory().listKnownContainers().map((container) => ({
+          pos: { x: container.pos.x, y: container.pos.y, z: container.pos.z },
+          items: container.items,
         }));
-        const respawnLm = host.getMemory().getLandmark("respawn");
+        const respawnLandmark = host.getMemory().getLandmark("respawn");
         const { commands: availableCommands, totalCount: totalCommands } =
           host.getAvailableCommands();
         const onlinePlayers = host.getOnlinePlayers();
         const hud = captureHudSnapshot(bot, host.getLastActionBar(), Date.now());
-        return okResult(
-          cmd.call_id,
-          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(pos.x)}, ${Math.round(pos.y)}, ${Math.round(pos.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}/${totalCommands}.`,
+        return okToolResult(
+          command.call_id,
+          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(position.x)}, ${Math.round(position.y)}, ${Math.round(position.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}/${totalCommands}.`,
           {
             connected: true,
             server: host.getServerLabel(),
             username: bot.username,
             version: bot.version,
-            pos: { x: Math.round(pos.x), y: Math.round(pos.y), z: Math.round(pos.z) },
+            pos: {
+              x: Math.round(position.x),
+              y: Math.round(position.y),
+              z: Math.round(position.z),
+            },
             health: Math.round(bot.health),
             food: Math.round(bot.food),
             inventory: summarizeInventory(bot),
             online_players: onlinePlayers,
             available_commands: availableCommands,
             total_commands: totalCommands,
-            respawn_point: respawnLm
-              ? { x: respawnLm.pos.x, y: respawnLm.pos.y, z: respawnLm.pos.z }
+            respawn_point: respawnLandmark
+              ? {
+                  x: respawnLandmark.pos.x,
+                  y: respawnLandmark.pos.y,
+                  z: respawnLandmark.pos.z,
+                }
               : null,
             known_containers: knownContainers,
             hud,
             vision_ready: host.isVisionReady(),
-            active_blueprint: bp,
+            active_blueprint: blueprintProgress,
             landmarks,
-            saved_profiles: profiles,
+            saved_profiles: savedProfiles,
           },
         );
       }
 
       case "chat": {
-        const bot = requireBot(host);
+        const bot = requireConnectedBot(host);
         const rawMessage = String(args["message"] ?? "").trim();
         if (!rawMessage) {
-          return errResult(cmd.call_id, "chat requires a non-empty message.");
+          return errorToolResult(command.call_id, "chat requires a non-empty message.");
         }
         const safeMessage = redactor.scrub(rawMessage).slice(0, 200);
         if (safeMessage.startsWith("/")) {
@@ -256,37 +273,40 @@ export async function dispatchMinecraftTool(
             serverResponse.length > 0
               ? `Executed command '${safeMessage}'. Server response:\n${serverResponse.join("\n")}`
               : `Executed command '${safeMessage}' (no immediate text response from server).`;
-          return okResult(cmd.call_id, summary, {
+          return okToolResult(command.call_id, summary, {
             sent: safeMessage,
             is_command: true,
             server_response: serverResponse,
           });
         }
         bot.chat(safeMessage);
-        // Clear already-answered player chat cues so Cerebellum doesn't re-escalate player_request.
         host.prunePlayerChatCues();
-        return okResult(cmd.call_id, `Sent chat message: ${safeMessage}`, {
+        return okToolResult(command.call_id, `Sent chat message: ${safeMessage}`, {
           sent: safeMessage,
           is_command: false,
         });
       }
 
       case "query": {
-        const bot = requireBot(host);
+        const bot = requireConnectedBot(host);
         const kind = String(args["kind"] ?? "").trim() as QueryKind;
         if (!VALID_QUERY_KINDS.has(kind)) {
-          return errResult(
-            cmd.call_id,
+          return errorToolResult(
+            command.call_id,
             `Invalid query kind '${kind}'. Use one of: recipes, blocks, entities, containers, inventory, commands, hud, window.`,
           );
         }
-        const res = await executeWorldQuery(
+        const result = await executeWorldQuery(
           {
             kind,
             query: typeof args["query"] === "string" ? args["query"] : undefined,
             radius: typeof args["radius"] === "number" ? args["radius"] : undefined,
-            craftable_only: typeof args["craftable_only"] === "boolean" ? args["craftable_only"] : undefined,
-            interactable_only: typeof args["interactable_only"] === "boolean" ? args["interactable_only"] : undefined,
+            craftable_only:
+              typeof args["craftable_only"] === "boolean" ? args["craftable_only"] : undefined,
+            interactable_only:
+              typeof args["interactable_only"] === "boolean"
+                ? args["interactable_only"]
+                : undefined,
             limit: typeof args["limit"] === "number" ? args["limit"] : undefined,
           },
           {
@@ -297,25 +317,26 @@ export async function dispatchMinecraftTool(
             getLastActionBar: () => host.getLastActionBar(),
           },
         );
-        return okResult(cmd.call_id, redactor.scrub(res.summary), res.data);
+        return okToolResult(command.call_id, redactor.scrub(result.summary), result.data);
       }
 
       case "act": {
-        const bot = requireBot(host);
+        const bot = requireConnectedBot(host);
         const action = String(args["action"] ?? "").trim() as AtomicActionName;
-        if (!VALID_ACT_NAMES.has(action)) {
-          return errResult(
-            cmd.call_id,
+        if (!VALID_ACTION_NAMES.has(action)) {
+          return errorToolResult(
+            command.call_id,
             `Invalid act action '${action}'. Use one of: interact, dismount, mine, place, craft, smelt, chest, give, drop, equip, use, move_to, window.`,
           );
         }
 
-        const actParams: AtomicActionParams = {
+        const actionParams: AtomicActionParams = {
           action,
           target: typeof args["target"] === "string" ? args["target"] : undefined,
           player: typeof args["player"] === "string" ? args["player"] : undefined,
-          pos: parsePosArg(args["pos"]),
-          entity_id: typeof args["entity_id"] === "number" ? Math.round(args["entity_id"]) : undefined,
+          pos: parseCoordinateArgument(args["pos"]),
+          entity_id:
+            typeof args["entity_id"] === "number" ? Math.round(args["entity_id"]) : undefined,
           count: typeof args["count"] === "number" ? Math.round(args["count"]) : undefined,
           mode: typeof args["mode"] === "string" ? args["mode"] : undefined,
           slot:
@@ -328,78 +349,86 @@ export async function dispatchMinecraftTool(
         };
 
         const outcome = await host.runBrainAction(
-          `${action}${actParams.target ? `:${actParams.target}` : ""}`,
+          `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
           async (isCancelled) =>
-            executeAtomicAction(bot, actParams, {
+            executeAtomicAction(bot, actionParams, {
               memory: host.getMemory(),
               isCancelled,
               onCue: (text) => host.pushCue(text),
               onGiftTossed: () => host.notifyGiftTossed(),
             }),
-          () => cancel.isCancelled,
+          () => cancelToken.isCancelled,
         );
 
         const cleanSummary = redactor.scrub(outcome.summary);
         if (!outcome.ok) {
-          return errResult(cmd.call_id, cleanSummary);
+          return errorToolResult(command.call_id, cleanSummary);
         }
-        return okResult(cmd.call_id, cleanSummary, outcome.data);
+        return okToolResult(command.call_id, cleanSummary, outcome.data);
       }
 
       case "pin_waypoint": {
-        const bot = requireBot(host);
+        const bot = requireConnectedBot(host);
         const name = String(args["name"] ?? "").trim();
         const x = Number(args["x"]);
         const z = Number(args["z"]);
-        const y = typeof args["y"] === "number" ? Number(args["y"]) : Math.round(bot.entity.position.y);
+        const y =
+          typeof args["y"] === "number" ? Number(args["y"]) : Math.round(bot.entity.position.y);
         if (!name || !Number.isFinite(x) || !Number.isFinite(z)) {
-          return errResult(cmd.call_id, "pin_waypoint requires non-empty name and numeric x, z.");
+          return errorToolResult(
+            command.call_id,
+            "pin_waypoint requires non-empty name and numeric x, z.",
+          );
         }
         const note = typeof args["note"] === "string" ? args["note"].trim() : undefined;
-        const lm = host.getMemory().setLandmark(name, new Vec3(x, y, z), "waypoint", note);
-        return okResult(
-          cmd.call_id,
-          `Pinned waypoint '${lm.name}' at (${lm.pos.x}, ${lm.pos.y}, ${lm.pos.z}). Cerebellum can now select travel_to:${lm.name}.`,
+        const landmark = host.getMemory().setLandmark(name, new Vec3(x, y, z), "waypoint", note);
+        return okToolResult(
+          command.call_id,
+          `Pinned waypoint '${landmark.name}' at (${landmark.pos.x}, ${landmark.pos.y}, ${landmark.pos.z}). Cerebellum can now select travel_to:${landmark.name}.`,
           {
-            name: lm.name,
-            pos: { x: lm.pos.x, y: lm.pos.y, z: lm.pos.z },
-            option_id: `travel_to:${lm.name}`,
+            name: landmark.name,
+            pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
+            option_id: `travel_to:${landmark.name}`,
           },
         );
       }
 
       case "design_blueprint": {
-        const bot = requireBot(host);
+        const bot = requireConnectedBot(host);
         const kind = String(args["kind"] ?? "starter_house") as BlueprintKind;
-        const name = typeof args["name"] === "string" && args["name"].trim() ? args["name"].trim() : kind;
+        const name =
+          typeof args["name"] === "string" && args["name"].trim() ? args["name"].trim() : kind;
         const material = typeof args["material"] === "string" ? args["material"].trim() : undefined;
-        const originX = typeof args["origin_x"] === "number" ? Math.round(args["origin_x"]) : undefined;
-        const originY = typeof args["origin_y"] === "number" ? Math.round(args["origin_y"]) : undefined;
-        const originZ = typeof args["origin_z"] === "number" ? Math.round(args["origin_z"]) : undefined;
+        const originX =
+          typeof args["origin_x"] === "number" ? Math.round(args["origin_x"]) : undefined;
+        const originY =
+          typeof args["origin_y"] === "number" ? Math.round(args["origin_y"]) : undefined;
+        const originZ =
+          typeof args["origin_z"] === "number" ? Math.round(args["origin_z"]) : undefined;
         const length = typeof args["length"] === "number" ? args["length"] : undefined;
 
         let voxels: VoxelSpec[] | undefined;
         if (Array.isArray(args["voxels"])) {
           voxels = [];
-          for (const raw of args["voxels"]) {
-            if (raw && typeof raw === "object") {
-              const r = raw as Record<string, unknown>;
-              const dx = Number(r["dx"]);
-              const dy = Number(r["dy"]);
-              const dz = Number(r["dz"]);
+          for (const rawVoxel of args["voxels"]) {
+            if (rawVoxel && typeof rawVoxel === "object") {
+              const record = rawVoxel as Record<string, unknown>;
+              const dx = Number(record["dx"]);
+              const dy = Number(record["dy"]);
+              const dz = Number(record["dz"]);
               if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)) {
                 voxels.push({
                   dx: Math.round(dx),
                   dy: Math.round(dy),
                   dz: Math.round(dz),
-                  block: typeof r["block"] === "string" ? r["block"].trim() : undefined,
+                  block: typeof record["block"] === "string" ? record["block"].trim() : undefined,
                 });
               }
             }
           }
         }
 
-        const bp = host.getBlueprints().registerBlueprint(bot, {
+        const blueprint = host.getBlueprints().registerBlueprint(bot, {
           name,
           kind,
           material,
@@ -409,23 +438,23 @@ export async function dispatchMinecraftTool(
           length,
           voxels,
         });
-        const prog = host.getBlueprints().evaluateProgress(bot)!;
+        const progress = host.getBlueprints().evaluateProgress(bot)!;
 
-        return okResult(
-          cmd.call_id,
-          `Registered blueprint '${bp.name}' (${bp.kind}, ${prog.total} blocks) at (${prog.origin.x}, ${prog.origin.y}, ${prog.origin.z}). Set a natural-language directive so Jev builds it incrementally via build_next:${bp.name}.`,
+        return okToolResult(
+          command.call_id,
+          `Registered blueprint '${blueprint.name}' (${blueprint.kind}, ${progress.total} blocks) at (${progress.origin.x}, ${progress.origin.y}, ${progress.origin.z}). Set a natural-language directive so Jev builds it incrementally via build_next:${blueprint.name}.`,
           {
-            ...prog,
-            option_id: `build_next:${bp.name}`,
+            ...progress,
+            option_id: `build_next:${blueprint.name}`,
           },
         );
       }
 
       default:
-        return errResult(cmd.call_id, `Unknown Minecraft domain tool '${cmd.tool_name}'.`);
+        return errorToolResult(command.call_id, `Unknown Minecraft domain tool '${command.tool_name}'.`);
     }
-  } catch (err) {
-    const msg = redactor.scrub(err instanceof Error ? err.message : String(err));
-    return errResult(cmd.call_id, msg);
+  } catch (error) {
+    const message = redactor.scrub(error instanceof Error ? error.message : String(error));
+    return errorToolResult(command.call_id, message);
   }
 }

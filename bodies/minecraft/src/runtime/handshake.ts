@@ -1,6 +1,9 @@
 /**
- * Pure zero-side-effect `BodyHandshake` builder for `@omachine/body-minecraft` v0.5.
- * Exported standalone so `om-body-check --module ./src/handshake.ts` validates offline.
+ * Layer 4 (`runtime/handshake.ts`) — Pure zero-side-effect `BodyHandshake` builder for
+ * `@omachine/body-minecraft`.
+ *
+ * Exported standalone so `om-body-check --module ./src/runtime/handshake.ts` validates offline
+ * with zero internal dependencies.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -12,8 +15,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function loadSkillContent(): string {
   const candidates = [
-    path.resolve(__dirname, "../SKILL.md"),
     path.resolve(__dirname, "../../SKILL.md"),
+    path.resolve(__dirname, "../../../SKILL.md"),
+    path.resolve(process.cwd(), "SKILL.md"),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
@@ -33,16 +37,42 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
         type: "object",
         properties: {
           host: { type: "string", minLength: 1, description: "Server hostname or IP address." },
-          port: { type: "integer", minimum: 1, maximum: 65535, description: "Server port (default 25565)." },
-          username: { type: "string", minLength: 1, description: "Bot username for offline/AuthMe servers." },
-          auth: { type: "string", enum: ["offline", "microsoft"], description: "Authentication mode (default offline)." },
-          version: { type: "string", description: "Optional explicit Minecraft protocol version (e.g. '1.21.4')." },
+          port: {
+            type: "integer",
+            minimum: 1,
+            maximum: 65535,
+            description: "Server port (default 25565).",
+          },
+          username: {
+            type: "string",
+            minLength: 1,
+            description: "Bot username for offline/AuthMe servers.",
+          },
+          auth: {
+            type: "string",
+            enum: ["offline", "microsoft"],
+            description: "Authentication mode (default offline).",
+          },
+          version: {
+            type: "string",
+            description: "Optional explicit Minecraft protocol version (e.g. '1.21.4').",
+          },
           server_password: {
             type: "string",
-            description: "Optional AuthMe password executed silently via /register or /login (strictly redacted from logs/telemetry).",
+            description:
+              "Optional AuthMe password executed silently via /register or /login (strictly redacted from logs/telemetry).",
           },
-          profile: { type: "string", minLength: 1, description: "Optional saved server profile name from local 0600 profiles file." },
-          save_profile: { type: "string", minLength: 1, description: "Optional profile name to persist these connection settings locally (0600)." },
+          profile: {
+            type: "string",
+            minLength: 1,
+            description: "Optional saved server profile name from local 0600 profiles file.",
+          },
+          save_profile: {
+            type: "string",
+            minLength: 1,
+            description:
+              "Optional profile name to persist these connection settings locally (0600).",
+          },
         },
         additionalProperties: false,
       },
@@ -100,12 +130,22 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
         properties: {
           kind: {
             type: "string",
-            enum: ["recipes", "blocks", "entities", "containers", "inventory", "commands", "hud", "window"],
+            enum: [
+              "recipes",
+              "blocks",
+              "entities",
+              "containers",
+              "inventory",
+              "commands",
+              "hud",
+              "window",
+            ],
             description: "What world/catalog surface to inspect.",
           },
           query: {
             type: "string",
-            description: "Optional case-insensitive substring filter (e.g. 'door', 'terracotta', 'tpa', 'iron').",
+            description:
+              "Optional case-insensitive substring filter (e.g. 'door', 'terracotta', 'tpa', 'iron').",
           },
           radius: {
             type: "integer",
@@ -115,17 +155,20 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           craftable_only: {
             type: "boolean",
-            description: "For kind='recipes': return only recipes craftable right now with current inventory and nearby/carried crafting_table.",
+            description:
+              "For kind='recipes': return only recipes craftable right now with current inventory and nearby/carried crafting_table.",
           },
           interactable_only: {
             type: "boolean",
-            description: "For kind='blocks': return only interactable blocks (doors, containers, beds, levers, buttons, stations, etc.).",
+            description:
+              "For kind='blocks': return only interactable blocks (doors, containers, beds, levers, buttons, stations, etc.).",
           },
           limit: {
             type: "integer",
             minimum: 1,
             maximum: 150,
-            description: "Maximum entries to return (default 40, max 150); response always includes total_matched and truncated.",
+            description:
+              "Maximum entries to return (default 40, max 150); response always includes total_matched and truncated.",
           },
         },
         additionalProperties: false,
@@ -161,7 +204,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           target: {
             type: "string",
-            description: "Exact block, entity, item, or recipe output name (e.g. 'acacia_door', 'chest', 'cobblestone', 'acacia_log', 'ladder', 'water_bucket').",
+            description:
+              "Exact block, entity, item, or recipe output name (e.g. 'acacia_door', 'chest', 'cobblestone', 'acacia_log', 'ladder', 'water_bucket').",
           },
           player: {
             type: "string",
@@ -170,7 +214,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           pos: {
             type: "object",
             required: ["x", "y", "z"],
-            description: "Optional exact block coordinate for place, mine, interact, chest, use, or move_to.",
+            description:
+              "Optional exact block coordinate for place, mine, interact, chest, use, or move_to.",
             properties: {
               x: { type: "number", description: "World X coordinate." },
               y: { type: "number", description: "World Y coordinate." },
@@ -180,21 +225,25 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           entity_id: {
             type: "integer",
-            description: "Optional exact entity ID from query(kind='entities') for action='interact'.",
+            description:
+              "Optional exact entity ID from query(kind='entities') for action='interact'.",
           },
           count: {
             type: "integer",
             minimum: 1,
             maximum: 64,
-            description: "Quantity or batch count (for give, drop, chest, craft, smelt, mine; default 1).",
+            description:
+              "Quantity or batch count (for give, drop, chest, craft, smelt, mine; default 1).",
           },
           mode: {
             type: "string",
-            description: "Sub-mode: 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; 'inspect'|'click'|'close' for window.",
+            description:
+              "Sub-mode: 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; 'inspect'|'click'|'close' for window.",
           },
           slot: {
             type: ["string", "integer"],
-            description: "Equipment destination ('hand'|'off-hand'|'head'|'torso'|'legs'|'feet') for equip, or integer slot index for window click.",
+            description:
+              "Equipment destination ('hand'|'off-hand'|'head'|'torso'|'legs'|'feet') for equip, or integer slot index for window click.",
           },
           fuel: {
             type: "string",
@@ -206,7 +255,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           item: {
             type: "string",
-            description: "Optional item to hold in hand before action='interact' (e.g. 'wheat' to breed cows, 'bucket' to milk).",
+            description:
+              "Optional item to hold in hand before action='interact' (e.g. 'wheat' to breed cows, 'bucket' to milk).",
           },
         },
         additionalProperties: false,
@@ -221,11 +271,20 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
         type: "object",
         required: ["name", "x", "z"],
         properties: {
-          name: { type: "string", minLength: 1, maxLength: 48, description: "Short landmark name (e.g. 'base', 'cave_entrance', 'eric_home')." },
+          name: {
+            type: "string",
+            minLength: 1,
+            maxLength: 48,
+            description: "Short landmark name (e.g. 'base', 'cave_entrance', 'eric_home').",
+          },
           x: { type: "number", description: "Target X coordinate." },
           y: { type: "number", description: "Optional target Y coordinate." },
           z: { type: "number", description: "Target Z coordinate." },
-          note: { type: "string", maxLength: 120, description: "Optional short description of this landmark." },
+          note: {
+            type: "string",
+            maxLength: 120,
+            description: "Optional short description of this landmark.",
+          },
         },
         additionalProperties: false,
       },
@@ -239,17 +298,42 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
         type: "object",
         required: ["kind"],
         properties: {
-          name: { type: "string", minLength: 1, maxLength: 48, description: "Short blueprint name (defaults to kind)." },
+          name: {
+            type: "string",
+            minLength: 1,
+            maxLength: 48,
+            description: "Short blueprint name (defaults to kind).",
+          },
           kind: {
             type: "string",
-            enum: ["starter_house", "watchtower", "shelter_box", "bridge", "fence_enclosure", "crafting_station", "custom"],
+            enum: [
+              "starter_house",
+              "watchtower",
+              "shelter_box",
+              "bridge",
+              "fence_enclosure",
+              "crafting_station",
+              "custom",
+            ],
             description: "Architectural preset or 'custom' voxel design.",
           },
-          material: { type: "string", minLength: 1, description: "Optional preferred building block (e.g. 'birch_planks', 'cobblestone')." },
-          origin_x: { type: "integer", description: "Optional ground center X (auto-picks clear open ground if omitted)." },
+          material: {
+            type: "string",
+            minLength: 1,
+            description: "Optional preferred building block (e.g. 'birch_planks', 'cobblestone').",
+          },
+          origin_x: {
+            type: "integer",
+            description: "Optional ground center X (auto-picks clear open ground if omitted).",
+          },
           origin_y: { type: "integer", description: "Optional ground Y." },
           origin_z: { type: "integer", description: "Optional ground center Z." },
-          length: { type: "integer", minimum: 3, maximum: 16, description: "Optional span length for 'bridge' preset." },
+          length: {
+            type: "integer",
+            minimum: 3,
+            maximum: 16,
+            description: "Optional span length for 'bridge' preset.",
+          },
           voxels: {
             type: "array",
             maxItems: 400,
@@ -261,7 +345,11 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
                 dx: { type: "integer", description: "Relative X offset from origin." },
                 dy: { type: "integer", description: "Relative Y offset from origin." },
                 dz: { type: "integer", description: "Relative Z offset from origin." },
-                block: { type: "string", minLength: 1, description: "Optional explicit Minecraft block name." },
+                block: {
+                  type: "string",
+                  minLength: 1,
+                  description: "Optional explicit Minecraft block name.",
+                },
               },
               additionalProperties: false,
             },

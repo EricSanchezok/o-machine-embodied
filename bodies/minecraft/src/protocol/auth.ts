@@ -1,6 +1,8 @@
 /**
- * Server profile store (`0600`), AuthMe silent `/register` & `/login` handler,
- * Microsoft Device Code Flow helper, and strict secret redaction for `@omachine/body-minecraft`.
+ * Layer 0 (`protocol/auth.ts`) — Server profile store (`0600`), AuthMe silent `/register` &
+ * `/login` handshake, and strict secret redaction for `@omachine/body-minecraft`.
+ *
+ * Pure protocol/credential module with zero internal dependencies.
  */
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -29,22 +31,22 @@ const ProfilesFileSchema = z.record(z.string(), ServerProfileSchema);
  * ever reach logs, `body.perception`, `body.tool_result`, or `body.event`.
  */
 export class SecretRedactor {
-  private readonly secrets = new Set<string>();
+  private readonly registeredSecrets = new Set<string>();
 
   register(secret?: string): void {
     if (secret && secret.trim().length >= 3) {
-      this.secrets.add(secret);
+      this.registeredSecrets.add(secret);
     }
   }
 
   scrub(text: string): string {
-    let out = text;
-    for (const secret of this.secrets) {
-      if (out.includes(secret)) {
-        out = out.split(secret).join("[REDACTED]");
+    let sanitized = text;
+    for (const secret of this.registeredSecrets) {
+      if (sanitized.includes(secret)) {
+        sanitized = sanitized.split(secret).join("[REDACTED]");
       }
     }
-    return out;
+    return sanitized;
   }
 }
 
@@ -53,8 +55,7 @@ export class ProfileStore {
 
   constructor(filePath?: string) {
     this.filePath =
-      filePath ??
-      path.join(os.homedir(), ".omachine-minecraft", "profiles.json");
+      filePath ?? path.join(os.homedir(), ".omachine-minecraft", "profiles.json");
   }
 
   loadAll(): Record<string, ServerProfile> {
@@ -62,25 +63,25 @@ export class ProfileStore {
       return {};
     }
     try {
-      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as unknown;
-      return ProfilesFileSchema.parse(raw);
+      const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as unknown;
+      return ProfilesFileSchema.parse(parsed);
     } catch {
       return {};
     }
   }
 
-  get(name: string): ServerProfile | undefined {
-    return this.loadAll()[name];
+  get(profileName: string): ServerProfile | undefined {
+    return this.loadAll()[profileName];
   }
 
-  save(name: string, profile: ServerProfile): void {
-    const dir = path.dirname(this.filePath);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+  save(profileName: string, profile: ServerProfile): void {
+    const parentDir = path.dirname(this.filePath);
+    if (!existsSync(parentDir)) {
+      mkdirSync(parentDir, { recursive: true, mode: 0o700 });
     }
-    const all = this.loadAll();
-    all[name] = ServerProfileSchema.parse(profile);
-    writeFileSync(this.filePath, JSON.stringify(all, null, 2), {
+    const existingProfiles = this.loadAll();
+    existingProfiles[profileName] = ServerProfileSchema.parse(profile);
+    writeFileSync(this.filePath, JSON.stringify(existingProfiles, null, 2), {
       encoding: "utf8",
       mode: 0o600,
     });
@@ -98,11 +99,11 @@ export interface AuthMeResult {
   note: string;
 }
 
-const REGISTER_PROMPT_RE = /\/register|please register|not registered|注册/i;
-const LOGIN_PROMPT_RE = /\/login|please login|log in|登录/i;
-const AUTH_SUCCESS_RE =
+const REGISTER_PROMPT_PATTERN = /\/register|please register|not registered|注册/i;
+const LOGIN_PROMPT_PATTERN = /\/login|please login|log in|登录/i;
+const AUTH_SUCCESS_PATTERN =
   /successfully (registered|logged in)|successful login|already logged in|登录成功|注册成功|welcome back/i;
-const AUTH_FAIL_RE =
+const AUTH_FAILURE_PATTERN =
   /wrong password|invalid password|密码错误|incorrect password|max number of registration/i;
 
 /**
@@ -125,23 +126,23 @@ export async function performAuthMeHandshake(
     let sentRegister = false;
     let sentLogin = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = (res: AuthMeResult) => {
+    const finish = (result: AuthMeResult) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
       if (fallbackTimer) clearTimeout(fallbackTimer);
       bot.off("messagestr", onMessage);
       resolve({
-        ...res,
-        note: redactor.scrub(res.note),
+        ...result,
+        note: redactor.scrub(result.note),
       });
     };
 
-    const onMessage = (msg: string) => {
-      const clean = redactor.scrub(msg);
-      if (AUTH_FAIL_RE.test(clean)) {
+    const onMessage = (rawMessage: string) => {
+      const scrubbed = redactor.scrub(rawMessage);
+      if (AUTH_FAILURE_PATTERN.test(scrubbed)) {
         finish({
           authenticated: false,
           actionTaken,
@@ -149,7 +150,7 @@ export async function performAuthMeHandshake(
         });
         return;
       }
-      if (AUTH_SUCCESS_RE.test(clean)) {
+      if (AUTH_SUCCESS_PATTERN.test(scrubbed)) {
         if (actionTaken === "none") {
           actionTaken = "already_logged_in";
         }
@@ -160,13 +161,13 @@ export async function performAuthMeHandshake(
         });
         return;
       }
-      if (REGISTER_PROMPT_RE.test(clean) && !sentRegister) {
+      if (REGISTER_PROMPT_PATTERN.test(scrubbed) && !sentRegister) {
         sentRegister = true;
         actionTaken = "registered";
         bot.chat(`/register ${password} ${password}`);
         return;
       }
-      if (LOGIN_PROMPT_RE.test(clean) && !sentLogin) {
+      if (LOGIN_PROMPT_PATTERN.test(scrubbed) && !sentLogin) {
         sentLogin = true;
         actionTaken = "logged_in";
         bot.chat(`/login ${password}`);
@@ -177,14 +178,14 @@ export async function performAuthMeHandshake(
 
     // Replay any early join/AuthMe messages captured during the spawn window so we never miss
     // a fast server prompt that arrived before `spawn` resolved.
-    for (const early of earlyMessages) {
+    for (const earlyMessage of earlyMessages) {
       if (settled) break;
-      onMessage(early);
+      onMessage(earlyMessage);
     }
     if (settled) return;
 
-    // If the server doesn't emit a prompt within 2.5s, proactively try /login
-    // once (covers custom-localized AuthMe plugins or silent servers).
+    // If the server doesn't emit a prompt within 2.5s, proactively try /login once
+    // (covers custom-localized AuthMe plugins or silent servers).
     fallbackTimer = setTimeout(() => {
       if (!settled && !sentRegister && !sentLogin) {
         sentLogin = true;
@@ -194,7 +195,7 @@ export async function performAuthMeHandshake(
     }, 2_500);
 
     // If the server has no AuthMe plugin at all, finish gracefully after timeout.
-    timer = setTimeout(() => {
+    timeoutTimer = setTimeout(() => {
       finish({
         authenticated: true,
         actionTaken,
