@@ -21,6 +21,7 @@ import {
   BodyPerceptionFrameSchema,
   BodySenseRequestSchema,
   BodyControlCommandSchema,
+  ProjectionContextSchema,
   BodyToolCancelCommandSchema,
   type BodyEvent,
   type BodyHandshakeAck,
@@ -188,6 +189,15 @@ class SessionController implements BodySessionHandle {
         await this.enqueueWrite(() =>
           this.sender.sendJson({ type: "body.pong", timestamp_ms: ts }),
         );
+        return;
+      }
+
+      case "body.projection_context": {
+        const context = ProjectionContextSchema.parse(msg);
+        if (context.directive_revision < this.directiveRevision || this.adapter.control.held) return;
+        if (!this.adapter.onProjectionContext) throw new Error("Unexpected projection context");
+        this.directiveRevision = context.directive_revision;
+        await this.adapter.onProjectionContext(context);
         return;
       }
 

@@ -1,0 +1,8 @@
+{
+  "type": "body.projection_context",
+  "directive_revision": 3,
+  "intent": "Walk together",
+  "rules": ["Stay on the trail"],
+  "params": {"partner": "Eric"},
+  "created_at_ms": 1797095708000
+}

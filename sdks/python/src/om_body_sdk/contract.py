@@ -108,6 +108,7 @@ class MediaStreamSpec(BaseModel):
 
 
 class CapabilitySpec(BaseModel):
+    effect: dict[str, Any] | None = None
     name: str
     description: str
     params_schema: dict[str, Any]
@@ -126,7 +127,22 @@ class HysteresisHint(BaseModel):
     min_commit_ms: int | None = None
 
 
+class ProjectionContext(BaseModel):
+    directive_revision: int = Field(ge=0)
+    intent: str = Field(min_length=1)
+    rules: list[str] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
+    expires_at_ms: int | None = None
+
+
+class BodyProjection(BaseModel):
+    directive_revision: int = Field(ge=0)
+    decision_axes: list[DecisionAxisSpec] = Field(default_factory=list)
+    topics: dict[str, str] = Field(default_factory=dict)
+
+
 class BodyHandshake(BaseModel):
+    default_activity: str | None = None
     protocol_version: str = BODY_PROTOCOL_VERSION
     body_id: str
     display_name: str
@@ -170,6 +186,7 @@ class MediaFrameRef(BaseModel):
 
 
 class BodyPerceptionFrame(BaseModel):
+    projection: BodyProjection | None = None
     control_revision: int = Field(ge=0)
     sequence: int
     timestamp_ms: int

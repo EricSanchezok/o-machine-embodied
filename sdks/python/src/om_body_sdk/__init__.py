@@ -33,6 +33,7 @@ from om_body_sdk.contract import (
     BodyHandshakeAck,
     BodyInvokeToolCommand,
     BodyPerceptionFrame,
+    BodyProjection,
     BodySenseRequest,
     BodySkillSpec,
     BodyToolCancelCommand,
@@ -54,6 +55,7 @@ from om_body_sdk.contract import (
     MediaFrameRef,
     MediaStreamSpec,
     NamedTensor,
+    ProjectionContext,
     SensoryCue,
 )
 from om_body_sdk.ombf import (
@@ -107,6 +109,8 @@ __all__ = [
     "BodyHandshakeAck",
     "BodyInvokeToolCommand",
     "BodyPerceptionFrame",
+    "BodyProjection",
+    "ProjectionContext",
     "BodySenseRequest",
     "BodySessionHandle",
     "BodySkillSpec",

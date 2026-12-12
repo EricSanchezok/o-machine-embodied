@@ -418,3 +418,24 @@ it("never resumes interrupted work or overrides a local interlock on release", (
   other.control.disconnect();
   expect(other.control.allowsLocalProtection).toBe(false);
 });
+
+it("installs the latest projection context and ignores stale updates", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const received: number[] = [];
+  class Companion extends DummyBody {
+    override async onProjectionContext(context: import("../src/contract.js").ProjectionContext) {
+      received.push(context.directive_revision);
+    }
+  }
+  const run = new StdioTransport(new Companion(), { input, output }).run();
+  const send = (payload: object) => input.write(JSON.stringify(payload) + "\n");
+  send({type:"body.handshake_ack", protocol_version:"om-body/0-beta", body_id:"dummy_ts_body",
+    negotiated_media_streams:[], negotiated_max_rate_hz:5, heartbeat_ms:5000});
+  for (const revision of [3,2]) {
+    send({ type:"body.projection_context", directive_revision:revision, intent:"Walk together" });
+  }
+  input.end();
+  await run;
+  expect(received).toEqual([3]);
+});

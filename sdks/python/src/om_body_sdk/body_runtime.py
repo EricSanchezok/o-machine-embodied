@@ -33,6 +33,7 @@ from om_body_sdk.contract import (
     BodyToolPart,
     BodyToolResult,
     MediaFrameRef,
+    ProjectionContext,
 )
 from om_body_sdk.ombf import MediaFrameHeader, MediaKindByte, encode_ombf_frame
 
@@ -199,6 +200,10 @@ class BodyAdapter(abc.ABC):
     async def on_execute(self, cmd: BodyExecuteCommand) -> BodyExecuteAck:
         """Handles a System-1 Cerebellum `body.execute` command."""
 
+    async def on_projection_context(self, context: ProjectionContext) -> None:
+        """Required for a Body declaring default activity."""
+        raise NotImplementedError("Unexpected projection context")
+
     @abc.abstractmethod
     async def on_control(self, cmd: BodyControlCommand) -> None:
         """Apply the authority change before acknowledging it."""
@@ -293,6 +298,12 @@ async def _dispatch_outbound_message(
 
         session.execution = asyncio.create_task(execute())
         await asyncio.sleep(0)
+    elif msg_type == "body.projection_context":
+        context = ProjectionContext.model_validate(raw)
+        if context.directive_revision < session.directive_revision or adapter.remote_hold:
+            return
+        session.directive_revision = context.directive_revision
+        await adapter.on_projection_context(context)
     elif msg_type == "body.control":
         control = BodyControlCommand.model_validate(raw)
         if (

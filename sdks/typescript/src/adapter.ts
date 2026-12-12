@@ -12,6 +12,7 @@ import type {
   BodyPerceptionFrame,
   BodySenseRequest,
   BodyControlCommand,
+  ProjectionContext,
   BodyToolResult,
   MediaFrameRef,
 } from "./contract.js";
@@ -144,6 +145,9 @@ export abstract class BodyAdapter {
   abstract buildHandshake(): BodyHandshake;
 
   abstract onExecute(cmd: BodyExecuteCommand): Promise<BodyExecuteAck>;
+
+  /** Required when advertising a default activity. Install before sending the next menu. */
+  onProjectionContext?(context: ProjectionContext): Promise<void>;
 
   abstract onControl(cmd: BodyControlCommand): Promise<void>;
 

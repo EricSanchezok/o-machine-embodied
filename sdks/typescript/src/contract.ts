@@ -105,6 +105,7 @@ export const MediaStreamSpecSchema = z.object({
 export type MediaStreamSpec = z.infer<typeof MediaStreamSpecSchema>;
 
 export const CapabilitySpecSchema = z.object({
+  effect: z.object({type: z.literal("read_only"), reads: z.array(z.string()).optional()}).optional(),
   name: z.string().min(1),
   description: z.string().min(1),
   params_schema: z.record(z.string(), z.unknown()),
@@ -126,7 +127,17 @@ export const HysteresisHintSchema = z.object({
 });
 export type HysteresisHint = z.infer<typeof HysteresisHintSchema>;
 
+export const ProjectionContextSchema = z.object({
+  directive_revision: z.number().int().nonnegative(),
+  intent: z.string().trim().min(1),
+  rules: z.array(z.string()).default([]),
+  params: z.record(z.string(), z.unknown()).default({}),
+  expires_at_ms: z.number().int().optional(),
+});
+export type ProjectionContext = z.infer<typeof ProjectionContextSchema>;
+
 export const BodyHandshakeSchema = z.object({
+  default_activity: z.string().trim().min(1).optional(),
   protocol_version: z.string().default(BODY_PROTOCOL_VERSION),
   body_id: z.string().min(1),
   display_name: z.string().min(1),
@@ -170,6 +181,11 @@ export const MediaFrameRefSchema = z.object({
 export type MediaFrameRef = z.infer<typeof MediaFrameRefSchema>;
 
 export const BodyPerceptionFrameSchema = z.object({
+  projection: z.object({
+    directive_revision: z.number().int().nonnegative(),
+    decision_axes: z.array(DecisionAxisSpecSchema),
+    topics: z.record(z.string(), z.string()),
+  }).optional(),
   control_revision: z.number().int().nonnegative(),
   sequence: z.number().int().nonnegative(),
   timestamp_ms: z.number().int(),

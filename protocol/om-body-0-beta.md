@@ -61,3 +61,11 @@ Canonical schemas & test vectors:
 - Perception schema: [schemas/body_perception.schema.json](schemas/body_perception.schema.json)
 - Golden vectors: [vectors/ombf_sample.json](vectors/ombf_sample.json), [vectors/handshake_sample.json](vectors/handshake_sample.json), [vectors/perception_sample.json](vectors/perception_sample.json)
 - Compatibility matrix: [compatibility.md](compatibility.md)
+
+### Contextual discrete activity
+
+A discrete Body can supply a nonempty `default_activity` in its handshake. This opts the Body into `body.projection_context` ([sample](vectors/projection_context_sample.json)). With a bound policy, a fresh unlocked lease starts this activity. A directive replaces it. Expiry permits free activity again. Stop, manual takeover, safety lock, lease loss or disconnect do not authorize restart.
+
+The ordered message supplies `directive_revision`, `intent`, `rules`, `params`, `created_at_ms` and optional `expires_at_ms`. Install before sending matching frames. Ignore older revisions. A matching `perception.projection` echoes the revision and supplies `decision_axes` and a `topics` map of stable keys to evidence for requests for help. This metadata stays outside observed state. Contextual decisions require the matching echo, the original perception and the same control revision. A retained command outcome is distinct from an observed world effect. The Body must bind effectful actions to the original menu and recheck each effect at use time.
+
+A tool that only inspects current state can declare `effect: {"type":"read_only"}`. Its invocation does not take motor control. Undeclared tools retain exclusive execution.

@@ -501,3 +501,29 @@ def test_local_interlock_invalidates_both_ends_of_an_override():
     body.set_local_interlock(True)
     body.set_local_interlock(False)
     assert not body.held and body.control_revision == 2
+
+
+@pytest.mark.asyncio
+async def test_projection_context_rejects_superseded_assignment():
+    from om_body_sdk.body_runtime import BodySessionHandle, _dispatch_outbound_message
+
+    installed = []
+
+    class Companion(_DummyBody):
+        async def on_projection_context(self, context):
+            installed.append((context.directive_revision, context.params["partner"]))
+
+    adapter = Companion()
+    session = BodySessionHandle(supports_binary=False)
+    for revision in (3, 2):
+        await _dispatch_outbound_message(
+            adapter,
+            session,
+            {
+                "type": "body.projection_context",
+                "directive_revision": revision,
+                "intent": "Walk together",
+                "params": {"partner": "Eric"},
+            },
+        )
+    assert installed == [(3, "Eric")]
