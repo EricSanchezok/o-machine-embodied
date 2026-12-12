@@ -920,3 +920,30 @@ it("expires a timed title without deleting its history or inventing an observati
     vi.useRealTimers();
   }
 });
+
+it("measures a steady view across motion, wraparound, a slow pan and a world reset", () => {
+  const { bot, store } = fixture();
+  const off = attachWorldEventIngest(bot, store);
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const observe = (time: number, yaw: number) => {
+    now.mockReturnValue(time);
+    bot.entity.yaw = yaw;
+    bot.entity.pitch = 0;
+    bot.entity.position.x++;
+    bot.emit("move");
+    const snapshot = readWorldSnapshot({ bot, store, sequence: 1, serverLabel: "bank" });
+    if (!snapshot.connected) throw Error("missing world");
+    return snapshot.steadyViewMs;
+  };
+  try {
+    expect(observe(1_000, Math.PI - 0.05)).toBe(0);
+    expect(observe(3_000, -Math.PI + 0.04)).toBe(2_000);
+    expect(observe(6_000, -Math.PI + 0.13)).toBe(5_000);
+    expect(observe(6_500, -Math.PI + 0.23)).toBe(0);
+    store.resetWorld();
+    expect(observe(8_000, -Math.PI + 0.23)).toBe(0);
+  } finally {
+    now.mockRestore();
+    off();
+  }
+});

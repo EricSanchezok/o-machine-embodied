@@ -77,6 +77,7 @@ export interface ConnectedWorldSnapshot {
   terrain: ReturnType<typeof readLocalTerrain>;
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
   viewAngles: { yaw: number; pitch: number };
+  steadyViewMs: number | null;
   harvestableBlocks: ReturnType<typeof readHarvestableBlocks>;
   craftableRecipes: RecipeSearchEntry[];
   nearbyCraftingTable: boolean;
@@ -322,6 +323,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       jumping: !!bot.controlState?.jump,
       grounded: bot.entity.onGround,
     },
+    steadyViewMs: input.store.viewAnchor
+      ? Math.max(0, nowMs - input.store.viewAnchor.sinceMs)
+      : null,
     viewAngles: {
       yaw: Number(bot.entity.yaw?.toFixed(2)),
       pitch: Number(bot.entity.pitch?.toFixed(2)),

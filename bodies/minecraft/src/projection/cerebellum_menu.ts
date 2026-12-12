@@ -1,7 +1,11 @@
 /** Ground selectable operations in one observation. Only labels and ids cross the wire. */
 import type { DecisionAxisSpec, DiscreteOption, ProjectionContext } from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
-import { COMPASS_DIRECTIONS, type NearbyInteractable } from "../observation/read/sensors.js";
+import {
+  COMPASS_DIRECTIONS,
+  getCompassDirectionFromDelta,
+  type NearbyInteractable,
+} from "../observation/read/sensors.js";
 import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
 import type { AtomicActionParams, BlueprintProgress } from "../shared/actions.js";
 import { MATURE_CROP_MAX_AGE, CROP_REPLANT_SEED } from "../knowledge/blocks.js";
@@ -161,9 +165,20 @@ export function buildDecisionMenu(
     urgent = false,
   ) => add("movement", id, label, { kind: "move", mode, target }, target, urgent);
 
+  const { yaw } = view.viewAngles;
+  const facing = Number.isFinite(yaw)
+    ? getCompassDirectionFromDelta(-Math.sin(yaw), -Math.cos(yaw))
+    : null;
+  const motion =
+    view.velocity && Math.hypot(view.velocity.x, view.velocity.z) > 0.025
+      ? `Moving ${getCompassDirectionFromDelta(view.velocity.x, view.velocity.z)}.`
+      : "";
+  const duration =
+    view.steadyViewMs == null ? "" : ` for ${(view.steadyViewMs / 1000).toFixed(1)}s`;
+  const orientation = facing ? `Facing ${facing}${duration}. ${motion}` : motion;
   const gazeChoices: Record<string, string> = {
-    path: "Look ahead along the route",
-    keep: "Keep the current view",
+    path: "Look where you are going, turning with the route",
+    keep: `Hold this exact angle${facing ? " toward " + facing : ""} to study something stationary`,
   };
   if (view.players.length) add("social", "nod", "Give a brief friendly nod", { kind: "nod" });
   offerSurvivalAndWindow();
@@ -190,7 +205,7 @@ export function buildDecisionMenu(
     },
     {
       name: "gaze",
-      instructions: `${attention} Let each view settle for a few seconds. Continue the same gaze while looking at something interesting. Notice how long you have been looking and avoid switching back and forth. Respond promptly to a new event.`,
+      instructions: `${orientation} ${attention} Let a glance settle for a few seconds. When you have been looking one way for a while, take in another sight or turn with the route. Avoid long stretches of walking backwards and rapid back-and-forth glances.`,
       choices: gazeChoices,
     },
   ];

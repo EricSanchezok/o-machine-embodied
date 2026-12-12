@@ -170,10 +170,19 @@ export function attachWorldEventIngest(
     if (!bot.entity) return;
     const { position, yaw, pitch } = bot.entity;
     const pose = [position.x, position.y, position.z, yaw, pitch].join(",");
-    if (lastPosition === pose) return;
+    if (lastPosition === pose && store.viewAnchor) return;
     lastPosition = pose;
     const previous = store.lastMotion;
     const observedAtMs = Date.now();
+    // Compare with the start of the view so a slow pan still registers.
+    const anchor = store.viewAnchor;
+    if (
+      !anchor ||
+      Math.cos(yaw - anchor.yaw) < Math.cos(Math.PI / 12) ||
+      Math.abs(pitch - anchor.pitch) > Math.PI / 12
+    ) {
+      store.viewAnchor = { yaw, pitch, sinceMs: observedAtMs };
+    }
     store.lastMotion = {
       y: position.y,
       observedAtMs,

@@ -36,12 +36,14 @@ export class ObservationStore {
   air: AirReading | null = null;
   previousAir: AirReading | null = null;
   lastMotion: { y: number; observedAtMs: number; rising: boolean } | null = null;
+  viewAnchor: { yaw: number; pitch: number; sinceMs: number } | null = null;
   positionCorrection = 0;
 
   resetBody() {
     this.air = null;
     this.previousAir = null;
     this.lastMotion = null;
+    this.viewAnchor = null;
     this.positionCorrection++;
   }
 
