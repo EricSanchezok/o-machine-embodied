@@ -2,7 +2,7 @@
  * Policy — System-2 Brain (`policy/brain/tools.ts`) — Domain tool dispatcher (`body.invoke_tool`)
  * for `@omachine/body-minecraft`.
  *
- * Responsibility: Route all 8 Brain tools (`join_server`, `leave_server`, `server_status`, `chat`,
+ * Responsibility: Route Brain tools (`join_server`, `leave_server`, `server_status`, `chat`,
  * `pin_waypoint`, `design_blueprint`, `query`, `act`) cleanly to `observation/read/query.ts`,
  * `action/arbiter.ts` (`runBrainAction`), `action/space.ts`, `action/skills/*`, and host callbacks.
  * Non-responsibility: Does NOT import `connection/`, `interface/`, `policy/reflex`, or
@@ -22,9 +22,9 @@ import { Vec3 } from "vec3";
 
 import type { BodyArbiter } from "../../action/arbiter.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
-import type { BlueprintBuilder, VoxelSpec } from "../../action/skills/building.js";
+import type { BlueprintBuilder } from "../../action/skills/building.js";
 import { sendChatMessage } from "../../action/skills/chat.js";
-import type { AtomicActionName, AtomicActionParams, BlueprintKind } from "../../shared/actions.js";
+import type { AtomicActionName, AtomicActionParams } from "../../shared/actions.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { readServerOverview } from "../../observation/read/server.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
@@ -226,7 +226,10 @@ export async function dispatchMinecraftTool(
             known_containers: knownContainers,
             hud,
             vision_ready: host.isVisionReady(),
-            active_blueprint: blueprintProgress,
+            active_blueprint: blueprintProgress && {
+              ...blueprintProgress,
+              cells: blueprintProgress.cells.slice(0, 12),
+            },
             landmarks,
             saved_profiles: savedProfiles,
           },
@@ -346,57 +349,53 @@ export async function dispatchMinecraftTool(
 
       case "design_blueprint": {
         const bot = requireConnectedBot(host);
-        const kind = String(args["kind"] ?? "starter_house") as BlueprintKind;
-        const name =
-          typeof args["name"] === "string" && args["name"].trim() ? args["name"].trim() : kind;
-        const material = typeof args["material"] === "string" ? args["material"].trim() : undefined;
-        const originX =
-          typeof args["origin_x"] === "number" ? Math.round(args["origin_x"]) : undefined;
-        const originY =
-          typeof args["origin_y"] === "number" ? Math.round(args["origin_y"]) : undefined;
-        const originZ =
-          typeof args["origin_z"] === "number" ? Math.round(args["origin_z"]) : undefined;
-        const length = typeof args["length"] === "number" ? args["length"] : undefined;
-
-        let voxels: VoxelSpec[] | undefined;
-        if (Array.isArray(args["voxels"])) {
-          voxels = [];
-          for (const rawVoxel of args["voxels"]) {
-            if (rawVoxel && typeof rawVoxel === "object") {
-              const record = rawVoxel as Record<string, unknown>;
-              const dx = Number(record["dx"]);
-              const dy = Number(record["dy"]);
-              const dz = Number(record["dz"]);
-              if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)) {
-                voxels.push({
-                  dx: Math.round(dx),
-                  dy: Math.round(dy),
-                  dz: Math.round(dz),
-                  properties: record.properties as VoxelSpec["properties"],
-                  block: typeof record["block"] === "string" ? record["block"].trim() : undefined,
-                });
-              }
-            }
-          }
-        }
-
-        const blueprint = host.getBlueprints().registerBlueprint(bot, {
-          name,
-          kind,
-          material,
-          originX,
-          originY,
-          originZ,
-          length,
-          voxels,
-        });
-        const progress = host.getBlueprints().evaluateProgress(bot, host.getObservationStore())!;
-
+        const origin = parseCoordinateArgument(args.origin);
+        if (!origin) throw new Error("Provide an exact origin.");
+        if (args.json_blob && (args.shapes || args.voxels))
+          throw new Error("Use either one attachment or inline geometry.");
+        const geometry = (args.json_blob ?? args) as Record<string, unknown>;
+        if (
+          args.json_blob &&
+          Object.keys(geometry).some((key) => key !== "shapes" && key !== "voxels")
+        )
+          throw new Error("The attachment may contain only shapes and voxels.");
+        const builder = host.getBlueprints();
+        const plan = builder.registerBlueprint(bot, {
+          name: args.name,
+          originX: origin.x,
+          originY: origin.y,
+          originZ: origin.z,
+          material: args.material,
+          shapes: geometry.shapes,
+          voxels: geometry.voxels,
+          editRevision: args.edit_revision,
+        } as Parameters<BlueprintBuilder["registerBlueprint"]>[1]);
+        const progress = builder.evaluateProgress(bot, host.getObservationStore())!;
         return okToolResult(
           command.call_id,
-          `Registered blueprint '${blueprint.name}' (${blueprint.kind}, ${progress.total} blocks) at (${progress.origin.x}, ${progress.origin.y}, ${progress.origin.z}). The plan is saved. Construction has not started.`,
+          `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells. No blocks changed. Assign build_revision when ready.`,
+          { ...progress, cells: progress.cells.slice(0, 12) },
+        );
+      }
+      case "inspect_blueprint": {
+        const bot = requireConnectedBot(host);
+        const builder = host.getBlueprints(),
+          plan = builder.getActive();
+        if (!plan) throw new Error("No design is active.");
+        const offset = Math.max(0, Number(args.offset ?? 0)),
+          limit = Math.min(128, Math.max(1, Number(args.limit ?? 32)));
+        const progress = builder.evaluateProgress(bot, host.getObservationStore(), {
+          offset,
+          limit,
+        })!;
+        return okToolResult(
+          command.call_id,
+          `${progress.placed}/${progress.total} match. ${progress.unknown} unknown.`,
           {
             ...progress,
+            offset,
+            expected: plan.voxels.slice(offset, offset + limit),
+            next_offset: offset + limit < progress.total ? offset + limit : null,
           },
         );
       }

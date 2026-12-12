@@ -61,7 +61,7 @@ import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_hi
 import { BreathingReflex } from "../policy/reflex/reflex.js";
 import { readInventory } from "../observation/read/inventory.js";
 import { readWorldSnapshot } from "../observation/read/snapshot.js";
-import {projectBrainView} from "../projection/brain_view.js";
+import { projectBrainView } from "../projection/brain_view.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import { SecretRedactor } from "../shared/redaction.js";
 import { sleepAbortable } from "../shared/timing.js";
@@ -415,6 +415,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
     this.menus.delete(command.source_perception_sequence);
     this.lastCommandAtMs = unixNowMs();
+    const menuHealth = bot.health;
     const disposition = this.cerebellum.executeOption(
       bot,
       choice,
@@ -424,6 +425,41 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         worldRecord: this.observationStore.worldRecord,
         unreachable: this.unreachableBlocks,
         matches: (target) => this.matches(bot, target),
+        canContinue: (step) => {
+          if (
+            command.directive_revision !== this.assignment?.directive_revision ||
+            (this.assignment.expires_at_ms ?? Infinity) <= unixNowMs() ||
+            menu.chatRevision !== this.observationStore.eventLog.chatRevision
+          )
+            return false;
+          if (
+            step.blueprintRevision !== undefined &&
+            step.blueprintRevision !== this.blueprints.getActive()?.revision
+          )
+            return false;
+          if (!choice.continuation) return true;
+          const pos = step.target!.pos;
+          if (
+            bot.health < menuHealth ||
+            (bot.entity as { isInWater?: boolean }).isInWater ||
+            Object.values(bot.players).some(
+              (p) => p.entity && p.entity !== bot.entity && p.entity.position.distanceTo(pos) < 1.5,
+            )
+          )
+            return false;
+          if (
+            step.operation.kind === "act" &&
+            step.operation.params.action === "mine" &&
+            bot.entity.position.floored().offset(0, -1, 0).equals(pos)
+          )
+            return false;
+          return Object.entries(step.required ?? {}).every(
+            ([name, count]) =>
+              bot.inventory
+                .items()
+                .reduce((total, i) => total + (i.name === name ? i.count : 0), 0) >= count,
+          );
+        },
         onActionFinished: (optionId, ok, detail) => {
           this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
           void this.emitPerceptionIfReady();
@@ -459,14 +495,26 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const sequence = ++this.sequence;
     const bot = this.session.getBot();
     const store = this.observationStore;
-    const perception = projectBrainView({
-      snapshot: readWorldSnapshot({sequence,bot,serverLabel:this.session.getServerLabel(),store}),
-      controlRevision:this.control.revision,assignment:this.assignment,
-      activeExecution:this.arbiter.getActiveExecution(),interruption:this.arbiter.lastInterruption ?? undefined,
-      pendingEffects:this.optionHistory.pendingEffects(),recentOutcomes:this.optionHistory.getRecentOutcomes(),
-      blueprintProgress:bot?.entity?this.blueprints.evaluateProgress(bot,store):null,
-      lastGiftTossAtMs:this.lastGiftTossAtMs,redactor:this.redactor
-    },store.lastDeath);
+    const perception = projectBrainView(
+      {
+        snapshot: readWorldSnapshot({
+          sequence,
+          bot,
+          serverLabel: this.session.getServerLabel(),
+          store,
+        }),
+        controlRevision: this.control.revision,
+        assignment: this.assignment,
+        activeExecution: this.arbiter.getActiveExecution(),
+        interruption: this.arbiter.lastInterruption ?? undefined,
+        pendingEffects: this.optionHistory.pendingEffects(),
+        recentOutcomes: this.optionHistory.getRecentOutcomes(),
+        blueprintProgress: bot?.entity ? this.blueprints.evaluateProgress(bot, store) : null,
+        lastGiftTossAtMs: this.lastGiftTossAtMs,
+        redactor: this.redactor,
+      },
+      store.lastDeath,
+    );
 
     const attachments: BinaryMediaAttachment[] = [];
     if (request.include_media && bot && bot.entity) {

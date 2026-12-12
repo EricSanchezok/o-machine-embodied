@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { findReachableBlocks, isDigSafe } from "../src/action/skills/blocks.js";
-import { BlueprintBuilder, generatePresetVoxels } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building.js";
 import {
   buildDoorAwareMovements,
   computeChunkSafeTravelRelay,
@@ -26,17 +26,20 @@ import { isHostileMob, isVehicleOrMount } from "../src/knowledge/entities.js";
 import { findBestSafeFood, getSmeltOutput } from "../src/knowledge/items.js";
 import { searchAllRecipes } from "../src/knowledge/recipes.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
-import { classifySystemMessage, extractAvailableCommands } from "../src/observation/decode/commands.js";
+import {
+  classifySystemMessage,
+  extractAvailableCommands,
+} from "../src/observation/decode/commands.js";
 import { extractEntityDisplayName } from "../src/observation/decode/entities.js";
 import { extractItemRichInfo } from "../src/observation/decode/items.js";
-import { extractComponentPlainText, extractDisconnectReason } from "../src/observation/decode/text.js";
+import {
+  extractComponentPlainText,
+  extractDisconnectReason,
+} from "../src/observation/decode/text.js";
 import { ChatIngest } from "../src/observation/ingest/chat.js";
 import { readBreathing } from "../src/observation/read/self.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
-import {
-  computeEffectiveLightLevel,
-  isWildTreeLog,
-} from "../src/observation/read/sensors.js";
+import { computeEffectiveLightLevel, isWildTreeLog } from "../src/observation/read/sensors.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldRecord } from "../src/observation/record/world_record.js";
@@ -61,10 +64,10 @@ import { SecretRedactor } from "../src/shared/redaction.js";
 import { createFakeBot } from "./fixtures/world.js";
 
 describe("@omachine/body-minecraft v0.5", () => {
-  it("produces a 100% om-body/0-beta compliant handshake with 8 orthogonal tools (including query & act) and 3 vision streams", () => {
+  it("produces a 100% om-body/0-beta compliant handshake with domain tools (including query & act) and 3 vision streams", () => {
     const hs = buildHandshake("minecraft");
     expect(() => BodyHandshakeSchema.parse(hs)).not.toThrow();
-    expect(hs.domain_tools).toHaveLength(8);
+    expect(hs.domain_tools).toHaveLength(9);
     expect(hs.domain_tools.map((t) => t.name)).toEqual([
       "join_server",
       "leave_server",
@@ -74,6 +77,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       "act",
       "pin_waypoint",
       "design_blueprint",
+      "inspect_blueprint",
     ]);
     expect(hs.media_streams.map((m) => m.stream_id)).toEqual([
       "pov_first_person",
@@ -148,7 +152,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     const ladderSearch = searchAllRecipes(bot, serverRecipes.list(), { query: "ladder" });
     expect(ladderSearch.results.some((r) => r.item === "ladder")).toBe(true);
     const serverSearch = searchAllRecipes(bot, serverRecipes.list(), { query: "brewery" });
-    expect(serverSearch.results.some((r) => r.source === "server" && r.item === "potion")).toBe(true);
+    expect(serverSearch.results.some((r) => r.source === "server" && r.item === "potion")).toBe(
+      true,
+    );
 
     // 1.21.4 item components: custom_name, lore, and custom/vanilla enchantments!
     const customItem = {
@@ -201,14 +207,27 @@ describe("@omachine/body-minecraft v0.5", () => {
         shapes?: number[][],
       ) => void;
     };
-    bot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: true, half: "lower" }, [[0, 0, 0, 0.1875, 1, 1]]);
-    bot.__setBlock(3, 64, 0, "acacia_door", 15, 0, { open: false, half: "lower" }, [[0, 0, 0.8125, 1, 1, 1]]);
-    bot.__setBlock(4, 64, 0, "iron_door", 15, 0, { open: false, half: "lower" }, [[0, 0, 0.8125, 1, 1, 1]]);
+    bot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: true, half: "lower" }, [
+      [0, 0, 0, 0.1875, 1, 1],
+    ]);
+    bot.__setBlock(3, 64, 0, "acacia_door", 15, 0, { open: false, half: "lower" }, [
+      [0, 0, 0.8125, 1, 1, 1],
+    ]);
+    bot.__setBlock(4, 64, 0, "iron_door", 15, 0, { open: false, half: "lower" }, [
+      [0, 0, 0.8125, 1, 1, 1],
+    ]);
 
-    const intentional = buildDoorAwareMovements(bot, "normal", { allowOpenClosedDoors: true }) as unknown as {
+    const intentional = buildDoorAwareMovements(bot, "normal", {
+      allowOpenClosedDoors: true,
+    }) as unknown as {
       canDig: boolean;
       canOpenDoors: boolean;
-      getBlock: (p: Vec3, dx: number, dy: number, dz: number) => { safe: boolean; physical: boolean };
+      getBlock: (
+        p: Vec3,
+        dx: number,
+        dy: number,
+        dz: number,
+      ) => { safe: boolean; physical: boolean };
     };
     expect(intentional.canDig).toBe(false);
     expect(intentional.canOpenDoors).toBe(false);
@@ -221,7 +240,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(intentional.getBlock(new Vec3(0, 64, 0), 4, 0, 0).safe).toBe(false);
 
     // When allowOpenClosedDoors=false (e.g. reflex/flee): open door still walkable, closed door stays solid!
-    const cautious = buildDoorAwareMovements(bot, "urgent", { allowOpenClosedDoors: false }) as unknown as {
+    const cautious = buildDoorAwareMovements(bot, "urgent", {
+      allowOpenClosedDoors: false,
+    }) as unknown as {
       getBlock: (p: Vec3, dx: number, dy: number, dz: number) => { safe: boolean };
     };
     expect(cautious.getBlock(new Vec3(0, 64, 0), 2, 0, 0).safe).toBe(true);
@@ -243,13 +264,9 @@ describe("@omachine/body-minecraft v0.5", () => {
       chat: () => {},
     } as unknown as Bot;
 
-    const res = await performAuthMeHandshake(
-      fakeBot,
-      "TestPass123",
-      new SecretRedactor(),
-      2_000,
-      ["Welcome back! You are already logged in."],
-    );
+    const res = await performAuthMeHandshake(fakeBot, "TestPass123", new SecretRedactor(), 2_000, [
+      "Welcome back! You are already logged in.",
+    ]);
     expect(res.authenticated).toBe(true);
     expect(res.actionTaken).toBe("already_logged_in");
   });
@@ -272,13 +289,19 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(arbiter.isBrainActionActive()).toBe(true);
 
     // Concurrent Jev option must be cleanly deferred instead of killing Brain's active step.
-    const status = cerebellum.executeOption(bot, {id:"hold_position",operation:{kind:"hold"},urgent:false}, {}, 1, {
-      worldRecord: new WorldRecord(),
-      unreachable: new UnreachableBlocks(),
-      matches:()=>true,
-      onActionFinished: () => {},
-      onCue: () => {},
-    });
+    const status = cerebellum.executeOption(
+      bot,
+      { id: "hold_position", operation: { kind: "hold" }, urgent: false },
+      {},
+      1,
+      {
+        worldRecord: new WorldRecord(),
+        unreachable: new UnreachableBlocks(),
+        matches: () => true,
+        onActionFinished: () => {},
+        onCue: () => {},
+      },
+    );
     expect(status).toBe("deferred");
 
     // System-0 reflex MUST still preempt immediately!
@@ -387,7 +410,13 @@ describe("@omachine/body-minecraft v0.5", () => {
       players: {
         Eric: {
           username: "Eric",
-          entity: { id: 2, position: ericPos, yaw: Math.PI / 2, pitch: 0.05, heldItem: { name: "iron_sword" } },
+          entity: {
+            id: 2,
+            position: ericPos,
+            yaw: Math.PI / 2,
+            pitch: 0.05,
+            heldItem: { name: "iron_sword" },
+          },
         },
       },
       entities: {
@@ -420,7 +449,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     const blueprints = new BlueprintBuilder();
     blueprints.registerBlueprint(fakeBot, {
       name: "tower",
-      kind: "watchtower",
+      shapes: [{ shape: "shell", from: [0, 1, 0], to: [4, 5, 4], block: "oak_planks" }],
       originX: 8,
       originY: 63,
       originZ: 8,
@@ -430,9 +459,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     store.columns.set("0,0", { revision: 1, blockLight: 512n, skyLight: 512n, biomes: true });
     store.eventLog.push("<Eric> give me acacia_log please!", true);
     store.setActionBar("10/20 HP | 22/22 Mana", Date.now());
-    fakeBot.__setBlock(4,64,3,"chest",15);
+    fakeBot.__setBlock(4, 64, 3, "chest", 15);
     const frame = projectPerceptionFrame({
-      assignment:{intent:"Explore",directive_revision:1,params:{},rules:[]},
+      assignment: { intent: "Explore", directive_revision: 1, params: {}, rules: [] },
       controlRevision: 0,
       snapshot: readWorldSnapshot({
         sequence: 7,
@@ -440,7 +469,7 @@ describe("@omachine/body-minecraft v0.5", () => {
         serverLabel: "127.0.0.1:25565",
         store,
       }),
-      blueprintProgress: blueprints.evaluateProgress(fakeBot,store),
+      blueprintProgress: blueprints.evaluateProgress(fakeBot, store),
       activeExecution: null,
       redactor: new SecretRedactor(),
     });
@@ -448,7 +477,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     const optionIds = frame.options.map((o) => o.id);
     expect(frame.options.length).toBeGreaterThan(40);
     expect(optionIds).toContain("follow:Eric");
-    expect(frame.projection?.decision_axes.find(axis=>axis.name==="gaze")?.choices).toHaveProperty("with_Eric");
+    expect(
+      frame.projection?.decision_axes.find((axis) => axis.name === "gaze")?.choices,
+    ).toHaveProperty("with_Eric");
     expect(optionIds).toContain("defend:3");
     expect(optionIds).toContain("give:Eric:acacia_log");
     expect(optionIds).toContain("inspect:3,64,3");
@@ -457,7 +488,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(optionIds).toContain("mine:wheat:-2,64,2");
     expect(optionIds).toContain("take:3,64,3:iron_pickaxe");
     expect(optionIds).not.toContain("take:4,64,3:iron_pickaxe");
-    expect(optionIds.some(id=>id.startsWith("craft:"))).toBe(true);
+    expect(optionIds.some((id) => id.startsWith("craft:"))).toBe(true);
     expect(optionIds).not.toContain("dig_to_stone");
     // Ensure ALL legacy bloated macro IDs are gone!
     expect(optionIds).not.toContain("place_torch");
@@ -467,7 +498,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(optionIds).not.toContain("store_surplus_chest");
 
     const state = frame.state as Record<string, unknown>;
-    expect((state["hud"] as { action_bar: string | null }).action_bar).toBe("10/20 HP | 22/22 Mana");
+    expect((state["hud"] as { action_bar: string | null }).action_bar).toBe(
+      "10/20 HP | 22/22 Mana",
+    );
   });
 
   it("supports lossless query() across blocks, containers, inventory, commands, and HUD", async () => {
@@ -496,12 +529,18 @@ describe("@omachine/body-minecraft v0.5", () => {
     };
 
     const blocksRes = await executeWorldQuery({ kind: "blocks", interactable_only: true }, qCtx);
-    const blocks = blocksRes.data["blocks"] as Array<{ name: string; properties?: { open?: boolean } }>;
+    const blocks = blocksRes.data["blocks"] as Array<{
+      name: string;
+      properties?: { open?: boolean };
+    }>;
     expect(blocks.some((b) => b.name === "acacia_door" && b.properties?.open === false)).toBe(true);
     expect(blocks.some((b) => b.name === "chest")).toBe(true);
 
     const containersRes = await executeWorldQuery({ kind: "containers" }, qCtx);
-    const containers = containersRes.data["containers"] as Array<{ name: string; known_items: Record<string, number> }>;
+    const containers = containersRes.data["containers"] as Array<{
+      name: string;
+      known_items: Record<string, number>;
+    }>;
     expect(containers[0]?.known_items?.["cobblestone"]).toBe(64);
 
     const cmdRes = await executeWorldQuery({ kind: "commands", query: "tpa" }, qCtx);
@@ -591,10 +630,15 @@ describe("@omachine/body-minecraft v0.5", () => {
     ).toBe("");
 
     const blueprints = new BlueprintBuilder();
-    const bp = blueprints.registerBlueprint(fakeBot, { name: "tower", kind: "watchtower" });
-    expect(Math.hypot(bp.origin.x - 6, bp.origin.z - 0)).toBeGreaterThanOrEqual(6);
-    const wt = generatePresetVoxels("watchtower");
-    expect(wt.length).toBeGreaterThanOrEqual(60);
+    const bp = blueprints.registerBlueprint(fakeBot, {
+      name: "facade",
+      originX: 6,
+      originY: 63,
+      originZ: 0,
+      shapes: [{ shape: "shell", from: [0, 0, 0], to: [42, 12, 35], block: "stone" }],
+    });
+    expect(bp.origin).toEqual(new Vec3(6, 63, 0));
+    expect(bp.voxels).toHaveLength(43 * 13 * 36 - 41 * 11 * 34);
   });
 
   it("keeps a permitted ascent local on transport loss, but never through a hold", async () => {
@@ -671,7 +715,12 @@ describe("@omachine/body-minecraft v0.5", () => {
     >[2];
     const noCancel = { isCancelled: false } as Parameters<typeof dispatchMinecraftTool>[3];
     await dispatchMinecraftTool(
-      { control_revision: 0, call_id: "reply1", tool_name: "chat", args: { message: "好的这就来！" } },
+      {
+        control_revision: 0,
+        call_id: "reply1",
+        tool_name: "chat",
+        args: { message: "好的这就来！" },
+      },
       adapter,
       fakeSession,
       noCancel,
@@ -681,9 +730,11 @@ describe("@omachine/body-minecraft v0.5", () => {
   });
 
   it("extracts >100 deduplicated server commands without 80-cap truncation", () => {
-    const nodes: Array<{ flags: Record<string, number>; children: number[]; extraNodeData?: { name: string } }> = [
-      { flags: { command_node_type: 0 }, children: [] },
-    ];
+    const nodes: Array<{
+      flags: Record<string, number>;
+      children: number[];
+      extraNodeData?: { name: string };
+    }> = [{ flags: { command_node_type: 0 }, children: [] }];
     for (let i = 0; i < 125; i++) {
       const idx = nodes.length;
       nodes[0]!.children.push(idx);
@@ -722,23 +773,29 @@ describe("@omachine/body-minecraft v0.5", () => {
       const events = emitEvent.mock.calls.map(([event]) => event);
       expect(JSON.stringify(events)).not.toContain("等我一下");
       expect(events).toHaveLength(2);
-      expect(events).toContainEqual(expect.objectContaining({
-        code:"private_notice",
-        urgency:"normal",
-        halt_cerebellum: false,
-      }));
-      expect(events).toContainEqual(expect.objectContaining({
-        code: "server_notice_1",
-        summary: `Server system notice: ${notice}`,
-      }));
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          code: "private_notice",
+          urgency: "normal",
+          halt_cerebellum: false,
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          code: "server_notice_1",
+          summary: `Server system notice: ${notice}`,
+        }),
+      );
 
       const blocked = "In order to chat you must be authenticated!";
       chatIngest.handleIncomingSystemMessage(null, blocked);
       await vi.advanceTimersByTimeAsync(800);
-      expect(emitEvent).toHaveBeenLastCalledWith(expect.objectContaining({
-        code: "server_notice_2",
-        summary: `Server system notice: ${blocked}`,
-      }));
+      expect(emitEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          code: "server_notice_2",
+          summary: `Server system notice: ${blocked}`,
+        }),
+      );
 
       await vi.advanceTimersByTimeAsync(7999);
       chatIngest.handleIncomingSystemMessage(null, blocked);
@@ -746,9 +803,11 @@ describe("@omachine/body-minecraft v0.5", () => {
       expect(emitEvent).toHaveBeenCalledTimes(3);
       chatIngest.handleIncomingSystemMessage(null, blocked);
       await vi.advanceTimersByTimeAsync(800);
-      expect(emitEvent).toHaveBeenLastCalledWith(expect.objectContaining({
-        code: "server_notice_3",
-      }));
+      expect(emitEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          code: "server_notice_3",
+        }),
+      );
     } finally {
       reporter.clearPendingTimers();
       vi.useRealTimers();
@@ -758,12 +817,15 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("classifies server system notices cleanly and extracts 1.21.4 NBT/JSON kick reasons", () => {
     expect(classifySystemMessage("<Eric> hello there", "Emily")).toBeNull();
     expect(classifySystemMessage("[Not Secure] <Eric> hi", "Emily")).toBeNull();
-    expect(classifySystemMessage("§cIn order to chat you must be authenticated!", "Emily")?.kind).toBe(
-      "auth_or_blocked",
-    );
-    expect(classifySystemMessage("Eric has requested to teleport to you. Type /tpaccept to accept.", "Emily")?.kind).toBe(
-      "action_request",
-    );
+    expect(
+      classifySystemMessage("§cIn order to chat you must be authenticated!", "Emily")?.kind,
+    ).toBe("auth_or_blocked");
+    expect(
+      classifySystemMessage(
+        "Eric has requested to teleport to you. Type /tpaccept to accept.",
+        "Emily",
+      )?.kind,
+    ).toBe("action_request");
     expect(classifySystemMessage("Respawn point set", "Emily")?.kind).toBe("respawn_set");
     expect(extractDisconnectReason('{"text":"§4Kicked for inactivity"}')).toBe(
       "Kicked for inactivity",
@@ -796,8 +858,12 @@ describe("@omachine/body-minecraft v0.5", () => {
       oxygen: null,
       isSubmerged: false,
     });
-    expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "overworld")).toBe(15);
-    expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 18_000, "clear", "overworld")).toBe(0);
+    expect(
+      computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "overworld"),
+    ).toBe(15);
+    expect(
+      computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 18_000, "clear", "overworld"),
+    ).toBe(0);
 
     const worldRecord = new WorldRecord();
     const store = new ObservationStore({ worldRecord });
@@ -896,10 +962,15 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(follow.azimuthYaw).toBeCloseTo(-Math.PI / 2, 6);
 
     const a1 = expDampAlpha(0.05, 0.2);
-    const a2 = expDampAlpha(0.10, 0.2);
+    const a2 = expDampAlpha(0.1, 0.2);
     expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
 
-    const relay = computeChunkSafeTravelRelay(new Vec3(64, 90, -446), new Vec3(-616, 153, -1644), 38, 0);
+    const relay = computeChunkSafeTravelRelay(
+      new Vec3(64, 90, -446),
+      new Vec3(-616, 153, -1644),
+      38,
+      0,
+    );
     expect(relay.isFinal).toBe(false);
     expect(Math.hypot(relay.x - 64, relay.z - -446)).toBeCloseTo(38, 0);
   });

@@ -15,6 +15,7 @@ export interface CerebellumRuntime {
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
   matches: (target: Target) => boolean;
+  canContinue?: (choice: ActionChoice) => boolean;
   onActionFinished: (
     optionId: string,
     ok: boolean,
@@ -220,24 +221,40 @@ export class CerebellumExecutor {
                 allowDig: false,
               }) as unknown as Parameters<typeof bot.pathfinder.setMovements>[0],
             );
-            const result = await executeAtomicAction(bot, operation.params, {
-              ...runtime,
-              isCancelled: operation.params.action === "chest" ? isCancelled : stale,
-              targetChanged: stale,
-              onSubmitted: () => {
-                submitted = true;
-                this.history.markPending(
-                  id,
-                  `${id} submitted. Inspect the result before repeating.`,
-                );
-              },
-            });
-            if (isCancelled()) return;
-            if (result.ok && operation.params.action !== "give")
-              this.history.resolve(id, !!choice.once, choice.finishAssignment);
-            if (operation.params.action === "give" && submitted)
-              this.history.markPending(id, result.summary);
-            return finish(result.ok, result.summary);
+            const steps = [choice, ...(choice.continuation ?? [])];
+            let completed = 0;
+            for (const step of steps) {
+              if (step.operation.kind !== "act") break;
+              const params = step.operation.params;
+              submitted = false;
+              const changed = () =>
+                isCancelled() ||
+                (!submitted &&
+                  ((!!step.target && !runtime.matches(step.target)) ||
+                    runtime.canContinue?.(step) === false));
+              if (changed() || this.history.blocks(step.id))
+                return finish(false, completed + " confirmed. Recheck the next target.");
+              const result = await executeAtomicAction(bot, params, {
+                ...runtime,
+                isCancelled: params.action === "chest" ? isCancelled : changed,
+                targetChanged: changed,
+                onSubmitted: () => {
+                  submitted = true;
+                  this.history.markPending(
+                    step.id,
+                    step.id + " submitted. Inspect before repeating.",
+                  );
+                },
+              });
+              if (isCancelled()) return;
+              if (result.ok && params.action !== "give")
+                this.history.resolve(step.id, !!step.once, step.finishAssignment);
+              if (params.action === "give" && submitted)
+                this.history.markPending(step.id, result.summary);
+              if (!result.ok || steps.length === 1) return finish(result.ok, result.summary);
+              completed++;
+            }
+            return finish(completed === steps.length, completed + " confirmed.");
           }
         }
       },

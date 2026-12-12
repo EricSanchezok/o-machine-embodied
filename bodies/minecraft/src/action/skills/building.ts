@@ -1,357 +1,277 @@
-/**
- * Action Skill (`action/skills/building.ts`) — Architectural blueprint builder (`BlueprintBuilder`)
- * supporting preset structures (`starter_house`, `watchtower`, `shelter_box`, `bridge`,
- * `fence_enclosure`, `crafting_station`) and custom Brain-supplied voxels, with individual cell requirements.
- *
- * Responsibility: Generate voxel plans, select clear build origins, evaluate material and state matches.
- * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or emit protocol frames.
- */
-
+/** Declarative designs. No site selection, inventory mutation or movement. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-
-import { REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { z } from "zod";
 import { countInventoryItem } from "../../observation/read/sensors.js";
-
 import type { ObservationStore } from "../../observation/record/store.js";
-import type { BlueprintKind, BlueprintProgress } from "../../shared/actions.js";
+import type { BlueprintProgress } from "../../shared/actions.js";
 
-export interface VoxelSpec {
-  dx: number;
-  dy: number;
-  dz: number;
-  /** Optional explicit Minecraft block name; omitted uses preferred/available building block. */
-  block?: string;
-  properties?: Record<string, string | number | boolean>;
-}
-
-export interface BlueprintDefinition {
+const integer = z.number().int().min(-30000000).max(30000000);
+const coordinate = z.tuple([integer, integer, integer]);
+const relative = z.number().int().min(-4096).max(4096);
+const block = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]*$/)
+  .max(96);
+const state = z.record(
+  z.string().regex(/^[a-z][a-z0-9_]*$/),
+  z.union([z.string().max(48), z.number().int(), z.boolean()]),
+);
+const cell = z
+  .object({
+    dx: relative,
+    dy: relative,
+    dz: relative,
+    block: block.optional(),
+    properties: state.optional(),
+  })
+  .strict();
+const shape = z
+  .object({
+    shape: z.enum(["box", "shell", "line", "cylinder", "ellipse"]),
+    from: coordinate,
+    to: coordinate,
+    block,
+    properties: state.optional(),
+    repeat: z.number().int().positive().max(4096).optional(),
+    step: coordinate.optional(),
+  })
+  .strict();
+const design = z
+  .object({
+    name: z.string().trim().min(1).max(48),
+    originX: integer,
+    originY: integer,
+    originZ: integer,
+    material: block.optional(),
+    voxels: z.array(cell).max(100000).optional(),
+    shapes: z.array(shape).max(8192).optional(),
+    editRevision: z.number().int().positive().optional(),
+  })
+  .strict();
+type Design = z.infer<typeof design>;
+type VoxelSpec = z.infer<typeof cell> & { block: string };
+interface BlueprintDefinition {
   name: string;
-  kind: BlueprintKind;
   origin: Vec3;
-  material: string;
+  material?: string;
   revision: number;
   voxels: VoxelSpec[];
 }
+const faces = [
+  [0, -1, 0],
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+  [0, 1, 0],
+] as const;
+const empty = new Set(["air", "cave_air", "void_air"]);
+const key = (v: VoxelSpec) => [v.dx, v.dy, v.dz].join(",");
 
-const BUILDING_MATERIAL_PRIORITY = [
-  "oak_planks",
-  "birch_planks",
-  "spruce_planks",
-  "dark_oak_planks",
-  "acacia_planks",
-  "jungle_planks",
-  "cobblestone",
-  "stone_bricks",
-  "stone",
-  "dirt",
-];
-
-function isExistingBuiltBlock(blockName: string): boolean {
-  return (
-    blockName.endsWith("_planks") ||
-    blockName.endsWith("_door") ||
-    blockName.endsWith("_glass") ||
-    blockName.endsWith("_stairs") ||
-    blockName.endsWith("_slab") ||
-    blockName.endsWith("_fence") ||
-    blockName.endsWith("_bed") ||
-    blockName === "cobblestone" ||
-    blockName === "chest" ||
-    blockName === "furnace" ||
-    blockName === "crafting_table" ||
-    blockName === "glass" ||
-    blockName === "bricks" ||
-    blockName === "stone_bricks"
-  );
-}
-
-export function generatePresetVoxels(kind: BlueprintKind, length = 6): VoxelSpec[] {
-  const voxels: VoxelSpec[] = [];
-  if (kind === "starter_house") {
-    for (let dy = 1; dy <= 3; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dz = -2; dz <= 2; dz++) {
-          const onPerimeter = Math.abs(dx) === 2 || Math.abs(dz) === 2;
-          if (!onPerimeter) continue;
-          const isDoorway = dx === 0 && dz === 2 && (dy === 1 || dy === 2);
-          if (isDoorway) continue;
-          const isCorner = Math.abs(dx) === 2 && Math.abs(dz) === 2;
-          const isWindow =
-            dy === 2 && ((Math.abs(dx) === 2 && dz === 0) || (dx === 0 && dz === -2));
-          if (isCorner) voxels.push({ dx, dy, dz, block: "oak_log" });
-          else if (isWindow) voxels.push({ dx, dy, dz, block: "glass" });
-          else voxels.push({ dx, dy, dz });
-        }
+/** Later writes replace earlier cells, including intentional empty spaces. */
+function compile(bot: Bot, input: Design, base?: BlueprintDefinition) {
+  const cells = new Map(base?.voxels.map((v) => [key(v), v]));
+  const origin = new Vec3(input.originX, input.originY, input.originZ);
+  if (base && (!base.origin.equals(origin) || input.name !== base.name))
+    throw new Error("An edit must keep the design name and origin.");
+  let budget = 500000;
+  const put = (
+    dx: number,
+    dy: number,
+    dz: number,
+    name?: string,
+    properties?: VoxelSpec["properties"],
+  ) => {
+    const material = name ?? input.material;
+    if (
+      !material ||
+      !Object.hasOwn((bot.registry ?? getMinecraftRegistry(bot)).blocksByName, material)
+    )
+      throw new Error("Unknown block: " + (material ?? "missing material"));
+    const y = origin.y + dy;
+    const game = bot.game as { minY?: number; height?: number };
+    const low = game?.minY ?? -64;
+    if (
+      ![dx, dy, dz].every((n) => Number.isInteger(n) && Math.abs(n) <= 4096) ||
+      Math.abs(origin.x + dx) >= 30000000 ||
+      Math.abs(origin.z + dz) >= 30000000 ||
+      y < low ||
+      y >= low + (game?.height ?? 384)
+    )
+      throw new Error("A cell exceeds the local design or world bounds.");
+    const v = { dx, dy, dz, block: material, properties };
+    cells.set(key(v), v);
+    if (cells.size > 100000)
+      throw new Error("Split designs larger than 100000 cells into sections.");
+  };
+  for (const s of input.shapes ?? []) {
+    const [x, y, z] = s.from,
+      [u, v, w] = s.to;
+    const [sx, sy, sz] = s.step ?? [0, 0, 0];
+    const a = Math.abs(x - u),
+      b = Math.abs(y - v),
+      c = Math.abs(z - w);
+    const line = s.shape === "line";
+    const length = Math.max(1, a, b, c);
+    const copies = s.repeat ?? 1;
+    budget -= (line ? length + 1 : (a + 1) * (b + 1) * (c + 1)) * copies;
+    if (budget < 0) throw new Error("Design expansion exceeds 500000 samples. Split the design.");
+    for (let n = 0; n < copies; n++) {
+      const write = (i: number, j: number, k: number) =>
+        put(i + sx * n, j + sy * n, k + sz * n, s.block, s.properties);
+      if (line) {
+        for (let h = 0; h <= length; h++)
+          write(
+            Math.round(x + ((u - x) * h) / length),
+            Math.round(y + ((v - y) * h) / length),
+            Math.round(z + ((w - z) * h) / length),
+          );
+        continue;
       }
-    }
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        voxels.push({ dx, dy: 4, dz, block: "spruce_slab" });
-      }
-    }
-    return voxels;
-  }
-
-  if (kind === "watchtower") {
-    for (const [dx, dz] of [
-      [-1, -1],
-      [1, -1],
-      [-1, 1],
-      [1, 1],
-    ] as const) {
-      voxels.push({ dx, dy: 1, dz, block: "oak_log" });
-    }
-    for (const [dx, dz] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-    ] as const) {
-      voxels.push({ dx, dy: 1, dz, block: "cobblestone" });
-    }
-
-    for (const [dx, dz] of [
-      [-1, -1],
-      [1, -1],
-      [-1, 1],
-      [1, 1],
-    ] as const) {
-      voxels.push({ dx, dy: 2, dz, block: "oak_log" });
-    }
-    for (const [dx, dz] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-    ] as const) {
-      voxels.push({ dx, dy: 2, dz, block: "glass" });
-    }
-
-    for (const [dx, dz] of [
-      [-1, -1],
-      [1, -1],
-      [-1, 1],
-      [1, 1],
-    ] as const) {
-      voxels.push({ dx, dy: 3, dz, block: "oak_log" });
-    }
-    for (const [dx, dz] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-      [0, 0],
-    ] as const) {
-      voxels.push({ dx, dy: 3, dz, block: "birch_planks" });
-    }
-    const overhangRim: Array<[number, number]> = [
-      [-2, -1],
-      [-2, 0],
-      [-2, 1],
-      [2, -1],
-      [2, 0],
-      [2, 1],
-      [-1, -2],
-      [0, -2],
-      [1, -2],
-      [-1, 2],
-      [0, 2],
-      [1, 2],
-    ];
-    for (const [dx, dz] of overhangRim) {
-      voxels.push({ dx, dy: 3, dz, block: "spruce_planks" });
-    }
-
-    for (const [dx, dz] of [
-      [-1, -1],
-      [1, -1],
-      [-1, 1],
-      [1, 1],
-    ] as const) {
-      voxels.push({ dx, dy: 4, dz, block: "oak_log" });
-    }
-    for (const [dx, dz] of overhangRim) {
-      voxels.push({ dx, dy: 4, dz, block: "oak_fence" });
-    }
-
-    for (const [dx, dz] of [
-      [-1, -1],
-      [1, -1],
-      [-1, 1],
-      [1, 1],
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-      [0, 0],
-    ] as const) {
-      voxels.push({ dx, dy: 5, dz, block: "spruce_slab" });
-    }
-    for (const [dx, dz] of [
-      [-2, 0],
-      [2, 0],
-      [0, -2],
-      [0, 2],
-    ] as const) {
-      voxels.push({ dx, dy: 5, dz, block: "lantern" });
-    }
-    return voxels;
-  }
-
-  if (kind === "shelter_box") {
-    for (let dy = 1; dy <= 2; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          if (dx === 0 && dz === 0) continue;
-          if (dx === 0 && dz === 1 && dy <= 2) continue;
-          voxels.push({ dx, dy, dz });
-        }
-      }
-    }
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        voxels.push({ dx, dy: 3, dz });
-      }
-    }
-    return voxels;
-  }
-
-  if (kind === "bridge") {
-    const span = Math.max(3, Math.min(16, Math.round(length)));
-    for (let step = 0; step < span; step++) {
-      voxels.push({ dx: step, dy: 0, dz: 0 });
-      voxels.push({ dx: step, dy: 0, dz: 1 });
-    }
-    return voxels;
-  }
-
-  if (kind === "fence_enclosure") {
-    for (let dx = -3; dx <= 3; dx++) {
-      for (let dz = -3; dz <= 3; dz++) {
-        const onPerimeter = Math.abs(dx) === 3 || Math.abs(dz) === 3;
-        if (!onPerimeter) continue;
-        if (dx === 0 && dz === 3) continue;
-        voxels.push({ dx, dy: 1, dz });
-      }
-    }
-    return voxels;
-  }
-
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dz = -1; dz <= 1; dz++) {
-      voxels.push({ dx, dy: 1, dz });
+      const inside = (i: number, k: number) =>
+        ((2 * i - a) / (a + 1)) ** 2 + ((2 * k - c) / (c + 1)) ** 2 <= 1;
+      for (let i = 0; i <= a; i++)
+        for (let j = 0; j <= b; j++)
+          for (let k = 0; k <= c; k++) {
+            if (s.shape === "shell" && i && i < a && j && j < b && k && k < c) continue;
+            if (s.shape === "cylinder" || s.shape === "ellipse") {
+              if (!inside(i, k)) continue;
+              if (
+                s.shape === "ellipse" &&
+                inside(i + 1, k) &&
+                inside(i - 1, k) &&
+                inside(i, k + 1) &&
+                inside(i, k - 1)
+              )
+                continue;
+            }
+            write(Math.min(x, u) + i, Math.min(y, v) + j, Math.min(z, w) + k);
+          }
     }
   }
-  return voxels;
+  for (const v of input.voxels ?? []) put(v.dx, v.dy, v.dz, v.block, v.properties);
+  if (!cells.size || (!input.voxels?.length && !input.shapes?.length))
+    throw new Error("Supply at least one shape or voxel.");
+  return {
+    name: input.name,
+    origin,
+    material: input.material,
+    voxels: [...cells.values()].sort((a, b) => {
+      if (a.block === "air") return b.block === "air" ? b.dy - a.dy : -1;
+      return b.block === "air" ? 1 : a.dy - b.dy || a.dz - b.dz || a.dx - b.dx;
+    }),
+  };
 }
 
 export class BlueprintBuilder {
   private revision = 0;
-  private activeBlueprint: BlueprintDefinition | null = null;
-
-  getActive(): BlueprintDefinition | null {
-    return this.activeBlueprint;
+  private active: BlueprintDefinition | null = null;
+  getActive() {
+    return this.active;
   }
-
-  clear(): void {
-    this.activeBlueprint = null;
+  clear() {
+    this.active = null;
   }
-
-  /**
-   * Registers a blueprint and selects a clean open origin if coordinates were omitted.
-   */
-  registerBlueprint(
+  registerBlueprint(bot: Bot, params: Design) {
+    const input = design.parse(params);
+    if (input.editRevision !== undefined && input.editRevision !== this.active?.revision)
+      throw new Error("The design changed. Inspect the current revision before editing.");
+    const compiled = compile(bot, input, input.editRevision ? this.active! : undefined);
+    this.active = { ...compiled, revision: ++this.revision };
+    return this.active;
+  }
+  evaluateProgress(
     bot: Bot,
-    params: {
-      name: string;
-      kind: BlueprintKind;
-      material?: string;
-      originX?: number;
-      originY?: number;
-      originZ?: number;
-      length?: number;
-      voxels?: VoxelSpec[];
-    },
-  ): BlueprintDefinition {
-    const rawVoxels =
-      params.kind === "custom" && params.voxels && params.voxels.length > 0
-        ? params.voxels.slice(0, 400)
-        : generatePresetVoxels(params.kind, params.length);
-
-    // Preserve layer-internal support order while building strictly bottom-up by `dy`.
-    const sortedVoxels = [...rawVoxels].sort((a, b) => a.dy - b.dy);
-
-    const origin =
-      params.originX !== undefined && params.originZ !== undefined
-        ? this.resolveGroundOrigin(bot, params.originX, params.originY, params.originZ)
-        : this.findClearSiteNear(bot, sortedVoxels);
-
-    this.activeBlueprint = {
-      name: params.name.trim() || params.kind,
-      kind: params.kind,
-      origin,
-      revision: ++this.revision,
-      material:
-        params.material?.trim() ||
-        BUILDING_MATERIAL_PRIORITY.find((name) => countInventoryItem(bot, name) > 0) ||
-        "oak_planks",
-      voxels: sortedVoxels,
-    };
-    return this.activeBlueprint;
-  }
-
-  /** Re-evaluate the entire team result, including cells someone else changed. */
-  evaluateProgress(bot: Bot, store: ObservationStore): BlueprintProgress | null {
-    const plan = this.activeBlueprint;
+    store: ObservationStore,
+    page?: { offset: number; limit: number },
+  ): BlueprintProgress | null {
+    const plan = this.active;
     if (!plan) return null;
+    const footprint = new Set<string>();
     const cells: BlueprintProgress["cells"] = [];
     const missing: Record<string, number> = {};
     let placed = 0,
       unknown = 0,
-      conflicts = 0;
-    for (const voxel of plan.voxels) {
-      const pos = plan.origin.offset(voxel.dx, voxel.dy, voxel.dz);
+      conflicts = 0,
+      clear = 0;
+    const here = bot.entity.position;
+    const local: Array<{ index: number; distance: number }> = [];
+    const total = plan.voxels.length;
+    for (let index = 0; index < total; index++) {
+      const v = plan.voxels[index]!;
+      const pos = plan.origin.offset(v.dx, v.dy, v.dz);
+      if (here.distanceTo(pos) <= 32) footprint.add([pos.x, pos.y, pos.z].join(","));
       const block = bot.blockAt(pos);
-      const expected = voxel.block || plan.material;
-      const properties = block?.getProperties?.() as Record<string, unknown> | undefined;
+      const vacant = block && empty.has(block.name);
       const matches =
-        block?.name === expected &&
-        Object.entries(voxel.properties ?? {}).every(([key, value]) => properties?.[key] === value);
+        block &&
+        (block.name === v.block || (vacant && v.block === "air")) &&
+        (!v.properties ||
+          Object.entries(v.properties).every(
+            ([k, value]) => (block.getProperties() as Record<string, unknown>)[k] === value,
+          ));
       if (matches) {
         placed++;
         continue;
       }
+      if (!block) unknown++;
+      else if (v.block === "air") clear++;
+      else if (!vacant) conflicts++;
+      if (
+        block &&
+        v.block !== "air" &&
+        v.properties?.half !== "upper" &&
+        v.properties?.part !== "head"
+      )
+        missing[v.block] = (missing[v.block] ?? 0) + 1;
+      if (page) {
+        if (index >= page.offset && index < page.offset + page.limit)
+          local.push({ index, distance: 0 });
+      } else if (block) {
+        const distance = here.distanceTo(pos);
+        if (distance <= 16) local.push({ index, distance });
+      }
+    }
+    if (!page) local.sort((a, b) => a.distance - b.distance || a.index - b.index);
+    let ready = false;
+    for (const { index } of local) {
+      const v = plan.voxels[index]!;
+      const pos = plan.origin.offset(v.dx, v.dy, v.dz);
+      const block = bot.blockAt(pos);
       const state = !block
         ? "unknown"
-        : block.name === "air" || block.name === "cave_air"
-          ? "empty"
-          : "conflict";
-      if (state === "unknown") unknown++;
-      if (state === "conflict") conflicts++;
-      if (state === "empty") missing[expected] = (missing[expected] ?? 0) + 1;
+        : v.block === "air"
+          ? "clear"
+          : empty.has(block.name)
+            ? "empty"
+            : "conflict";
       const supported =
         state === "empty" &&
-        [
-          [0, -1, 0],
-          [1, 0, 0],
-          [-1, 0, 0],
-          [0, 0, 1],
-          [0, 0, -1],
-          [0, 1, 0],
-        ].some(([x, y, z]) => bot.blockAt(pos.offset(x!, y!, z!))?.boundingBox === "block");
-      cells.push({
-        pos,
-        ref: store.blockRef(pos),
-        expected,
-        properties: voxel.properties,
-        actual: block?.name ?? null,
-        state,
-        supported,
-      });
+        faces.some(([x, y, z]) => bot.blockAt(pos.offset(x, y, z))?.boundingBox === "block");
+      const buildable =
+        supported &&
+        v.properties?.half !== "upper" &&
+        v.properties?.part !== "head" &&
+        countInventoryItem(bot, v.block) > 0;
+      ready ||= buildable;
+      if (page || cells.length < 24 || buildable || state === "clear")
+        cells.push({
+          index,
+          pos,
+          ref: store.blockRef(pos),
+          expected: v.block,
+          properties: v.properties,
+          actual: block?.name ?? null,
+          actualProperties: v.properties && block ? block.getProperties() : undefined,
+          state,
+          supported,
+        });
+      if (!page && cells.length >= 80) break;
     }
-    const total = plan.voxels.length;
-    return {
+    const progress: BlueprintProgress = {
       name: plan.name,
-      kind: plan.kind,
       revision: plan.revision,
       origin: plan.origin.clone(),
       material: plan.material,
@@ -360,116 +280,14 @@ export class BlueprintBuilder {
       remaining: total - placed,
       unknown,
       conflicts,
+      clear,
       missing,
       cells,
-      pctDone: total ? Math.round((100 * placed) / total) : 0,
-      readyToBuildNow: cells.some(
-        (cell) => cell.supported && !cell.properties && countInventoryItem(bot, cell.expected) > 0,
-      ),
-      complete: placed === total && total > 0,
+      pctDone: Math.floor((100 * placed) / total),
+      readyToBuildNow: ready,
+      complete: placed === total,
     };
-  }
-
-  private resolveGroundOrigin(bot: Bot, x: number, y: number | undefined, z: number): Vec3 {
-    const roundedX = Math.round(x);
-    const roundedZ = Math.round(z);
-    if (y !== undefined) return new Vec3(roundedX, Math.round(y), roundedZ);
-
-    const referenceY = Math.floor(bot.entity.position.y);
-    for (let dy = 3; dy >= -4; dy--) {
-      const supportBlock = bot.blockAt(new Vec3(roundedX, referenceY + dy, roundedZ));
-      const aboveBlock = bot.blockAt(new Vec3(roundedX, referenceY + dy + 1, roundedZ));
-      if (
-        supportBlock &&
-        !REPLACEABLE_BLOCK_NAMES.has(supportBlock.name) &&
-        aboveBlock &&
-        REPLACEABLE_BLOCK_NAMES.has(aboveBlock.name)
-      ) {
-        return new Vec3(roundedX, referenceY + dy, roundedZ);
-      }
-    }
-    return new Vec3(roundedX, referenceY - 1, roundedZ);
-  }
-
-  /**
-   * Scores nearby candidate origins and selects open, flat ground with clear air above and
-   * zero overlap with existing constructed blocks.
-   */
-  private findClearSiteNear(bot: Bot, voxels: VoxelSpec[]): Vec3 {
-    const baseCell = bot.entity.position.floored();
-    let bestOrigin = this.resolveGroundOrigin(bot, baseCell.x + 5, undefined, baseCell.z);
-    let bestScore = Number.NEGATIVE_INFINITY;
-
-    const candidateOffsets: Array<[number, number]> = [
-      [8, 0],
-      [-8, 0],
-      [0, -8],
-      [0, 8],
-      [8, -8],
-      [-8, -8],
-      [8, 8],
-      [-8, 8],
-      [11, 0],
-      [-11, 0],
-      [0, -11],
-      [0, 11],
-      [10, -5],
-      [-10, -5],
-    ];
-
-    for (const [offsetX, offsetZ] of candidateOffsets) {
-      const origin = this.resolveGroundOrigin(
-        bot,
-        baseCell.x + offsetX,
-        undefined,
-        baseCell.z + offsetZ,
-      );
-      let score = 0;
-      let overlapsBuiltStructure = false;
-
-      for (let dx = -6; dx <= 6 && !overlapsBuiltStructure; dx++) {
-        for (let dz = -6; dz <= 6 && !overlapsBuiltStructure; dz++) {
-          for (let dy = 0; dy <= 5; dy++) {
-            const block = bot.blockAt(origin.offset(dx, dy, dz));
-            if (block && isExistingBuiltBlock(block.name)) {
-              overlapsBuiltStructure = true;
-              break;
-            }
-          }
-        }
-      }
-      if (overlapsBuiltStructure) {
-        score -= 500;
-      }
-
-      for (const voxel of voxels) {
-        const cellBlock = bot.blockAt(origin.offset(voxel.dx, voxel.dy, voxel.dz));
-        if (cellBlock && REPLACEABLE_BLOCK_NAMES.has(cellBlock.name)) {
-          score += 2;
-        } else {
-          score -= 8;
-        }
-        if (voxel.dy === 1) {
-          const floorBlock = bot.blockAt(origin.offset(voxel.dx, 0, voxel.dz));
-          if (
-            floorBlock &&
-            !REPLACEABLE_BLOCK_NAMES.has(floorBlock.name) &&
-            floorBlock.name !== "water" &&
-            floorBlock.name !== "lava"
-          ) {
-            score += 3;
-          } else {
-            score -= 6;
-          }
-        }
-      }
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestOrigin = origin;
-      }
-    }
-
-    return bestOrigin;
+    Object.defineProperty(progress, "footprint", { value: footprint, enumerable: false });
+    return progress;
   }
 }

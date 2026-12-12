@@ -31,22 +31,14 @@ export interface AtomicActionParams {
   replant?: boolean;
 }
 
-export type BlueprintKind =
-  | "starter_house"
-  | "watchtower"
-  | "shelter_box"
-  | "bridge"
-  | "fence_enclosure"
-  | "crafting_station"
-  | "custom";
-
 /** Verified world matches cover the team. They do not attribute placement to a player. */
 export interface BlueprintProgress {
   name: string;
-  kind: BlueprintKind;
+  clear: number;
+  footprint?: ReadonlySet<string>;
   revision: number;
   origin: Vec3;
-  material: string;
+  material?: string;
   placed: number;
   total: number;
   remaining: number;
@@ -54,12 +46,14 @@ export interface BlueprintProgress {
   conflicts: number;
   missing: Record<string, number>;
   cells: Array<{
+    index: number;
+    actualProperties?: Record<string, unknown>;
     pos: Vec3;
     ref: string;
     expected: string;
     properties?: Record<string, string | boolean | number>;
     actual: string | null;
-    state: "empty" | "conflict" | "unknown";
+    state: "empty" | "conflict" | "unknown" | "clear";
     supported: boolean;
   }>;
   pctDone: number;

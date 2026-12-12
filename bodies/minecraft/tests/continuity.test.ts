@@ -52,7 +52,6 @@ it("remembers the death scene across respawn without retaining live references",
 it("keeps a declared air-level origin above the foundation", () => {
   const bot = { blockAt: (p: Vec3) => ({ name: p.y < 65 ? "stone" : "air" }) } as unknown as Bot;
   const plan = new BlueprintBuilder().registerBlueprint(bot, {
-    kind: "custom",
     name: "platform",
     material: "oak_planks",
     originX: 2,

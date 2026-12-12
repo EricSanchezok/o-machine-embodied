@@ -217,7 +217,7 @@ describe("Building and self-care", () => {
     const w = world();
     w.plan.registerBlueprint(w.bot, {
       name: "wall",
-      kind: "custom",
+
       originX: 0,
       originY: 63,
       originZ: 0,
@@ -235,7 +235,7 @@ describe("Building and self-care", () => {
     const w = construction();
     w.plan.registerBlueprint(w.bot, {
       name: "door",
-      kind: "custom",
+
       originX: 0,
       originY: 63,
       originZ: 0,
@@ -250,7 +250,7 @@ describe("Building and self-care", () => {
   it("17 a protected opening stays open", () =>
     expect(
       construction()
-        .menu({ protected: [location] })
+        .menu({ build_revision: 1, allowed: ["place"], protected: [location] })
         .actions.has("place:birch_planks:2,64,0"),
     ).toBe(false));
   it("18 credits a teammate's matching work without another placement", () => {
@@ -263,7 +263,6 @@ describe("Building and self-care", () => {
     const w = construction();
     const original = w.plan.getActive()?.revision;
     const changed = w.plan.registerBlueprint(w.bot, {
-      kind: "custom",
       name: "wall",
       originX: 2,
       originZ: 0,
@@ -299,7 +298,10 @@ describe("Building and self-care", () => {
   });
   it("24 night does not remove the last buildable cell", () => {
     const w = construction();
-    expect(w.menu().actions.get("place:birch_planks:2,64,0")?.blueprintRevision).toBe(1);
+    expect(
+      w.menu({ build_revision: 1, allowed: ["place"] }).actions.get("place:birch_planks:2,64,0")
+        ?.blueprintRevision,
+    ).toBe(1);
   });
   it("25 light changes refresh time of day without a chat message", () => {
     const w = world();
@@ -591,7 +593,7 @@ describe("Lifecycle and asynchronous decisions", () => {
         ?.filter((t) => t.effect?.type === "read_only")
         .map((t) => t.name)
         .sort(),
-    ).toEqual(["query", "server_status"]);
+    ).toEqual(["inspect_blueprint", "query", "server_status"]);
   });
   it("59 a cancelled action cannot finish under a new owner", async () => {
     const { bot } = world();
@@ -664,5 +666,71 @@ describe("Lifecycle and asynchronous decisions", () => {
     const f = w.frame();
     expect(f.cues?.[0]?.source).toBe("minecraft_player");
     expect(f.options?.some((o) => o.id === "open_every_chest")).toBe(false);
+  });
+});
+
+describe("Design geometry, limits and permission", () => {
+  it("retains cells beyond a first page and preserves the design on an invalid edit", () => {
+    const w = world();
+    const input = { name: "terraces", originX: 0, originY: 64, originZ: 0 };
+    const design = w.plan.registerBlueprint(w.bot, {
+      ...input,
+      shapes: [
+        { shape: "box", from: [0, 0, 0], to: [41, 0, 39], block: "stone" },
+        {
+          shape: "ellipse",
+          from: [2, 1, 2],
+          to: [8, 3, 8],
+          block: "bricks",
+          repeat: 3,
+          step: [10, 0, 0],
+        },
+        { shape: "line", from: [1, 1, 1], to: [5, 5, 1], block: "oak_planks" },
+      ],
+    });
+    expect(design.voxels.length).toBeGreaterThan(1640);
+    expect(
+      w.plan
+        .evaluateProgress(w.bot, w.store, { offset: 401, limit: 16 })
+        ?.cells.map((c) => c.index),
+    ).toEqual(Array.from({ length: 16 }, (_, i) => 401 + i));
+    expect(() =>
+      w.plan.registerBlueprint(w.bot, {
+        ...input,
+        editRevision: 1,
+        shapes: [{ shape: "box", from: [0, 0, 0], to: [1000, 1000, 1000], block: "stone" }],
+      }),
+    ).toThrow();
+    expect(w.plan.getActive()).toBe(design);
+    const revised = w.plan.registerBlueprint(w.bot, {
+      ...input,
+      editRevision: 1,
+      voxels: [{ dx: 1, dy: 0, dz: 0, block: "air" }],
+    });
+    expect(revised.voxels.length).toEqual(design.voxels.length);
+    expect(revised.voxels[0]?.block).toBe("air");
+    expect(() => w.plan.registerBlueprint(w.bot, { ...input, editRevision: 1 })).toThrow();
+  });
+  it("exposes a variable run only under the corresponding revision and splits at protections", () => {
+    const w = world();
+    w.plan.registerBlueprint(w.bot, {
+      name: "sill",
+      originX: 0,
+      originY: 64,
+      originZ: 0,
+      shapes: [{ shape: "line", from: [2, 0, 0], to: [7, 0, 0], block: "birch_planks" }],
+    });
+    const rows = (params: Record<string, unknown>) =>
+      [...w.menu({ allowed: ["place"], ...params }).actions.values()].filter((a) => a.continuation);
+    expect(rows({})).toHaveLength(0);
+    expect(rows({ build_revision: 2 })).toHaveLength(0);
+    expect(rows({ build_revision: 1 })[0]?.continuation).toHaveLength(5);
+    expect(
+      rows({ build_revision: 1, protected: [new Vec3(4, 64, 0)] }).map(
+        (r) => r.continuation!.length,
+      ),
+    ).toEqual([1, 2]);
+    expect(rows({ build_revision: 1, once: true })).toHaveLength(0);
+    expect(rows({ build_revision: 1, reserve: { birch_planks: 31 } })).toHaveLength(0);
   });
 });

@@ -14,3 +14,5 @@ This file tracks wire compatibility between `o-machine`'s `om-ext-embodied` exte
 
 - **`om-body/0-beta`**: Additive optional JSON fields are backwards-compatible; breaking envelope or OMBF header changes increment the protocol version string (for example `om-body/1`).
 - **Golden vectors**: Every SDK (Python, TypeScript, and future C#/Java/Rust SDKs) MUST pass byte-level tests against [vectors/ombf_sample.json](vectors/ombf_sample.json), [vectors/handshake_sample.json](vectors/handshake_sample.json), and [vectors/perception_sample.json](vectors/perception_sample.json).
+
+Body skills may declare `requires`. Each entry names a versioned interface and a nonempty list of operations. The actor must be able to call all operations in each entry on a single compatible group. The host resolves an explicitly declared `json_blob` string to JSON data before a Body invocation. The Body validates the data as it would inline geometry.

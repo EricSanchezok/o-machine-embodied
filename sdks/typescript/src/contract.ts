@@ -115,6 +115,7 @@ export const CapabilitySpecSchema = z.object({
 export type CapabilitySpec = z.infer<typeof CapabilitySpecSchema>;
 
 export const BodySkillSpecSchema = z.object({
+  requires: z.array(z.object({interface:z.string().regex(/^[a-z0-9-]+@[0-9]+[.][0-9]+$/),operations:z.array(z.string().min(1)).min(1).max(64)})).max(32).optional(),
   name: z.string().min(1),
   description: z.string().min(1),
   content: z.string().min(1),

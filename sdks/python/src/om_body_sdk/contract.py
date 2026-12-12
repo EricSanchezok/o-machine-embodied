@@ -116,7 +116,13 @@ class CapabilitySpec(BaseModel):
     interrupt_policy: InterruptPolicy = InterruptPolicy.CANCEL
 
 
+class SkillRequirement(BaseModel):
+    interface: str = Field(pattern=r"^[a-z0-9-]+@[0-9]+[.][0-9]+$")
+    operations: list[str] = Field(min_length=1, max_length=64)
+
+
 class BodySkillSpec(BaseModel):
+    requires: list[SkillRequirement] = Field(default_factory=list, max_length=32)
     name: str
     description: str
     content: str

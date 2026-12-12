@@ -34,3 +34,9 @@ For ongoing work, put the goal and stopping point in the agreement. Use `params`
 ## Materials and production
 
 Check a recipe's output and ingredients before crafting. Choose a variant with exact ingredient counts when materials matter. For smelting, select the furnace at its position, start a batch, do other work while it cooks and check before collecting the observed output stack. Loading a furnace confirms the input only. For precise placement, include the required block state and inspect mismatches before changing neighboring blocks.
+
+## Designing and revising
+
+Survey before choosing an origin. Decide the form, proportions, materials, access, usable interior and how to reach upper work. Leave other people's work out of the footprint. Plan the order of clearance, supports, construction, access and removal of temporary work. An explicit air cell asks to clear space.
+
+Save a design and inspect it. Assign the exact build_revision for agreed work. Include the operations needed for that stage. Use destination to travel without restricting work to one cell. Keep target for a single exact interaction. A revised plan needs a new agreement. When blocked, check mismatches, inventory changes and safe approaches. Inspect the finished result before reporting success.

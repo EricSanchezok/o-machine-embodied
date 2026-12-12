@@ -52,6 +52,7 @@ export interface ActionChoice {
   window?: number;
   slotItem?: string;
   blueprintRevision?: number;
+  continuation?: ActionChoice[];
   once?: boolean;
   finishAssignment?: boolean;
   inventory?: Record<string, number>;
@@ -90,6 +91,7 @@ export function buildDecisionMenu(
   const reserve = (params.reserve ?? {}) as Record<string, number>;
   const available = (name: string) => (view.inventoryCounts[name] ?? 0) - (reserve[name] ?? 0);
   const site = params.target as Vec3 | undefined;
+  const destination = (params.destination ?? site) as Vec3 | undefined;
   const atSite = (pos: Vec3) => !site || pos.equals(site);
   const protectedCells = (params.protected ?? []) as Vec3[];
   const mutable = (pos: Vec3) => atSite(pos) && !protectedCells.some((cell) => pos.equals(cell));
@@ -197,6 +199,7 @@ export function buildDecisionMenu(
   offerHarvest();
   offerInventoryActions();
   offerConstruction();
+  if (!params.once && !params.strict_count) offerRuns();
 
   const axes: DecisionAxisSpec[] = [
     {
@@ -396,12 +399,12 @@ export function buildDecisionMenu(
       gaze.set(id, { pos, ref, block: name });
       gazeChoices[id] = `Look at the ${name} to the ${bearing}, ${distance_m}m away`;
     }
-    if (site)
+    if (destination)
       move(
         "travel",
-        "visit:" + coordinate(point(site)),
-        "Go to the agreed site " + coordinate(point(site)),
-        { pos: point(site), ref: null },
+        "visit:" + coordinate(point(destination)),
+        "Go to " + coordinate(point(destination)),
+        { pos: point(destination), ref: null },
       );
     for (const landmark of view.landmarks)
       move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
@@ -515,7 +518,7 @@ export function buildDecisionMenu(
         continue;
       if (
         !mutable(pos) ||
-        building?.cells.some((c) => c.pos.equals(pos)) ||
+        building?.footprint?.has(coordinate(pos)) ||
         ("near_build" in resource && resource.near_build) ||
         pos.equals(view.position.floored().offset(0, -1, 0))
       )
@@ -550,7 +553,12 @@ export function buildDecisionMenu(
         act("use:" + name, "Use held " + name, { action: "use", target: name });
       if (params.discard === true && item === name && available(name) >= count)
         act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
-      if (building || !view.placeable.includes(name) || (item && name !== item)) continue;
+      if (
+        (building && (!site || building.footprint?.has(coordinate(point(site))))) ||
+        !view.placeable.includes(name) ||
+        (item && name !== item)
+      )
+        continue;
       for (const { pos, ref } of view.airSpaces) {
         if (
           !mutable(pos) ||
@@ -584,31 +592,119 @@ export function buildDecisionMenu(
   }
 
   function offerConstruction() {
-    if (building) {
-      if (building.conflicts || building.unknown)
-        topics.plan = `${building.name} has ${building.conflicts} mismatched and ${building.unknown} unobserved cells. Inspect before changing the plan.`;
-      for (const cell of building.cells) {
-        const { pos, expected } = cell;
-        if (
-          cell.state !== "empty" ||
-          !cell.supported ||
-          !mutable(pos) ||
-          cell.properties ||
-          available(expected) < 1
+    if (!building || params.build_revision === undefined) return;
+    if (params.build_revision !== building.revision) {
+      topics.plan = "Design revision changed. Review the new plan before working.";
+      return;
+    }
+    if (building.conflicts || building.unknown)
+      topics.plan =
+        building.name +
+        " has " +
+        building.conflicts +
+        " conflicts and " +
+        building.unknown +
+        " unknown cells.";
+    for (const cell of building.cells) {
+      const { pos, expected, actual } = cell;
+      if (
+        !actual ||
+        !mutable(pos) ||
+        view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4) ||
+        view.position.distanceTo(pos) < 1.25
+      )
+        continue;
+      const target = { pos, ref: cell.ref, block: actual };
+      if (
+        cell.state === "clear" &&
+        allowed?.has("mine") &&
+        !/(chest|barrel|shulker_box|furnace|hopper|water|lava|bedrock|spawner|sign|_bed)$/.test(
+          actual,
         )
-          continue;
-        if (
-          view.players.some((player) => point(player.pos).distanceTo(pos) < 1.4) ||
-          view.position.distanceTo(pos) < 1.25
-        )
-          continue;
-        const target = { pos, ref: cell.ref, block: cell.actual! };
+      ) {
         act(
-          `place:${expected}:${coordinate(pos)}`,
-          `Build ${building.name}: ${expected} @${coordinate(pos)}`,
-          { action: "place", target: expected, pos },
+          "clear:" + coordinate(pos),
+          "Clear " + actual + " for " + building.name + " @" + coordinate(pos),
+          { action: "mine", target: actual, pos, count: 1 },
           target,
         );
+      } else if (
+        cell.supported &&
+        available(expected) > 0 &&
+        cell.properties?.half !== "upper" &&
+        cell.properties?.part !== "head"
+      ) {
+        act(
+          "place:" + expected + ":" + coordinate(pos),
+          "Build " + building.name + ": " + expected + " @" + coordinate(pos),
+          { action: "place", target: expected, pos, properties: cell.properties },
+          target,
+        );
+      }
+    }
+  }
+
+  // Offer a run alongside its individual operations. Never infer a second
+  // target that the player or the current observation did not permit.
+  function offerRuns() {
+    const rows = new Map<string, ActionChoice[]>();
+    for (const choice of actions.values()) {
+      if (choice.operation.kind !== "act" || !choice.target) continue;
+      const a = choice.operation.params;
+      if (!["mine", "place"].includes(a.action) || a.replant) continue;
+      const p = choice.target.pos;
+      for (const axis of ["x", "z"] as const) {
+        const key = [
+          axis,
+          choice.id.split(":")[0],
+          a.target,
+          JSON.stringify(a.properties),
+          p.y,
+          p[axis === "x" ? "z" : "x"],
+        ].join("/");
+        const row = rows.get(key) ?? [];
+        row.push(choice);
+        rows.set(key, row);
+      }
+    }
+    for (const [key, row] of rows) {
+      const axis = key[0] as "x" | "z";
+      const index = (choice: ActionChoice) => choice.target!.pos[axis];
+      row.sort((a, b) => index(a) - index(b));
+      for (let start = 0; start < row.length; ) {
+        let end = start + 1;
+        while (end < row.length && index(row[end]!) === index(row[end - 1]!) + 1) end++;
+        const run = row.slice(start, end);
+        start = end;
+        if (run.length < 2) continue;
+        if (
+          run.at(-1)!.target!.pos.distanceTo(view.position) <
+          run[0]!.target!.pos.distanceTo(view.position)
+        )
+          run.reverse();
+        const first = run[0]!;
+        if (first.operation.kind !== "act") continue;
+        const a = first.operation.params;
+        if (a.action === "place") run.splice(Math.max(0, available(a.target!)));
+        if (run.length < 2) continue;
+        const id = "row:" + axis + ":" + first.id;
+        act(
+          id,
+          a.action +
+            " " +
+            a.target +
+            " ×" +
+            run.length +
+            " from " +
+            coordinate(first.target!.pos) +
+            " to " +
+            coordinate(run.at(-1)!.target!.pos) +
+            " while clear",
+          a,
+          first.target,
+        );
+        const choice = actions.get(id);
+        if (choice) choice.continuation = run.slice(1);
       }
     }
   }

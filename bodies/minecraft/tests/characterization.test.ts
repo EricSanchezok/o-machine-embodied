@@ -286,7 +286,7 @@ async function captureBaselineBundle() {
   const blueprints = new BlueprintBuilder();
   blueprints.registerBlueprint(bot, {
     name: "tower",
-    kind: "watchtower",
+    shapes: [{ shape: "shell", from: [0, 1, 0], to: [4, 5, 4], block: "oak_planks" }],
     originX: 8,
     originY: 63,
     originZ: 8,
@@ -340,7 +340,7 @@ async function captureBaselineBundle() {
       serverLabel: "play.example.test:25565",
       store,
     }),
-    blueprintProgress: blueprints.evaluateProgress(bot,store),
+    blueprintProgress: blueprints.evaluateProgress(bot, store),
     activeExecution: {
       action_id: "follow:Eric",
       elapsed_ms: 1_500,
