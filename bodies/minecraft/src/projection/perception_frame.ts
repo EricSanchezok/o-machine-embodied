@@ -102,7 +102,7 @@ export function buildProjectedWorldView(
   const skyMood = deriveSkyMood(snapshot.weather, snapshot.timePhase);
   const vantage = deriveVantage(
     snapshot.depthBand,
-    snapshot.roundedPos.y,
+    snapshot.feetCell.y,
     snapshot.waterNearby,
     snapshot.biome,
   );
@@ -184,7 +184,7 @@ function formatWorldSnapshotToFrame(
   const hudBrief = view.hud.action_bar ? ` | hud: ${view.hud.action_bar.slice(0, 60)}` : "";
 
   const summaryText = metadata.redactor.scrub(
-    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.roundedPos.x},${view.roundedPos.y},${view.roundedPos.z}) hp=${view.health}/20 food=${view.food}/20 light=${view.lightLevel} | ${playerBrief} | ${hostileBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
+    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${view.health}/20 food=${view.food}/20 light=${view.lightLevel} | ${playerBrief} | ${hostileBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
   );
 
   const landmarks = view.landmarks.slice(0, 8).map((landmark) => ({

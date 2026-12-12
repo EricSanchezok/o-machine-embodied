@@ -84,7 +84,7 @@ export interface ConnectedWorldSnapshot {
   hasFurnaceAndFuel: boolean;
   serverLabel: string | null;
   position: Vec3;
-  roundedPos: { x: number; y: number; z: number };
+  feetCell: { x: number; y: number; z: number };
   health: number | null;
   food: number | null;
   saturation: number | null;
@@ -175,11 +175,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
 
   const bot = input.bot;
   const position = bot.entity.position.clone();
-  const roundedPos = {
-    x: Math.round(position.x),
-    y: Math.round(position.y),
-    z: Math.round(position.z),
-  };
+  const feetCell = position.floored();
 
   const health = bot.health ?? null;
   const food = bot.food ?? null;
@@ -216,7 +212,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       ? null
       : computeEffectiveLightLevel(light, timeOfDay, weather, dimension);
   const depthBand: ConnectedWorldSnapshot["depthBand"] =
-    roundedPos.y <= 0 ? "deep_slate" : roundedPos.y <= 52 ? "shallow_cave" : "surface";
+    feetCell.y <= 0 ? "deep_slate" : feetCell.y <= 52 ? "shallow_cave" : "surface";
   const facing = getCompassDirectionFromDelta(-Math.sin(bot.entity.yaw), -Math.cos(bot.entity.yaw));
   const onlinePlayers = listedPlayerNames(bot);
   const {
@@ -341,7 +337,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       carried.some((item) => isValidFuel(item.name)) && nearbyFurnaceDistance !== null,
     serverLabel: input.serverLabel,
     position,
-    roundedPos,
+    feetCell,
     health,
     food,
     saturation,

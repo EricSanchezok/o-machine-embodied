@@ -42,7 +42,7 @@ Check a recipe's output and ingredients before crafting. Choose a variant with e
 
 Survey before choosing an origin. Decide the form, proportions, materials, access, usable interior and how to reach upper work. Leave other people's work out of the footprint. Plan the order of clearance, supports, construction, access and removal of temporary work. An explicit air cell asks to clear space.
 
-Save a design and inspect it. Assign the exact build_revision for agreed work. Include the operations needed for that stage. Use destination to travel without restricting work to one cell. Keep target for a single exact interaction. A revised plan needs a new agreement. When blocked, check mismatches, inventory changes and safe approaches. Inspect the finished result before reporting success.
+Save a design and inspect it. Assign the exact build_revision for agreed work. Include the operations needed for that stage. Use destination to travel without restricting work to one cell. Keep target for a single exact interaction. A revised plan needs a new agreement. When blocked, check mismatches, inventory changes and safe approaches. Compare the finished result with the original purpose independently of the design. Check access, boundaries and usable space from the relevant sides. A matching design may still miss a player requirement.
 
 ## Continuing after a break
 

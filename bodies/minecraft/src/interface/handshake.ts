@@ -213,7 +213,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "object",
             required: ["x", "y", "z"],
             description:
-              "Optional exact block coordinate for place, mine, interact, chest, use, or move_to. Placing at your feet jumps onto the block if there is headroom.",
+              "Optional exact block coordinate for place, mine, interact, chest, use, or move_to. Placing at your feet jumps onto the block if there is headroom. Move into a clear supported target cell or approach an occupied one.",
             properties: {
               x: { type: "number", description: "World X coordinate." },
               y: { type: "number", description: "World Y coordinate." },

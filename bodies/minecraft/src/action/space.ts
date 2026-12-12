@@ -115,11 +115,18 @@ export async function executeAtomicAction(
       }
 
       const arrivalRange = params.player ? 2.4 : 1.5;
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(destination.x, destination.y, destination.z, arrivalRange),
-        { timeoutMs: 10_000, isCancelled },
-      );
+      const cell = destination.floored();
+      // GoalNear compares integer nodes, so a node on a different floor can
+      // satisfy it before the avatar has climbed a step.
+      const standHere =
+        !params.player &&
+        bot.blockAt(cell)?.boundingBox === "empty" &&
+        bot.blockAt(cell.offset(0, 1, 0))?.boundingBox === "empty" &&
+        bot.blockAt(cell.offset(0, -1, 0))?.boundingBox === "block";
+      const goal = standHere
+        ? new goals.GoalBlock(cell.x, cell.y, cell.z)
+        : new goals.GoalNear(destination.x, destination.y, destination.z, arrivalRange);
+      await navigateToGoal(bot, goal, { timeoutMs: 10_000, isCancelled });
       const currentPosition = bot.entity.position;
       if (params.player) {
         const player = bot.players[params.player]?.entity;
@@ -132,19 +139,19 @@ export async function executeAtomicAction(
       }
       const distance = currentPosition.distanceTo(destination);
       const distanceMeters = Number(distance.toFixed(1));
-      const arrived = !isCancelled() && distance <= arrivalRange;
+      const feetCell = currentPosition.floored();
+      const targetCellReached = feetCell.equals(destination.floored());
+      const arrived = !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
       return {
         ok: arrived,
         summary: arrived
-          ? `Moved to ${targetLabel} (now at (${Math.round(currentPosition.x)}, ${Math.round(currentPosition.y)}, ${Math.round(currentPosition.z)}), dist=${distanceMeters}m).`
-          : `Could not fully reach ${targetLabel} (stopped ${distanceMeters}m away at (${Math.round(currentPosition.x)}, ${Math.round(currentPosition.y)}, ${Math.round(currentPosition.z)})).`,
+          ? `Moved to ${targetLabel} (now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distanceMeters}m).`
+          : `Could not fully reach ${targetLabel} (stopped ${distanceMeters}m away at (${feetCell.x}, ${feetCell.y}, ${feetCell.z})).`,
         data: {
-          pos: {
-            x: Math.round(currentPosition.x),
-            y: Math.round(currentPosition.y),
-            z: Math.round(currentPosition.z),
-          },
+          pos: { x: currentPosition.x, y: currentPosition.y, z: currentPosition.z },
+          feet_cell: feetCell,
           distance_m: distanceMeters,
+          target_cell_reached: targetCellReached,
         },
       };
     }

@@ -12,7 +12,8 @@ export function projectBrainView(
     ? {
         connected: true,
         dimension: s.dimension,
-        pos: s.roundedPos,
+        pos: s.position,
+        feet_cell: s.feetCell,
         facing: s.facing,
         health: s.health,
         food: s.food,

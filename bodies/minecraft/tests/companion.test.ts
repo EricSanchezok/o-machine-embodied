@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
 import { placeBlockAtPosition, mineTargetBlock } from "../src/action/skills/blocks.js";
 import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { executeAtomicAction } from "../src/action/space.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { companionOffset } from "../src/action/skills/locomotion.js";
@@ -833,4 +834,31 @@ it("does not pursue a drop implicitly after a successful dig", async () => {
   });
   expect(r.ok).toBe(true);
   expect(move).not.toHaveBeenCalled();
+});
+
+it("distinguishes the occupied cell from the nearest integer and from the next stair", async () => {
+  const { bot, store, snapshot } = world({ pos: new Vec3(0.5, 64, -0.5) });
+  bot.__setBlock(-1, 64, -1, "stone");
+  const target = new Vec3(-1, 65, -1);
+  const attempt = () =>
+    executeAtomicAction(
+      bot,
+      { action: "move_to", pos: target },
+      {
+        worldRecord: store.worldRecord,
+        unreachable: new UnreachableBlocks(),
+        isCancelled: () => false,
+      },
+    );
+  expect(snapshot().feetCell).toMatchObject({ x: 0, y: 64, z: -1 });
+  expect(await attempt()).toMatchObject({ ok: false, data: { target_cell_reached: false } });
+  bot.entity.position.set(-0.5, 65, -0.5);
+  expect(await attempt()).toMatchObject({
+    ok: true,
+    data: {
+      target_cell_reached: true,
+      feet_cell: { x: -1, y: 65, z: -1 },
+      pos: { x: -0.5, y: 65, z: -0.5 },
+    },
+  });
 });
