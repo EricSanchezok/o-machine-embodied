@@ -20,7 +20,7 @@ import {
   REPLACEABLE_BLOCK_NAMES,
 } from "../../knowledge/blocks.js";
 import { syncInventoryWithServer } from "../inventory_resync.js";
-import { countInventoryItem, isWildTreeLog } from "../../observation/read/sensors.js";
+import { isWildTreeLog } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
 import type { UnreachableBlocks } from "../reachability.js";
 import { navigateToGoal } from "./navigation.js";
@@ -125,33 +125,53 @@ export async function placeBlockAtPosition(
 ): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
   const floored = targetPosition.floored();
+  const existing = bot.blockAt(floored);
+  if (!existing) return false;
+  const bed = itemName.endsWith("_bed");
+  const door = itemName.endsWith("_door");
+  if ((bed && properties.part === "head") || (door && properties.half === "upper")) return false;
+  const half = properties.half ?? properties.type;
+  const facing = properties.facing === undefined ? undefined : String(properties.facing);
+  const observedFacing =
+    existing.name === itemName && bed ? existing.getProperties().facing : facing;
+  const direction =
+    bed && existing.name !== itemName
+      ? bedDirection(bot, floored, facing)
+      : horizontalDirections.find((d) => d.name === observedFacing);
+  if ((bed || facing !== undefined) && !direction) return false;
+  const yaw = direction?.yaw;
+  const second =
+    bed && direction
+      ? floored.offset(direction.x, 0, direction.z)
+      : door
+        ? floored.offset(0, 1, 0)
+        : null;
   const matches = () => {
     const block = bot.blockAt(floored);
+    if (block?.name !== itemName) return false;
+    const state = block.getProperties() as Record<string, unknown>;
+    if (!Object.entries(properties).every(([key, value]) => state[key] === value)) return false;
+    if (!second) return true;
+    const other = bot.blockAt(second);
+    if (other?.name !== itemName) return false;
+    const continuation = other.getProperties();
     return (
-      block?.name === itemName &&
-      Object.entries(properties).every(
-        ([key, value]) => (block.getProperties() as Record<string, unknown>)[key] === value,
-      )
+      continuation.facing === state.facing &&
+      (bed
+        ? state.part === "foot" && continuation.part === "head"
+        : state.half === "lower" && continuation.half === "upper")
     );
   };
-  if (matches()) return true;
-  const existing = bot.blockAt(floored);
-  if (!existing || !["air", "cave_air", "void_air", "water"].includes(existing.name)) return false;
-  const half = properties.half ?? properties.type;
-  const yaw = new Map([
-    ["north", 0],
-    ["south", Math.PI],
-    ["west", Math.PI / 2],
-    ["east", -Math.PI / 2],
-  ]).get(String(properties.facing));
-  if (properties.facing !== undefined && yaw === undefined) return false;
+  if (existing.name === itemName) return matches();
+  if (!["air", "cave_air", "void_air", "water"].includes(existing.name)) return false;
+  if (second && bot.blockAt(second)?.name !== "air") return false;
   let referenceBlock: ReturnType<Bot["blockAt"]> = null;
   let placementFace: Vec3 | null = null;
   for (const candidateFace of CARDINAL_PLACEMENT_FACES) {
     const { x, y, z } = candidateFace.face;
     if (properties.axis && properties.axis !== (x ? "x" : y ? "y" : "z")) continue;
     if ((half === "top" && y > 0) || (half === "bottom" && y < 0)) continue;
-    if (itemName.endsWith("_door") && y !== 1) continue;
+    if ((door || bed) && y !== 1) continue;
     const neighbor = bot.blockAt(floored.plus(candidateFace.offset));
     if (neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) {
       referenceBlock = neighbor;
@@ -235,10 +255,14 @@ export async function placeBlockAtPosition(
       !["cave_air", "void_air", "water"].includes(bot.blockAt(floored)?.name ?? "")
     )
       return false;
-    if (yaw !== undefined)
-      await bot.look(yaw + (/(_stairs|_door|_bed)$/.test(itemName) ? 0 : Math.PI), 0, true);
+    if (yaw !== undefined) {
+      // A forced look changes local orientation before the next movement packet.
+      // Wait for the normal turn so the server sees this heading before placement.
+      await bot.look(yaw + (/(_stairs|_door|_bed)$/.test(itemName) ? 0 : Math.PI), 0);
+    }
     if (
       isCancelled() ||
+      (second && bot.blockAt(second)?.name !== "air") ||
       bot.blockAt(floored)?.stateId !== existing.stateId ||
       bot.blockAt(referenceBlock.position)?.stateId !== referenceBlock.stateId
     )
@@ -258,176 +282,54 @@ export async function placeBlockAtPosition(
         forceLook: underfoot || yaw !== undefined ? "ignore" : undefined,
       });
     }
-    return matches();
   } catch {
     await delay(140);
-    return matches();
   } finally {
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
+  if (second && bot.blockAt(second)?.name !== itemName) await delay(120);
+  return matches();
 }
 
-/**
- * Places a complete 2-block Minecraft bed (`*_bed`) on flat adjacent ground with 2-block
- * horizontal clearance, facing along the open head direction.
- */
-export async function placeBedSafely(
-  bot: Bot,
-  isCancelled: () => boolean,
-  preferredBedName?: string,
-): Promise<Vec3 | null> {
-  if (!bot.entity || isCancelled()) return null;
-  const bedItem = preferredBedName
-    ? bot.inventory.items().find((item) => item.name === preferredBedName)
-    : bot.inventory.items().find((item) => item.name.endsWith("_bed"));
-  if (!bedItem) return null;
-
-  const baseCell = bot.entity.position.floored();
-  const bedOrientations: Array<{ dx: number; dz: number; yaw: number }> = [
-    { dx: 0, dz: -1, yaw: 0 },
-    { dx: 1, dz: 0, yaw: -Math.PI / 2 },
-    { dx: 0, dz: 1, yaw: Math.PI },
-    { dx: -1, dz: 0, yaw: Math.PI / 2 },
-  ];
-
+/** Choose the site before sending any interaction. A missing acknowledgement
+ * must never cause a second placement at a different site. */
+export function findNearbyPlacement(bot: Bot, itemName: string, facing?: string): Vec3 | null {
+  const here = bot.entity.position.floored();
   for (let radius = 1; radius <= 4; radius++) {
-    for (let offsetX = -radius; offsetX <= radius; offsetX++) {
-      for (let offsetZ = -radius; offsetZ <= radius; offsetZ++) {
-        if (Math.abs(offsetX) !== radius && Math.abs(offsetZ) !== radius) continue;
-        for (const offsetY of [0, 1, -1]) {
-          const footCell = baseCell.offset(offsetX, offsetY, offsetZ);
-          const footCurrent = bot.blockAt(footCell);
-          const footSupport = bot.blockAt(footCell.offset(0, -1, 0));
-          if (
-            !footCurrent ||
-            !REPLACEABLE_BLOCK_NAMES.has(footCurrent.name) ||
-            !footSupport ||
-            REPLACEABLE_BLOCK_NAMES.has(footSupport.name) ||
-            footSupport.name === "water" ||
-            footSupport.name === "lava" ||
-            footSupport.name === "farmland"
-          ) {
+    for (let x = -radius; x <= radius; x++)
+      for (let z = -radius; z <= radius; z++) {
+        if (Math.max(Math.abs(x), Math.abs(z)) !== radius) continue;
+        for (const y of [0, 1, -1]) {
+          const site = here.offset(x, y, z);
+          if (!clearSite(bot, site)) continue;
+          if (itemName.endsWith("_bed") && !bedDirection(bot, site, facing)) continue;
+          if (itemName.endsWith("_door") && bot.blockAt(site.offset(0, 1, 0))?.name !== "air")
             continue;
-          }
-          for (const orientation of bedOrientations) {
-            const headCell = footCell.offset(orientation.dx, 0, orientation.dz);
-            const headCurrent = bot.blockAt(headCell);
-            const headSupport = bot.blockAt(headCell.offset(0, -1, 0));
-            if (
-              !headCurrent ||
-              !REPLACEABLE_BLOCK_NAMES.has(headCurrent.name) ||
-              !headSupport ||
-              REPLACEABLE_BLOCK_NAMES.has(headSupport.name) ||
-              headSupport.name === "water" ||
-              headSupport.name === "lava" ||
-              headSupport.name === "farmland"
-            ) {
-              continue;
-            }
-            const botCell = bot.entity.position.floored();
-            if (
-              (footCell.x === botCell.x && footCell.z === botCell.z) ||
-              (headCell.x === botCell.x && headCell.z === botCell.z)
-            ) {
-              continue;
-            }
-
-            if (bot.entity.position.distanceTo(footCell.offset(0.5, 0, 0.5)) > 3.4) {
-              await navigateToGoal(
-                bot,
-                new goals.GoalNear(footCell.x, footCell.y, footCell.z, 2.4),
-                { timeoutMs: 4_000, isCancelled },
-              );
-            }
-            if (isCancelled()) return null;
-
-            for (const cell of [footCell, headCell]) {
-              const obstructing = bot.blockAt(cell);
-              if (
-                obstructing &&
-                obstructing.name !== "air" &&
-                obstructing.name !== "cave_air" &&
-                obstructing.name !== "void_air"
-              ) {
-                await bot.dig(obstructing).catch(() => {});
-                if (isCancelled()) return null;
-              }
-            }
-
-            await bot.equip(bedItem, "hand");
-            if (isCancelled()) return null;
-            await bot.look(orientation.yaw, -0.35, true);
-            await delay(100);
-            if (isCancelled()) return null;
-            const floorReference = bot.blockAt(footCell.offset(0, -1, 0));
-            if (!floorReference) continue;
-            try {
-              await bot.placeBlock(floorReference, new Vec3(0, 1, 0));
-            } catch {
-              // Paper may reject packet ACK slightly after placing the 2-block bed.
-            }
-            await delay(160);
-            if (!isCancelled()) await syncInventoryWithServer(bot);
-            const placedBed = bot.blockAt(footCell);
-            if (placedBed && placedBed.name.endsWith("_bed")) {
-              return footCell;
-            }
-          }
+          return site;
         }
       }
-    }
   }
   return null;
 }
-
-/**
- * Places ANY carried placeable item cleanly on nearby flat ground (or full 2-block bed).
- */
-export async function placeItemOnNearbyGround(
-  bot: Bot,
-  itemName: string,
-  isCancelled: () => boolean,
-): Promise<Vec3 | null> {
-  if (!bot.entity || countInventoryItem(bot, itemName) === 0 || isCancelled()) {
-    return null;
-  }
-  if (itemName.endsWith("_bed")) {
-    return placeBedSafely(bot, isCancelled, itemName);
-  }
-  const baseCell = bot.entity.position.floored();
-  const isTorch =
-    itemName === "torch" || itemName === "soul_torch" || itemName === "redstone_torch";
-  const searchRadii = isTorch ? [0, 1, 2] : [1, 2, 3, 4];
-
-  for (const radius of searchRadii) {
-    for (let offsetX = -radius; offsetX <= radius; offsetX++) {
-      for (let offsetZ = -radius; offsetZ <= radius; offsetZ++) {
-        if (Math.abs(offsetX) !== radius && Math.abs(offsetZ) !== radius) continue;
-        for (const offsetY of [0, 1, -1]) {
-          if (isCancelled()) return null;
-          const candidatePos = baseCell.offset(offsetX, offsetY, offsetZ);
-          const currentBlock = bot.blockAt(candidatePos);
-          const supportBlock = bot.blockAt(candidatePos.offset(0, -1, 0));
-          if (
-            !currentBlock ||
-            !REPLACEABLE_BLOCK_NAMES.has(currentBlock.name) ||
-            !supportBlock ||
-            REPLACEABLE_BLOCK_NAMES.has(supportBlock.name) ||
-            supportBlock.name === "water" ||
-            supportBlock.name === "lava" ||
-            supportBlock.name === "farmland"
-          ) {
-            continue;
-          }
-          const placed = await placeBlockAtPosition(bot, candidatePos, itemName, isCancelled);
-          if (placed) {
-            return candidatePos;
-          }
-        }
-      }
-    }
-  }
-  return null;
+function clearSite(bot: Bot, site: Vec3) {
+  const support = bot.blockAt(site.offset(0, -1, 0));
+  return (
+    !site.equals(bot.entity.position.floored()) &&
+    bot.blockAt(site)?.name === "air" &&
+    support?.boundingBox === "block" &&
+    support.name !== "farmland"
+  );
+}
+const horizontalDirections = [
+  { name: "north", x: 0, z: -1, yaw: 0 },
+  { name: "south", x: 0, z: 1, yaw: Math.PI },
+  { name: "west", x: -1, z: 0, yaw: Math.PI / 2 },
+  { name: "east", x: 1, z: 0, yaw: -Math.PI / 2 },
+];
+function bedDirection(bot: Bot, foot: Vec3, facing?: string) {
+  return horizontalDirections.find(
+    (d) => (facing === undefined || facing === d.name) && clearSite(bot, foot.offset(d.x, 0, d.z)),
+  );
 }
 
 export async function mineTargetBlock(
@@ -437,6 +339,7 @@ export async function mineTargetBlock(
     pos?: { x: number; y: number; z: number };
 
     replant?: boolean;
+    mode?: string;
     onSubmitted?: () => void;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
@@ -444,7 +347,7 @@ export async function mineTargetBlock(
 ): Promise<BlockActionOutcome> {
   const { isCancelled, unreachable } = options;
   const targetName = options.target?.trim();
-  const shouldReplant = options.replant !== false;
+  const shouldReplant = options.replant === true;
   const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } })
     .tool;
 
@@ -483,10 +386,23 @@ export async function mineTargetBlock(
     return missing;
   }
   if (targetName && initialBlock.name !== targetName) return missing;
-  if (!canHarvestBlockDynamic(bot, initialBlock.name)) {
+  if (options.mode && options.mode !== "clear")
+    return { ok: false, summary: "Omit mode for harvesting or choose clear at an exact position." };
+  if (options.mode === "clear") {
+    if (
+      !options.pos ||
+      !initialBlock.diggable ||
+      !isDigSafe(bot, targetPosition) ||
+      bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition)
+    )
+      return {
+        ok: false,
+        summary: "Choose a diggable, supported location away from falling material and fluids.",
+      };
+  } else if (!canHarvestBlockDynamic(bot, initialBlock.name)) {
     return {
       ok: false,
-      summary: `Cannot harvest '${initialBlock.name}' with current tools in inventory (upgrade pickaxe/tool first).`,
+      summary: `Cannot harvest '${initialBlock.name}' with these tools. For deliberate removal without drops use clear at an exact position.`,
     };
   }
 
@@ -515,22 +431,18 @@ export async function mineTargetBlock(
 
   await toolPlugin?.equipForBlock(freshBlock).catch(() => {});
   if (isCancelled()) return missing;
+  if (
+    options.mode === "clear" &&
+    (!isDigSafe(bot, targetPosition) ||
+      bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition))
+  )
+    return missing;
   options.onSubmitted?.();
   await bot.dig(freshBlock);
   const after = bot.blockAt(targetPosition);
   if (!after || after.name === freshBlock.name) return missing;
 
-  // Step gently onto the drop to collect it.
-  if (!isCancelled()) {
-    await navigateToGoal(
-      bot,
-      new goals.GoalNear(targetPosition.x, targetPosition.y, targetPosition.z, 0.9),
-      { timeoutMs: 2_200, isCancelled },
-    );
-    await delay(180);
-  }
-
-  // Replant mature crops automatically when enabled.
+  // Pickups have their own observed target. Never walk into the newly opened cell.
   if (shouldReplant && Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, lastBlockName)) {
     const seedName = CROP_REPLANT_SEED[lastBlockName];
     if (seedName) {
@@ -553,7 +465,6 @@ export async function mineTargetBlock(
     }
   }
 
-  if (!isCancelled()) await syncInventoryWithServer(bot);
   return {
     ok: true,
     summary: "Removed " + lastBlockName + ". Check inventory for pickup.",

@@ -18,7 +18,7 @@ import { syncInventoryWithServer } from "./inventory_resync.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { UnreachableBlocks } from "./reachability.js";
-import { mineTargetBlock, placeBlockAtPosition, placeItemOnNearbyGround } from "./skills/blocks.js";
+import { mineTargetBlock, placeBlockAtPosition, findNearbyPlacement } from "./skills/blocks.js";
 import { interactWithWorldTarget } from "./skills/interaction.js";
 import {
   craftRecipeBatches,
@@ -121,8 +121,18 @@ export async function executeAtomicAction(
         { timeoutMs: 10_000, isCancelled },
       );
       const currentPosition = bot.entity.position;
-      const distanceMeters = Number(currentPosition.distanceTo(destination).toFixed(1));
-      const arrived = !isCancelled() && distanceMeters <= arrivalRange;
+      if (params.player) {
+        const player = bot.players[params.player]?.entity;
+        if (!player)
+          return {
+            ok: false,
+            summary: "The player left sight. The last position cannot confirm arrival.",
+          };
+        destination = player.position;
+      }
+      const distance = currentPosition.distanceTo(destination);
+      const distanceMeters = Number(distance.toFixed(1));
+      const arrived = !isCancelled() && distance <= arrivalRange;
       return {
         ok: arrived,
         summary: arrived
@@ -170,6 +180,7 @@ export async function executeAtomicAction(
         target: params.target,
         pos: params.pos,
         replant: params.replant,
+        mode: params.mode,
         onSubmitted: context.onSubmitted,
         unreachable,
         isCancelled,
@@ -191,48 +202,41 @@ export async function executeAtomicAction(
         };
       }
 
-      if (params.pos) {
-        const targetPosition = new Vec3(
-          Math.round(params.pos.x),
-          Math.round(params.pos.y),
-          Math.round(params.pos.z),
-        );
-        const placed = await placeBlockAtPosition(
-          bot,
-          targetPosition,
-          itemName,
-          isCancelled,
-          context.onSubmitted,
-          params.properties,
-        );
-        if (!placed) {
-          return {
-            ok: false,
-            summary: `Could not place '${itemName}' at (${targetPosition.x}, ${targetPosition.y}, ${targetPosition.z}) (check reach, solid neighbor face, or target already occupied).`,
-          };
-        }
-        recordPlacedLandmark(worldRecord, itemName, targetPosition);
-        context.onCue?.(
-          `Placed ${itemName} at (${targetPosition.x},${targetPosition.y},${targetPosition.z})`,
-        );
-        return {
-          ok: true,
-          summary: `Placed ${itemName} at (${targetPosition.x}, ${targetPosition.y}, ${targetPosition.z}).`,
-          data: {
-            item: itemName,
-            pos: { x: targetPosition.x, y: targetPosition.y, z: targetPosition.z },
-            remaining: countInventoryItem(bot, itemName),
-          },
-        };
-      }
-
-      const placedPosition = await placeItemOnNearbyGround(bot, itemName, isCancelled);
-      if (!placedPosition) {
+      if (
+        (itemName.endsWith("_bed") && params.properties?.part === "head") ||
+        (itemName.endsWith("_door") && params.properties?.half === "upper")
+      )
         return {
           ok: false,
-          summary: `Could not find clear flat ground nearby to place '${itemName}'.`,
+          summary:
+            "Place a bed at the foot or a door at its lower half. Leave space for both blocks.",
         };
-      }
+      const placedPosition = params.pos
+        ? new Vec3(Math.round(params.pos.x), Math.round(params.pos.y), Math.round(params.pos.z))
+        : findNearbyPlacement(
+            bot,
+            itemName,
+            params.properties?.facing === undefined ? undefined : String(params.properties.facing),
+          );
+      if (!placedPosition)
+        return {
+          ok: false,
+          summary:
+            "No clear supported space nearby. Inspect the site before choosing another location.",
+        };
+      const placed = await placeBlockAtPosition(
+        bot,
+        placedPosition,
+        itemName,
+        isCancelled,
+        context.onSubmitted,
+        params.properties,
+      );
+      if (!placed)
+        return {
+          ok: false,
+          summary: `Could not confirm '${itemName}' at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z}). Check support, clearance, orientation and inventory before retrying.`,
+        };
       recordPlacedLandmark(worldRecord, itemName, placedPosition);
       context.onCue?.(
         `Placed ${itemName} at (${placedPosition.x},${placedPosition.y},${placedPosition.z})`,

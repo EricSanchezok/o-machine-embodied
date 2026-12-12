@@ -512,6 +512,7 @@ export function buildDecisionMenu(
   }
 
   function offerHarvest() {
+    if (params.build_revision !== undefined) return;
     const perMaterial = new Map<string, number>();
     for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
       const { name, pos, ref } = resource;
@@ -559,7 +560,8 @@ export function buildDecisionMenu(
       if (params.discard === true && item === name && available(name) >= count)
         act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
       if (
-        (building && (!site || params.build_revision !== undefined)) ||
+        params.build_revision !== undefined ||
+        (building && !site) ||
         !view.placeable.includes(name) ||
         (item && name !== item)
       )
@@ -633,7 +635,7 @@ export function buildDecisionMenu(
         act(
           "clear:" + coordinate(pos),
           "Clear " + actual + " for " + building.name + " @" + coordinate(pos),
-          { action: "mine", target: actual, pos, count: 1 },
+          { action: "mine", mode: "clear", target: actual, pos, count: 1 },
           target,
         );
       } else if (

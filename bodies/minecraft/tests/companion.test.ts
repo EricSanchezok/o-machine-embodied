@@ -2,6 +2,7 @@
  * Server effects and model preferences require separate live acceptance. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
+import { placeBlockAtPosition, mineTargetBlock } from "../src/action/skills/blocks.js";
 import { BlueprintBuilder } from "../src/action/skills/building.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
@@ -730,6 +731,13 @@ describe("Design geometry, limits and permission", () => {
     w.store.record("unload_chunk", { x: 0, z: 0 });
     expect(done()).toBe(0);
   });
+  it("excludes unplanned harvesting and unsaved placement while awaiting a design", () => {
+    const w = world();
+    w.bot.__setBlock(7, 64, 0, "oak_log");
+    expect(w.menu().actions.has("mine:oak_log:7,64,0")).toBe(true);
+    const options = [...w.menu({ build_revision: 7, allowed: ["mine", "place"] }).actions.keys()];
+    expect(options.some((id) => id.startsWith("mine:") || id.startsWith("place:"))).toBe(false);
+  });
   it("exposes a variable run only under the corresponding revision and splits at protections", () => {
     const w = world();
     w.plan.registerBlueprint(w.bot, {
@@ -792,4 +800,37 @@ it("pauses once on simultaneous observations, then accepts a revised agreement",
   expect(
     history.finishIfObserved({ until: { built: true }, build_revision: 3 }, s, plan),
   ).toContain("12 cells");
+});
+
+it("requires the matching second cell and never clears obstructions while placing a bed", async () => {
+  const { bot } = world();
+  const site = new Vec3(2, 64, 0);
+  const place = () =>
+    placeBlockAtPosition(bot, site, "red_bed", () => false, undefined, { facing: "east" });
+  bot.__setBlock(3, 64, 0, "dirt");
+  expect(await place()).toBe(false);
+  expect(bot.blockAt(site.offset(1, 0, 0))?.name).toBe("dirt");
+  bot.__setBlock(2, 64, 0, "red_bed", 15, 0, { part: "foot", facing: "east" });
+  expect(await place()).toBe(false);
+  bot.__setBlock(3, 64, 0, "red_bed", 15, 0, { part: "head", facing: "north" });
+  expect(await place()).toBe(false);
+  bot.__setBlock(3, 64, 0, "red_bed", 15, 0, { part: "head", facing: "east" });
+  expect(await place()).toBe(true);
+});
+it("does not pursue a drop implicitly after a successful dig", async () => {
+  const { bot } = world();
+  bot.__setBlock(2, 64, 0, "dirt");
+  const move = vi.fn();
+  Object.assign(bot, {
+    pathfinder: { goto: move },
+    dig: async () => bot.__setBlock(2, 64, 0, "air"),
+  });
+  const r = await mineTargetBlock(bot, {
+    pos: new Vec3(2, 64, 0),
+    target: "dirt",
+    unreachable: new UnreachableBlocks(),
+    isCancelled: () => false,
+  });
+  expect(r.ok).toBe(true);
+  expect(move).not.toHaveBeenCalled();
 });

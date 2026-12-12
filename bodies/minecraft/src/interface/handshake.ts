@@ -230,12 +230,12 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             minimum: 1,
             maximum: 64,
             description:
-              "From 1 to 64 items per transfer or recipe batches. Mining changes one block. Use ongoing activity for gathering. Collect takes a full output stack.",
+              "From 1 to 64 items per transfer or recipe batches. Mining changes one block. Check drops separately. Include collect in ongoing gathering. Collect takes a full output stack.",
           },
           mode: {
             type: "string",
             description:
-              "Sub-mode: 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; inspect, click, right_click, quick_move or close for window. For smelt choose a position and start with an input, check, or collect with the output name.",
+              "Omit for harvesting. For mine use clear at an exact position to remove a block even without drops. Choose 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; inspect, click, right_click, quick_move or close for window. For smelt choose a position and start with an input, check, or collect with the output name.",
           },
           slot: {
             type: ["string", "integer"],
@@ -249,7 +249,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           replant: {
             type: "boolean",
             description:
-              "For action='mine' on mature crops: automatically replant seeds (default true).",
+              "For mature crops, request replanting when a seed is available. Defaults to false.",
           },
           ingredients: {
             type: "object",
@@ -259,7 +259,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           properties: {
             type: "object",
             additionalProperties: { type: ["string", "boolean", "integer"] },
-            description: "Required block state after placement.",
+            description:
+              "Required block state after placement. Choose the foot of a bed or lower half of a door. Set facing to orient them.",
           },
           held_item: {
             type: "string",
@@ -538,7 +539,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
           type: "integer",
           minimum: 1,
           description:
-            "Work on the agreed design revision. Include place for missing blocks and mine for deliberate air cells.",
+            "Work on the agreed design revision. Include place for missing blocks and mine for deliberate air cells. Gather other resources in a separate activity.",
         },
         target: {
           ...coordinateSchema,
