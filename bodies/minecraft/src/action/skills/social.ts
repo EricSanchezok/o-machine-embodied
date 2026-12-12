@@ -109,14 +109,12 @@ export async function standBesideAndShareGaze(
   return { ok: true, detail: `Standing beside ${username} sharing their view` };
 }
 
-export async function friendlyCrouchNod(
-  bot: Bot,
-  isCancelled: () => boolean,
-): Promise<void> {
+export async function friendlyCrouchNod(bot: Bot, isCancelled: () => boolean): Promise<void> {
   if (isCancelled()) return;
   try {
     bot.setControlState("sneak", true);
     await delay(170);
+    if (isCancelled()) return;
     bot.setControlState("sneak", false);
   } catch {
     // Ignore control-state errors on disconnect.

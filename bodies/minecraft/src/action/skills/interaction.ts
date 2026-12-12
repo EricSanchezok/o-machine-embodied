@@ -93,6 +93,7 @@ export async function interactWithWorldTarget(
       if (options.item) {
         const heldItem = bot.inventory.items().find((entry) => entry.name === options.item);
         if (heldItem) await bot.equip(heldItem, "hand").catch(() => {});
+        if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       }
       if (isVehicleOrMount(bot, entityMatch.name ?? "")) {
         await bot.mount(entityMatch);
@@ -104,6 +105,7 @@ export async function interactWithWorldTarget(
       }
       await bot.activateEntity(entityMatch);
       await delay(220);
+      if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       await syncInventoryWithServer(bot);
       const openWindow = summarizeOpenWindow(bot);
       return {
@@ -212,6 +214,7 @@ export async function interactWithWorldTarget(
           data: { block: freshBlock.name, slept: true, pos: freshBlock.position },
         };
       } catch (error) {
+        if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
         await bot.activateBlock(freshBlock).catch(() => {});
         const note = error instanceof Error ? error.message : String(error);
         return {
@@ -275,9 +278,11 @@ export async function interactWithWorldTarget(
   if (options.item) {
     const heldItem = bot.inventory.items().find((entry) => entry.name === options.item);
     if (heldItem) await bot.equip(heldItem, "hand").catch(() => {});
+    if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   }
   await bot.activateBlock(freshBlock);
   await delay(220);
+  if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   await syncInventoryWithServer(bot);
   const openWindow = summarizeOpenWindow(bot);
   return {

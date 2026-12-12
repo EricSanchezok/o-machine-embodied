@@ -167,6 +167,7 @@ export async function collectNearestDrop(
     { timeoutMs: 6_000, isCancelled },
   );
   await delay(220);
+  if (isCancelled()) return "Pickup interrupted";
   await syncInventoryWithServer(bot);
   return "Collected nearby drop";
 }

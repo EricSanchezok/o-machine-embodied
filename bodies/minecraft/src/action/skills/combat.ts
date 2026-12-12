@@ -53,7 +53,8 @@ export async function engageHostileBurst(
     }
   ).pathfinder;
 
-  await equipBestArmorAndShield(bot);
+  await equipBestArmorAndShield(bot, isCancelled);
+  if (isCancelled()) return;
   const bestWeaponName = findBestWeaponName(bot);
   if (bestWeaponName) {
     const weaponItem = bot.inventory.items().find((item) => item.name === bestWeaponName);
@@ -76,12 +77,15 @@ export async function engageHostileBurst(
 
   if (shouldUseRangedBow && bowItem) {
     await bot.equip(bowItem, "hand").catch(() => {});
+    if (isCancelled()) return;
     const initialAimPoint = targetEntity.position.offset(
       0,
-      (targetEntity.height ?? 1.8) * 0.72 + Math.min(1.6, 0.015 * initialDistance * initialDistance),
+      (targetEntity.height ?? 1.8) * 0.72 +
+        Math.min(1.6, 0.015 * initialDistance * initialDistance),
       0,
     );
     await bot.lookAt(initialAimPoint, true).catch(() => {});
+    if (isCancelled()) return;
     bot.activateItem();
     await delay(920);
     if (!isCancelled()) {
@@ -96,6 +100,7 @@ export async function engageHostileBurst(
           0,
         );
         await bot.lookAt(releaseAimPoint, true).catch(() => {});
+        if (isCancelled()) return;
       }
       bot.deactivateItem();
       callbacks?.onArrowShot?.(
@@ -115,6 +120,7 @@ export async function engageHostileBurst(
       bot.setControlState("sprint", true);
       pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(targetEntity, 11)), true);
       await delay(1_500);
+      if (isCancelled()) return;
       pathfinder.setGoal(null);
       bot.setControlState("sprint", false);
     }
@@ -137,10 +143,8 @@ export async function engageHostileBurst(
           // Ignore shield drop errors.
         }
       }
-      await bot.lookAt(
-        liveEntity.position.offset(0, (liveEntity.height ?? 1.8) * 0.75, 0),
-        true,
-      );
+      await bot.lookAt(liveEntity.position.offset(0, (liveEntity.height ?? 1.8) * 0.75, 0), true);
+      if (isCancelled()) return;
       bot.attack(liveEntity);
       callbacks?.onCombatSwing?.({
         x: liveEntity.position.x,
@@ -163,6 +167,7 @@ export async function engageHostileBurst(
     }
   }
 
+  if (isCancelled()) return;
   if (hasShieldEquipped) {
     try {
       bot.deactivateItem();

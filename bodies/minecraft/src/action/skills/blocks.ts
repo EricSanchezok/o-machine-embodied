@@ -136,6 +136,7 @@ export async function placeBlockAtPosition(
     existingBlock.name !== "water"
   ) {
     await bot.dig(existingBlock).catch(() => {});
+    if (isCancelled()) return false;
   }
 
   let referenceBlock: ReturnType<Bot["blockAt"]> = null;
@@ -194,19 +195,20 @@ export async function placeBlockAtPosition(
   if (!item) return false;
 
   await bot.equip(item, "hand");
+  if (isCancelled()) return false;
   const requiresSneak = classifyInteractableBlock(referenceBlock.name) !== null;
   if (requiresSneak) bot.setControlState("sneak", true);
   try {
     await bot.placeBlock(referenceBlock, placementFace);
-    await syncInventoryWithServer(bot);
+    if (!isCancelled()) await syncInventoryWithServer(bot);
     return true;
   } catch {
     await delay(140);
-    await syncInventoryWithServer(bot);
+    if (!isCancelled()) await syncInventoryWithServer(bot);
     const placedBlock = bot.blockAt(floored);
     return Boolean(placedBlock && !REPLACEABLE_BLOCK_NAMES.has(placedBlock.name));
   } finally {
-    if (requiresSneak) bot.setControlState("sneak", false);
+    if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
 }
 
@@ -293,12 +295,15 @@ export async function placeBedSafely(
                 obstructing.name !== "void_air"
               ) {
                 await bot.dig(obstructing).catch(() => {});
+                if (isCancelled()) return null;
               }
             }
 
             await bot.equip(bedItem, "hand");
+            if (isCancelled()) return null;
             await bot.look(orientation.yaw, -0.35, true);
             await delay(100);
+            if (isCancelled()) return null;
             const floorReference = bot.blockAt(footCell.offset(0, -1, 0));
             if (!floorReference) continue;
             try {
@@ -307,7 +312,7 @@ export async function placeBedSafely(
               // Paper may reject packet ACK slightly after placing the 2-block bed.
             }
             await delay(160);
-            await syncInventoryWithServer(bot);
+            if (!isCancelled()) await syncInventoryWithServer(bot);
             const placedBed = bot.blockAt(footCell);
             if (placedBed && placedBed.name.endsWith("_bed")) {
               return footCell;
@@ -429,12 +434,13 @@ export async function harvestAndReplantCrops(
           isCancelled,
         });
         await delay(180);
-        await syncInventoryWithServer(bot);
+        if (!isCancelled()) await syncInventoryWithServer(bot);
         seedItem = bot.inventory.items().find((item) => item.name === seedName);
       }
       const farmlandBlock = bot.blockAt(crop.pos.offset(0, -1, 0));
       const clearedSpace = bot.blockAt(crop.pos);
       if (
+        !isCancelled() &&
         seedItem &&
         farmlandBlock &&
         (farmlandBlock.name === "farmland" || farmlandBlock.name === "soul_sand") &&
@@ -442,6 +448,7 @@ export async function harvestAndReplantCrops(
         (clearedSpace.name === "air" || clearedSpace.name === "cave_air")
       ) {
         await bot.equip(seedItem, "hand").catch(() => {});
+        if (isCancelled()) break;
         try {
           await bot.placeBlock(farmlandBlock, new Vec3(0, 1, 0));
           replanted += 1;
@@ -453,7 +460,7 @@ export async function harvestAndReplantCrops(
   }
 
   if (harvested > 0) {
-    await syncInventoryWithServer(bot);
+    if (!isCancelled()) await syncInventoryWithServer(bot);
   }
   return { harvested, replanted };
 }
@@ -563,11 +570,12 @@ export async function mineTargetBlocks(
     if (shouldReplant && Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, lastBlockName)) {
       const seedName = CROP_REPLANT_SEED[lastBlockName];
       if (seedName) {
-        await syncInventoryWithServer(bot);
+        if (!isCancelled()) await syncInventoryWithServer(bot);
         const seedItem = bot.inventory.items().find((item) => item.name === seedName);
         const soilBlock = bot.blockAt(targetPosition.offset(0, -1, 0));
         const openAir = bot.blockAt(targetPosition);
         if (
+          !isCancelled() &&
           seedItem &&
           soilBlock &&
           (soilBlock.name === "farmland" || soilBlock.name === "soul_sand") &&
@@ -575,15 +583,14 @@ export async function mineTargetBlocks(
           openAir.name === "air"
         ) {
           await bot.equip(seedItem, "hand").catch(() => {});
+          if (isCancelled()) break;
           await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
         }
       }
     }
   }
 
-  if (minedCount > 0) {
-    await syncInventoryWithServer(bot);
-  }
+  if (minedCount > 0 && !isCancelled()) await syncInventoryWithServer(bot);
   return {
     ok: minedCount > 0,
     summary:
@@ -626,10 +633,11 @@ export async function digSteppedStoneShaft(
         };
       }
       await toolPlugin?.equipForBlock(block).catch(() => {});
+      if (isCancelled()) break;
       await bot.dig(block).catch(() => {});
       dugCount += 1;
       if (block.name === "stone" || block.name === "deepslate" || block.name.endsWith("_ore")) {
-        await syncInventoryWithServer(bot);
+        if (!isCancelled()) await syncInventoryWithServer(bot);
         return { ok: true, summary: `Reached and harvested ${block.name} safely` };
       }
     }
@@ -640,7 +648,7 @@ export async function digSteppedStoneShaft(
   if (lightLevel <= 7 && countInventoryItem(bot, "torch") > 0 && !isCancelled()) {
     await placeBlockAtPosition(bot, feetCell, "torch", isCancelled).catch(() => {});
   }
-  await syncInventoryWithServer(bot);
+  if (!isCancelled()) await syncInventoryWithServer(bot);
   return {
     ok: dugCount > 0,
     summary: `Dug ${dugCount} safe stepped block(s) searching for stone`,

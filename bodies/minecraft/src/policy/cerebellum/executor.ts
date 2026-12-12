@@ -476,7 +476,8 @@ export class CerebellumExecutor {
     }
 
     if (optionId === "equip_best_gear") {
-      const equippedNames = await equipBestArmorAndShield(bot);
+      const equippedNames = await equipBestArmorAndShield(bot, isStale);
+      if (isStale()) return;
       const weaponName = findBestWeaponName(bot);
       if (weaponName) {
         const weaponItem = bot.inventory.items().find((item) => item.name === weaponName);
@@ -529,6 +530,7 @@ export class CerebellumExecutor {
 
     if (optionId.startsWith("build_next:")) {
       const result = await runtime.blueprints.placeNextBatch(bot, 4, isStale);
+      if (isStale()) return;
       if (result.progress.complete) {
         if (
           result.progress.kind === "starter_house" ||

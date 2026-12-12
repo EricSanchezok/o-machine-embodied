@@ -19,7 +19,7 @@ import {
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { delay } from "../../shared/timing.js";
 
-const { Movements, goals } = pathfinderPkg;
+const { Movements } = pathfinderPkg;
 
 export interface MovementBuildOptions {
   /** Allow opening closed hand-openable doors/gates during intentional movement (default true). */
@@ -390,45 +390,64 @@ export function startAscent(bot: Bot): () => void {
   return () => bot.setControlState("jump", false);
 }
 
-/** A chosen escape route. Only arrival on the observed landing counts as success. */
+/**
+ * Swim to a visible adjacent ledge. Land pathfinding assumes solid footing and
+ * can drop jump while still in lava. Keep both inputs under the chosen task.
+ */
 export async function escapeLava(bot: Bot, isCancelled: () => boolean): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
   const immersed = () =>
     (bot.entity as Bot["entity"] & { isInLava?: boolean }).isInLava ||
     bot.blockAt(bot.entity.position.floored())?.name === "lava";
   if (!immersed()) return false;
-  const dry = (p: Vec3) => {
-    const support = bot.blockAt(p);
+  const origin = bot.entity.position.floored();
+  const clear = (point: Vec3) => ["air", "cave_air"].includes(bot.blockAt(point)?.name ?? "");
+  const safeLanding = (feet: Vec3) => {
+    const support = bot.blockAt(feet.offset(0, -1, 0));
     return (
       support?.boundingBox === "block" &&
-      !["magma_block", "campfire", "cactus", "fire", "lava"].includes(support.name) &&
-      [1, 2].every((d) => ["air", "cave_air"].includes(bot.blockAt(p.offset(0, d, 0))?.name ?? ""))
+      !["magma_block", "campfire", "soul_campfire", "cactus"].includes(support.name) &&
+      clear(feet) &&
+      clear(feet.offset(0, 1, 0))
     );
   };
-  const landing = bot.findBlock({
-    maxDistance: 8,
-    matching: (block) => block.boundingBox === "block",
-    useExtraInfo: (block) => dry(block.position),
-  })?.position;
-  if (!landing || isCancelled()) return false;
-  const goal = landing.offset(0, 1, 0);
-  const release = startAscent(bot);
+  const landing = [0, 1]
+    .flatMap((y) => [
+      origin.offset(1, y, 0),
+      origin.offset(-1, y, 0),
+      origin.offset(0, y, 1),
+      origin.offset(0, y, -1),
+    ])
+    .find(safeLanding);
+  if (!landing || !clear(origin.offset(0, 1, 0)) || !clear(origin.offset(0, 2, 0))) return false;
+  await bot.lookAt(landing.offset(0.5, 1, 0.5), true);
+  if (isCancelled() || !immersed() || !safeLanding(landing)) return false;
+  const deadline = Date.now() + 2_200;
+  bot.setControlState("jump", true);
+  bot.setControlState("forward", true);
   try {
-    const arrived = await navigateToGoal(bot, new goals.GoalBlock(goal.x, goal.y, goal.z), {
-      timeoutMs: 2200,
-      pace: "urgent",
-      allowOpenClosedDoors: false,
-      isCancelled,
-    });
-    return (
-      !isCancelled() &&
-      arrived &&
-      dry(landing) &&
-      !immersed() &&
-      bot.entity.position.floored().equals(goal)
-    );
+    while (!isCancelled() && Date.now() < deadline && safeLanding(landing)) {
+      const { position, onGround } = bot.entity;
+      if (position.floored().equals(landing)) {
+        bot.setControlState("jump", false);
+        if (
+          position.x >= landing.x + 0.3 &&
+          position.x <= landing.x + 0.7 &&
+          position.z >= landing.z + 0.3 &&
+          position.z <= landing.z + 0.7
+        ) {
+          bot.setControlState("forward", false);
+        }
+        if (onGround && !immersed()) return true;
+      }
+      await delay(25);
+    }
+    return false;
   } finally {
-    if (!isCancelled()) release();
+    if (!isCancelled()) {
+      bot.setControlState("jump", false);
+      bot.setControlState("forward", false);
+    }
   }
 }
 

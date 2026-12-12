@@ -212,9 +212,7 @@ class SessionController implements BodySessionHandle {
         if (cmd.directive_revision < this.directiveRevision && cmd.mode === "release") return;
         this.directiveRevision = Math.max(cmd.directive_revision, this.directiveRevision);
         this.adapter.control.apply(cmd);
-        if (this.adapter.control.held) {
-          this.cancelAllTools(cmd.reason);
-        }
+        this.cancelAllTools(cmd.reason);
         await this.adapter.onControl(cmd);
         const ack = {
           type: "body.control_ack",

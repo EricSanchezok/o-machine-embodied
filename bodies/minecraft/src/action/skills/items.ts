@@ -13,11 +13,7 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { isContainerBlock, isFurnaceBlock } from "../../knowledge/blocks.js";
-import {
-  getSmeltOutput,
-  isEdibleItem,
-  pickBestFuelInInventory,
-} from "../../knowledge/items.js";
+import { getSmeltOutput, isEdibleItem, pickBestFuelInInventory } from "../../knowledge/items.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { extractItemRichInfo } from "../../observation/decode/items.js";
 import { syncInventoryWithServer } from "../inventory_resync.js";
@@ -30,6 +26,10 @@ import { type BlockActionOutcome, findReachableBlocks, placeItemOnNearbyGround }
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
+
+function checkInventoryAction(isCancelled: () => boolean): void {
+  if (isCancelled()) throw new Error("Action interrupted. Check the inventory before retrying.");
+}
 
 const ARMOR_EQUIPMENT_SLOTS: Array<{
   slotIndex: number;
@@ -44,9 +44,11 @@ const ARMOR_EQUIPMENT_SLOTS: Array<{
 
 /**
  * Equips the best available armor pieces and off-hand shield from inventory.
- * Shared downward by both System-0 (`policy/reflex/reflex.ts`) and System-1 (`policy/cerebellum/executor.ts`).
  */
-export async function equipBestArmorAndShield(bot: Bot): Promise<string[]> {
+export async function equipBestArmorAndShield(
+  bot: Bot,
+  isCancelled: () => boolean,
+): Promise<string[]> {
   const newlyEquipped: string[] = [];
   const inventoryItems = bot.inventory.items();
 
@@ -57,6 +59,7 @@ export async function equipBestArmorAndShield(bot: Bot): Promise<string[]> {
       .filter((item) => item.name.endsWith(suffix) && getArmorTierRank(item.name) > equippedRank)
       .sort((a, b) => getArmorTierRank(b.name) - getArmorTierRank(a.name))[0];
     if (bestUpgrade) {
+      checkInventoryAction(isCancelled);
       await bot.equip(bestUpgrade, destination).catch(() => {});
       newlyEquipped.push(bestUpgrade.name);
     }
@@ -66,6 +69,7 @@ export async function equipBestArmorAndShield(bot: Bot): Promise<string[]> {
   if (!offhandItem || offhandItem.name !== "shield") {
     const shieldItem = inventoryItems.find((item) => item.name === "shield");
     if (shieldItem) {
+      checkInventoryAction(isCancelled);
       await bot.equip(shieldItem, "off-hand").catch(() => {});
       newlyEquipped.push("shield");
     }
@@ -90,6 +94,7 @@ export async function craftRecipeBatches(
     throw new Error(`Unknown item '${itemName}'`);
   }
 
+  checkInventoryAction(isCancelled);
   await syncInventoryWithServer(bot);
   let craftingTableBlock: ReturnType<Bot["blockAt"]> = null;
   let recipes = bot.recipesFor(itemDefinition.id, null, 1, null);
@@ -116,6 +121,7 @@ export async function craftRecipeBatches(
     await bot.craft(recipe, 1, craftingTableBlock ?? undefined);
     await delay(160);
     if (bot.inventory.selectedItem) {
+      checkInventoryAction(isCancelled);
       await bot
         .putSelectedItemRange(
           bot.inventory.inventoryStart,
@@ -132,6 +138,7 @@ export async function craftRecipeBatches(
   // Always force Paper 1.21.4 authoritative sync after 3x3 crafting or when local slot cache lags.
   let countAfter = countInventoryItem(bot, itemName);
   if (craftingTableBlock || countAfter <= countBefore) {
+    checkInventoryAction(isCancelled);
     await syncInventoryWithServer(bot);
     countAfter = countInventoryItem(bot, itemName);
   }
@@ -167,6 +174,7 @@ export async function smeltInFurnace(
     throw new Error(`'${inputName}' is not a known smeltable/cookable input.`);
   }
 
+  checkInventoryAction(isCancelled);
   await syncInventoryWithServer(bot);
   const fuelName = pickBestFuelInInventory(bot, preferredFuel);
   if (!fuelName) throw new Error("No valid furnace fuel in inventory");
@@ -178,6 +186,7 @@ export async function smeltInFurnace(
     throw new Error("No furnace/blast_furnace/smoker available nearby or in inventory");
   }
 
+  checkInventoryAction(isCancelled);
   const furnace = await bot.openFurnace(furnaceBlock);
   try {
     await delay(220);
@@ -194,6 +203,7 @@ export async function smeltInFurnace(
       countInventoryItem(bot, fuelName),
     );
     if (!existingFuel && !hasActiveBurn) {
+      checkInventoryAction(isCancelled);
       await furnace.putFuel(fuelDefinition.id, null, desiredFuelCount);
       await delay(180);
     } else if (
@@ -201,6 +211,7 @@ export async function smeltInFurnace(
       existingFuel.type === fuelDefinition.id &&
       existingFuel.count < desiredFuelCount
     ) {
+      checkInventoryAction(isCancelled);
       await furnace
         .putFuel(fuelDefinition.id, null, desiredFuelCount - existingFuel.count)
         .catch(() => {});
@@ -210,17 +221,20 @@ export async function smeltInFurnace(
     // Clear foreign input or output slots before inserting our smelting batch.
     const existingInput = furnace.inputItem();
     if (existingInput && existingInput.type !== inputDefinition.id) {
+      checkInventoryAction(isCancelled);
       await furnace.takeInput();
       await delay(160);
     }
     const existingOutput = furnace.outputItem();
     if (existingOutput && existingOutput.name !== expectedOutput) {
+      checkInventoryAction(isCancelled);
       await furnace.takeOutput();
       await delay(160);
     }
 
     const outputCountBefore =
       furnace.outputItem()?.name === expectedOutput ? (furnace.outputItem()?.count ?? 0) : 0;
+    checkInventoryAction(isCancelled);
     await furnace.putInput(inputDefinition.id, null, batchCount);
 
     let smeltedCount = 0;
@@ -229,6 +243,7 @@ export async function smeltInFurnace(
       await delay(1_100);
       const outputItem = furnace.outputItem();
       if (outputItem && outputItem.count >= outputCountBefore + batchCount) {
+        checkInventoryAction(isCancelled);
         await furnace.takeOutput();
         smeltedCount = outputItem.count - outputCountBefore;
         break;
@@ -237,15 +252,18 @@ export async function smeltInFurnace(
     if (smeltedCount === 0 && furnace.outputItem()) {
       const outputItem = furnace.outputItem()!;
       if (outputItem.count > outputCountBefore) {
+        checkInventoryAction(isCancelled);
         await furnace.takeOutput();
         smeltedCount = outputItem.count - outputCountBefore;
       }
     }
     return { smelted: smeltedCount, output: expectedOutput };
   } finally {
-    furnace.close();
-    await delay(120);
-    await syncInventoryWithServer(bot);
+    if (!isCancelled()) {
+      furnace.close();
+      await delay(120);
+      if (!isCancelled()) await syncInventoryWithServer(bot);
+    }
   }
 }
 
@@ -314,7 +332,9 @@ export async function transferContainerItems(
   }
   if (isCancelled() || !bot.entity) return { ok: false, summary: "chest action cancelled." };
 
+  checkInventoryAction(isCancelled);
   await syncInventoryWithServer(bot);
+  checkInventoryAction(isCancelled);
   const openContainer = await bot.openContainer(containerBlock);
   try {
     await delay(180);
@@ -331,6 +351,7 @@ export async function transferContainerItems(
           1,
           Math.min(totalAvailable, Math.round(options.count ?? totalAvailable)),
         );
+        checkInventoryAction(isCancelled);
         await openContainer.deposit(matchingItem.type, null, amountToDeposit);
         movedCount = amountToDeposit;
       } else {
@@ -338,6 +359,7 @@ export async function transferContainerItems(
         for (const item of bot.inventory.items()) {
           if (item.count > 32 && !isEdibleItem(bot, item.name) && item.name !== "torch") {
             const excessAmount = item.count - 16;
+            checkInventoryAction(isCancelled);
             await openContainer.deposit(item.type, null, excessAmount).catch(() => {});
             movedCount += excessAmount;
           }
@@ -362,6 +384,7 @@ export async function transferContainerItems(
           Math.round(options.count ?? Math.min(availableInContainer, 16)),
         ),
       );
+      checkInventoryAction(isCancelled);
       await openContainer.withdraw(containerMatches[0].type, null, amountToWithdraw);
       movedCount = amountToWithdraw;
       await delay(160);
@@ -410,9 +433,11 @@ export async function transferContainerItems(
       },
     };
   } finally {
-    openContainer.close();
-    await delay(120);
-    await syncInventoryWithServer(bot);
+    if (!isCancelled()) {
+      openContainer.close();
+      await delay(120);
+      if (!isCancelled()) await syncInventoryWithServer(bot);
+    }
   }
 }
 
@@ -432,6 +457,7 @@ export async function giveItemToPlayer(
   if (!username || !itemName) {
     return { ok: false, summary: "give requires both 'player' and 'target' (item name)." };
   }
+  checkInventoryAction(options.isCancelled);
   await syncInventoryWithServer(bot);
   const playerEntity = bot.players[username]?.entity;
   if (!playerEntity) {
@@ -463,6 +489,7 @@ export async function giveItemToPlayer(
     };
   }
 
+  checkInventoryAction(options.isCancelled);
   await bot.lookAt(freshPlayerEntity.position.offset(0, 1.3, 0), true);
   const totalAvailable = countInventoryItem(bot, itemName);
   const isSingleGear =
@@ -484,10 +511,13 @@ export async function giveItemToPlayer(
         : Math.max(1, Math.min(8, Math.ceil(totalAvailable / 2)));
   const amountToGive = Math.max(1, Math.min(totalAvailable, requestedCount));
 
+  checkInventoryAction(options.isCancelled);
   await bot.toss(item.type, null, amountToGive);
+  checkInventoryAction(options.isCancelled);
   options.onGiftTossed?.();
   bot.setControlState("back", true);
   await delay(360);
+  checkInventoryAction(options.isCancelled);
   bot.setControlState("back", false);
   await syncInventoryWithServer(bot);
 
@@ -507,12 +537,13 @@ export async function giveItemToPlayer(
 
 export async function dropInventoryItem(
   bot: Bot,
-  options: { target?: string; count?: number },
+  options: { target?: string; count?: number; isCancelled: () => boolean },
 ): Promise<BlockActionOutcome> {
   const itemName = options.target?.trim();
   if (!itemName) {
     return { ok: false, summary: "drop requires 'target' (item name)." };
   }
+  checkInventoryAction(options.isCancelled);
   await syncInventoryWithServer(bot);
   const item = bot.inventory.items().find((entry) => entry.name === itemName);
   if (!item) {
@@ -523,7 +554,9 @@ export async function dropInventoryItem(
     1,
     Math.min(totalAvailable, Math.round(options.count ?? totalAvailable)),
   );
+  checkInventoryAction(options.isCancelled);
   await bot.toss(item.type, null, amountToDrop);
+  checkInventoryAction(options.isCancelled);
   await syncInventoryWithServer(bot);
   const remaining = countInventoryItem(bot, itemName);
   return {
@@ -535,12 +568,13 @@ export async function dropInventoryItem(
 
 export async function equipSpecificItem(
   bot: Bot,
-  options: { target?: string; slot?: string | number },
+  options: { target?: string; slot?: string | number; isCancelled: () => boolean },
 ): Promise<BlockActionOutcome> {
   const itemName = options.target?.trim();
   if (!itemName) {
     return { ok: false, summary: "equip requires 'target' (item name from inventory)." };
   }
+  checkInventoryAction(options.isCancelled);
   await syncInventoryWithServer(bot);
   const item = bot.inventory.items().find((entry) => entry.name === itemName);
   if (!item) {
@@ -550,6 +584,7 @@ export async function equipSpecificItem(
   const destination = (
     typeof options.slot === "string" && validDestinations.has(options.slot) ? options.slot : "hand"
   ) as "hand" | "off-hand" | "head" | "torso" | "legs" | "feet";
+  checkInventoryAction(options.isCancelled);
   await bot.equip(item, destination);
   return {
     ok: true,
@@ -570,11 +605,13 @@ export async function useEquippedItem(
   if (!itemName) {
     return { ok: false, summary: "use requires 'target' (item name) or a held item." };
   }
+  checkInventoryAction(options.isCancelled);
   await syncInventoryWithServer(bot);
   const item = bot.inventory.items().find((entry) => entry.name === itemName);
   if (!item) {
     return { ok: false, summary: `No '${itemName}' in inventory to use.` };
   }
+  checkInventoryAction(options.isCancelled);
   await bot.equip(item, "hand");
   if (options.isCancelled()) return { ok: false, summary: "use cancelled." };
 
@@ -585,6 +622,7 @@ export async function useEquippedItem(
     itemName === "honey_bottle"
   ) {
     await bot.consume();
+    checkInventoryAction(options.isCancelled);
     await syncInventoryWithServer(bot);
     return {
       ok: true,
@@ -608,9 +646,12 @@ export async function useEquippedItem(
     }
     const targetBlock = bot.blockAt(targetPosition);
     if (targetBlock && targetBlock.name !== "air") {
+      checkInventoryAction(options.isCancelled);
       await bot.lookAt(targetPosition.offset(0.5, 0.5, 0.5), true);
+      checkInventoryAction(options.isCancelled);
       await bot.activateBlock(targetBlock);
       await delay(160);
+      checkInventoryAction(options.isCancelled);
       await syncInventoryWithServer(bot);
       const openWindow = summarizeOpenWindow(bot);
       return {
@@ -625,8 +666,10 @@ export async function useEquippedItem(
     }
   }
 
+  checkInventoryAction(options.isCancelled);
   bot.activateItem();
   await delay(320);
+  checkInventoryAction(options.isCancelled);
   try {
     bot.deactivateItem();
   } catch {
@@ -645,7 +688,7 @@ export async function useEquippedItem(
 
 export async function interactWithOpenWindow(
   bot: Bot,
-  options: { mode?: string; slot?: string | number },
+  options: { mode?: string; slot?: string | number; isCancelled: () => boolean },
 ): Promise<BlockActionOutcome> {
   const registry = getMinecraftRegistry(bot);
   const mode = (options.mode ?? "inspect").toLowerCase();
@@ -653,8 +696,10 @@ export async function interactWithOpenWindow(
 
   if (mode === "close") {
     if (!activeWindow) return { ok: true, summary: "No open window to close." };
+    checkInventoryAction(options.isCancelled);
     bot.closeWindow(activeWindow);
     await delay(120);
+    checkInventoryAction(options.isCancelled);
     await syncInventoryWithServer(bot);
     return { ok: true, summary: "Closed active GUI window." };
   }
@@ -679,8 +724,10 @@ export async function interactWithOpenWindow(
       };
     }
     const clickedItem = extractItemRichInfo(activeWindow.slots[slotIndex], registry, 4);
+    checkInventoryAction(options.isCancelled);
     await bot.clickWindow(slotIndex, 0, 0);
     await delay(220);
+    checkInventoryAction(options.isCancelled);
     await syncInventoryWithServer(bot);
     const updatedWindow = summarizeOpenWindow(bot);
     return {

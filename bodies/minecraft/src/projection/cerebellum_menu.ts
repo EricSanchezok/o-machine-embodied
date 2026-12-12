@@ -57,7 +57,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
   if (view.hazards.includes("in_lava")) {
     pushCandidate({
       id: "escape_lava",
-      label: "Swim toward nearby dry ground without digging or opening doors",
+      label: "Swim to an adjacent dry ledge without digging or opening doors",
       tags: ["survival", "escape"],
       interruptible: true,
       preempt_hysteresis: true,

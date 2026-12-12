@@ -13,11 +13,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import {
-  isBedBlock,
-  isContainerBlock,
-  isFurnaceBlock,
-} from "../knowledge/blocks.js";
+import { isBedBlock, isContainerBlock, isFurnaceBlock } from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
 import { syncInventoryWithServer } from "./inventory_resync.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
@@ -104,6 +100,7 @@ export async function executeAtomicAction(
     await bot.wake().catch(() => {});
   }
 
+  if (isCancelled()) return { ok: false, summary: "Action interrupted." };
   switch (params.action) {
     case "dismount": {
       const mountedVehicle = (bot as unknown as { vehicle?: unknown }).vehicle;
@@ -304,24 +301,20 @@ export async function executeAtomicAction(
       });
 
     case "drop":
-      return dropInventoryItem(bot, { target: params.target, count: params.count });
+      return dropInventoryItem(bot, { isCancelled, target: params.target, count: params.count });
 
     case "equip":
-      return equipSpecificItem(bot, { target: params.target, slot: params.slot });
+      return equipSpecificItem(bot, { isCancelled, target: params.target, slot: params.slot });
 
     case "use":
       return useEquippedItem(bot, { target: params.target, pos: params.pos, isCancelled });
 
     case "window":
-      return interactWithOpenWindow(bot, { mode: params.mode, slot: params.slot });
+      return interactWithOpenWindow(bot, { isCancelled, mode: params.mode, slot: params.slot });
   }
 }
 
-function recordPlacedLandmark(
-  worldRecord: WorldRecord,
-  itemName: string,
-  position: Vec3,
-): void {
+function recordPlacedLandmark(worldRecord: WorldRecord, itemName: string, position: Vec3): void {
   if (isBedBlock(itemName)) {
     worldRecord.setLandmark("shelter", position, "shelter", `Placed ${itemName}`);
   } else if (
