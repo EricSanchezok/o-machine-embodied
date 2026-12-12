@@ -9,8 +9,18 @@ import { projectReflexInput } from "../src/projection/reflex.js";
 
 function submerged(roof: string | null, x = 0.5) {
   const store = new ObservationStore();
-  store.previousAir = { revision: 1, observedAtMs: 100, ticks: 13 };
-  store.air = { revision: 2, observedAtMs: 150, ticks: 12 };
+  store.previousAir = {
+    positionCorrection: store.positionCorrection,
+    revision: 1,
+    observedAtMs: 100,
+    ticks: 13,
+  };
+  store.air = {
+    positionCorrection: store.positionCorrection,
+    revision: 2,
+    observedAtMs: 150,
+    ticks: 12,
+  };
   const bot = {
     entity: { position: new Vec3(x, 64, 0.5), width: 0.6, height: 1.8 },
     blockAt(p: Vec3) {
@@ -65,7 +75,12 @@ function immersed() {
   const reflex = new BreathingReflex(arbiter, store);
   const sample = (now: number, ticks: number) => {
     store.previousAir = store.air;
-    store.air = { revision: store.air!.revision + 1, observedAtMs: now, ticks };
+    store.air = {
+      positionCorrection: store.positionCorrection,
+      revision: store.air!.revision + 1,
+      observedAtMs: now,
+      ticks,
+    };
     reflex.update(bot, now);
   };
   return { store, bot, keys, arbiter, reflex, sample };

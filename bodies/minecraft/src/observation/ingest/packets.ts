@@ -141,9 +141,15 @@ export function attachPacketIngest(
         const poseKey = keys?.indexOf("pose") ?? -1;
         for (const entry of packet.metadata) {
           if (entry.key === airKey && airKey >= 0) {
-            store.previousAir = store.air;
+            store.previousAir =
+              store.air?.positionCorrection === store.positionCorrection ? store.air : null;
             store.air = Number.isInteger(entry.value)
-              ? { ticks: entry.value, observedAtMs: Date.now(), revision: store.revision + 1 }
+              ? {
+                  ticks: entry.value,
+                  observedAtMs: Date.now(),
+                  revision: store.revision + 1,
+                  positionCorrection: store.positionCorrection,
+                }
               : null;
           }
           if (entry.key === poseKey || entry.key === airKey) onSelfUpdate?.();

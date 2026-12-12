@@ -74,7 +74,10 @@ describe("Minecraft observation fidelity", () => {
     expect(store.previousAir?.ticks).toBe(300);
     expect(readBreathing(bot, store).oxygen).toBe(9);
     Object.assign(self, { isInWater: false });
+    bot._client.emit("packet", {}, { name: "position", state: "play" });
+    expect(store.air).toBe(observed);
     air(5, 120);
+    expect(store.previousAir).toBeNull();
     expect(readBreathing(bot, store).oxygen).toBe(8);
     store.resetWorld();
     expect(readBreathing(bot, store).airTicks).toBeNull();

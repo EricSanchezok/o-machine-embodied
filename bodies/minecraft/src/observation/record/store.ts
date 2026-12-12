@@ -26,6 +26,7 @@ export interface ActionBarRecord {
 }
 
 export interface AirReading {
+  positionCorrection: number;
   ticks: number;
   observedAtMs: number;
   revision: number;

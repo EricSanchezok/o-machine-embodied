@@ -755,6 +755,20 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(wt.length).toBeGreaterThanOrEqual(60);
   });
 
+  it("keeps a permitted ascent local on transport loss, but never through a hold", async () => {
+    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
+    adapter.control.connect(adapter.buildHandshake());
+    const arbiter = adapter.getArbiter();
+    const bot = { entity: { position: new Vec3(0, 64, 0) } } as unknown as Bot;
+    arbiter.startReflex(bot, "surface_air", () => () => {});
+    adapter.control.disconnect();
+    await adapter.onDisconnected("transport lost");
+    expect(arbiter.isReflexActive()).toBe(true);
+    adapter.control.setLocalInterlock(true);
+    await adapter.onDisconnected("local hold");
+    expect(arbiter.isReflexActive()).toBe(false);
+  });
+
   it("scopes OptionHistory recent_outcomes to directive_revision + TTL and tracks unreachable blocks", () => {
     const history = new OptionHistory();
     const t0 = 1_000_000;

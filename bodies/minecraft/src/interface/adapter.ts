@@ -129,7 +129,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.reporter = new BodyReporter({
       getBot: () => this.session.getBot(),
       getActiveSession: () => this.activeSession,
-      getActiveOptionId: () => this.arbiter.getActiveExecution()?.action_id ?? null,
+      getActiveOptionId: () => this.arbiter.getActiveOptionId(),
       log: (message) => this.log(message),
     });
     this.chatIngest = new ChatIngest(this.observationStore, this.redactor, {
@@ -460,9 +460,13 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   async onDisconnected(reason: string): Promise<void> {
     this.activeSession = null;
     this.reporter.clearPendingTimers();
-    this.cerebellum.stop(this.session.getBot());
+    // Losing the controller leaves an unlocked local ascent under its own deadline.
+    // Losing the Minecraft connection always stops the whole body in onWillDisconnect.
+    if (!this.arbiter.isReflexActive() || !this.control.allowsLocalProtection) {
+      this.cerebellum.stop(this.session.getBot());
+    }
     this.visionCapturer.close();
-    this.log(`O-Machine transport disconnected (${reason}); tactics halted safely.`);
+    this.log(`O-Machine transport disconnected (${reason}). Remote actions stopped.`);
   }
 
   async runBackground(
