@@ -1,7 +1,7 @@
 {
   "$schema": "./protocol/schemas/catalog.schema.json",
   "schema_version": 1,
-  "protocol_version": "om-body/0-alpha",
+  "protocol_version": "om-body/0-beta",
   "embodied_contract": "embodied@1.0",
   "repository": "https://github.com/EricSanchezok/o-machine-embodied",
   "bodies": [
@@ -150,7 +150,7 @@
       "display_name": "Python Blank Body Starter",
       "category": "template",
       "tier": "starter",
-      "summary": "Canonical 5-file om-body/0-alpha Python starter template for building custom simulators, game bridges, or hardware robot adapters.",
+      "summary": "Canonical 5-file om-body/0-beta Python starter template for building custom simulators, game bridges, or hardware robot adapters.",
       "docs_path": "bodies/template-python/README.md",
       "package": {
         "registry": "source",

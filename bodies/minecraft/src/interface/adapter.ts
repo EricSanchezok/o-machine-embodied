@@ -1,5 +1,5 @@
 /**
- * Interface (`interface/adapter.ts`) — Thin `om-body/0-alpha` `BodyAdapter` shell assembling
+ * Interface (`interface/adapter.ts`) — Thin `om-body/0-beta` `BodyAdapter` shell assembling
  * the POMDP subsystems (`connection/`, `observation/`, `projection/`, `action/`, `policy/`,
  * `interface/`).
  *
@@ -20,7 +20,7 @@ import {
   type BodyInvokeToolCommand,
   type BodySenseRequest,
   type BodySessionHandle,
-  type BodyStopCommand,
+  type BodyControlCommand,
   type SenseResponse,
   type ToolCancelToken,
   type ToolResponse,
@@ -304,7 +304,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       };
     }
 
-    this.cerebellum.executeOption(
+    const disposition = this.cerebellum.executeOption(
       bot,
       command.payload.option_id,
       command.payload.axis_choices,
@@ -330,13 +330,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
     );
 
-    return { sequence: command.sequence, status: "accepted" };
+    return {
+      sequence: command.sequence,
+      status: disposition === "deferred" ? "deferred" : "accepted",
+    };
   }
 
-  async onStop(command: BodyStopCommand): Promise<void> {
+  async onControl(command: BodyControlCommand): Promise<void> {
     this.cerebellum.updateDirectiveRevisionOnStop(command.directive_revision);
     this.cerebellum.stop(this.session.getBot());
-    this.log(`System-0 stopped (${command.mode}): ${command.reason}`);
+    this.log(`Body control (${command.mode}): ${command.reason}`);
   }
 
   async onSense(request: BodySenseRequest): Promise<SenseResponse> {
@@ -527,6 +530,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       35_000,
     );
     return projectPerceptionFrame({
+      controlRevision: this.control.revision,
       snapshot: readWorldSnapshot({
         sequence,
         bot,

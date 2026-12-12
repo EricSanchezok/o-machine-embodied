@@ -1,14 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "BodyPerceptionFrame (om-body/0-alpha)",
+  "title": "BodyPerceptionFrame (om-body/0-beta)",
   "type": "object",
-  "required": [
+  "required": ["control_revision",
     "type",
     "sequence",
     "timestamp_ms",
     "summary_text"
   ],
   "properties": {
+    "control_revision": { "type": "integer", "minimum": 0 },
     "type": { "const": "body.perception" },
     "sequence": { "type": "integer", "minimum": 0 },
     "timestamp_ms": { "type": "integer" },

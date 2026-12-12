@@ -1,5 +1,6 @@
 {
   "type": "body.perception",
+  "control_revision": 0,
   "sequence": 42,
   "timestamp_ms": 1796746000500,
   "summary_text": "Minecraft Overworld day | pos=(12, 64, -8) hp=20/20 food=20/20 | nearby oak_log x4 | inventory oak_log=3",

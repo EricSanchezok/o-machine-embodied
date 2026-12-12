@@ -45,7 +45,7 @@ async function main() {
   check(schema?.type === 'object' && schema?.properties?.bodies && schema?.properties?.cerebellums,
     'protocol/schemas/catalog.schema.json must define root object with bodies and cerebellums');
   check(catalog.schema_version === 1, `expected schema_version === 1, got ${catalog.schema_version}`);
-  check(catalog.protocol_version === 'om-body/0-alpha', `unexpected protocol_version '${catalog.protocol_version}'`);
+  check(catalog.protocol_version === 'om-body/0-beta', `unexpected protocol_version '${catalog.protocol_version}'`);
   check(catalog.embodied_contract === 'embodied@1.0', `unexpected embodied_contract '${catalog.embodied_contract}'`);
   check(Array.isArray(catalog.bodies) && catalog.bodies.length > 0, 'catalog.bodies must be a non-empty array');
   check(Array.isArray(catalog.cerebellums) && catalog.cerebellums.length > 0, 'catalog.cerebellums must be a non-empty array');

@@ -1,6 +1,6 @@
 # `bodies/libero-kitchen` — Flagship 3D Household Robot Body (`MuJoCo` + `LIBERO`)
 
-Connects the realistic 3D **LIBERO** household kitchen/study robot arm environment (`Franka Emika Panda` 7-DoF arm on `MuJoCo` / `robosuite`) to O-Machine via `om-body/0-alpha`, streaming dual cameras (`agentview` + `eye_in_hand`) over zero-Base64 `OMBF` v1 binary frames and recording annotated Dual-Brain HUD `.mp4` videos via `ffmpeg`.
+Connects the realistic 3D **LIBERO** household kitchen/study robot arm environment (`Franka Emika Panda` 7-DoF arm on `MuJoCo` / `robosuite`) to O-Machine via `om-body/0-beta`, streaming dual cameras (`agentview` + `eye_in_hand`) over zero-Base64 `OMBF` v1 binary frames and recording annotated Dual-Brain HUD `.mp4` videos via `ffmpeg`.
 
 ## Validate Protocol Conformance
 

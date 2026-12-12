@@ -1,4 +1,4 @@
-"""Unified `om-body/0-alpha` Body Adapter runtime supporting `reverse-ws` and `stdio` transports."""
+"""Unified `om-body/0-beta` Body Adapter runtime supporting `reverse-ws` and `stdio` transports."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 
 from om_body_sdk.contract import (
+    BodyControlCommand,
+    BodyControlMode,
     BodyEvent,
     BodyExecuteAck,
     BodyExecuteCommand,
@@ -27,7 +29,6 @@ from om_body_sdk.contract import (
     BodyInvokeToolCommand,
     BodyPerceptionFrame,
     BodySenseRequest,
-    BodyStopCommand,
     BodyToolCancelCommand,
     BodyToolPart,
     BodyToolResult,
@@ -85,6 +86,23 @@ class BodySessionHandle:
     def __init__(self, *, supports_binary: bool) -> None:
         self.supports_binary = supports_binary
         self._queue: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=256)
+        self.last_command_sequence = -1
+        self.directive_revision = 0
+        self.execution: asyncio.Task[None] | None = None
+        self.tools: set[asyncio.Task[None]] = set()
+
+    def cancel_work(self) -> None:
+        if self.execution:
+            self.execution.cancel()
+        for task in self.tools:
+            task.cancel()
+
+    async def close(self) -> None:
+        self.cancel_work()
+        pending = list(self.tools)
+        if self.execution:
+            pending.append(self.execution)
+        await asyncio.gather(*pending, return_exceptions=True)
 
     async def send_json(self, envelope: dict[str, Any]) -> None:
         text = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False)
@@ -130,6 +148,18 @@ class BodySessionHandle:
 class BodyAdapter(abc.ABC):
     """Abstract base class implemented by every Python O-Machine Body Adapter."""
 
+    def __init__(self) -> None:
+        self.control_revision = 0
+        self.remote_hold = False
+        self.local_interlock = False
+
+    @property
+    def held(self) -> bool:
+        return self.remote_hold or self.local_interlock
+
+    def invalidate_control(self) -> None:
+        self.control_revision += 1
+
     @abc.abstractmethod
     def build_handshake(self) -> BodyHandshake:
         """Returns the `body.handshake` declaration sent immediately on connect."""
@@ -151,8 +181,8 @@ class BodyAdapter(abc.ABC):
         """Handles a System-1 Cerebellum `body.execute` command."""
 
     @abc.abstractmethod
-    async def on_stop(self, cmd: BodyStopCommand) -> None:
-        """Handles `body.stop` (`soft_pause` or `emergency_hold`) immediately."""
+    async def on_control(self, cmd: BodyControlCommand) -> None:
+        """Apply the authority change before acknowledging it."""
 
     @abc.abstractmethod
     async def on_sense(
@@ -202,18 +232,69 @@ async def _dispatch_outbound_message(
         await session.send_json({"type": "body.pong", "timestamp_ms": raw.get("timestamp_ms", 0)})
     elif msg_type == "body.execute":
         cmd = BodyExecuteCommand.model_validate(raw)
-        if cmd.valid_until_ms > 0 and unix_now_ms() > cmd.valid_until_ms:
-            ack = BodyExecuteAck(
-                sequence=cmd.sequence,
-                status=BodyExecuteStatus.STALE_DROPPED,
-                reason="valid_until_ms expired",
+        stale = (
+            cmd.sequence <= session.last_command_sequence
+            or cmd.directive_revision < session.directive_revision
+            or cmd.control_revision != adapter.control_revision
+            or (cmd.valid_until_ms > 0 and unix_now_ms() > cmd.valid_until_ms)
+        )
+        session.last_command_sequence = max(cmd.sequence, session.last_command_sequence)
+        if stale or adapter.held or (session.execution and not session.execution.done()):
+            status = (
+                BodyExecuteStatus.STALE_DROPPED
+                if stale
+                else BodyExecuteStatus.SAFETY_REJECTED
+                if adapter.held
+                else BodyExecuteStatus.DEFERRED
             )
-        else:
-            ack = await adapter.on_execute(cmd)
-        await session.send_json(ack.to_wire_dict())
-    elif msg_type == "body.stop":
-        cmd = BodyStopCommand.model_validate(raw)
-        await adapter.on_stop(cmd)
+            await session.send_json(
+                BodyExecuteAck(sequence=cmd.sequence, status=status).to_wire_dict()
+            )
+            return
+        session.directive_revision = cmd.directive_revision
+
+        async def execute() -> None:
+            try:
+                ack = await adapter.on_execute(cmd)
+            except asyncio.CancelledError:
+                ack = BodyExecuteAck(
+                    sequence=cmd.sequence,
+                    status=BodyExecuteStatus.STALE_DROPPED,
+                    reason="Interrupted",
+                )
+            except Exception:
+                logger.exception("Local execution failed")
+                ack = BodyExecuteAck(
+                    sequence=cmd.sequence,
+                    status=BodyExecuteStatus.SAFETY_REJECTED,
+                    reason="Local execution failed",
+                )
+            await session.send_json(ack.to_wire_dict())
+
+        session.execution = asyncio.create_task(execute())
+        await asyncio.sleep(0)
+    elif msg_type == "body.control":
+        control = BodyControlCommand.model_validate(raw)
+        if (
+            control.mode == BodyControlMode.RELEASE
+            and control.directive_revision < session.directive_revision
+        ):
+            return
+        session.directive_revision = max(session.directive_revision, control.directive_revision)
+        if control.mode != BodyControlMode.SOFT_PAUSE:
+            adapter.remote_hold = control.mode != BodyControlMode.RELEASE
+        adapter.invalidate_control()
+        session.cancel_work()
+        await adapter.on_control(control)
+        await session.send_json(
+            {
+                "type": "body.control_ack",
+                "directive_revision": control.directive_revision,
+                "mode": control.mode.value,
+                "control_revision": adapter.control_revision,
+                "held": adapter.held,
+            }
+        )
     elif msg_type == "body.sense":
         req = BodySenseRequest.model_validate(raw)
         frame, attachments = await adapter.on_sense(req)
@@ -229,19 +310,51 @@ async def _dispatch_outbound_message(
             }
         )
     elif msg_type == "body.invoke_tool":
-        cmd = BodyInvokeToolCommand.model_validate(raw)
-        try:
-            result, attachments = await adapter.on_invoke_tool(cmd, session)
-            for att in attachments:
-                await session.send_media(att)
-        except Exception as err:
-            logger.exception("domain tool '%s' raised unhandled error", cmd.tool_name)
-            result = BodyToolResult(
-                call_id=cmd.call_id,
-                parts=[BodyToolPart.text_part(f"domain tool failed: {err}")],
-                is_error=True,
-            )
-        await session.send_json(result.to_wire_dict())
+        tool = BodyInvokeToolCommand.model_validate(raw)
+
+        async def invoke() -> None:
+            if adapter.held or tool.control_revision != adapter.control_revision:
+                result = BodyToolResult(
+                    call_id=tool.call_id,
+                    is_error=True,
+                    parts=[
+                        BodyToolPart.text_part(
+                            "Control changed. Check the current situation before acting."
+                        )
+                    ],
+                )
+            else:
+                try:
+                    result, attachments = await adapter.on_invoke_tool(tool, session)
+                    for att in attachments:
+                        await session.send_media(att)
+                except asyncio.CancelledError:
+                    result = BodyToolResult(
+                        call_id=tool.call_id,
+                        is_error=True,
+                        parts=[
+                            BodyToolPart.text_part(
+                                "Interrupted. Verify any effects before retrying."
+                            )
+                        ],
+                    )
+                except Exception:
+                    logger.exception("Domain tool failed")
+                    result = BodyToolResult(
+                        call_id=tool.call_id,
+                        is_error=True,
+                        parts=[
+                            BodyToolPart.text_part(
+                                "Action failed. Check the result before retrying."
+                            )
+                        ],
+                    )
+            await session.send_json(result.to_wire_dict())
+
+        task = asyncio.create_task(invoke())
+        session.tools.add(task)
+        task.add_done_callback(session.tools.discard)
+        await asyncio.sleep(0)
     elif msg_type == "body.tool_cancel":
         cmd = BodyToolCancelCommand.model_validate(raw)
         await adapter.on_tool_cancel(cmd)
@@ -310,11 +423,11 @@ class ReverseWsClient:
             ack = BodyHandshakeAck.model_validate(ack_doc)
             session = BodySessionHandle(supports_binary=True)
             session_stop = asyncio.Event()
+            self.adapter.remote_hold |= self.adapter.build_handshake().require_safety_unlock
             await self.adapter.on_connected(ack, session)
 
             writer_task = asyncio.create_task(self._writer_loop(ws, session, session_stop))
             bg_task = asyncio.create_task(self.adapter.run_background(ack, session, session_stop))
-            in_flight_tools: set[asyncio.Task[Any]] = set()
             reason = "connection closed"
             try:
                 async for message in ws:
@@ -323,21 +436,14 @@ class ReverseWsClient:
                         break
                     if isinstance(message, str):
                         doc = json.loads(message)
-                        if doc.get("type") == "body.invoke_tool":
-                            task = asyncio.create_task(
-                                _dispatch_outbound_message(self.adapter, session, doc)
-                            )
-                            in_flight_tools.add(task)
-                            task.add_done_callback(in_flight_tools.discard)
-                        else:
-                            await _dispatch_outbound_message(self.adapter, session, doc)
+                        await _dispatch_outbound_message(self.adapter, session, doc)
             finally:
                 session_stop.set()
                 writer_task.cancel()
                 bg_task.cancel()
-                for t in list(in_flight_tools):
-                    t.cancel()
-                await asyncio.gather(writer_task, bg_task, *in_flight_tools, return_exceptions=True)
+                self.adapter.invalidate_control()
+                await session.close()
+                await asyncio.gather(writer_task, bg_task, return_exceptions=True)
                 await self.adapter.on_disconnected(reason)
 
     async def _writer_loop(
@@ -381,6 +487,7 @@ class StdioRunner:
 
         session = BodySessionHandle(supports_binary=False)
         session_stop = asyncio.Event()
+        self.adapter.remote_hold |= self.adapter.build_handshake().require_safety_unlock
         await self.adapter.on_connected(ack, session)
 
         async def writer_loop() -> None:
@@ -406,6 +513,8 @@ class StdioRunner:
             writer_task.cancel()
             bg_task.cancel()
             await asyncio.gather(writer_task, bg_task, return_exceptions=True)
+            self.adapter.invalidate_control()
+            await session.close()
             await self.adapter.on_disconnected("stdio EOF")
 
 

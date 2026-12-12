@@ -14,7 +14,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VECTORS_DIR = path.resolve(__dirname, "../../../protocol/vectors");
 
-describe("om-body/0-alpha contracts & conformance", () => {
+describe("om-body/0-beta contracts & conformance", () => {
   it("validates golden protocol/vectors/handshake_sample.json and perception_sample.json", () => {
     const hsRaw = JSON.parse(
       readFileSync(path.join(VECTORS_DIR, "handshake_sample.json"), "utf8"),
@@ -36,7 +36,7 @@ describe("om-body/0-alpha contracts & conformance", () => {
 
   it("enforces strict additionalProperties, skill naming, body_id, and action_space_spec rules", () => {
     const errs = validateHandshake({
-      protocol_version: "om-body/0-alpha",
+      protocol_version: "om-body/0-beta",
       body_id: "none",
       display_name: "Bad Body",
       supported_action_modes: ["action_chunk"],

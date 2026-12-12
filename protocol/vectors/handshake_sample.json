@@ -1,6 +1,6 @@
 {
   "type": "body.handshake",
-  "protocol_version": "om-body/0-alpha",
+  "protocol_version": "om-body/0-beta",
   "body_id": "mc_survival",
   "display_name": "Minecraft Survival Avatar",
   "kind_label": "game_avatar",

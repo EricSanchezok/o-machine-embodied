@@ -1,4 +1,4 @@
-"""Protocol conformance checker (`om-body-check`) for `om-body/0-alpha` Body Adapters."""
+"""Protocol conformance checker (`om-body-check`) for `om-body/0-beta` Body Adapters."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def verify_ombf_self_test() -> list[str]:
 def cli_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="om-body-check",
-        description="Validate an O-Machine Body Adapter handshake against om-body/0-alpha rules.",
+        description="Validate an O-Machine Body Adapter handshake against om-body/0-beta rules.",
     )
     parser.add_argument(
         "--module",

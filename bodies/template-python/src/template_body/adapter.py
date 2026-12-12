@@ -10,6 +10,7 @@ from om_body_sdk import (
     ActionMode,
     BinaryMediaAttachment,
     BodyAdapter,
+    BodyControlCommand,
     BodyExecuteAck,
     BodyExecuteCommand,
     BodyExecuteDiscretePayload,
@@ -21,7 +22,6 @@ from om_body_sdk import (
     BodySenseRequest,
     BodySessionHandle,
     BodySkillSpec,
-    BodyStopCommand,
     BodyToolResult,
     DiscreteOption,
     unix_now_ms,
@@ -44,7 +44,7 @@ def build_handshake(body_id: str = "template_body") -> BodyHandshake:
         body_id=body_id,
         display_name="Template Starter Body",
         kind_label="starter_template",
-        description="Minimal domain-agnostic starter Body implementing om-body/0-alpha.",
+        description="Minimal domain-agnostic starter Body implementing om-body/0-beta.",
         supported_action_modes=[ActionMode.DISCRETE_CHOICE],
         escalation_codes=["goal_reached", "obstacle_blocked"],
         domain_tools=domain_tool_specs(),
@@ -62,6 +62,7 @@ def build_handshake(body_id: str = "template_body") -> BodyHandshake:
 
 class TemplateBodyAdapter(BodyAdapter):
     def __init__(self, body_id: str = "template_body") -> None:
+        super().__init__()
         self.body_id = body_id
         self.world = TemplateWorld()
         self._seq = 0
@@ -73,6 +74,7 @@ class TemplateBodyAdapter(BodyAdapter):
         self._seq += 1
         snap = self.world.snapshot_dict()
         return BodyPerceptionFrame(
+            control_revision=self.control_revision,
             sequence=self._seq,
             timestamp_ms=unix_now_ms(),
             summary_text=(
@@ -101,8 +103,9 @@ class TemplateBodyAdapter(BodyAdapter):
             reason="template_body only supports discrete mode",
         )
 
-    async def on_stop(self, cmd: BodyStopCommand) -> None:
-        self.world.emergency_stop(cmd.reason)
+    async def on_control(self, cmd: BodyControlCommand) -> None:
+        if cmd.mode.value != "release":
+            self.world.emergency_stop(cmd.reason)
 
     async def on_sense(
         self,

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "BodyHandshake (om-body/0-alpha)",
+  "title": "BodyHandshake (om-body/0-beta)",
   "type": "object",
   "required": [
     "type",
@@ -11,7 +11,8 @@
   ],
   "properties": {
     "type": { "const": "body.handshake" },
-    "protocol_version": { "const": "om-body/0-alpha" },
+    "disconnect_policy": { "enum": ["stop", "local_protection"], "default": "stop" },
+    "protocol_version": { "const": "om-body/0-beta" },
     "body_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9._-]+$" },
     "display_name": { "type": "string", "minLength": 1 },
     "kind_label": { "type": "string" },

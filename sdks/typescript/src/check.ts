@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Protocol conformance checker (`om-body-check`) for TypeScript `om-body/0-alpha` Body Adapters.
+ * Protocol conformance checker (`om-body-check`) for TypeScript `om-body/0-beta` Body Adapters.
  */
 
 import path from "node:path";
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
   const skills = handshake.skills?.length ?? 0;
   const streams = handshake.media_streams?.length ?? 0;
   console.log(
-    `PASS: '${handshake.body_id}' (${handshake.protocol_version ?? "om-body/0-alpha"}) is 100% compliant (${tools} domain tools, ${skills} skills, ${streams} media streams).`,
+    `PASS: '${handshake.body_id}' (${handshake.protocol_version ?? "om-body/0-beta"}) is 100% compliant (${tools} domain tools, ${skills} skills, ${streams} media streams).`,
   );
 }
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "om-body-libero-kitchen"
 version = "0.1.0"
-description = "Flagship 3D household kitchen/study MuJoCo LIBERO Body Adapter for O-Machine om-body/0-alpha with dual OMBF cameras and MP4 HUD recording"
+description = "Flagship 3D household kitchen/study MuJoCo LIBERO Body Adapter for O-Machine om-body/0-beta with dual OMBF cameras and MP4 HUD recording"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10,<3.12"

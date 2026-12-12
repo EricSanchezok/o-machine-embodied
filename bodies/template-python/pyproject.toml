@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "om-body-template"
 version = "0.1.0"
-description = "Canonical 5-file Python starter template for an O-Machine om-body/0-alpha Body Adapter"
+description = "Canonical 5-file Python starter template for an O-Machine om-body/0-beta Body Adapter"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

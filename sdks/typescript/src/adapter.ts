@@ -1,5 +1,5 @@
 /**
- * Domain-agnostic Body Adapter interface, session handle, and helpers for `om-body/0-alpha`.
+ * Domain-agnostic Body Adapter interface, session handle, and helpers for `om-body/0-beta`.
  */
 
 import type {
@@ -11,7 +11,7 @@ import type {
   BodyInvokeToolCommand,
   BodyPerceptionFrame,
   BodySenseRequest,
-  BodyStopCommand,
+  BodyControlCommand,
   BodyToolResult,
   MediaFrameRef,
 } from "./contract.js";
@@ -74,10 +74,7 @@ export interface BodySessionHandle {
     frame: BodyPerceptionFrame,
     attachments?: readonly BinaryMediaAttachment[],
   ): Promise<void>;
-  emitEvent(
-    event: BodyEvent,
-    attachments?: readonly BinaryMediaAttachment[],
-  ): Promise<void>;
+  emitEvent(event: BodyEvent, attachments?: readonly BinaryMediaAttachment[]): Promise<void>;
   emitToolProgress(callId: string, message?: string): Promise<void>;
 }
 
@@ -91,15 +88,64 @@ export interface ToolResponse {
   attachments?: BinaryMediaAttachment[];
 }
 
+/** Only changes of authority invalidate an inference. Sensor updates do not. */
+export class BodyControl {
+  private generation = 0;
+  private remoteHold = false;
+  private interlocked = false;
+  private online = true;
+  private protectOffline = false;
+
+  get revision(): number {
+    return this.generation;
+  }
+
+  get held(): boolean {
+    return this.remoteHold || this.interlocked;
+  }
+
+  get allowsLocalProtection(): boolean {
+    return !this.held && (this.online || this.protectOffline);
+  }
+
+  connect(handshake: BodyHandshake): void {
+    this.online = true;
+    this.protectOffline = handshake.disconnect_policy === "local_protection";
+    this.remoteHold ||= !!handshake.require_safety_unlock;
+  }
+
+  disconnect(): void {
+    if (!this.online) return;
+    this.online = false;
+    this.invalidate();
+  }
+
+  setLocalInterlock(locked: boolean): void {
+    if (locked === this.interlocked) return;
+    this.interlocked = locked;
+    this.invalidate();
+  }
+
+  apply(command: BodyControlCommand): void {
+    if (command.mode !== "soft_pause") this.remoteHold = command.mode !== "release";
+    this.invalidate();
+  }
+
+  invalidate(): void {
+    this.generation++;
+  }
+}
+
 /**
  * Abstract base class implemented by TypeScript / Node.js Body Adapters.
  */
 export abstract class BodyAdapter {
+  readonly control = new BodyControl();
   abstract buildHandshake(): BodyHandshake;
 
   abstract onExecute(cmd: BodyExecuteCommand): Promise<BodyExecuteAck>;
 
-  abstract onStop(cmd: BodyStopCommand): Promise<void>;
+  abstract onControl(cmd: BodyControlCommand): Promise<void>;
 
   abstract onSense(req: BodySenseRequest): Promise<SenseResponse>;
 

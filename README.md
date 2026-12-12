@@ -1,13 +1,13 @@
 # o-machine-embodied
 
-Official embodied ecosystem companion repository for [O-Machine](https://github.com/EricSanchezok/o-machine) (`om-ext-embodied`): language-agnostic `om-body/0-alpha` and Cerebellum HTTP specifications, lightweight Python & TypeScript SDKs, blank starter templates, and flagship multi-domain Body Adapters & Cerebellum servers powered by dual-brain coordination (**System-2 Brain LLM** + **System-1 Cerebellum** + **System-0 Body Adapter**).
+Official embodied ecosystem companion repository for [O-Machine](https://github.com/EricSanchezok/o-machine) (`om-ext-embodied`): language-agnostic `om-body/0-beta` and Cerebellum HTTP specifications, lightweight Python & TypeScript SDKs, blank starter templates, and flagship multi-domain Body Adapters & Cerebellum servers powered by dual-brain coordination (**System-2 Brain LLM** + **System-1 Cerebellum** + **System-0 Body Adapter**).
 
 ## Multi-Domain Catalog
 
 | Category | Package / Path | Language | Action Mode & Typical Cerebellum | Status |
 | --- | --- | --- | --- | --- |
 | **Catalog Index** | [catalog.json](catalog.json) ([schema](protocol/schemas/catalog.schema.json)) | JSON | Client-ready Body & Cerebellum install presets mapped 1:1 to `embodied@1.0` RPCs | Active |
-| **Protocol** | [protocol/](protocol/om-body-0-alpha.md) | JSON / Binary (`OMBF v1`) | `om-body/0-alpha`, `cerebellum-http-v1`, JSON Schemas, golden vectors, [compatibility matrix](protocol/compatibility.md) | Active |
+| **Protocol** | [protocol/](protocol/om-body-0-beta.md) | JSON / Binary (`OMBF v1`) | `om-body/0-beta`, `cerebellum-http-v1`, JSON Schemas, golden vectors, [compatibility matrix](protocol/compatibility.md) | Active |
 | **Python SDK** | [sdks/python/](sdks/python/README.md) (`om-body-sdk`) | Python 3.10+ | Core `pydantic` + `websockets`; optional `[cerebellum]` & `[media]` extras | Active |
 | **TypeScript SDK** | [sdks/typescript/](sdks/typescript/README.md) (`@omachine/body-sdk`) | TypeScript / Node 20+ | Core `ws` + `zod`; `ReverseWsClient`, `StdioTransport`, `OMBF v1`, `om-body-check` | Active |
 | **Body — Robotics (3D)** | [bodies/libero-kitchen/](bodies/libero-kitchen/README.md) | Python (`MuJoCo` / `LIBERO`) | `action_chunk` + dual `OMBF` cameras (`cerebellums/smolvla`) | Flagship |
@@ -75,7 +75,7 @@ om embodied body add minecraft \
 - **Add a new simulator, game mod (Minecraft / Terraria), or real robot**: [docs/guide-new-body.md](docs/guide-new-body.md) and [bodies/template-python/](bodies/template-python/README.md).
 - **Wrap a new VLA, diffusion, RL, or heuristic motor policy**: [docs/guide-new-cerebellum.md](docs/guide-new-cerebellum.md) and [cerebellums/template-python/](cerebellums/template-python/README.md).
 - **Dual-Brain coordination patterns**: [docs/dual-brain-patterns.md](docs/dual-brain-patterns.md).
-- **Wire specifications & compatibility**: [protocol/om-body-0-alpha.md](protocol/om-body-0-alpha.md), [protocol/cerebellum-http-v1.md](protocol/cerebellum-http-v1.md), and [protocol/compatibility.md](protocol/compatibility.md).
+- **Wire specifications & compatibility**: [protocol/om-body-0-beta.md](protocol/om-body-0-beta.md), [protocol/cerebellum-http-v1.md](protocol/cerebellum-http-v1.md), and [protocol/compatibility.md](protocol/compatibility.md).
 
 ## Verification & quality gates
 

@@ -1,5 +1,5 @@
 /**
- * Projection (`projection/perception_frame.ts`) — Assembles the `om-body/0-alpha`
+ * Projection (`projection/perception_frame.ts`) — Assembles the `om-body/0-beta`
  * `BodyPerceptionFrame` from a factual `WorldSnapshot`, salience projections, and candidate
  * Cerebellum options.
  *
@@ -44,6 +44,7 @@ export interface ProjectedOutcomeRecord {
 }
 
 export interface ProjectionContext {
+  controlRevision: number;
   snapshot: WorldSnapshot;
   blueprintProgress: BlueprintProgress | null;
   activeExecution: ActiveExecution | null;
@@ -95,17 +96,14 @@ export function buildProjectedWorldView(
   };
 }
 
-export function formatWorldSnapshotToFrame(
+function formatWorldSnapshotToFrame(
   view: ProjectedWorldView | DisconnectedWorldSnapshot,
   options: DiscreteOption[],
-  metadata: {
-    activeExecution: ActiveExecution | null;
-    recentOutcomes?: readonly ProjectedOutcomeRecord[];
-    redactor: SecretRedactor;
-  },
+  metadata: ProjectionContext,
 ): BodyPerceptionFrame {
   if (!view.connected) {
     return {
+      control_revision: metadata.controlRevision,
       sequence: view.sequence,
       timestamp_ms: view.nowMs,
       summary_text: "Minecraft Lobby (not connected to any server; call join_server to connect).",
@@ -183,6 +181,7 @@ export function formatWorldSnapshotToFrame(
   }));
 
   return {
+    control_revision: metadata.controlRevision,
     sequence: view.sequence,
     timestamp_ms: view.nowMs,
     summary_text: summaryText,
@@ -283,11 +282,7 @@ export function formatWorldSnapshotToFrame(
 export function projectPerceptionFrame(context: ProjectionContext): BodyPerceptionFrame {
   const { snapshot } = context;
   if (!snapshot.connected) {
-    return formatWorldSnapshotToFrame(snapshot, [], {
-      activeExecution: context.activeExecution,
-      recentOutcomes: context.recentOutcomes,
-      redactor: context.redactor,
-    });
+    return formatWorldSnapshotToFrame(snapshot, [], context);
   }
 
   const projectedView = buildProjectedWorldView(
@@ -300,9 +295,5 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
     ? context.filterOptions(candidates, projectedView.nowMs)
     : candidates;
 
-  return formatWorldSnapshotToFrame(projectedView, options, {
-    activeExecution: context.activeExecution,
-    recentOutcomes: context.recentOutcomes,
-    redactor: context.redactor,
-  });
+  return formatWorldSnapshotToFrame(projectedView, options, context);
 }

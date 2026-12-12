@@ -2,7 +2,7 @@
  * Interface (`interface/handshake.ts`) — Pure zero-side-effect `BodyHandshake` builder for
  * `@omachine/body-minecraft`.
  *
- * Responsibility: Declare the `om-body/0-alpha` body identity, 8 domain tools, 3 media streams,
+ * Responsibility: Declare the `om-body/0-beta` body identity, 8 domain tools, 3 media streams,
  * 3 decision axes, escalation codes, and `minecraft-ops` skill loaded from `SKILL.md`.
  * Non-responsibility: Zero runtime side effects so `om-body-check --module ./src/interface/handshake.ts`
  * validates offline cleanly.
@@ -316,7 +316,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
 
 export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
   return {
-    protocol_version: "om-body/0-alpha",
+    protocol_version: "om-body/0-beta",
     body_id: bodyId,
     display_name: "Minecraft Companion Avatar",
     kind_label: "game_avatar",
@@ -395,6 +395,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
         content: loadSkillContent(),
       },
     ],
+    disconnect_policy: "local_protection",
     require_safety_unlock: false,
     watchdog_ms: 20_000,
     hysteresis_hint: {

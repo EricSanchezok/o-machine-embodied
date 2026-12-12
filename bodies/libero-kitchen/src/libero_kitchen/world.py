@@ -8,6 +8,7 @@ Hugging Face LeRobot LIBERO evaluation convention — derived 180-degree OpenGL 
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -282,7 +283,7 @@ class LiberoKitchenWorld:
         self._hud.status_badge = badge
         self._hud.status_color = color
 
-    def execute_action_chunk(
+    async def execute_action_chunk(
         self,
         *,
         chunk_id: str,
@@ -309,6 +310,8 @@ class LiberoKitchenWorld:
 
         executed = 0
         for idx, raw_vec in enumerate(steps):
+            # Let control messages interrupt between simulator steps on the GL thread.
+            await asyncio.sleep(0)
             if self._stopped or self._sim_step >= self.max_episode_steps:
                 break
             act = np.asarray(raw_vec[:7], dtype=np.float64).copy()

@@ -15,6 +15,7 @@ from om_body_sdk import (
     ActiveExecution,
     BinaryMediaAttachment,
     BodyAdapter,
+    BodyControlCommand,
     BodyEvent,
     BodyExecuteAck,
     BodyExecuteActionChunkPayload,
@@ -27,7 +28,6 @@ from om_body_sdk import (
     BodySenseRequest,
     BodySessionHandle,
     BodySkillSpec,
-    BodyStopCommand,
     BodyToolResult,
     MediaStreamSpec,
     NamedTensor,
@@ -111,7 +111,7 @@ def build_handshake(
 
 
 class LiberoKitchenAdapter(BodyAdapter):
-    """Bridges `om-body/0-alpha` with `LiberoKitchenWorld` using chunk-synced closed-loop ticks."""
+    """Bridges `om-body/0-beta` with `LiberoKitchenWorld` using chunk-synced closed-loop ticks."""
 
     def __init__(
         self,
@@ -122,6 +122,7 @@ class LiberoKitchenAdapter(BodyAdapter):
         chunk_horizon: int = 10,
     ) -> None:
         self.world = world
+        super().__init__()
         self.body_id = body_id
         self.require_safety_unlock = require_safety_unlock
         self.chunk_horizon = chunk_horizon
@@ -199,6 +200,7 @@ class LiberoKitchenAdapter(BodyAdapter):
             f"instruction={status['canonical_instruction']}"
         )
         frame = BodyPerceptionFrame(
+            control_revision=self.control_revision,
             sequence=self._seq,
             timestamp_ms=now_ms,
             summary_text=summary,
@@ -246,7 +248,7 @@ class LiberoKitchenAdapter(BodyAdapter):
         # Execute directly on the main thread so macOS OpenGL (`MUJOCO_GL=cgl`) never crosses
         # thread boundaries from the thread that created the OffScreenRenderEnv context.
         async with self._world_lock:
-            _, succeeded, reached_limit = self.world.execute_action_chunk(
+            _, succeeded, reached_limit = await self.world.execute_action_chunk(
                 chunk_id=payload.chunk_id,
                 steps=payload.steps,
                 directive_revision=cmd.directive_revision,
@@ -312,8 +314,10 @@ class LiberoKitchenAdapter(BodyAdapter):
 
         return BodyExecuteAck(sequence=cmd.sequence, status=BodyExecuteStatus.ACCEPTED)
 
-    async def on_stop(self, cmd: BodyStopCommand) -> None:
+    async def on_control(self, cmd: BodyControlCommand) -> None:
         self._active_chunk_id = None
+        if cmd.mode.value == "release":
+            return
         async with self._world_lock:
             self.world.stop(cmd.mode.value, cmd.reason)
 

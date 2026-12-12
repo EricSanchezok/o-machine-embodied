@@ -1,6 +1,6 @@
 # External Body Adapters (`bodies/`)
 
-Each directory under `bodies/` is a self-contained external **O-Machine Body Adapter** speaking [`om-body/0-alpha`](../protocol/om-body-0-alpha.md) with its own independent package manifest (`pyproject.toml` / `package.json`).
+Each directory under `bodies/` is a self-contained external **O-Machine Body Adapter** speaking [`om-body/0-beta`](../protocol/om-body-0-beta.md) with its own independent package manifest (`pyproject.toml` / `package.json`).
 
 ## Available Bodies
 
@@ -15,6 +15,6 @@ Every Python Body follows the exact same layout so contributors can switch betwe
 
 - `SKILL.md` — Operational handbook synced automatically to O-Machine (`UpcallKind::Skill`).
 - `src/<pkg>/main.py` — Unified CLI entrypoint (`--transport reverse-ws|stdio`, `--ws-url`, `--token-env`).
-- `src/<pkg>/adapter.py` — `BodyAdapter` subclass translating `om-body/0-alpha` envelopes + `build_handshake()` (checked by `om-body-check`).
+- `src/<pkg>/adapter.py` — `BodyAdapter` subclass translating `om-body/0-beta` envelopes + `build_handshake()` (checked by `om-body-check`).
 - `src/<pkg>/world.py` — System-0 local physics/game/hardware loop and safety watchdog.
 - `src/<pkg>/tools.py` — Low-frequency System-2 domain tools (`params_schema` MUST declare `"additionalProperties": false`).

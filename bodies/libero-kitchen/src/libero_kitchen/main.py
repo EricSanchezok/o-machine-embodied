@@ -16,7 +16,7 @@ from libero_kitchen.world import SUPPORTED_SUITES, LiberoKitchenWorld
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="LIBERO 3D Household Kitchen Robot Body Adapter (om-body/0-alpha)"
+        description="LIBERO 3D Household Kitchen Robot Body Adapter (om-body/0-beta)"
     )
     parser.add_argument("--body-id", default="libero_kitchen")
     parser.add_argument(

@@ -21,6 +21,7 @@ from om_body_sdk import (
     ActionSpaceSpec,
     BinaryMediaAttachment,
     BodyAdapter,
+    BodyControlCommand,
     BodyExecuteAck,
     BodyExecuteCommand,
     BodyExecuteStatus,
@@ -30,7 +31,6 @@ from om_body_sdk import (
     BodySenseRequest,
     BodySessionHandle,
     BodySkillSpec,
-    BodyStopCommand,
     BodyToolPart,
     BodyToolResult,
     CapabilitySpec,
@@ -127,8 +127,9 @@ def test_conformance_validator_enforces_schema_and_skill_rules() -> None:
 
 class _DummyBody(BodyAdapter):
     def __init__(self) -> None:
+        super().__init__()
         self.executed: list[BodyExecuteCommand] = []
-        self.stopped: list[BodyStopCommand] = []
+        self.stopped: list[BodyControlCommand] = []
 
     def build_handshake(self) -> BodyHandshake:
         return BodyHandshake(
@@ -162,7 +163,7 @@ class _DummyBody(BodyAdapter):
         self.executed.append(cmd)
         return BodyExecuteAck(sequence=cmd.sequence, status=BodyExecuteStatus.ACCEPTED)
 
-    async def on_stop(self, cmd: BodyStopCommand) -> None:
+    async def on_control(self, cmd: BodyControlCommand) -> None:
         self.stopped.append(cmd)
 
     async def on_sense(
@@ -180,7 +181,12 @@ class _DummyBody(BodyAdapter):
             width=16,
             height=16,
         )
-        frame = BodyPerceptionFrame(sequence=1, timestamp_ms=unix_now_ms(), summary_text="ok")
+        frame = BodyPerceptionFrame(
+            control_revision=self.control_revision,
+            sequence=1,
+            timestamp_ms=unix_now_ms(),
+            summary_text="ok",
+        )
         return frame, [att]
 
     async def on_invoke_tool(
@@ -214,7 +220,7 @@ async def test_reverse_ws_client_full_loopback() -> None:
             json.dumps(
                 {
                     "type": "body.handshake_ack",
-                    "protocol_version": "om-body/0-alpha",
+                    "protocol_version": "om-body/0-beta",
                     "body_id": "dummy_body",
                     "negotiated_media_streams": ["front"],
                     "negotiated_max_rate_hz": 10,
@@ -228,6 +234,8 @@ async def test_reverse_ws_client_full_loopback() -> None:
             json.dumps(
                 {
                     "type": "body.execute",
+                    "control_revision": 0,
+                    "source_perception_sequence": 1,
                     "directive_revision": 1,
                     "sequence": 1,
                     "valid_until_ms": unix_now_ms() + 10_000,
@@ -239,6 +247,8 @@ async def test_reverse_ws_client_full_loopback() -> None:
             json.dumps(
                 {
                     "type": "body.execute",
+                    "control_revision": 0,
+                    "source_perception_sequence": 1,
                     "directive_revision": 1,
                     "sequence": 2,
                     "valid_until_ms": 1,
@@ -252,6 +262,7 @@ async def test_reverse_ws_client_full_loopback() -> None:
             json.dumps(
                 {
                     "type": "body.invoke_tool",
+                    "control_revision": 0,
                     "call_id": "t1",
                     "tool_name": "echo_tool",
                     "args": {"msg": "hi"},
@@ -263,7 +274,7 @@ async def test_reverse_ws_client_full_loopback() -> None:
         await ws.send(
             json.dumps(
                 {
-                    "type": "body.stop",
+                    "type": "body.control",
                     "mode": "soft_pause",
                     "directive_revision": 2,
                     "reason": "test done",
@@ -382,3 +393,54 @@ def test_dual_brain_video_recorder_produces_mp4(tmp_path: Path) -> None:
 
     assert out_mp4.exists() and out_mp4.stat().st_size > 1000
     assert key_png.exists() and key_png.stat().st_size > 1000
+
+
+@pytest.mark.asyncio
+async def test_control_interrupts_chunk_before_next_step_and_rejects_old_observation():
+    from om_body_sdk.body_runtime import BodySessionHandle, _dispatch_outbound_message
+
+    started = asyncio.Event()
+    progress = []
+
+    class Arm(_DummyBody):
+        async def on_execute(self, cmd: BodyExecuteCommand) -> BodyExecuteAck:
+            progress.append(cmd.sequence)
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("interrupted command resumed")
+
+    body = Arm()
+    session = BodySessionHandle(supports_binary=False)
+    move = dict(
+        type="body.execute",
+        sequence=1,
+        directive_revision=1,
+        control_revision=0,
+        source_perception_sequence=7,
+        valid_until_ms=0,
+        payload=dict(
+            mode="action_chunk",
+            chunk_id="one",
+            dt_ms=20,
+            action_space_id="test",
+            steps=[[0.1], [0.2]],
+        ),
+    )
+    await _dispatch_outbound_message(body, session, move)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    for mode in ("manual", "release"):
+        await _dispatch_outbound_message(
+            body, session, dict(type="body.control", mode=mode, directive_revision=1, reason=mode)
+        )
+    await asyncio.sleep(0)
+    await _dispatch_outbound_message(body, session, {**move, "sequence": 2})
+    replies = [
+        json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1)) for _ in range(4)
+    ]
+    assert [r["held"] for r in replies if r["type"] == "body.control_ack"] == [True, False]
+    assert {r["sequence"]: r["status"] for r in replies if r["type"] == "body.execute_ack"} == {
+        1: "stale_dropped",
+        2: "stale_dropped",
+    }
+    assert progress == [1]
+    await session.close()

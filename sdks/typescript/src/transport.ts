@@ -1,5 +1,5 @@
 /**
- * `ReverseWsClient` and `StdioTransport` runners for `om-body/0-alpha` Body Adapters.
+ * `ReverseWsClient` and `StdioTransport` runners for `om-body/0-beta` Body Adapters.
  */
 
 import { createInterface } from "node:readline";
@@ -20,7 +20,7 @@ import {
   BodyInvokeToolCommandSchema,
   BodyPerceptionFrameSchema,
   BodySenseRequestSchema,
-  BodyStopCommandSchema,
+  BodyControlCommandSchema,
   BodyToolCancelCommandSchema,
   type BodyEvent,
   type BodyHandshakeAck,
@@ -88,6 +88,8 @@ function attachMediaToFrame(
 class SessionController implements BodySessionHandle {
   readonly negotiatedRateHz: number;
   readonly negotiatedStreams: readonly string[];
+  private lastCommandSequence = -1;
+  private directiveRevision = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly activeTools = new Map<string, (reason: string) => void>();
 
@@ -96,6 +98,7 @@ class SessionController implements BodySessionHandle {
     private readonly sender: WireSender,
     ack: BodyHandshakeAck,
   ) {
+    adapter.control.connect(adapter.buildHandshake());
     this.negotiatedRateHz = ack.negotiated_max_rate_hz;
     this.negotiatedStreams = ack.negotiated_media_streams;
   }
@@ -106,9 +109,7 @@ class SessionController implements BodySessionHandle {
     return next;
   }
 
-  private async writeAttachments(
-    attachments?: readonly BinaryMediaAttachment[],
-  ): Promise<void> {
+  private async writeAttachments(attachments?: readonly BinaryMediaAttachment[]): Promise<void> {
     if (!attachments || attachments.length === 0 || !this.sender.supportsBinary) {
       return;
     }
@@ -143,10 +144,7 @@ class SessionController implements BodySessionHandle {
     });
   }
 
-  emitEvent(
-    event: BodyEvent,
-    attachments?: readonly BinaryMediaAttachment[],
-  ): Promise<void> {
+  emitEvent(event: BodyEvent, attachments?: readonly BinaryMediaAttachment[]): Promise<void> {
     const wire = toEventWire(event);
     return this.enqueueWrite(async () => {
       await this.writeAttachments(attachments);
@@ -185,29 +183,47 @@ class SessionController implements BodySessionHandle {
 
       case "body.execute": {
         const cmd = BodyExecuteCommandSchema.parse(msg);
-        if (cmd.valid_until_ms > 0 && unixNowMs() > cmd.valid_until_ms) {
+        const stale =
+          cmd.sequence <= this.lastCommandSequence ||
+          cmd.directive_revision < this.directiveRevision ||
+          cmd.control_revision !== this.adapter.control.revision ||
+          (cmd.valid_until_ms > 0 && unixNowMs() > cmd.valid_until_ms);
+        this.lastCommandSequence = Math.max(cmd.sequence, this.lastCommandSequence);
+        if (stale || this.adapter.control.held) {
           await this.enqueueWrite(() =>
             this.sender.sendJson(
               toExecuteAckWire({
                 sequence: cmd.sequence,
-                status: "stale_dropped",
-                reason: "valid_until_ms expired",
+                status: stale ? "stale_dropped" : "safety_rejected",
+                reason: stale ? "Expired or superseded command" : "Control is held",
               }),
             ),
           );
           return;
         }
+        this.directiveRevision = cmd.directive_revision;
         const ack = await this.adapter.onExecute(cmd);
         await this.enqueueWrite(() => this.sender.sendJson(toExecuteAckWire(ack)));
         return;
       }
 
-      case "body.stop": {
-        const cmd = BodyStopCommandSchema.parse(msg);
-        if (cmd.mode === "emergency_hold") {
-          this.cancelAllTools(`emergency_hold: ${cmd.reason}`);
+      case "body.control": {
+        const cmd = BodyControlCommandSchema.parse(msg);
+        if (cmd.directive_revision < this.directiveRevision && cmd.mode === "release") return;
+        this.directiveRevision = Math.max(cmd.directive_revision, this.directiveRevision);
+        this.adapter.control.apply(cmd);
+        if (this.adapter.control.held) {
+          this.cancelAllTools(cmd.reason);
         }
-        await this.adapter.onStop(cmd);
+        await this.adapter.onControl(cmd);
+        const ack = {
+          type: "body.control_ack",
+          directive_revision: cmd.directive_revision,
+          mode: cmd.mode,
+          control_revision: this.adapter.control.revision,
+          held: this.adapter.control.held,
+        };
+        await this.enqueueWrite(() => this.sender.sendJson(ack));
         return;
       }
 
@@ -231,6 +247,23 @@ class SessionController implements BodySessionHandle {
 
       case "body.invoke_tool": {
         const cmd = BodyInvokeToolCommandSchema.parse(msg);
+        if (this.adapter.control.held || cmd.control_revision !== this.adapter.control.revision) {
+          await this.enqueueWrite(() =>
+            this.sender.sendJson(
+              toToolResultWire({
+                call_id: cmd.call_id,
+                is_error: true,
+                parts: [
+                  {
+                    kind: "text",
+                    text: "Control changed. Check the current situation before acting.",
+                  },
+                ],
+              }),
+            ),
+          );
+          return;
+        }
         const controller = new AbortController();
         const { token, cancel } = makeCancelToken(controller);
         this.activeTools.set(cmd.call_id, cancel);
@@ -242,11 +275,7 @@ class SessionController implements BodySessionHandle {
         // Run asynchronously so concurrent ping/stop/tool_cancel frames are never blocked!
         void (async () => {
           try {
-            const { result, attachments } = await this.adapter.onInvokeTool(
-              cmd,
-              this,
-              token,
-            );
+            const { result, attachments } = await this.adapter.onInvokeTool(cmd, this, token);
             const inlineBase64 = !this.sender.supportsBinary;
             const finalParts = [...(result.parts ?? [])];
             if (inlineBase64 && attachments && attachments.length > 0) {
@@ -481,23 +510,23 @@ export class ReverseWsClient {
     };
     stopSignal?.addEventListener("abort", onOuterAbort, { once: true });
 
-    const bgPromise = this.adapter
-      .runBackground(ack, session, bgAbort.signal)
-      .catch((err) => {
-        this.log(`runBackground error: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    const bgPromise = this.adapter.runBackground(ack, session, bgAbort.signal).catch((err) => {
+      this.log(`runBackground error: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     await new Promise<void>((resolve, reject) => {
       ws.once("close", (code, reasonBuf) => {
         const reason = reasonBuf.toString("utf8") || `code=${code}`;
         bgAbort.abort();
         session?.cancelAllTools(`ws closed: ${reason}`);
+        this.adapter.control.disconnect();
         void this.adapter.onDisconnected(reason).finally(() => resolve());
       });
 
       ws.once("error", (err) => {
         bgAbort.abort();
         session?.cancelAllTools(`ws error: ${err.message}`);
+        this.adapter.control.disconnect();
         void this.adapter.onDisconnected(err.message).finally(() => reject(err));
       });
     });
@@ -576,11 +605,9 @@ export class StdioTransport {
     };
     stopSignal?.addEventListener("abort", onAbort, { once: true });
 
-    const bgPromise = this.adapter
-      .runBackground(ack, session, bgAbort.signal)
-      .catch((err) => {
-        this.log(`runBackground error: ${err instanceof Error ? err.message : String(err)}`);
-      });
+    const bgPromise = this.adapter.runBackground(ack, session, bgAbort.signal).catch((err) => {
+      this.log(`runBackground error: ${err instanceof Error ? err.message : String(err)}`);
+    });
 
     try {
       while (!stopSignal?.aborted) {
@@ -600,6 +627,7 @@ export class StdioTransport {
       bgAbort.abort();
       session.cancelAllTools("stdio closed");
       rl.close();
+      this.adapter.control.disconnect();
       await this.adapter.onDisconnected("stdio closed");
       await bgPromise;
     }

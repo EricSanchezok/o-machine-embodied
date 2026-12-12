@@ -221,7 +221,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
 }
 
 describe("@omachine/body-minecraft v0.5", () => {
-  it("produces a 100% om-body/0-alpha compliant handshake with 8 orthogonal tools (including query & act) and 3 vision streams", () => {
+  it("produces a 100% om-body/0-beta compliant handshake with 8 orthogonal tools (including query & act) and 3 vision streams", () => {
     const hs = buildHandshake("minecraft");
     expect(() => BodyHandshakeSchema.parse(hs)).not.toThrow();
     expect(hs.domain_tools).toHaveLength(8);
@@ -491,6 +491,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
   it("emits empty options[] in Lobby state so oms-ext-embodied skips Cerebellum safely", () => {
     const frame = projectPerceptionFrame({
+      controlRevision: 0,
       snapshot: readWorldSnapshot({
         sequence: 1,
         bot: null,
@@ -594,6 +595,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     store.eventLog.push("<Eric> give me acacia_log please!", true);
     store.setActionBar("10/20 HP | 22/22 Mana", Date.now());
     const frame = projectPerceptionFrame({
+      controlRevision: 0,
       snapshot: readWorldSnapshot({
         sequence: 7,
         bot: fakeBot,
@@ -818,7 +820,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     >[2];
     const noCancel = { isCancelled: false } as Parameters<typeof dispatchMinecraftTool>[3];
     await dispatchMinecraftTool(
-      { call_id: "reply1", tool_name: "chat", args: { message: "好的这就来！" } },
+      { control_revision: 0, call_id: "reply1", tool_name: "chat", args: { message: "好的这就来！" } },
       adapter,
       fakeSession,
       noCancel,
@@ -947,6 +949,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     const worldRecord = new WorldRecord();
     const store = new ObservationStore({ worldRecord });
     const frame = projectPerceptionFrame({
+      controlRevision: 0,
       snapshot: readWorldSnapshot({
         sequence: 10,
         bot: dryGlitchBot,
@@ -962,6 +965,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     worldRecord.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
     const afterRespawn = projectPerceptionFrame({
+      controlRevision: 0,
       snapshot: readWorldSnapshot({
         sequence: 11,
         bot: dryGlitchBot,

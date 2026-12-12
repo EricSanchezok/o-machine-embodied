@@ -1,6 +1,6 @@
 # `@omachine/body-sdk` (`sdks/typescript`)
 
-Zero-heavy-dependency TypeScript / Node.js SDK implementing O-Machine's [`om-body/0-alpha`](../../protocol/om-body-0-alpha.md) Body Protocol symmetrically with [`sdks/python`](../python/README.md) (`om-body-sdk`).
+Zero-heavy-dependency TypeScript / Node.js SDK implementing O-Machine's [`om-body/0-beta`](../../protocol/om-body-0-beta.md) Body Protocol symmetrically with [`sdks/python`](../python/README.md) (`om-body-sdk`).
 
 ## Dependencies
 

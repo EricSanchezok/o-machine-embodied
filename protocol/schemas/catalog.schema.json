@@ -15,7 +15,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "schema_version": { "const": 1 },
-    "protocol_version": { "const": "om-body/0-alpha" },
+    "protocol_version": { "const": "om-body/0-beta" },
     "embodied_contract": { "const": "embodied@1.0" },
     "repository": { "type": "string", "format": "uri" },
     "bodies": {

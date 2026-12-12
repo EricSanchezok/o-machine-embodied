@@ -1,5 +1,5 @@
 /**
- * 1:1 wire contract schemas and types for O-Machine `om-body/0-alpha`.
+ * 1:1 wire contract schemas and types for O-Machine `om-body/0-beta`.
  *
  * Mirrors `o-machine/extensions/embodied/src/contract/mod.rs` and
  * `protocol/schemas/{body_handshake,body_perception}.schema.json`.
@@ -7,14 +7,10 @@
 
 import { z } from "zod";
 
-export const BODY_PROTOCOL_VERSION = "om-body/0-alpha" as const;
+export const BODY_PROTOCOL_VERSION = "om-body/0-beta" as const;
 export const MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB
 
-export const ActionModeSchema = z.enum([
-  "discrete_choice",
-  "structured_command",
-  "action_chunk",
-]);
+export const ActionModeSchema = z.enum(["discrete_choice", "structured_command", "action_chunk"]);
 export type ActionMode = z.infer<typeof ActionModeSchema>;
 
 export const InterruptPolicySchema = z.enum(["cancel", "atomic"]);
@@ -22,13 +18,20 @@ export type InterruptPolicy = z.infer<typeof InterruptPolicySchema>;
 
 export const BodyExecuteStatusSchema = z.enum([
   "accepted",
+  "deferred",
   "stale_dropped",
   "safety_rejected",
 ]);
 export type BodyExecuteStatus = z.infer<typeof BodyExecuteStatusSchema>;
 
-export const BodyStopModeSchema = z.enum(["soft_pause", "emergency_hold"]);
-export type BodyStopMode = z.infer<typeof BodyStopModeSchema>;
+export const BodyControlModeSchema = z.enum([
+  "soft_pause",
+  "emergency_hold",
+  "manual",
+  "safety_lock",
+  "release",
+]);
+export type BodyControlMode = z.infer<typeof BodyControlModeSchema>;
 
 export const EscalationUrgencySchema = z.enum(["normal", "high", "urgent"]);
 export type EscalationUrgency = z.infer<typeof EscalationUrgencySchema>;
@@ -138,6 +141,7 @@ export const BodyHandshakeSchema = z.object({
   escalation_codes: z.array(z.string()).default([]),
   domain_tools: z.array(CapabilitySpecSchema).default([]),
   skills: z.array(BodySkillSpecSchema).default([]),
+  disconnect_policy: z.enum(["stop", "local_protection"]).default("stop"),
   require_safety_unlock: z.boolean().default(false),
   watchdog_ms: z.number().int().positive().optional(),
   hysteresis_hint: HysteresisHintSchema.optional(),
@@ -147,7 +151,7 @@ export type BodyHandshake = z.input<typeof BodyHandshakeSchema>;
 export type ParsedBodyHandshake = z.infer<typeof BodyHandshakeSchema>;
 
 export const BodyHandshakeAckSchema = z.object({
-  protocol_version: z.string(),
+  protocol_version: z.literal(BODY_PROTOCOL_VERSION),
   body_id: z.string(),
   negotiated_media_streams: z.array(z.string()).default([]),
   negotiated_max_rate_hz: z.number().int().positive().default(10),
@@ -166,6 +170,7 @@ export const MediaFrameRefSchema = z.object({
 export type MediaFrameRef = z.infer<typeof MediaFrameRefSchema>;
 
 export const BodyPerceptionFrameSchema = z.object({
+  control_revision: z.number().int().nonnegative(),
   sequence: z.number().int().nonnegative(),
   timestamp_ms: z.number().int(),
   summary_text: z.string(),
@@ -197,6 +202,8 @@ export const BodyExecuteActionChunkPayloadSchema = z.object({
 export type BodyExecuteActionChunkPayload = z.infer<typeof BodyExecuteActionChunkPayloadSchema>;
 
 export const BodyExecuteCommandSchema = z.object({
+  control_revision: z.number().int().nonnegative(),
+  source_perception_sequence: z.number().int().nonnegative(),
   directive_revision: z.number().int().nonnegative(),
   sequence: z.number().int().nonnegative(),
   valid_until_ms: z.number().int(),
@@ -214,12 +221,12 @@ export const BodyExecuteAckSchema = z.object({
 });
 export type BodyExecuteAck = z.infer<typeof BodyExecuteAckSchema>;
 
-export const BodyStopCommandSchema = z.object({
-  mode: BodyStopModeSchema,
+export const BodyControlCommandSchema = z.object({
+  mode: BodyControlModeSchema,
   directive_revision: z.number().int().nonnegative(),
   reason: z.string(),
 });
-export type BodyStopCommand = z.infer<typeof BodyStopCommandSchema>;
+export type BodyControlCommand = z.infer<typeof BodyControlCommandSchema>;
 
 export const BodySenseRequestSchema = z.object({
   request_id: z.string().min(1),
@@ -229,6 +236,7 @@ export const BodySenseRequestSchema = z.object({
 export type BodySenseRequest = z.infer<typeof BodySenseRequestSchema>;
 
 export const BodyInvokeToolCommandSchema = z.object({
+  control_revision: z.number().int().nonnegative(),
   call_id: z.string().min(1),
   tool_name: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
@@ -347,9 +355,7 @@ const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export function validateHandshake(raw: BodyHandshake): string[] {
   const parsedRes = BodyHandshakeSchema.safeParse(raw);
   if (!parsedRes.success) {
-    return parsedRes.error.issues.map(
-      (i) => `${i.path.join(".") || "handshake"}: ${i.message}`,
-    );
+    return parsedRes.error.issues.map((i) => `${i.path.join(".") || "handshake"}: ${i.message}`);
   }
   const hs = parsedRes.data;
   const errors: string[] = [];
@@ -381,7 +387,9 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     } else {
       for (const dim of hs.action_space_spec.dimensions) {
         if (dim.min >= dim.max) {
-          errors.push(`dimension '${dim.name}' has invalid bounds min=${dim.min} >= max=${dim.max}`);
+          errors.push(
+            `dimension '${dim.name}' has invalid bounds min=${dim.min} >= max=${dim.max}`,
+          );
         }
       }
     }
@@ -406,9 +414,7 @@ export function validateHandshake(raw: BodyHandshake): string[] {
   const seenSkills = new Set<string>();
   for (const skill of hs.skills) {
     if (!SKILL_NAME_RE.test(skill.name)) {
-      errors.push(
-        `invalid skill name '${skill.name}' (expected lowercase kebab-case [a-z0-9-])`,
-      );
+      errors.push(`invalid skill name '${skill.name}' (expected lowercase kebab-case [a-z0-9-])`);
     }
     if (seenSkills.has(skill.name)) {
       errors.push(`duplicate skill name '${skill.name}'`);

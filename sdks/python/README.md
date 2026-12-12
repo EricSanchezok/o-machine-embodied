@@ -1,6 +1,6 @@
 # `om-body-sdk` (Python)
 
-Lightweight, zero-ML/zero-simulator Python protocol SDK for building external O-Machine **Body Adapters** (`om-body/0-alpha`) and **Remote Cerebellum HTTP Servers** (`action_chunk`).
+Lightweight, zero-ML/zero-simulator Python protocol SDK for building external O-Machine **Body Adapters** (`om-body/0-beta`) and **Remote Cerebellum HTTP Servers** (`action_chunk`).
 
 ## Features
 

@@ -1,6 +1,6 @@
 # `bodies/minecraft` (`@omachine/body-minecraft`)
 
-Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition companion Body Adapter for O-Machine (`om-body/0-alpha`), built on `@omachine/body-sdk` and Mineflayer.
+Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition companion Body Adapter for O-Machine (`om-body/0-beta`), built on `@omachine/body-sdk` and Mineflayer.
 
 ## Architecture (Orthogonal 3-Layer Split)
 
@@ -50,10 +50,10 @@ All source files under `bodies/minecraft/src/` follow POMDP dataflow boundaries 
   - `ingest/` listens to protocol data and Mineflayer events, including existing completion requests and replies. It does not send requests. Active refresh belongs to [action/inventory_resync.ts](src/action/inventory_resync.ts).
   - `read/` assembles factual snapshots and validates all queries against [their shared input definition](src/observation/read/query_params.ts). Spatial, history and page reads have regression tests in [spatial.test.ts](tests/spatial.test.ts), [observation.test.ts](tests/observation.test.ts) and [pages.test.ts](tests/pages.test.ts).
   - `view/` provides horizontal block slices, the optional 3D viewer and multi-angle vision capture.
-- **`src/projection/`** — Interprets one detached snapshot without consulting live Mineflayer objects. Includes gaze/salience/ranking heuristics (`salience.ts`), unfiltered ≤40 System-1 candidate menu (`cerebellum_menu.ts`), and `om-body/0-alpha` frame assembly (`perception_frame.ts`).
+- **`src/projection/`** — Interprets one detached snapshot without consulting live Mineflayer objects. Includes gaze/salience/ranking heuristics (`salience.ts`), unfiltered ≤40 System-1 candidate menu (`cerebellum_menu.ts`), and `om-body/0-beta` frame assembly (`perception_frame.ts`).
 - **`src/action/`** — Execution arbiter & motor skills: single priority lock (`arbiter.ts`: System-0 > System-2 > System-1), unreachable-block TTL cache (`reachability.ts`), unified atomic action space (`space.ts`), and 9 modular skills under `skills/` (`navigation`, `blocks`, `items`, `interaction`, `combat`, `locomotion`, `social`, `building`, `chat`).
 - **`src/policy/`** — Three mutually isolated decision layers: System-0 reflexes (`reflex/reflex.ts`), System-1 Cerebellum option executor & tabu history (`cerebellum/{executor,option_history}.ts`), and System-2 Brain 8-tool dispatcher (`brain/tools.ts`).
-- **`src/interface/`** — `om-body/0-alpha` adapter shell: pure handshake declaration (`handshake.ts`), debounced `body.event` reporter (`reporting.ts`), and thin top-level assembly (`adapter.ts`).
+- **`src/interface/`** — `om-body/0-beta` adapter shell: pure handshake declaration (`handshake.ts`), debounced `body.event` reporter (`reporting.ts`), and thin top-level assembly (`adapter.ts`).
 - **Root `src/{index,main}.ts`** — Public barrel and `om-body-minecraft` CLI entrypoint (`dist/main.js`).
 
 ## Quick Start (Managed `stdio` — Recommended, Just Like MCP)

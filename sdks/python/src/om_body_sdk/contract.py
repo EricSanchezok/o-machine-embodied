@@ -1,4 +1,4 @@
-"""1:1 wire contract models for O-Machine `om-body/0-alpha` and remote Cerebellum APIs.
+"""1:1 wire contract models for O-Machine `om-body/0-beta` and remote Cerebellum APIs.
 
 Mirrors `o-machine/extensions/embodied/src/contract/mod.rs` and
 `o-machine/extensions/embodied/src/cerebellum/driver/action_chunk.rs`.
@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-BODY_PROTOCOL_VERSION = "om-body/0-alpha"
+BODY_PROTOCOL_VERSION = "om-body/0-beta"
 MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024
 
 
@@ -28,13 +28,17 @@ class InterruptPolicy(str, Enum):
 
 class BodyExecuteStatus(str, Enum):
     ACCEPTED = "accepted"
+    DEFERRED = "deferred"
     STALE_DROPPED = "stale_dropped"
     SAFETY_REJECTED = "safety_rejected"
 
 
-class BodyStopMode(str, Enum):
+class BodyControlMode(str, Enum):
     SOFT_PAUSE = "soft_pause"
     EMERGENCY_HOLD = "emergency_hold"
+    MANUAL = "manual"
+    SAFETY_LOCK = "safety_lock"
+    RELEASE = "release"
 
 
 class EscalationUrgency(str, Enum):
@@ -137,6 +141,7 @@ class BodyHandshake(BaseModel):
     escalation_codes: list[str] = Field(default_factory=list)
     domain_tools: list[CapabilitySpec] = Field(default_factory=list)
     skills: list[BodySkillSpec] = Field(default_factory=list)
+    disconnect_policy: Literal["stop", "local_protection"] = "stop"
     require_safety_unlock: bool = False
     watchdog_ms: int | None = None
     hysteresis_hint: HysteresisHint | None = None
@@ -148,7 +153,7 @@ class BodyHandshake(BaseModel):
 
 
 class BodyHandshakeAck(BaseModel):
-    protocol_version: str
+    protocol_version: Literal["om-body/0-beta"]
     body_id: str
     negotiated_media_streams: list[str] = Field(default_factory=list)
     negotiated_max_rate_hz: int = 10
@@ -165,6 +170,7 @@ class MediaFrameRef(BaseModel):
 
 
 class BodyPerceptionFrame(BaseModel):
+    control_revision: int = Field(ge=0)
     sequence: int
     timestamp_ms: int
     summary_text: str
@@ -196,6 +202,8 @@ class BodyExecuteActionChunkPayload(BaseModel):
 
 
 class BodyExecuteCommand(BaseModel):
+    control_revision: int = Field(ge=0)
+    source_perception_sequence: int = Field(ge=0)
     directive_revision: int
     sequence: int
     valid_until_ms: int
@@ -214,8 +222,8 @@ class BodyExecuteAck(BaseModel):
         return {"type": "body.execute_ack", **data}
 
 
-class BodyStopCommand(BaseModel):
-    mode: BodyStopMode
+class BodyControlCommand(BaseModel):
+    mode: BodyControlMode
     directive_revision: int
     reason: str
 
@@ -227,6 +235,7 @@ class BodySenseRequest(BaseModel):
 
 
 class BodyInvokeToolCommand(BaseModel):
+    control_revision: int = Field(ge=0)
     call_id: str
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)

@@ -9,7 +9,7 @@ This document is the ordered map of the repository: composition, modules, seams,
 ```text
 o-machine-embodied/
 ├── catalog.json               # Official client-consumable Body & Cerebellum preset catalog (aligned 1:1 with embodied@1.0)
-├── protocol/                  # Language-agnostic om-body/0-alpha & Cerebellum HTTP specs, JSON Schemas, catalog validator, golden vectors, compatibility matrix
+├── protocol/                  # Language-agnostic om-body/0-beta & Cerebellum HTTP specs, JSON Schemas, catalog validator, golden vectors, compatibility matrix
 ├── sdks/
 │   ├── python/                # `om-body-sdk`: core `pydantic`+`websockets` SDK + optional `[cerebellum]`/`[media]` extras
 │   └── typescript/            # `@omachine/body-sdk`: core `ws`+`zod` TypeScript SDK for Node/Mineflayer & browser adapters

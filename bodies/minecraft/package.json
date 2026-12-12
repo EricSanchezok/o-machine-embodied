@@ -1,7 +1,7 @@
 {
   "name": "@omachine/body-minecraft",
   "version": "0.1.0",
-  "description": "Flagship Minecraft survival Body Adapter for O-Machine om-body/0-alpha (Mineflayer + AuthMe/Offline/MSA login + TypeSafe Jev discrete tactics + PaperMC Docker)",
+  "description": "Flagship Minecraft survival Body Adapter for O-Machine om-body/0-beta (Mineflayer + AuthMe/Offline/MSA login + TypeSafe Jev discrete tactics + PaperMC Docker)",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

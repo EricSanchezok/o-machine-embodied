@@ -16,7 +16,7 @@ import {
   type BodyHandshake,
   type BodyInvokeToolCommand,
   type BodySenseRequest,
-  type BodyStopCommand,
+  type BodyControlCommand,
   textPart,
 } from "../src/contract.js";
 import { decodeOmbfFrame } from "../src/ombf.js";
@@ -24,7 +24,7 @@ import { ReverseWsClient, StdioTransport } from "../src/transport.js";
 
 class DummyBody extends BodyAdapter {
   executed: BodyExecuteCommand[] = [];
-  stopped: BodyStopCommand[] = [];
+  stopped: BodyControlCommand[] = [];
   cancelledTools: string[] = [];
 
   buildHandshake(): BodyHandshake {
@@ -71,7 +71,7 @@ class DummyBody extends BodyAdapter {
     return { sequence: cmd.sequence, status: "accepted" };
   }
 
-  async onStop(cmd: BodyStopCommand): Promise<void> {
+  async onControl(cmd: BodyControlCommand): Promise<void> {
     this.stopped.push(cmd);
   }
 
@@ -79,6 +79,7 @@ class DummyBody extends BodyAdapter {
     const now = unixNowMs();
     return {
       perception: {
+        control_revision: 0,
         sequence: 1,
         timestamp_ms: now,
         summary_text: "ts sense ok",
@@ -171,7 +172,7 @@ describe("ReverseWsClient & StdioTransport", () => {
             ws.send(
               JSON.stringify({
                 type: "body.handshake_ack",
-                protocol_version: "om-body/0-alpha",
+                protocol_version: "om-body/0-beta",
                 body_id: "dummy_ts_body",
                 negotiated_media_streams: ["pov_rgb"],
                 negotiated_max_rate_hz: 5,
@@ -183,6 +184,8 @@ describe("ReverseWsClient & StdioTransport", () => {
             ws.send(
               JSON.stringify({
                 type: "body.execute",
+                control_revision: 0,
+                source_perception_sequence: 1,
                 directive_revision: 1,
                 sequence: 1,
                 valid_until_ms: unixNowMs() + 10_000,
@@ -192,6 +195,8 @@ describe("ReverseWsClient & StdioTransport", () => {
             ws.send(
               JSON.stringify({
                 type: "body.execute",
+                control_revision: 0,
+                source_perception_sequence: 1,
                 directive_revision: 1,
                 sequence: 2,
                 valid_until_ms: 1,
@@ -208,6 +213,7 @@ describe("ReverseWsClient & StdioTransport", () => {
             ws.send(
               JSON.stringify({
                 type: "body.invoke_tool",
+                control_revision: 0,
                 call_id: "t_echo",
                 tool_name: "echo_tool",
                 args: { msg: "hello" },
@@ -217,6 +223,7 @@ describe("ReverseWsClient & StdioTransport", () => {
             ws.send(
               JSON.stringify({
                 type: "body.invoke_tool",
+                control_revision: 0,
                 call_id: "t_slow",
                 tool_name: "slow_tool",
                 args: {},
@@ -226,7 +233,7 @@ describe("ReverseWsClient & StdioTransport", () => {
             ws.send(JSON.stringify({ type: "body.ping", timestamp_ms: 4242 }));
             ws.send(
               JSON.stringify({
-                type: "body.stop",
+                type: "body.control",
                 mode: "soft_pause",
                 directive_revision: 2,
                 reason: "done",
@@ -237,11 +244,7 @@ describe("ReverseWsClient & StdioTransport", () => {
 
           receivedJson.push(msg);
 
-          if (
-            !sentCancel &&
-            msg["type"] === "body.tool_progress" &&
-            msg["call_id"] === "t_slow"
-          ) {
+          if (!sentCancel && msg["type"] === "body.tool_progress" && msg["call_id"] === "t_slow") {
             sentCancel = true;
             ws.send(
               JSON.stringify({
@@ -338,7 +341,7 @@ describe("ReverseWsClient & StdioTransport", () => {
     input.write(
       `${JSON.stringify({
         type: "body.handshake_ack",
-        protocol_version: "om-body/0-alpha",
+        protocol_version: "om-body/0-beta",
         body_id: "dummy_ts_body",
         negotiated_media_streams: ["pov_rgb"],
         negotiated_max_rate_hz: 5,
@@ -360,4 +363,26 @@ describe("ReverseWsClient & StdioTransport", () => {
       Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64"),
     );
   });
+});
+
+it("never resumes interrupted work or overrides a local interlock on release", () => {
+  const body = new DummyBody();
+  const control = body.control;
+  control.connect({ ...body.buildHandshake(), disconnect_policy: "local_protection" });
+  const initial = control.revision;
+  control.apply({ mode: "manual", directive_revision: 4, reason: "operator" });
+  control.apply({ mode: "soft_pause", directive_revision: 5, reason: "idle" });
+  expect(control.allowsLocalProtection).toBe(false);
+  control.setLocalInterlock(true);
+  control.apply({ mode: "release", directive_revision: 6, reason: "operator released" });
+  expect(control.held).toBe(true);
+  control.setLocalInterlock(false);
+  expect(control.revision).toBeGreaterThan(initial);
+  control.disconnect();
+  expect(control.allowsLocalProtection).toBe(true);
+  control.apply({ mode: "emergency_hold", directive_revision: 7, reason: "stop" });
+  expect(control.allowsLocalProtection).toBe(false);
+  const other = new DummyBody();
+  other.control.disconnect();
+  expect(other.control.allowsLocalProtection).toBe(false);
 });

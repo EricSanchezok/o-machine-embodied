@@ -5,7 +5,7 @@
  * 1. `buildPerceptionFrame` (connected world + lobby) — summary, full state, cues, and dynamic options
  * 2. `executeWorldQuery` across all 13 query kinds (`recipes`, `blocks`, `entities`, `containers`,
  *    `inventory`, `commands`, `hud`, `window`, `world`, `self`, `players`, `server`, `changes`)
- * 3. `buildHandshake` — full `om-body/0-alpha` handshake contract (8 tools, 3 media streams, skill)
+ * 3. `buildHandshake` — full `om-body/0-beta` handshake contract (8 tools, 3 media streams, skill)
  *
  * Any structural refactor MUST preserve these golden outputs byte-for-byte.
  */
@@ -333,6 +333,7 @@ async function captureBaselineBundle() {
   store.setAvailableCommands(["help", "sit", "skills", "tpa <player>", "tpahere <player>"], 5);
 
   const connectedFrame = projectPerceptionFrame({
+    controlRevision: 0,
     snapshot: readWorldSnapshot({
       sequence: 12,
       bot,
@@ -353,6 +354,7 @@ async function captureBaselineBundle() {
   });
 
   const lobbyFrame = projectPerceptionFrame({
+    controlRevision: 0,
     snapshot: readWorldSnapshot({
       sequence: 1,
       bot: null,
@@ -423,6 +425,7 @@ describe("Minecraft Body characterization baselines", () => {
     const snapshot = readWorldSnapshot({ bot, store, sequence: 1, serverLabel: "local" });
     const render = () =>
       projectPerceptionFrame({
+        controlRevision: 0,
         snapshot,
         redactor,
         blueprintProgress: null,
@@ -436,6 +439,7 @@ describe("Minecraft Body characterization baselines", () => {
     store.eventLog.push("<Eric> look for a village", true, FIXED_TIME_MS);
     const alternative = readWorldSnapshot({ bot, store, sequence: 2, serverLabel: "local" });
     const compact = projectPerceptionFrame({
+      controlRevision: 0,
       snapshot: alternative,
       redactor,
       blueprintProgress: null,

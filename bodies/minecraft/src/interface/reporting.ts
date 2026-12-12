@@ -1,5 +1,5 @@
 /**
- * Interface (`interface/reporting.ts`) — Single `om-body/0-alpha` `body.event` reporter for
+ * Interface (`interface/reporting.ts`) — Single `om-body/0-beta` `body.event` reporter for
  * `@omachine/body-minecraft`.
  *
  * Responsibility: Debounce and emit player chat wakeups (`player_request_N`), server system
