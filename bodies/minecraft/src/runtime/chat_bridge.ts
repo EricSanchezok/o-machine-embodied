@@ -20,11 +20,10 @@ const AUTHME_CHAT_NOISE_PATTERN =
 
 export interface ChatBridgeHost {
   getBot(): Bot | null;
-  getActiveSession(): BodySessionHandle | null;
+  getActiveSession(): Pick<BodySessionHandle, "emitEvent"> | null;
   getMemory(): WorldMemory;
   getRedactor(): SecretRedactor;
   getActiveOptionId(): string | null;
-  isVisionReady(): boolean;
   isAuthHandshakeInProgress(): boolean;
   pushCue(text: string, isPlayerChat?: boolean): void;
   requestPerceptionEmit(): void;
@@ -38,7 +37,7 @@ export class MinecraftChatBridge {
   private playerWakeSequence = 0;
   private lastPlayerWakeMs = 0;
 
-  private pendingSystemNotices: Array<{ kind: SystemMessageKind; text: string }> = [];
+  private pendingSystemNotices: string[] = [];
   private systemNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private systemNoticeSequence = 0;
   private lastAuthBlockedAlertMs = 0;
@@ -75,7 +74,7 @@ export class MinecraftChatBridge {
     const bot = this.host.getBot();
     if (!bot || !bot.entity) {
       throw new Error(
-        "Minecraft Body is currently in Lobby (not connected to any server). Call join_server first.",
+        "You are in the lobby. A server connection is required to play.",
       );
     }
 
@@ -231,10 +230,7 @@ export class MinecraftChatBridge {
     this.lastPlayerWakeMs = unixNowMs();
 
     const liveSnapshot = this.buildCompactLiveSnapshot();
-    const guidance = this.host.isVisionReady()
-      ? 'If they mention scenery, looks, buildings, or surroundings, call observe(include_media=true, stream_ids=["pov_first_person"|"pov_overview"|"pov_surround"]) FIRST before replying; reply via chat(), use query()/act() for exact items/recipes/containers/repairs, or update set_directive() for continuous tasks.'
-      : "Reply via chat() (or chat('/...') for permitted commands), use query()/act() for exact items/recipes/containers/repairs, or update set_directive() for continuous tasks.";
-    const summary = `Player spoke in Minecraft: ${batch.join(" | ")}${liveSnapshot ? ` | ${liveSnapshot}` : ""} — ${guidance}`;
+    const summary = `Player spoke in Minecraft: ${batch.join(" | ")}${liveSnapshot ? ` | ${liveSnapshot}` : ""}`;
     this.host.log(`chat bridge wakeup #${this.playerWakeSequence}: ${batch.join(" | ")}`);
     void this.host.getActiveSession()?.emitEvent({
       event_kind: "alert",
@@ -250,8 +246,8 @@ export class MinecraftChatBridge {
     if (kind === "auth_or_blocked" && nowMs - this.lastAuthBlockedAlertMs < 8_000) {
       return;
     }
-    if (!this.pendingSystemNotices.some((notice) => notice.text === text)) {
-      this.pendingSystemNotices.push({ kind, text });
+    if (!this.pendingSystemNotices.includes(text)) {
+      this.pendingSystemNotices.push(text);
     }
     if (!this.systemNoticeTimer) {
       this.systemNoticeTimer = setTimeout(() => {
@@ -264,22 +260,14 @@ export class MinecraftChatBridge {
   private flushSystemNotices(): void {
     if (this.pendingSystemNotices.length === 0) return;
     const batch = this.pendingSystemNotices.splice(0, 4);
-    const hasAuthBlocked = batch.some((notice) => notice.kind === "auth_or_blocked");
-    if (hasAuthBlocked) {
-      this.lastAuthBlockedAlertMs = unixNowMs();
-    }
-    this.systemNoticeSequence += 1;
-    const joinedText = batch.map((notice) => notice.text).join(" | ");
-    const guidance = hasAuthBlocked
-      ? "If the server requires authentication, reconnect via join_server with server_password; if a command was rejected, check query(kind='commands')."
-      : "Check query(kind='commands') and respond via chat('/...') or chat() if appropriate.";
+    const joinedText = batch.join(" | ");
     this.host.log(`server notice #${this.systemNoticeSequence}: ${joinedText}`);
     void this.host.getActiveSession()?.emitEvent({
       event_kind: "alert",
       code: `server_notice_${this.systemNoticeSequence}`,
       urgency: "high",
       halt_cerebellum: false,
-      summary: `Server system notice: ${joinedText} — ${guidance}`,
+      summary: `Server system notice: ${joinedText}`,
     });
   }
 }

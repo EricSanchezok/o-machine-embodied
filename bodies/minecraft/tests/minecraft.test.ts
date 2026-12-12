@@ -4,7 +4,7 @@ import path from "node:path";
 import { BodyHandshakeSchema } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { buildPerceptionFrame } from "../src/control/options.js";
 import { executeWorldQuery } from "../src/control/query.js";
@@ -42,6 +42,7 @@ import { performAuthMeHandshake, ProfileStore, SecretRedactor } from "../src/pro
 import { classifySystemMessage, extractAvailableCommands } from "../src/protocol/commands.js";
 import { extractComponentPlainText, extractDisconnectReason } from "../src/protocol/text.js";
 import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
+import { MinecraftChatBridge } from "../src/runtime/chat_bridge.js";
 import { buildHandshake } from "../src/runtime/handshake.js";
 import {
   computeAtmosphereState,
@@ -825,6 +826,42 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(res.totalCount).toBe(125);
     expect(res.commands).toHaveLength(125);
     expect(res.commands[124]).toBe("cmd_124");
+  });
+
+  it("keeps private chat and server notices separate without prescribing follow-up actions", async () => {
+    vi.useFakeTimers();
+    const emitEvent = vi.fn();
+    const bridge = new MinecraftChatBridge({
+      getBot: () => null,
+      getActiveSession: () => ({ emitEvent }),
+      getMemory: () => new WorldMemory(),
+      getRedactor: () => new SecretRedactor(),
+      getActiveOptionId: () => null,
+      isAuthHandshakeInProgress: () => false,
+      pushCue: vi.fn(),
+      requestPerceptionEmit: vi.fn(),
+      setLastActionBar: vi.fn(),
+      log: vi.fn(),
+    });
+    try {
+      const notice = "Eric has requested to teleport to you. Type /tpaccept to accept.";
+      bridge.handleIncomingPlayerChat("Eric", "等我一下", "whisper");
+      bridge.handleIncomingSystemMessage(notice);
+      await vi.advanceTimersByTimeAsync(3000);
+      const events = emitEvent.mock.calls.map(([event]) => event);
+      expect(events).toHaveLength(2);
+      expect(events).toContainEqual(expect.objectContaining({
+        summary: "Player spoke in Minecraft: [whisper from Eric] 等我一下",
+        urgency: "high",
+        halt_cerebellum: false,
+      }));
+      expect(events).toContainEqual(expect.objectContaining({
+        summary: `Server system notice: ${notice}`,
+      }));
+    } finally {
+      bridge.clearPendingTimers();
+      vi.useRealTimers();
+    }
   });
 
   it("classifies server system notices cleanly and extracts 1.21.4 NBT/JSON kick reasons", () => {

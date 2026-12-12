@@ -142,7 +142,7 @@ export async function executeWorldQuery(
       });
       const inspectedCount = containers.filter((container) => container.inspected).length;
       return {
-        summary: `Found ${containers.length} container(s) within ${radius}m (${inspectedCount} already inspected; use act(action="chest", mode="inspect", pos=...) to open uninspected containers).`,
+        summary: `Found ${containers.length} container(s) within ${radius}m (${inspectedCount} already inspected).`,
         data: {
           kind: "containers",
           radius,
@@ -237,7 +237,7 @@ export async function executeWorldQuery(
         };
       }
       return {
-        summary: `Open window '${windowSummary.title}' (type=${windowSummary.type}, ${windowSummary.slots.length} non-empty slot(s)). Use act(action="window", mode="click", slot=<n>) or mode="close".`,
+        summary: `Open window '${windowSummary.title}' (type=${windowSummary.type}, ${windowSummary.slots.length} non-empty slot(s)).`,
         data: {
           kind: "window",
           open: true,

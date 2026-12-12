@@ -122,7 +122,7 @@ function requireConnectedBot(host: MinecraftToolHost): Bot {
   const bot = host.getBot();
   if (!bot || !bot.entity) {
     throw new Error(
-      "Minecraft Body is currently in Lobby (not connected to any server). Call join_server first.",
+      "You are in the lobby. A server connection is required to play.",
     );
   }
   return bot;
@@ -442,7 +442,7 @@ export async function dispatchMinecraftTool(
 
         return okToolResult(
           command.call_id,
-          `Registered blueprint '${blueprint.name}' (${blueprint.kind}, ${progress.total} blocks) at (${progress.origin.x}, ${progress.origin.y}, ${progress.origin.z}). Set a natural-language directive so Jev builds it incrementally via build_next:${blueprint.name}.`,
+          `Registered blueprint '${blueprint.name}' (${blueprint.kind}, ${progress.total} blocks) at (${progress.origin.x}, ${progress.origin.y}, ${progress.origin.z}). The plan is saved. Construction has not started.`,
           {
             ...progress,
             option_id: `build_next:${blueprint.name}`,

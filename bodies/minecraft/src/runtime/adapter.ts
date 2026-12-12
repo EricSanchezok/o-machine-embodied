@@ -143,7 +143,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       getMemory: () => this.memory,
       getRedactor: () => this.redactor,
       getActiveOptionId: () => this.tactics.getActiveExecution(this.bot)?.action_id ?? null,
-      isVisionReady: () => this.isVisionReady(),
       isAuthHandshakeInProgress: () => this.authHandshakeInProgress,
       pushCue: (text, isPlayerChat) => this.pushCue(text, isPlayerChat),
       requestPerceptionEmit: () => {
@@ -233,7 +232,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   ): Promise<T> {
     if (!this.bot || !this.bot.entity) {
       throw new Error(
-        "Minecraft Body is currently in Lobby (not connected to any server). Call join_server first.",
+        "You are in the lobby. A server connection is required to play.",
       );
     }
     return this.tactics.runBrainAction(this.bot, label, action, externalCancelled);

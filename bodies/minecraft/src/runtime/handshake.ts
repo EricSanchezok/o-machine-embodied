@@ -24,7 +24,7 @@ function loadSkillContent(): string {
       return readFileSync(candidate, "utf8");
     }
   }
-  return "# Minecraft Companion\nCall join_server, use query/act for exact discovery & precision steps, reply via chat(), and steer continuous real-time gameplay with set_directive.";
+  return "# Minecraft companion\nUse available actions to play alongside the player. Verify results before repeating an action.";
 }
 
 export function buildMinecraftDomainTools(): CapabilitySpec[] {
@@ -32,7 +32,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "join_server",
       description:
-        "Connect the Minecraft avatar from Lobby to a Java Edition server (Offline LAN, AuthMe silent /register & /login, saved 0600 profiles, or Microsoft Device Code Flow). Mutating connection lifecycle call.",
+        "Connect from the lobby to a Java Edition server. Use a saved profile or the requested server details. Check the current connection before reconnecting.",
       params_schema: {
         type: "object",
         properties: {
@@ -60,18 +60,18 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           server_password: {
             type: "string",
             description:
-              "Optional AuthMe password executed silently via /register or /login (strictly redacted from logs/telemetry).",
+              "Optional server password for authentication. Never repeat it in chat.",
           },
           profile: {
             type: "string",
             minLength: 1,
-            description: "Optional saved server profile name from local 0600 profiles file.",
+            description: "Optional saved server profile name.",
           },
           save_profile: {
             type: "string",
             minLength: 1,
             description:
-              "Optional profile name to persist these connection settings locally (0600).",
+              "Optional profile name to persist these connection settings.",
           },
         },
         additionalProperties: false,
@@ -104,7 +104,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "chat",
       description:
-        "Send a chat message or execute a '/'-prefixed server command on the connected Minecraft server. Plain chat is instant and non-blocking; '/'-prefixed commands briefly capture and return immediate server output. Use query(kind='commands') or server_status() to check permitted commands first.",
+        "Send a public message on the connected server. A leading slash runs a command and briefly waits for server output. Check permission first and never ask for or share credentials in chat.",
       params_schema: {
         type: "object",
         required: ["message"],
@@ -123,7 +123,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "query",
       description:
-        "Read-only lossless discovery channel into the live Minecraft world and full recipe/command catalog (zero whitelists). Use whenever you need to search any of Minecraft's 803+ vanilla or server-pushed recipes, find exact nearby block coordinates and states (doors open/closed, holes to repair, crops, ores), inspect nearby entities/labels/holograms, list containers, inspect full inventory with 1.21.4 custom names/lore/enchantments/durability, read live HUD (action_bar, boss_bars, scoreboard), inspect an open plugin/server GUI window, or search permitted server commands.",
+        "Read matching recipes, nearby blocks, entities, containers, inventory, HUD, open windows or allowed server commands. Use for exact details missing from the current view.",
       params_schema: {
         type: "object",
         required: ["kind"],
@@ -178,7 +178,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "act",
       description:
-        "Execute a single short, exact-parameter atomic physical action with zero whitelists (typically 0.3–10 s, cancellable, auto-syncs live inventory, and safely coordinated with System-1 Cerebellum without fighting; local life-saving reflexes still preempt immediately). Use for high-cardinality exact tasks where you know the exact item, count, recipe, container, coordinate, door state, or plugin GUI slot (e.g. giving exact items/counts, inspecting/storing/withdrawing chest items, crafting/smelting any recipe, placing exact blocks to repair structures, opening/closing a specific door, interacting with entities/blocks, clicking plugin GUI slots). Do NOT loop act() for continuous following, combat, long travel, or long gathering — delegate those to set_directive() so System-1 Jev runs continuously.",
+        "Perform one precise action in the world or an open window. Specify the target and quantity where relevant. Check the result before retrying. For ongoing work such as following or gathering, avoid repeating single actions.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -205,7 +205,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           target: {
             type: "string",
             description:
-              "Exact block, entity, item, or recipe output name (e.g. 'acacia_door', 'chest', 'cobblestone', 'acacia_log', 'ladder', 'water_bucket').",
+              "Block, entity, recipe output or item name. For a container transfer, supply the item name here.",
           },
           player: {
             type: "string",
@@ -226,7 +226,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           entity_id: {
             type: "integer",
             description:
-              "Optional exact entity ID from query(kind='entities') for action='interact'.",
+              "Exact entity ID for an interaction, when known.",
           },
           count: {
             type: "integer",
@@ -266,7 +266,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "pin_waypoint",
       description:
-        "Instantly save a named coordinate landmark so System-1 Jev can travel there continuously via travel_to:<name> while monitoring threats.",
+        "Save a named location for future travel. Saving it does not move you.",
       params_schema: {
         type: "object",
         required: ["name", "x", "z"],
@@ -293,7 +293,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "design_blueprint",
       description:
-        "Instantly register a multi-block building blueprint (preset or custom voxel blocks) on open ground so System-1 Jev constructs it incrementally via build_next:<name> without freezing combat/survival reflexes.",
+        "Register a preset or custom building plan on open ground. Registration alone does not place blocks.",
       params_schema: {
         type: "object",
         required: ["kind"],
@@ -369,7 +369,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     display_name: "Minecraft Companion Avatar",
     kind_label: "game_avatar",
     description:
-      "Orthogonal three-layer multiplayer Minecraft Java companion: strict life-saving System-0 reflexes, low-entropy dynamic System-1 Jev real-time tactics, lossless System-2 world/recipe discovery (query) and precision atomic execution (act), plugin/mod item & HUD awareness, door-aware non-destructive navigation, and built-in multi-angle vision.",
+      "Play Minecraft alongside people. Explore the world, chat, inspect surroundings and inventory, handle items, craft and build.",
     supported_action_modes: ["discrete_choice"],
     media_streams: [
       {
@@ -439,7 +439,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
       {
         name: "minecraft-ops",
         description:
-          "Operational runbook for playing naturally as an orthogonal three-layer multiplayer Minecraft companion.",
+          "Playing alongside others, choosing between ongoing and precise actions, and verifying results.",
         content: loadSkillContent(),
       },
     ],
