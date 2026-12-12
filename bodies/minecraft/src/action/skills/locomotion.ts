@@ -45,8 +45,11 @@ function steer(bot: Bot, step: Vec3 | null, controls: MotionControls, swim: bool
     desiredYaw = yaw;
     desiredPitch = pitch;
   }
-  const nextYaw = yaw + clamp(angle(desiredYaw - yaw), 0.19);
-  const nextPitch = pitch + clamp(desiredPitch - pitch, 0.12);
+  // Ease into the requested view. Looking around and changing direction need
+  // different turn rates because forward movement depends on the latter.
+  const followPath = look === "path";
+  const nextYaw = yaw + clamp(angle(desiredYaw - yaw) * 0.28, followPath ? 0.19 : 0.105);
+  const nextPitch = pitch + clamp((desiredPitch - pitch) * 0.28, 0.075);
   if (Math.abs(nextYaw - yaw) + Math.abs(nextPitch - pitch) > 0.001)
     void bot.look(nextYaw, nextPitch, true).catch(() => {});
   const relative = angle(heading - nextYaw);
@@ -74,6 +77,34 @@ const hazards = new Set([
   "sweet_berry_bush",
   "powder_snow",
 ]);
+// A visible bank can overhang an air pocket. Rise alongside it before
+// steering out of the water column, even if the destination itself is safe.
+function canSwimToward(bot: Bot, delta: Vec3) {
+  const distance = Math.hypot(delta.x, delta.z);
+  if (distance < 0.05) return false;
+  for (const reach of [0.45, 0.9]) {
+    const scale = Math.min(distance, reach) / distance;
+    const next = bot.entity.position.offset(delta.x * scale, 0, delta.z * scale).floored();
+    const feet = bot.blockAt(next);
+    const below = bot.blockAt(next.offset(0, -1, 0));
+    if (!feet || !below || hazards.has(feet.name) || hazards.has(below.name)) return false;
+    // Flowing water can spread underneath a ledge. Check room to rise even
+    // if the next cell happens to contain water at this instant.
+    const climb = Math.min(4, Math.floor(bot.entity.position.y + delta.y) - next.y);
+    for (let y = 1; y < climb; y++) {
+      if (bot.blockAt(next.offset(0, y, 0))?.boundingBox !== "empty") return false;
+    }
+    if (
+      feet.name !== "water" &&
+      feet.boundingBox === "empty" &&
+      below.name !== "water" &&
+      below.boundingBox === "empty"
+    )
+      return false;
+  }
+  return true;
+}
+
 function clearStep(bot: Bot, delta: Vec3) {
   const feet = bot.entity.position;
   const length = Math.hypot(delta.x, delta.z);
@@ -94,8 +125,7 @@ function clearStep(bot: Bot, delta: Vec3) {
     )
       return false;
     if (
-      (floor.boundingBox !== "block" &&
-        !Boolean((bot.entity as { isInWater?: boolean }).isInWater)) ||
+      floor.boundingBox !== "block" ||
       body.boundingBox !== "empty" ||
       head.boundingBox !== "empty"
     )
@@ -199,7 +229,9 @@ export async function moveContinuously(
         }
         step = waypoint?.minus(here) ?? null;
       } else if (step) step = new Vec3(step.x, 0, step.z);
-      steer(bot, step, settings, mode === "surface" || mode === "exit" || (!!step && inWater));
+      const swimming = mode === "surface" || mode === "exit" || (!!step && inWater);
+      if (step && inWater && !canSwimToward(bot, delta)) step = null;
+      steer(bot, step, settings, swimming);
       await delay(50);
     }
     return { ok: false, detail: "Interrupted." };

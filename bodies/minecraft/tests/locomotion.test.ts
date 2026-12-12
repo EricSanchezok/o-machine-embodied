@@ -1,0 +1,96 @@
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { afterEach, it, expect, vi } from "vitest";
+import { moveContinuously } from "../src/action/skills/locomotion.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function swimmer(flowBelowBank = false) {
+  const entity = {
+    yaw: 0,
+    pitch: 0,
+    isInWater: true,
+    onGround: false,
+    position: new Vec3(0.5, 62, -9.5),
+  };
+  const held = new Map<string, boolean>();
+  const bot = {
+    entity,
+    food: 20,
+    blockAt({ y, z }: Vec3) {
+      if (z === -11 && y === 64) return { name: "grass_block", boundingBox: "block" };
+      return {
+        name: (z >= -10 || flowBelowBank) && y <= 64 ? "water" : "air",
+        boundingBox: "empty",
+      };
+    },
+    look: async (yaw: number, pitch: number) => {
+      Object.assign(entity, { yaw, pitch });
+    },
+    setControlState(key: string, value: boolean) {
+      held.set(key, value);
+    },
+    clearControlStates() {
+      held.clear();
+    },
+  } as unknown as Bot;
+  return { bot, held, entity };
+}
+
+it.each(["follow", "exit"] as const)(
+  "rises before steering under an overhang in %s",
+  async (mode) => {
+    vi.useFakeTimers();
+    const { bot, held, entity } = swimmer(mode === "exit");
+    let stopped = false;
+    const work = moveContinuously(
+      bot,
+      mode,
+      () => ({ pos: new Vec3(0.5, 65, -14.5) }),
+      () => ({ gait: "walk", spacing: "trail", look: "path" }),
+      () => stopped,
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    expect(held.get("forward")).toBe(false);
+    expect(held.get("jump")).toBe(true);
+    entity.position.y = 64.5;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(held.get("forward")).toBe(true);
+    expect(held.get("jump")).toBe(true);
+    stopped = true;
+    await vi.advanceTimersByTimeAsync(50);
+    await work;
+  },
+);
+
+it("slows near a view, then looks back without starting to walk", async () => {
+  vi.useFakeTimers();
+  const { bot, entity, held } = swimmer();
+  entity.isInWater = false;
+  let yaw = Math.PI / 2;
+  let stopped = false;
+  const work = moveContinuously(
+    bot,
+    "hold",
+    () => ({ pos: entity.position }),
+    () => ({ gait: "walk", spacing: "loose", look: { yaw, pitch: 0 } }),
+    () => stopped,
+  );
+  const first = entity.yaw;
+  expect(first).toBeGreaterThan(0);
+  expect(first).toBeLessThan(0.15);
+  await vi.advanceTimersByTimeAsync(850);
+  const near = entity.yaw;
+  await vi.advanceTimersByTimeAsync(50);
+  expect(entity.yaw - near).toBeLessThan(first);
+  expect(entity.yaw).toBeCloseTo(yaw, 1);
+  yaw = 0;
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(entity.yaw).toBeCloseTo(0, 1);
+  expect([...held.values()].some(Boolean)).toBe(false);
+  stopped = true;
+  await vi.advanceTimersByTimeAsync(50);
+  await work;
+});

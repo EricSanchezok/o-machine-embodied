@@ -176,7 +176,7 @@ export function buildDecisionMenu(
   offerConstruction();
 
   const attention = view.players.length
-    ? "Glance around as well as at companions. Walking does not require staring down the route."
+    ? "Take in the scenery and occasionally glance at companions while walking."
     : "Look around at points of interest.";
   const axes: DecisionAxisSpec[] = [
     {
@@ -190,7 +190,7 @@ export function buildDecisionMenu(
     },
     {
       name: "gaze",
-      instructions: `Choose a comfortable view now. ${attention} Use recent gaze duration to avoid fixation. When the view has barely changed for several seconds, consider something new.`,
+      instructions: `${attention} Let each view settle for a few seconds. Continue the same gaze while looking at something interesting. Notice how long you have been looking and avoid switching back and forth. Respond promptly to a new event.`,
       choices: gazeChoices,
     },
   ];

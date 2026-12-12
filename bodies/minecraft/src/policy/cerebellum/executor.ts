@@ -34,6 +34,7 @@ export class CerebellumExecutor {
   readonly arbiter: BodyArbiter;
   readonly history: OptionHistory;
   private gaze?: Target;
+  private gazeSince = 0;
   private active?: ActionChoice;
   private changes: Array<{
     since: number;
@@ -77,8 +78,10 @@ export class CerebellumExecutor {
   }
 
   getMovement(now = Date.now()) {
+    const active = this.active && this.active.id === this.arbiter.getActiveOptionId();
     return {
-      current: this.active?.id === this.arbiter.getActiveOptionId() ? this.axisChoices : null,
+      current: active ? this.axisChoices : null,
+      gaze_age_ms: active && this.axisChoices.gaze ? now - this.gazeSince : undefined,
       recent: this.changes
         .map(({ since, ...state }) => ({ ...state, age_ms: now - since }))
         .filter((c, i, changes) => i === changes.length - 1 || c.age_ms <= 60000),
@@ -88,6 +91,7 @@ export class CerebellumExecutor {
   stop(bot: Bot | null): void {
     this.active = undefined;
     this.gaze = undefined;
+    this.axisChoices = {};
     this.changes = [];
     this.arbiter.stopAll(bot);
   }
@@ -151,6 +155,7 @@ export class CerebellumExecutor {
     if (!same && this.history.blocks(id)) return "deferred";
     if (operation.kind === "move" || operation.kind === "hold") {
       const { gait = "walk", spacing = "trail", gaze: attention = "path" } = axes;
+      if (this.axisChoices.gaze !== attention) this.gazeSince = Date.now();
       const last = this.changes.at(-1);
       if (!same || last?.gait !== gait || last.spacing !== spacing || last.gaze !== attention) {
         this.changes.push({ since: Date.now(), action: id, gait, spacing, gaze: attention });
