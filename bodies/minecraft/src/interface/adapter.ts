@@ -86,7 +86,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly observationStore: ObservationStore;
   private readonly arbiter = new BodyArbiter(this.control);
   private assignment?: ProjectionContext;
-  private menus = new Map<number, DecisionMenu>();
+  private projectedWorld?: number;
+  private readonly menus = new Map<number, DecisionMenu>();
   private readonly optionHistory = new OptionHistory();
   private readonly unreachableBlocks = new UnreachableBlocks();
   private readonly blueprints = new BlueprintBuilder();
@@ -544,6 +545,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   async onDisconnected(reason: string): Promise<void> {
     this.activeSession = null;
+    this.assignment = undefined;
+    this.menus.clear();
     this.reporter.clearPendingTimers();
     // Losing the controller leaves an unlocked local ascent under its own deadline.
     // Losing the Minecraft connection always stops the whole body in onWillDisconnect.
@@ -638,6 +641,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private buildCurrentPerceptionFrame(sequence: number) {
     const bot = this.session.getBot();
+    if (this.projectedWorld !== this.observationStore.world) {
+      if (this.projectedWorld !== undefined) {
+        this.blueprints.clear();
+        this.menus.clear();
+        this.optionHistory.beginAssignment();
+        if (!this.arbiter.isReflexActive() && !this.arbiter.isBrainActionActive())
+          this.cerebellum.stop(bot);
+      }
+      this.projectedWorld = this.observationStore.world;
+    }
     const blueprintProgress =
       bot && bot.entity ? this.blueprints.evaluateProgress(bot, this.observationStore) : null;
     const recentOutcomes = this.optionHistory.getRecentOutcomes(

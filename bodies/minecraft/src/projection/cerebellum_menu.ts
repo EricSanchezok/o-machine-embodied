@@ -49,6 +49,7 @@ export interface ActionChoice {
   slotItem?: string;
   blueprintRevision?: number;
   once?: boolean;
+  finishAssignment?: boolean;
   inventory?: Record<string, number>;
   required?: Record<string, number>;
 }
@@ -120,6 +121,7 @@ export function buildDecisionMenu(
         choice.window = view.window?.id;
         choice.slotItem = view.window?.slots.find((slot) => slot.slot === action.slot)?.item;
       }
+      choice.finishAssignment = params.once === true;
       choice.once =
         params.once === true || ["give", "drop", "chest", "window"].includes(action.action);
       if (
@@ -131,7 +133,8 @@ export function buildDecisionMenu(
         choice.required = { [name]: (action.count ?? 1) + (reserve[name] ?? 0) };
       }
       if (["craft", "smelt"].includes(action.action)) choice.inventory = view.inventoryCounts;
-      if (building && action.action === "place") choice.blueprintRevision = building.revision;
+      if (building && ["place", "mine", "craft"].includes(action.action))
+        choice.blueprintRevision = building.revision;
     }
     actions.set(id, choice);
     options.push({
@@ -158,302 +161,20 @@ export function buildDecisionMenu(
     urgent = false,
   ) => add("movement", id, label, { kind: "move", mode, target }, target, urgent);
 
-  add("rest", "hold_position", "Stay here and observe. Leave others room.", { kind: "hold" });
-  if (view.hazards.includes("in_lava"))
-    add("survival", "escape_lava", "Swim toward a dry ledge", { kind: "escape" }, undefined, true);
-  if (view.isSubmerged || view.breathing.feetInWater || view.hazards.includes("in_water")) {
-    if (view.isSubmerged !== false)
-      add("survival", "surface", "Swim up for air", { kind: "surface" }, undefined, true);
-    for (const { pos, ref, ground } of view.airSpaces.filter(
-      (cell) => !["magma_block", "cactus", "campfire"].includes(cell.ground),
-    ))
-      move(
-        "exit",
-        "exit:" + coordinate(pos),
-        `Swim out over ${ground} at ${coordinate(pos)}`,
-        { ref, pos, block: "air" },
-        true,
-      );
-  }
-  if (view.mountedVehicle) act("dismount", "Dismount", { action: "dismount" });
-  if (view.window) {
-    act("window:close", "Close the current window", { action: "window", mode: "close" });
-    for (const { slot, item, count } of view.window.slots)
-      if (params.window_slot === slot)
-        act("window:" + slot, `Click ${item} ×${count} in slot ${slot}`, {
-          action: "window",
-          mode: "click",
-          slot,
-        });
-    topics.window = `Check the meaning of ${view.openWindowTitle} and any cost before confirming a choice.`;
-  }
   const gazeChoices: Record<string, string> = {
     path: "Look ahead along the route",
     keep: "Keep the current view",
   };
   if (view.players.length) add("social", "nod", "Give a brief friendly nod", { kind: "nod" });
-  for (const player of view.players) {
-    const name = player.username;
-    const target = { player: name, ref: player.ref, pos: point(player.pos) };
-    gaze.set("at_" + name, target);
-    gaze.set("with_" + name, target);
-    gazeChoices["at_" + name] = "Glance at " + name;
-    gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
-    if (!params.partner || params.partner === name)
-      move(
-        "follow",
-        "follow:" + name,
-        `Walk with ${name}, continuously match their movement and leave personal space`,
-        target,
-      );
-    move("approach", "approach:" + name, "Get within talking distance of " + name, target);
-    move("away", "away:" + name, "Give " + name + " more space", target);
-    if (
-      (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 15_000) &&
-      (!params.partner || params.partner === name)
-    ) {
-      for (const material of Object.keys(view.inventoryCounts)) {
-        if ((item && material !== item) || available(material) < count) continue;
-        act(
-          `give:${name}:${material}`,
-          `Offer ${count} ${material} to ${name} by tossing`,
-          { action: "give", player: name, target: material, count },
-          target,
-        );
-      }
-    }
-  }
-  for (const threat of view.hostiles) {
-    if (threat.is_neutral) continue;
-    const target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
-    move(
-      "away",
-      "evade:" + threat.id,
-      `Move away from ${threat.name} ${threat.relative_dir}`,
-      target,
-      true,
-    );
-    add(
-      "defence",
-      "defend:" + threat.id,
-      `Defend against ${threat.name} ${threat.relative_dir} near ${threat.near_player ?? "you"}`,
-      { kind: "defend", entity: threat.id, name: threat.name },
-      target,
-      true,
-    );
-  }
-  for (const drop of view.drops) {
-    if (
-      view.freeSlots === 0 &&
-      !view.stacks.some((s) => s.name === drop.item_name && (s.room === null || s.room > 0))
-    )
-      continue;
-    move(
-      "collect",
-      "collect:" + drop.id,
-      `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())}`,
-      { entity: drop.id, ref: drop.ref, pos: drop.pos },
-    );
-  }
-  for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
-    const pos = view.position.offset(dx * 8, 0, dz * 8);
-    move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
-      ref: null,
-      pos,
-    });
-    const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
-    gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
-    gaze.set(name, { ref: null, pos: pos.offset(0, 1.62, 0) });
-  }
-  if (site)
-    move(
-      "travel",
-      "visit:" + coordinate(point(site)),
-      "Go to the agreed site " + coordinate(point(site)),
-      { pos: point(site), ref: null },
-    );
-  for (const landmark of view.landmarks)
-    move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
-      ref: null,
-      pos: landmark.pos,
-    });
-  for (const entry of view.interactables) {
-    const pos = point(entry.pos);
-    const target: Target = {
-      ref: entry.ref,
-      pos,
-      entity: entry.entity_id,
-      block: entry.kind === "block" ? entry.target : undefined,
-    };
-    const key = entry.entity_id !== undefined ? "e" + entry.entity_id : coordinate(pos);
-    const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
-    if (entry.distance_m > 3 && (!dense || (atSite(pos) && site) || entry.kind === "entity"))
-      move("approach", "approach:" + key, "Approach " + what, target);
-    if (entry.distance_m < (dense ? 4 : 8)) {
-      gaze.set("see:" + key, target);
-      gazeChoices["see:" + key] = "Look at " + what;
-    }
-    if (!mutable(pos)) continue;
-    const mode = entry.open === undefined ? undefined : entry.open ? "close" : "open";
-    if (entry.category === "container") {
-      act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
-      const remembered = view.containers.find((c) => pos.equals(c.pos));
-      for (const material of Object.keys(view.inventoryCounts)) {
-        if (dense && !site && entry.distance_m > 4 && !remembered && material !== item) continue;
-        if ((item && material !== item) || available(material) < count) continue;
-        act(
-          `store:${key}:${material}`,
-          `Put ${count} ${material} in ${what}`,
-          { action: "chest", mode: "store", pos, target: material, count },
-          target,
-        );
-      }
-      for (const [material, total] of Object.entries(remembered?.items ?? {})) {
-        if ((item && material !== item) || total < count) continue;
-        act(
-          `take:${key}:${material}`,
-          `Take ${count} ${material} from ${what} if still there`,
-          { action: "chest", mode: "take", pos, target: material, count },
-          target,
-        );
-      }
-    } else {
-      if (
-        entry.category === "bed" &&
-        !view.isNightOrDusk &&
-        view.landmarks.some((mark) => mark.name === "respawn" && mark.pos.equals(pos))
-      )
-        continue;
-      if (entry.category === "furnace") {
-        const fuel = Object.keys(view.inventoryCounts).find(
-          (name) => isValidFuel(name) && available(name) > 0,
-        );
-        for (const { input, output } of view.smeltableNow) {
-          if (!fuel || available(input) < (input === fuel ? 2 : 1)) continue;
-          act(
-            `smelt:${input}:${key}`,
-            `Smelt one ${input} into ${output} using ${fuel} at ${key}`,
-            { action: "smelt", target: input, count: 1, pos, fuel },
-            target,
-          );
-        }
-      }
-      const location = entry.kind === "entity" ? { entity_id: entry.entity_id } : { pos };
-      act(
-        `interact:${entry.target}:${key}`,
-        `${mode ?? "Interact with"} ${what}`,
-        { action: "interact", target: entry.target, ...location, mode },
-        target,
-      );
-      if (entry.target === "sheep" && available("shears") > 0)
-        act(
-          "shear:" + key,
-          "Shear " + what,
-          { action: "interact", target: "sheep", ...location, item: "shears" },
-          target,
-        );
-    }
-  }
-  const perMaterial = new Map<string, number>();
-  for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
-    const { name, pos, ref } = resource;
-    if (
-      Object.hasOwn(MATURE_CROP_MAX_AGE, name) &&
-      params.replant === true &&
-      available(CROP_REPLANT_SEED[name] ?? "") < 1
-    )
-      continue;
-    if (
-      !mutable(pos) ||
-      building?.cells.some((c) => c.pos.equals(pos)) ||
-      ("near_build" in resource && resource.near_build) ||
-      pos.equals(view.position.floored().offset(0, -1, 0))
-    )
-      continue;
-    const seen = perMaterial.get(name) ?? 0;
-    if (seen >= 4 && name !== item && !site) continue;
-    perMaterial.set(name, seen + 1);
-    act(
-      `mine:${name}:${coordinate(pos)}`,
-      `Harvest ${name} @${coordinate(pos)}`,
-      { action: "mine", target: name, pos, count: 1, replant: params.replant === true },
-      { ref, pos, block: name },
-    );
-  }
-  for (const name of Object.keys(view.inventoryCounts)) {
-    if (available(name) <= 0) continue;
-    if (view.heldItem !== name)
-      act("equip:" + name, "Hold " + name, { action: "equip", target: name });
-    if (name === view.bestSafeFood && (view.food ?? 20) < 20)
-      act(
-        "eat:" + name,
-        "Eat " + name,
-        { action: "use", target: name },
-        undefined,
-        (view.food ?? 20) < 7,
-      );
-    else if (view.heldItem === name)
-      act("use:" + name, "Use held " + name, { action: "use", target: name });
-    if (params.discard === true && item === name && available(name) >= count)
-      act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
-    if (building || !view.placeable.includes(name) || (item && name !== item)) continue;
-    for (const { pos, ref } of view.airSpaces) {
-      if (
-        !mutable(pos) ||
-        (!site && pos.distanceTo(view.position) > 1.9) ||
-        view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4)
-      )
-        continue;
-      act(
-        `place:${name}:${coordinate(pos)}`,
-        `Place ${name} @${coordinate(pos)}`,
-        { action: "place", target: name, pos },
-        { ref, pos, block: "air" },
-      );
-    }
-  }
-  for (const recipe of view.craftableRecipes) {
-    if (
-      !recipe.craftable_now ||
-      recipe.unresolved ||
-      (recipe.needs_table && !view.nearbyCraftingTable)
-    )
-      continue;
-    if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
-    if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
-    act(
-      "craft:" + recipe.item,
-      `Craft ${recipe.result_count} ${recipe.item} using ${JSON.stringify(recipe.ingredients)}`,
-      { action: "craft", target: recipe.item, count: 1 },
-    );
-  }
-  if (building) {
-    if (building.conflicts || building.unknown)
-      topics.plan = `${building.name} has ${building.conflicts} mismatched and ${building.unknown} unobserved cells. Inspect before changing the plan.`;
-    for (const cell of building.cells) {
-      const { pos, expected } = cell;
-      if (
-        cell.state !== "empty" ||
-        !cell.supported ||
-        !mutable(pos) ||
-        cell.properties ||
-        available(expected) < 1
-      )
-        continue;
-      if (
-        view.players.some((player) => point(player.pos).distanceTo(pos) < 1.4) ||
-        view.position.distanceTo(pos) < 1.25
-      )
-        continue;
-      const target = { pos, ref: cell.ref, block: cell.actual! };
-      act(
-        `place:${expected}:${coordinate(pos)}`,
-        `Build ${building.name}: ${expected} @${coordinate(pos)}`,
-        { action: "place", target: expected, pos },
-        target,
-      );
-    }
-  }
+  offerSurvivalAndWindow();
+  offerCompanionship();
+  offerResponsesToEntities();
+  offerRoutesAndViews();
+  offerInteractions();
+  offerHarvest();
+  offerInventoryActions();
+  offerConstruction();
+
   const attention = view.players.length
     ? "Glance around as well as at companions. Walking does not require staring down the route."
     : "Look around at points of interest.";
@@ -484,17 +205,30 @@ export function buildDecisionMenu(
         loose: "Give extra room and stay within sight",
       },
     });
-  if (view.hazards.length || view.hostiles.some((h) => !h.is_neutral))
+  if (
+    view.hazards.some((h) => h !== "in_water" && h !== "dark") ||
+    view.hostiles.some((h) => !h.is_neutral)
+  )
     topics.danger = `Check possible danger near ${coordinate(view.position.floored())}: ${[...view.hazards, ...view.hostiles.map((h) => h.name)].join(", ")}.`;
   if (view.worldLabels.length)
     topics.unknown =
       "An unfamiliar sign or interaction may need interpretation: " + view.worldLabels[0]!.text;
   if (item && available(item) < count)
     topics.supplies = `Need ${count} ${item}, have ${available(item)} available after reservations.`;
-  if (!params.quiet && (view.players.length || view.landmarks.length))
+  if (
+    !params.quiet &&
+    (view.worldLabels.length ||
+      view.players.length ||
+      view.landmarks.length > 1 ||
+      view.flowersNearby ||
+      view.waterNearby)
+  )
     topics.share = `Consider sharing a noteworthy discovery near ${coordinate(view.position.floored())}: ${view.biome}, ${view.skyMood}. Only when there is something new to share.`;
   if (!params.quiet || view.hazards.length)
     topics.consult = `Ask for help if unsure how to proceed near ${coordinate(view.position.floored())}. Report incomplete or conflicting evidence when it matters.`;
+  if (params.quiet) {
+    for (const key of ["share", "unknown", "consult"]) delete topics[key];
+  }
   options.sort((a, b) => a.tags![0]!.localeCompare(b.tags![0]!));
   return {
     options,
@@ -507,4 +241,327 @@ export function buildDecisionMenu(
     chatRevision: view.chatRevision,
     issuedAt: view.nowMs,
   };
+
+  function offerSurvivalAndWindow() {
+    add("rest", "hold_position", "Stay here and observe. Leave others room.", { kind: "hold" });
+    if (view.hazards.includes("in_lava"))
+      add(
+        "survival",
+        "escape_lava",
+        "Swim toward a dry ledge",
+        { kind: "escape" },
+        undefined,
+        true,
+      );
+    if (view.isSubmerged || view.breathing.feetInWater || view.hazards.includes("in_water")) {
+      if (view.isSubmerged !== false)
+        add("survival", "surface", "Swim up for air", { kind: "surface" }, undefined, true);
+      for (const { pos, ref, ground } of view.airSpaces.filter(
+        (cell) => !["magma_block", "cactus", "campfire"].includes(cell.ground),
+      ))
+        move(
+          "exit",
+          "exit:" + coordinate(pos),
+          `Swim out over ${ground} at ${coordinate(pos)}`,
+          { ref, pos, block: "air" },
+          true,
+        );
+    }
+    if (view.mountedVehicle) act("dismount", "Dismount", { action: "dismount" });
+    if (view.window) {
+      act("window:close", "Close the current window", { action: "window", mode: "close" });
+      for (const { slot, item, count } of view.window.slots)
+        if (params.window_slot === slot)
+          act("window:" + slot, `Click ${item} ×${count} in slot ${slot}`, {
+            action: "window",
+            mode: "click",
+            slot,
+          });
+      topics.window = `Check the meaning of ${view.openWindowTitle} and any cost before confirming a choice.`;
+    }
+  }
+
+  function offerCompanionship() {
+    for (const player of view.players) {
+      const name = player.username;
+      const target = { player: name, ref: player.ref, pos: point(player.pos) };
+      gaze.set("at_" + name, target);
+      gaze.set("with_" + name, target);
+      gazeChoices["at_" + name] = "Glance at " + name;
+      gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
+      if (!params.partner || params.partner === name)
+        move(
+          "follow",
+          "follow:" + name,
+          `Walk with ${name}, continuously match their movement and leave personal space`,
+          target,
+        );
+      move("approach", "approach:" + name, "Get within talking distance of " + name, target);
+      move("away", "away:" + name, "Give " + name + " more space", target);
+      if (
+        (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 15_000) &&
+        (!params.partner || params.partner === name)
+      ) {
+        for (const material of Object.keys(view.inventoryCounts)) {
+          if ((item && material !== item) || available(material) < count) continue;
+          act(
+            `give:${name}:${material}`,
+            `Offer ${count} ${material} to ${name} by tossing`,
+            { action: "give", player: name, target: material, count },
+            target,
+          );
+        }
+      }
+    }
+  }
+
+  function offerResponsesToEntities() {
+    for (const threat of view.hostiles) {
+      if (threat.is_neutral) continue;
+      const target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
+      move(
+        "away",
+        "evade:" + threat.id,
+        `Move away from ${threat.name} ${threat.relative_dir}`,
+        target,
+        true,
+      );
+      add(
+        "defence",
+        "defend:" + threat.id,
+        `Defend against ${threat.name} ${threat.relative_dir} near ${threat.near_player ?? "you"}`,
+        { kind: "defend", entity: threat.id, name: threat.name },
+        target,
+        true,
+      );
+    }
+    for (const drop of view.drops) {
+      if (
+        view.freeSlots === 0 &&
+        !view.stacks.some((s) => s.name === drop.item_name && (s.room === null || s.room > 0))
+      )
+        continue;
+      move(
+        "collect",
+        "collect:" + drop.id,
+        `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())}`,
+        { entity: drop.id, ref: drop.ref, pos: drop.pos },
+      );
+    }
+  }
+
+  function offerRoutesAndViews() {
+    for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
+      const pos = view.position.offset(dx * 8, 0, dz * 8);
+      move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
+        ref: null,
+        pos,
+      });
+      const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
+      gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
+      gaze.set(name, { ref: null, pos: pos.offset(0, 1.62, 0) });
+    }
+    if (site)
+      move(
+        "travel",
+        "visit:" + coordinate(point(site)),
+        "Go to the agreed site " + coordinate(point(site)),
+        { pos: point(site), ref: null },
+      );
+    for (const landmark of view.landmarks)
+      move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
+        ref: null,
+        pos: landmark.pos,
+      });
+  }
+
+  function offerInteractions() {
+    for (const entry of view.interactables) {
+      const pos = point(entry.pos);
+      const target: Target = {
+        ref: entry.ref,
+        pos,
+        entity: entry.entity_id,
+        block: entry.kind === "block" ? entry.target : undefined,
+      };
+      const key = entry.entity_id !== undefined ? "e" + entry.entity_id : coordinate(pos);
+      const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
+      if (entry.distance_m > 3 && (!dense || (atSite(pos) && site) || entry.kind === "entity"))
+        move("approach", "approach:" + key, "Approach " + what, target);
+      if (entry.distance_m < (dense ? 4 : 8) && Object.keys(gazeChoices).length < 180) {
+        gaze.set("see:" + key, target);
+        gazeChoices["see:" + key] = "Look at " + what;
+      }
+      if (!mutable(pos)) continue;
+      const mode = entry.open === undefined ? undefined : entry.open ? "close" : "open";
+      if (entry.category === "container") {
+        act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
+        const remembered = view.containers.find((c) => pos.equals(c.pos));
+        for (const material of Object.keys(view.inventoryCounts)) {
+          if (dense && !site && entry.distance_m > 4 && !remembered && material !== item) continue;
+          if ((item && material !== item) || available(material) < count) continue;
+          act(
+            `store:${key}:${material}`,
+            `Put ${count} ${material} in ${what}`,
+            { action: "chest", mode: "store", pos, target: material, count },
+            target,
+          );
+        }
+        for (const [material, total] of Object.entries(remembered?.items ?? {})) {
+          if ((item && material !== item) || total < count) continue;
+          act(
+            `take:${key}:${material}`,
+            `Take ${count} ${material} from ${what} if still there`,
+            { action: "chest", mode: "take", pos, target: material, count },
+            target,
+          );
+        }
+      } else {
+        if (
+          entry.category === "bed" &&
+          !view.isNightOrDusk &&
+          view.landmarks.some((mark) => mark.name === "respawn" && mark.pos.equals(pos))
+        )
+          continue;
+        if (entry.category === "furnace") {
+          const fuel = Object.keys(view.inventoryCounts).find(
+            (name) => isValidFuel(name) && available(name) > 0,
+          );
+          for (const { input, output } of view.smeltableNow) {
+            if (!fuel || available(input) < (input === fuel ? 2 : 1)) continue;
+            act(
+              `smelt:${input}:${key}`,
+              `Smelt one ${input} into ${output} using ${fuel} at ${key}`,
+              { action: "smelt", target: input, count: 1, pos, fuel },
+              target,
+            );
+          }
+        }
+        const location = entry.kind === "entity" ? { entity_id: entry.entity_id } : { pos };
+        act(
+          `interact:${entry.target}:${key}`,
+          `${mode ?? "Interact with"} ${what}`,
+          { action: "interact", target: entry.target, ...location, mode },
+          target,
+        );
+        if (entry.target === "sheep" && available("shears") > 0)
+          act(
+            "shear:" + key,
+            "Shear " + what,
+            { action: "interact", target: "sheep", ...location, item: "shears" },
+            target,
+          );
+      }
+    }
+  }
+
+  function offerHarvest() {
+    const perMaterial = new Map<string, number>();
+    for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
+      const { name, pos, ref } = resource;
+      if (
+        Object.hasOwn(MATURE_CROP_MAX_AGE, name) &&
+        params.replant === true &&
+        available(CROP_REPLANT_SEED[name] ?? "") < 1
+      )
+        continue;
+      if (
+        !mutable(pos) ||
+        building?.cells.some((c) => c.pos.equals(pos)) ||
+        ("near_build" in resource && resource.near_build) ||
+        pos.equals(view.position.floored().offset(0, -1, 0))
+      )
+        continue;
+      const seen = perMaterial.get(name) ?? 0;
+      if (seen >= 4 && name !== item && !site && !Object.hasOwn(MATURE_CROP_MAX_AGE, name))
+        continue;
+      perMaterial.set(name, seen + 1);
+      act(
+        `mine:${name}:${coordinate(pos)}`,
+        `Harvest ${name} @${coordinate(pos)}`,
+        { action: "mine", target: name, pos, count: 1, replant: params.replant === true },
+        { ref, pos, block: name },
+      );
+    }
+  }
+
+  function offerInventoryActions() {
+    for (const name of Object.keys(view.inventoryCounts)) {
+      if (available(name) <= 0) continue;
+      if (view.heldItem !== name)
+        act("equip:" + name, "Hold " + name, { action: "equip", target: name });
+      if (name === view.bestSafeFood && (view.food ?? 20) < 20)
+        act(
+          "eat:" + name,
+          "Eat " + name,
+          { action: "use", target: name },
+          undefined,
+          (view.food ?? 20) < 7,
+        );
+      else if (view.heldItem === name)
+        act("use:" + name, "Use held " + name, { action: "use", target: name });
+      if (params.discard === true && item === name && available(name) >= count)
+        act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
+      if (building || !view.placeable.includes(name) || (item && name !== item)) continue;
+      for (const { pos, ref } of view.airSpaces) {
+        if (
+          !mutable(pos) ||
+          (!site && pos.distanceTo(view.position) > 1.9) ||
+          view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4)
+        )
+          continue;
+        act(
+          `place:${name}:${coordinate(pos)}`,
+          `Place ${name} @${coordinate(pos)}`,
+          { action: "place", target: name, pos },
+          { ref, pos, block: "air" },
+        );
+      }
+    }
+    for (const recipe of view.craftableRecipes) {
+      if (
+        !recipe.craftable_now ||
+        recipe.unresolved ||
+        (recipe.needs_table && !view.nearbyCraftingTable)
+      )
+        continue;
+      if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
+      if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
+      act(
+        "craft:" + recipe.item,
+        `Craft ${recipe.result_count} ${recipe.item} using ${JSON.stringify(recipe.ingredients)}`,
+        { action: "craft", target: recipe.item, count: 1 },
+      );
+    }
+  }
+
+  function offerConstruction() {
+    if (building) {
+      if (building.conflicts || building.unknown)
+        topics.plan = `${building.name} has ${building.conflicts} mismatched and ${building.unknown} unobserved cells. Inspect before changing the plan.`;
+      for (const cell of building.cells) {
+        const { pos, expected } = cell;
+        if (
+          cell.state !== "empty" ||
+          !cell.supported ||
+          !mutable(pos) ||
+          cell.properties ||
+          available(expected) < 1
+        )
+          continue;
+        if (
+          view.players.some((player) => point(player.pos).distanceTo(pos) < 1.4) ||
+          view.position.distanceTo(pos) < 1.25
+        )
+          continue;
+        const target = { pos, ref: cell.ref, block: cell.actual! };
+        act(
+          `place:${expected}:${coordinate(pos)}`,
+          `Build ${building.name}: ${expected} @${coordinate(pos)}`,
+          { action: "place", target: expected, pos },
+          target,
+        );
+      }
+    }
+  }
 }

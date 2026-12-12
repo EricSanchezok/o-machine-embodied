@@ -81,7 +81,7 @@ export class CerebellumExecutor {
       current: this.active?.id === this.arbiter.getActiveOptionId() ? this.axisChoices : null,
       recent: this.changes
         .map(({ since, ...state }) => ({ ...state, age_ms: now - since }))
-        .filter((c) => c.age_ms <= 60000),
+        .filter((c, i, changes) => i === changes.length - 1 || c.age_ms <= 60000),
     };
   }
 
@@ -229,7 +229,7 @@ export class CerebellumExecutor {
             });
             if (isCancelled()) return;
             if (result.ok && operation.params.action !== "give")
-              this.history.resolve(id, !!choice.once);
+              this.history.resolve(id, !!choice.once, choice.finishAssignment);
             if (operation.params.action === "give" && submitted)
               this.history.markPending(id, result.summary);
             return finish(result.ok, result.summary);
@@ -238,7 +238,14 @@ export class CerebellumExecutor {
       },
       {
         onFinished: (ok, detail) => {
-          this.history.recordOutcome(id, ok, detail, directiveRevision);
+          this.history.recordOutcome(
+            id,
+            ok,
+            detail,
+            directiveRevision,
+            Date.now(),
+            choice.target?.ref ?? undefined,
+          );
           runtime.onActionFinished(id, ok, detail, directiveRevision);
         },
       },

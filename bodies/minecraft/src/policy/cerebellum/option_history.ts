@@ -23,6 +23,7 @@ export interface ActionOutcomeRecord {
 interface FailureTracker {
   consecutiveFailures: number;
   suppressedUntilMs: number;
+  targetRef?: string;
 }
 
 const MAX_RECENT_OUTCOMES = 12;
@@ -30,6 +31,7 @@ const FAILURE_TABU_DURATION_MS = 20_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
 export class OptionHistory {
+  private finished = false;
   private readonly completed = new Set<string>();
   private readonly pending = new Map<string, string>();
   private readonly recentOutcomes: ActionOutcomeRecord[] = [];
@@ -38,6 +40,7 @@ export class OptionHistory {
   reset(): void {
     this.recentOutcomes.length = 0;
     this.optionFailures.clear();
+    this.finished = false;
     this.completed.clear();
     this.pending.clear();
   }
@@ -46,7 +49,8 @@ export class OptionHistory {
     this.pending.set(key, detail);
   }
 
-  resolve(key: string, once: boolean) {
+  resolve(key: string, once: boolean, finishAssignment = false) {
+    if (finishAssignment) this.finished = true;
     this.pending.delete(key);
     if (once) this.completed.add(key);
   }
@@ -56,7 +60,15 @@ export class OptionHistory {
   }
 
   blocks(key: string) {
-    return this.completed.has(key) || this.pending.has(key);
+    return (
+      (this.finished &&
+        key !== "hold_position" &&
+        key !== "surface" &&
+        !key.startsWith("exit:") &&
+        key !== "escape_lava") ||
+      this.completed.has(key) ||
+      this.pending.has(key)
+    );
   }
 
   recordOutcome(
@@ -65,6 +77,7 @@ export class OptionHistory {
     detail: string,
     directiveRevision = 0,
     nowMs = unixNowMs(),
+    targetRef?: string,
   ): void {
     this.recentOutcomes.push({ optionId, ok, detail, directiveRevision, timestampMs: nowMs });
     if (this.recentOutcomes.length > MAX_RECENT_OUTCOMES) {
@@ -77,16 +90,18 @@ export class OptionHistory {
     }
 
     const previous = this.optionFailures.get(optionId);
-    const consecutiveFailures = (previous?.consecutiveFailures ?? 0) + 1;
+    const consecutiveFailures =
+      (previous?.targetRef === targetRef ? (previous?.consecutiveFailures ?? 0) : 0) + 1;
     this.optionFailures.set(optionId, {
       consecutiveFailures,
+      targetRef,
       suppressedUntilMs: consecutiveFailures >= 2 ? nowMs + FAILURE_TABU_DURATION_MS : 0,
     });
   }
 
-  isTabu(optionId: string, nowMs = unixNowMs()): boolean {
+  isTabu(optionId: string, nowMs = unixNowMs(), targetRef?: string): boolean {
     const tracker = this.optionFailures.get(optionId);
-    if (!tracker) return false;
+    if (!tracker || tracker.targetRef !== targetRef) return false;
     if (tracker.suppressedUntilMs <= nowMs) {
       if (tracker.suppressedUntilMs > 0) {
         this.optionFailures.delete(optionId);
@@ -97,6 +112,7 @@ export class OptionHistory {
   }
 
   beginAssignment(): void {
+    this.finished = false;
     this.completed.clear();
     this.optionFailures.clear();
   }
@@ -135,5 +151,5 @@ export function filterTabuOptions(
   history: OptionHistory,
   nowMs = unixNowMs(),
 ): DiscreteOption[] {
-  return candidates.filter((option) => !history.isTabu(option.id, nowMs));
+  return candidates.filter((option) => !history.isTabu(option.id, nowMs, option.target_ref));
 }
