@@ -17,15 +17,23 @@ Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition com
 - **System-0 Local Spinal Reflexes (4 Hz / 250 ms) — Strictly Life-Saving & Equipment Muscle Memory**:
   - Instant local escape from lava/fire, true drowning rescue, point-blank creeper (`< 5.5 m`) and vulnerable melee (`< 3.5 m`) evasion, and auto-equipping strictly superior picked-up armor/shields. Never opens closed doors autonomously.
 
-### Source Module Layers (Strict Unidirectional L0 → L4)
+### Source Module Layout (Strict POMDP Boundaries)
 
-All source files under `bodies/minecraft/src/` follow a 5-layer unidirectional DAG mechanically enforced by `tests/architecture.test.ts` (zero upward imports, zero circular dependencies):
+All source files under `bodies/minecraft/src/` follow POMDP dataflow boundaries (`Minecraft -> Mineflayer -> observation -> projection -> policy -> arbiter -> action/skills -> Mineflayer`), mechanically enforced by `tests/architecture.test.ts` (strict directory whitelist, unidirectional dependency matrix, intra-module isolation, zero circular dependencies):
 
-- **L0 `src/protocol/`** — Wire text/NBT decoding (`text.ts`), Brigadier command discovery & system-message classification (`commands.ts`), Paper 1.21.4 inventory resync (`inventory_sync.ts`), AuthMe/profile/secret redaction (`auth.ts`).
-- **L1 `src/perception/`** — Dynamic zero-whitelist game catalog & recipes (`catalog.ts`), spatial/container memory (`memory.ts`), single-source live world sensors shared by System-1 and System-2 (`sensors.ts`), and pure read-only world snapshot assembly (`snapshot.ts`).
-- **L2 `src/motor/`** — Door-aware navigation & relays (`navigation.ts`), terrain/block placement & mining (`blocks.ts`), crafting/smelting/containers/gear/GUI (`items.ts`), unified entity & block interaction (`interaction.ts`), combat & threat retreat (`combat.ts`), blueprints (`blueprint.ts`), and atomic action router (`actions.ts`).
-- **L3 `src/control/`** — System-0 spinal reflexes (`reflex.ts`), System-1 dynamic ≤40 option projector (`options.ts`), System-1 scheduler & Brain/Cerebellum lock (`tactics.ts`), System-2 read-only `query` (`query.ts`), and System-2 8-tool dispatcher (`tools.ts`).
-- **L4 `src/runtime/`** — Chat & system-notice bridge (`chat_bridge.ts`), `om-body/0-alpha` handshake (`handshake.ts`), Three.js 3D viewer (`viewer.ts`), headless Chrome multi-angle vision (`vision.ts`), and top-level `MinecraftBodyAdapter` shell (`adapter.ts`).
+- **`src/shared/`** — Cross-cutting stateless helpers: secret redaction (`redaction.ts`) and abortable/sleep timers (`timing.ts`).
+- **`src/knowledge/`** — Static `minecraft-data` knowledge with zero live-world state: versioned registry (`registry.ts`), entity/block/item classifiers (`entities.ts`, `blocks.ts`, `items.ts`), and merged vanilla + server recipe search (`recipes.ts`).
+- **`src/connection/`** — Mineflayer connection lifecycle: `0600` local profiles (`profiles.ts`), silent AuthMe handshake (`authme.ts`), and bot session creation/spawn/disconnect handling (`session.ts`).
+- **`src/observation/`** — Strictly scoped to observing the Minecraft world and exposing factual read interfaces:
+  - `decode/` — Pure 1.21.4 text/NBT, Brigadier command tree, item component, and entity/hologram decoders (`text.ts`, `commands.ts`, `items.ts`, `entities.ts`).
+  - `record/` — Session observation records (`world_record.ts`, `server_recipes.ts`, `event_log.ts`, `store.ts`).
+  - `ingest/` — Protocol packet tap (`packets.ts`), incoming chat/system-message ingestion & command-response capture (`chat.ts`), Mineflayer world events (`world_events.ts`), and Paper 1.21.4 active inventory resync (`inventory_resync.ts`).
+  - `read/` — Pure side-effect-free sensors (`sensors.ts`), radius/HUD/window scanners (`scans.ts`), factual world snapshot assembly (`snapshot.ts`), and lossless `query` execution (`query.ts`).
+  - `view/` — Optional 3D `prismarine-viewer` server (`viewer.ts`) and lazy headless Chrome multi-angle vision capture (`vision.ts`).
+- **`src/projection/`** — Interpretive views over factual observations: gaze/salience/ranking heuristics (`salience.ts`), unfiltered ≤40 System-1 candidate menu (`cerebellum_menu.ts`), and `om-body/0-alpha` frame assembly (`perception_frame.ts`).
+- **`src/action/`** — Execution arbiter & motor skills: single priority lock (`arbiter.ts`: System-0 > System-2 > System-1), unreachable-block TTL cache (`reachability.ts`), unified atomic action space (`space.ts`), and 9 modular skills under `skills/` (`navigation`, `blocks`, `items`, `interaction`, `combat`, `locomotion`, `social`, `building`, `chat`).
+- **`src/policy/`** — Three mutually isolated decision layers: System-0 reflexes (`reflex/reflex.ts`), System-1 Cerebellum option executor & tabu history (`cerebellum/{executor,option_history}.ts`), and System-2 Brain 8-tool dispatcher (`brain/tools.ts`).
+- **`src/interface/`** — `om-body/0-alpha` adapter shell: pure handshake declaration (`handshake.ts`), debounced `body.event` reporter (`reporting.ts`), and thin top-level assembly (`adapter.ts`).
 - **Root `src/{index,main}.ts`** — Public barrel and `om-body-minecraft` CLI entrypoint (`dist/main.js`).
 
 ## Quick Start (Managed `stdio` — Recommended, Just Like MCP)
