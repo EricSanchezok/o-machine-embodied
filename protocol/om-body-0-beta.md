@@ -12,24 +12,25 @@ Authoritative Rust source: `o-machine/extensions/embodied/src/contract/mod.rs` a
 | **`stdio`** | `oms-ext-embodied` spawns Body subprocess | Line-delimited NDJSON (inline base64 media fallback) | Local scripts, `uvx`/`npx` one-line managed Bodies |
 | **`forward-ws`** | `oms-ext-embodied` dials `ws://<lan-body-url>` | Text JSON + Binary `OMBF` v1 | Always-on LAN simulator/robot servers |
 
-## 2. Six Atomic JSON Envelopes (`type`-tagged)
+## 2. JSON envelopes (`type`-tagged)
 
 ### Body -> `oms-ext-embodied`
 1. `body.handshake` — First message after connect. Declares `protocol_version: "om-body/0-beta"`, `body_id` (`1..=64` ASCII `[a-zA-Z0-9._-]`, not `"none"`), `display_name`, `supported_action_modes` (`discrete_choice` / `structured_command` / `action_chunk`), optional `action_space_spec`, `observation_schema`, `directive_params_schema`, `media_streams`, `decision_axes`, `escalation_codes`, `domain_tools` (each `params_schema` MUST declare `"additionalProperties": false`), `skills` (`name` matching `^[a-z0-9]+(-[a-z0-9]+)*$`), `disconnect_policy` (`stop` or `local_protection`), `require_safety_unlock`, optional `watchdog_ms`, optional `hysteresis_hint`, and `max_rate_hz`.
-2. `body.perception` — Same-tick atomic observation: `{ type: "body.perception", sequence, timestamp_ms, summary_text, state, tensors[], frames[], cues[], active_execution?, options[] }`.
+2. `body.perception` — Same-tick atomic observation: `{ type: "body.perception", sequence, control_revision, timestamp_ms, summary_text, state, tensors[], frames[], cues[], active_execution?, options[] }`.
    - **Lobby / empty `options[]` behavior**: In `discrete_choice` mode, if a Body is temporarily in a lobby, menu, or scene transition and emits `options: []`, `oms-ext-embodied` cleanly skips remote Cerebellum invocation for that tick without recording `StepFailed` or tripping the circuit breaker.
 3. `body.sense_result` — `{ type: "body.sense_result", request_id, perception }` replying to `body.sense`.
 4. `body.execute_ack` — `{ type: "body.execute_ack", sequence, status: "accepted"|"deferred"|"stale_dropped"|"safety_rejected", reason? }`.
 5. `body.tool_progress` / `body.tool_result` — Progress & multimodal parts (`{ kind: "text"|"media"|"json", ... }`, `is_error`) for `body.invoke_tool`.
 6. `body.event` — Asynchronous hard events (`event_kind`: `emergency`, `alert` [supports `urgency` and optional `halt_cerebellum: bool` to soft-pause `CerebellumActive -> ReadyIdle` without entering `EmergencyHold`], `execution_stuck`, `human_takeover`, `safety_lock_changed`).
 7. `body.pong` — `{ type: "body.pong", timestamp_ms }` echoing `body.ping`.
+8. `body.control_ack` — `{ type: "body.control_ack", mode, directive_revision, control_revision, held }` confirming effective local control.
 
 ### `oms-ext-embodied` -> Body
 1. `body.handshake_ack` / `body.handshake_error`
 2. `body.sense` — `{ type: "body.sense", request_id, include_media, stream_ids[] }`
 3. `body.execute` — `{ type: "body.execute", directive_revision, control_revision, source_perception_sequence, sequence, valid_until_ms, payload: { mode: "discrete"|"action_chunk", ... } }`
 4. `body.control` — `{ type: "body.control", mode: "soft_pause"|"emergency_hold"|"manual"|"safety_lock"|"release", directive_revision, reason }`
-5. `body.invoke_tool` / `body.tool_cancel`
+5. `body.invoke_tool` carries `call_id`, `tool_name`, `args`, `control_revision` and `timeout_ms`. `body.tool_cancel` addresses one call by `call_id`.
 6. `body.ping` — `{ type: "body.ping", timestamp_ms }`
 
 ### Control and evidence
