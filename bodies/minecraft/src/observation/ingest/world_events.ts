@@ -106,6 +106,7 @@ export function attachWorldEventIngest(
   };
 
   const onDeath = () => {
+    store.resetBody();
     if (bot.entity) {
       store.worldRecord.setLandmark(
         "last_death",
@@ -163,6 +164,14 @@ export function attachWorldEventIngest(
     const pose = [position.x, position.y, position.z, yaw, pitch].join(",");
     if (lastPosition === pose) return;
     lastPosition = pose;
+    const previous = store.lastMotion;
+    const observedAtMs = Date.now();
+    store.lastMotion = {
+      y: position.y,
+      observedAtMs,
+      rising:
+        !!previous && observedAtMs - previous.observedAtMs < 300 && position.y > previous.y + 0.005,
+    };
     store.record(
       "player_motion",
       {

@@ -585,7 +585,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.detachAllHooks(false);
     this.detachBotHooks = [
       attachDoorNavigationHelper(bot),
-      attachLocalReflexes(bot, this.arbiter, {
+      attachLocalReflexes(bot, this.arbiter, this.observationStore, {
         onCue: (text) => {
           this.pushCue(text);
           void this.emitPerceptionIfReady();

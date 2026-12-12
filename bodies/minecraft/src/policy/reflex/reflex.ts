@@ -9,6 +9,7 @@
  * `policy/cerebellum` or `policy/brain` modules, or emit `om-body` protocol frames.
  */
 
+import type { ObservationStore } from "../../observation/record/store.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 
@@ -34,6 +35,7 @@ export interface ReflexCallbacks {
 export function attachLocalReflexes(
   bot: Bot,
   arbiter: BodyArbiter,
+  store: ObservationStore,
   callbacks: ReflexCallbacks,
 ): () => void {
   const pathfinder = (
@@ -116,7 +118,7 @@ export function attachLocalReflexes(
     }
 
     // 2. True drowning rescue (head submerged + oxygen < 10)
-    const { oxygen, isSubmerged } = readBreathing(bot, botPosition);
+    const { oxygen, isSubmerged } = readBreathing(bot, store);
     if (isSubmerged && oxygen !== null && oxygen < 10) {
       arbiter.runReflex(
         bot,
@@ -127,7 +129,7 @@ export function attachLocalReflexes(
           while (
             Date.now() < deadlineMs &&
             bot.entity &&
-            readBreathing(bot, bot.entity.position).isSubmerged
+            readBreathing(bot, store).isSubmerged
           ) {
             await delay(200);
           }

@@ -196,7 +196,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const health = bot.health ?? null;
   const food = bot.food ?? null;
   const saturation = bot.foodSaturation ?? null;
-  const { oxygen, isSubmerged } = readBreathing(bot, position);
+  const { oxygen, isSubmerged } = readBreathing(bot, input.store);
   const timeOfDay = bot.time?.timeOfDay ?? null;
   const timePhase: ConnectedWorldSnapshot["timePhase"] =
     timeOfDay === null

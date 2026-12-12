@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { readBreathing } from "./self.js";
+import { eyeHeight } from "./self.js";
 import { segmentEntry } from "./spatial.js";
 
 /** Walk the voxels crossed by the segment. Treat an unknown prefix as an unknown first hit. */
@@ -41,7 +41,7 @@ function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarget: bool
 /** A square 90° geometric view and a collision ray, independent of rendered pixels and pathfinding. */
 export function readSight(bot: Bot, target: Vec3, excludeTarget: boolean) {
   const { position, yaw, pitch } = bot.entity;
-  const { eye } = readBreathing(bot, position);
+  const eye = position.offset(0, eyeHeight(bot), 0);
   const delta = target.minus(eye);
   const horizontal = Math.cos(pitch);
   const forward = new Vec3(

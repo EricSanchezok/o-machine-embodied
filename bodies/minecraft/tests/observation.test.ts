@@ -55,7 +55,8 @@ function fixture() {
 
 describe("Minecraft observation fidelity", () => {
   it("attributes air to the current player, including recovery above water", () => {
-    const { bot, receive } = fixture();
+    const { bot, receive, store } = fixture();
+    const detach = attachPacketIngest(bot, store, new SecretRedactor());
     const self = bot.entity;
     Object.assign(self, { isInWater: true });
     Object.assign(bot, { blockAt: (p: Vec3) => ({ name: p.y >= 65 ? "air" : "water" }) });
@@ -65,13 +66,20 @@ describe("Minecraft observation fidelity", () => {
       receive("entity_metadata", { entityId, metadata: [{ key, type: "int", value }] });
     air(5, 300);
     air(25, 75);
-    expect(readBreathing(bot, self.position)).toMatchObject({ oxygen: 20, isSubmerged: false });
+    expect(readBreathing(bot, store)).toMatchObject({ oxygen: 20, isSubmerged: false });
     air(5, 135);
+    const observed = store.air;
     air(25, 300);
-    expect(readBreathing(bot, self.position).oxygen).toBe(9);
+    expect(store.air).toBe(observed);
+    expect(store.previousAir?.ticks).toBe(300);
+    expect(readBreathing(bot, store).oxygen).toBe(9);
     Object.assign(self, { isInWater: false });
     air(5, 120);
-    expect(readBreathing(bot, self.position).oxygen).toBe(8);
+    expect(readBreathing(bot, store).oxygen).toBe(8);
+    store.resetWorld();
+    expect(readBreathing(bot, store).airTicks).toBeNull();
+    expect(store.previousAir).toBeNull();
+    detach();
   });
 
   it("does not refresh last seen or retain mutable coordinates when reading", () => {

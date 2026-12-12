@@ -4,7 +4,7 @@ import type { ObservationStore } from "../record/store.js";
 import { readInventory } from "./inventory.js";
 import { publicEvidence } from "../decode/evidence.js";
 
-function eyeHeight(bot: Bot) {
+export function eyeHeight(bot: Bot) {
   const player = bot.entity as Bot["entity"] & { eyeHeight?: number };
   const index = bot.registry?.entitiesByName?.player?.metadataKeys?.indexOf("pose") ?? -1;
   const pose: unknown = player.metadata?.[index];
@@ -14,7 +14,7 @@ function eyeHeight(bot: Bot) {
   return player.eyeHeight ?? 1.62;
 }
 
-function waterAt(bot: Bot, position: Vec3) {
+function waterSurface(bot: Bot, position: Vec3) {
   const block = bot.blockAt(position);
   if (!block) return null;
   const properties = block.getProperties?.();
@@ -27,25 +27,63 @@ function waterAt(bot: Bot, position: Vec3) {
     return false;
   const level = Number(properties?.level ?? 0);
   const height = (8 - (level >= 8 ? 0 : level)) / 9;
-  if (position.y - Math.floor(position.y) < height) return true;
   const above = bot.blockAt(position.offset(0, 1, 0));
-  if (!above) return null;
-  return above.name === "water" || above.getProperties?.().waterlogged === true;
+  const surface = Math.floor(position.y) + height;
+  if (!above) return position.y < surface ? surface : null;
+  return above.name === "water" || above.getProperties?.().waterlogged === true
+    ? Math.floor(position.y) + 1
+    : surface;
 }
 
 /** Attribute air to this entity only. Liquid contact and eye immersion are independent. */
-export function readBreathing(bot: Bot, position: Vec3) {
-  const keys = bot.registry?.entitiesByName?.player?.metadataKeys;
-  const index = keys?.indexOf("air_supply") ?? -1;
-  const air = index < 0 ? undefined : bot.entity.metadata?.[index];
+export function readBreathing(bot: Bot, store: ObservationStore) {
+  const position = bot.entity.position;
+  const air = store.air?.ticks;
   const eye = position.offset(0, eyeHeight(bot), 0);
+  const surface = waterSurface(bot, eye);
+  const feet = waterSurface(bot, position);
   return {
+    surface,
     airTicks: typeof air === "number" ? air : null,
     oxygen: typeof air === "number" ? Math.max(0, Math.min(20, Math.round(air / 15))) : null,
-    isSubmerged: waterAt(bot, eye),
-    feetInWater: waterAt(bot, position),
+    isSubmerged: surface === null ? null : surface !== false && eye.y < surface,
+    feetInWater: feet === null ? null : feet !== false && position.y < feet,
     eye,
   };
+}
+
+/** Detached cells intersecting the current body and the next metre above it. */
+export function readBodyVolume(bot: Bot) {
+  const { position, width, height } = bot.entity;
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    width > 2 ||
+    height > 3 ||
+    !position.toArray().every(Number.isFinite)
+  )
+    return null;
+  const radius = width / 2;
+  const cells = [];
+  for (let x = Math.floor(position.x - radius); x < position.x + radius; ++x) {
+    for (let z = Math.floor(position.z - radius); z < position.z + radius; ++z) {
+      for (let y = Math.floor(position.y); y < position.y + Math.max(height, 1.8) + 1; ++y) {
+        const point = position.floored().set(x, y, z);
+        const block = bot.blockAt(point);
+        cells.push({
+          x,
+          y,
+          z,
+          name: block?.name ?? null,
+          shapes: block?.shapes?.map((shape) => [...shape]) ?? null,
+          waterlogged: block?.getProperties?.().waterlogged === true,
+        });
+      }
+    }
+  }
+  return { x: position.x, y: position.y, z: position.z, radius, height, cells };
 }
 
 export function readSelf(bot: Bot, store: ObservationStore) {
@@ -57,7 +95,7 @@ export function readSelf(bot: Bot, store: ObservationStore) {
     isCollidedHorizontally?: boolean;
     isCollidedVertically?: boolean;
   };
-  const breathing = readBreathing(bot, entity.position);
+  const breathing = readBreathing(bot, store);
   const metadata = Object.fromEntries(
     (bot.registry?.entitiesByName?.player?.metadataKeys ?? []).flatMap((key, index) => {
       const value = entity.metadata?.[index];
@@ -90,6 +128,8 @@ export function readSelf(bot: Bot, store: ObservationStore) {
       eye_block: head?.name ?? null,
       air_ticks: breathing.airTicks,
       oxygen: breathing.oxygen,
+      air_updated_at_ms: store.air?.observedAtMs ?? null,
+      air_revision: store.air?.revision ?? null,
       air_source: breathing.airTicks === null ? "not_received" : "self_entity_metadata",
       health: bot.health,
       food: bot.food,

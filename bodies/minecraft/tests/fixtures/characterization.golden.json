@@ -1211,6 +1211,8 @@
         "eye_block": "air",
         "air_ticks": null,
         "oxygen": null,
+        "air_updated_at_ms": null,
+        "air_revision": null,
         "air_source": "not_received",
         "health": 17,
         "food": 15,

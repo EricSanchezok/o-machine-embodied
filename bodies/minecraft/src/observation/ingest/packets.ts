@@ -73,6 +73,7 @@ export function attachPacketIngest(
   bot: Bot,
   store: ObservationStore,
   redactor: SecretRedactor,
+  onSelfUpdate?: () => void,
 ): () => void {
   const client = bot._client;
   if (!client?.on) return () => {};
@@ -122,6 +123,30 @@ export function attachPacketIngest(
       if (inventory.has(kind)) {
         applyInventoryPacket(bot, store, kind, packet);
         return;
+      }
+      if (kind === "position") {
+        store.positionCorrection++;
+        store.lastMotion = null;
+        onSelfUpdate?.();
+      }
+      if (
+        kind === "entity_metadata" &&
+        bot.entity &&
+        packet.entityId === bot.entity.id &&
+        Array.isArray(packet.metadata)
+      ) {
+        const keys = bot.registry.entitiesByName.player?.metadataKeys;
+        const airKey = keys?.indexOf("air_supply") ?? -1;
+        const poseKey = keys?.indexOf("pose") ?? -1;
+        for (const entry of packet.metadata) {
+          if (entry.key === airKey && airKey >= 0) {
+            store.previousAir = store.air;
+            store.air = Number.isInteger(entry.value)
+              ? { ticks: entry.value, observedAtMs: Date.now(), revision: store.revision + 1 }
+              : null;
+          }
+          if (entry.key === poseKey || entry.key === airKey) onSelfUpdate?.();
+        }
       }
       if (kind === "respawn" || kind === "login") {
         store.resetWorld();
@@ -196,6 +221,7 @@ export function attachPacketIngest(
         return;
       }
       if (kind === "entity_destroy" && Array.isArray(packet.entityIds)) {
+        if (bot.entity && packet.entityIds.includes(bot.entity.id)) store.resetBody();
         const removed = packet.entityIds.map((id) => ({
           id,
           ref: store.entityRef(id),

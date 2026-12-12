@@ -25,7 +25,25 @@ export interface ActionBarRecord {
   timestampMs: number;
 }
 
+export interface AirReading {
+  ticks: number;
+  observedAtMs: number;
+  revision: number;
+}
+
 export class ObservationStore {
+  air: AirReading | null = null;
+  previousAir: AirReading | null = null;
+  lastMotion: { y: number; observedAtMs: number; rising: boolean } | null = null;
+  positionCorrection = 0;
+
+  resetBody() {
+    this.air = null;
+    this.previousAir = null;
+    this.lastMotion = null;
+    this.positionCorrection++;
+  }
+
   readonly objectives = new Map<
     string,
     { title: string; scores: Map<string, { label: string; value: number }> }
@@ -104,6 +122,7 @@ export class ObservationStore {
   }
 
   resetWorld() {
+    this.resetBody();
     this.pages.clear();
     this.world++;
     this.worldRecord.reset();
