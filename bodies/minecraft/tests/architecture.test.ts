@@ -1,8 +1,14 @@
 /**
- * Automated architecture boundary & acyclicity gate for `@omachine/body-minecraft`.
+ * Automated POMDP architecture boundary & acyclicity gate for `@omachine/body-minecraft`.
  *
- * Enforces the POMDP dependency rules on migrated directories (`shared`, `knowledge`, `connection`,
- * `observation`, `projection`, `action`, `policy`, `interface`) and zero circular dependencies.
+ * Enforces:
+ * 1. Every `.ts` file in `src/` lives strictly inside an approved POMDP directory or root entrypoint.
+ * 2. Module-to-module imports strictly satisfy the POMDP dependency matrix.
+ * 3. Intra-module isolation rules:
+ *    - `observation/decode/*` cannot import `observation/{ingest,record,read,view}/*`.
+ *    - `action/skills/*` cannot import `action/arbiter.ts`.
+ *    - `policy/reflex/*`, `policy/cerebellum/*`, and `policy/brain/*` cannot import each other.
+ * 4. Zero circular dependencies across the full source graph.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -15,7 +21,26 @@ const SRC_ROOT = path.resolve(__dirname, "../src");
 
 const ALLOWED_ROOT_FILES = new Set(["index.ts", "main.ts"]);
 
-// POMDP module dependency matrix (allowed target modules per source module).
+// Exact whitelist of allowed directory prefixes (relative to `src/`).
+const ALLOWED_DIRECTORIES = new Set([
+  "shared",
+  "knowledge",
+  "connection",
+  "observation/decode",
+  "observation/ingest",
+  "observation/record",
+  "observation/read",
+  "observation/view",
+  "projection",
+  "action",
+  "action/skills",
+  "policy/reflex",
+  "policy/cerebellum",
+  "policy/brain",
+  "interface",
+]);
+
+// POMDP module dependency matrix (allowed target top-level modules per source top-level module).
 const POMDP_ALLOWED_TARGETS: Record<string, Set<string>> = {
   shared: new Set(["shared"]),
   knowledge: new Set(["knowledge", "shared"]),
@@ -34,15 +59,6 @@ const POMDP_ALLOWED_TARGETS: Record<string, Set<string>> = {
     "knowledge",
     "shared",
   ]),
-};
-
-// Remaining legacy directories permitted temporarily during phased migration (removed in Stage 6).
-const LEGACY_RANK: Record<string, number> = {
-  protocol: 0,
-  perception: 1,
-  motor: 2,
-  control: 3,
-  runtime: 4,
 };
 
 function collectTypeScriptFiles(dir: string): string[] {
@@ -69,6 +85,11 @@ function getTopModule(relativePath: string): string | "root" {
   return parts[0]!;
 }
 
+function getParentDir(relativePath: string): string {
+  const dir = path.posix.dirname(relativePath);
+  return dir === "." ? "" : dir;
+}
+
 function extractInternalImports(filePath: string): string[] {
   const source = readFileSync(filePath, "utf8");
   const imports: string[] = [];
@@ -91,13 +112,13 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
     importGraph.set(getRelativeSourcePath(file), extractInternalImports(file));
   }
 
-  it("places every source file strictly inside approved directories or root entrypoints", () => {
+  it("places every source file strictly inside approved POMDP directories or root entrypoints", () => {
     const misplaced: string[] = [];
     for (const relPath of importGraph.keys()) {
-      const mod = getTopModule(relPath);
-      if (mod === "root") {
+      const parentDir = getParentDir(relPath);
+      if (parentDir === "") {
         if (!ALLOWED_ROOT_FILES.has(relPath)) misplaced.push(relPath);
-      } else if (!(mod in POMDP_ALLOWED_TARGETS) && !(mod in LEGACY_RANK)) {
+      } else if (!ALLOWED_DIRECTORIES.has(parentDir)) {
         misplaced.push(relPath);
       }
     }
@@ -110,6 +131,9 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
       const sourceMod = getTopModule(sourceFile);
       if (sourceMod === "root") continue;
 
+      const allowedTargets = POMDP_ALLOWED_TARGETS[sourceMod];
+      expect(allowedTargets, `Unknown module ${sourceMod} for ${sourceFile}`).toBeDefined();
+
       for (const targetFile of targets) {
         expect(importGraph.has(targetFile), `Broken import ${sourceFile} -> ${targetFile}`).toBe(
           true,
@@ -119,35 +143,29 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
           violations.push(`${sourceFile} -> ${targetFile} (root)`);
           continue;
         }
-        if (sourceMod in POMDP_ALLOWED_TARGETS) {
-          if (!POMDP_ALLOWED_TARGETS[sourceMod]!.has(targetMod)) {
-            violations.push(`${sourceFile} (${sourceMod}) -> ${targetFile} (${targetMod})`);
-          }
-          // observation/decode may only import observation/decode or knowledge/shared
-          if (
-            sourceFile.startsWith("observation/decode/") &&
-            targetFile.startsWith("observation/") &&
-            !targetFile.startsWith("observation/decode/")
-          ) {
-            violations.push(`${sourceFile} -> ${targetFile} (decode cannot depend on ${targetFile})`);
-          }
-          // action/skills/* may never import action/arbiter.ts
-          if (sourceFile.startsWith("action/skills/") && targetFile === "action/arbiter.ts") {
-            violations.push(`${sourceFile} -> ${targetFile} (skills cannot depend on arbiter)`);
-          }
-          // policy/{reflex,cerebellum,brain} must never import each other
-          if (sourceFile.startsWith("policy/") && targetFile.startsWith("policy/")) {
-            const sourcePolicy = sourceFile.split("/")[1];
-            const targetPolicy = targetFile.split("/")[1];
-            if (sourcePolicy !== targetPolicy) {
-              violations.push(
-                `${sourceFile} -> ${targetFile} (policy/${sourcePolicy} cannot import policy/${targetPolicy})`,
-              );
-            }
-          }
-        } else if (sourceMod in LEGACY_RANK && targetMod in LEGACY_RANK) {
-          if (LEGACY_RANK[targetMod]! > LEGACY_RANK[sourceMod]!) {
-            violations.push(`${sourceFile} -> ${targetFile}`);
+        if (!allowedTargets!.has(targetMod)) {
+          violations.push(`${sourceFile} (${sourceMod}) -> ${targetFile} (${targetMod})`);
+        }
+        // Rule 1: observation/decode may only import observation/decode (plus knowledge/shared).
+        if (
+          sourceFile.startsWith("observation/decode/") &&
+          targetFile.startsWith("observation/") &&
+          !targetFile.startsWith("observation/decode/")
+        ) {
+          violations.push(`${sourceFile} -> ${targetFile} (decode cannot depend on ${targetFile})`);
+        }
+        // Rule 2: action/skills/* may never import action/arbiter.ts.
+        if (sourceFile.startsWith("action/skills/") && targetFile === "action/arbiter.ts") {
+          violations.push(`${sourceFile} -> ${targetFile} (skills cannot depend on arbiter)`);
+        }
+        // Rule 3: policy/{reflex,cerebellum,brain} must never import each other.
+        if (sourceFile.startsWith("policy/") && targetFile.startsWith("policy/")) {
+          const sourcePolicy = sourceFile.split("/")[1];
+          const targetPolicy = targetFile.split("/")[1];
+          if (sourcePolicy !== targetPolicy) {
+            violations.push(
+              `${sourceFile} -> ${targetFile} (policy/${sourcePolicy} cannot import policy/${targetPolicy})`,
+            );
           }
         }
       }

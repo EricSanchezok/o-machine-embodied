@@ -25,7 +25,7 @@ import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldRecord } from "../src/observation/record/world_record.js";
 import { filterTabuOptions, OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
-import { buildHandshake } from "../src/runtime/handshake.js";
+import { buildHandshake } from "../src/interface/handshake.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

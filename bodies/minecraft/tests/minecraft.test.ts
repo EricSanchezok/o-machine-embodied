@@ -16,6 +16,11 @@ import {
   computeDoorClearCenter,
   normalizeDoorWaypoints,
 } from "../src/action/skills/navigation.js";
+import { performAuthMeHandshake } from "../src/connection/authme.js";
+import { ProfileStore } from "../src/connection/profiles.js";
+import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
+import { buildHandshake } from "../src/interface/handshake.js";
+import { BodyReporter } from "../src/interface/reporting.js";
 import { canHarvestBlockDynamic, classifyInteractableBlock } from "../src/knowledge/blocks.js";
 import { isHostileMob, isVehicleOrMount } from "../src/knowledge/entities.js";
 import { findBestSafeFood, getSmeltOutput } from "../src/knowledge/items.js";
@@ -25,6 +30,7 @@ import { classifySystemMessage, extractAvailableCommands } from "../src/observat
 import { extractEntityDisplayName } from "../src/observation/decode/entities.js";
 import { extractItemRichInfo } from "../src/observation/decode/items.js";
 import { extractComponentPlainText, extractDisconnectReason } from "../src/observation/decode/text.js";
+import { ChatIngest } from "../src/observation/ingest/chat.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
 import {
   computeEffectiveLightLevel,
@@ -49,10 +55,6 @@ import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { selectExploreDirections } from "../src/projection/salience.js";
-import { performAuthMeHandshake, ProfileStore } from "../src/protocol/auth.js";
-import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
-import { MinecraftChatBridge } from "../src/runtime/chat_bridge.js";
-import { buildHandshake } from "../src/runtime/handshake.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
 function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
@@ -775,8 +777,8 @@ describe("@omachine/body-minecraft v0.5", () => {
     adapter.getRedactor().register("TopSecret123");
     const fakeBot = createFakeBot() as Bot & { chat: (m: string) => void };
     fakeBot.chat = () => {};
-    (adapter as unknown as { bot: Bot; serverLabel: string }).bot = fakeBot;
-    (adapter as unknown as { serverLabel: string }).serverLabel = "127.0.0.1:25565";
+    (adapter.getSession() as unknown as { bot: Bot; serverLabel: string }).bot = fakeBot;
+    (adapter.getSession() as unknown as { serverLabel: string }).serverLabel = "127.0.0.1:25565";
 
     const emittedEvents: Array<Record<string, unknown>> = [];
     (adapter as unknown as { activeSession: unknown }).activeSession = {
@@ -836,21 +838,21 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("keeps private chat and server notices separate without prescribing follow-up actions", async () => {
     vi.useFakeTimers();
     const emitEvent = vi.fn();
-    const bridgeStore = new ObservationStore();
-    const bridge = new MinecraftChatBridge({
+    const reporter = new BodyReporter({
       getBot: () => null,
       getActiveSession: () => ({ emitEvent }),
-      getObservationStore: () => bridgeStore,
-      getRedactor: () => new SecretRedactor(),
       getActiveOptionId: () => null,
-      isAuthHandshakeInProgress: () => false,
-      requestPerceptionEmit: vi.fn(),
       log: vi.fn(),
+    });
+    const chatIngest = new ChatIngest(new ObservationStore(), new SecretRedactor(), {
+      isAuthHandshakeInProgress: () => false,
+      onPlayerMessage: ({ formattedLine }) => reporter.queuePlayerChat(formattedLine),
+      onSystemNotice: ({ kind, text }) => reporter.queueSystemNotice(kind, text),
     });
     try {
       const notice = "Eric has requested to teleport to you. Type /tpaccept to accept.";
-      bridge.handleIncomingPlayerChat("Eric", "等我一下", "whisper");
-      bridge.handleIncomingSystemMessage(notice);
+      chatIngest.handleIncomingPlayerChat(null, "Eric", "等我一下", "whisper");
+      chatIngest.handleIncomingSystemMessage(null, notice);
       await vi.advanceTimersByTimeAsync(3000);
       const events = emitEvent.mock.calls.map(([event]) => event);
       expect(events).toHaveLength(2);
@@ -865,7 +867,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       }));
 
       const blocked = "In order to chat you must be authenticated!";
-      bridge.handleIncomingSystemMessage(blocked);
+      chatIngest.handleIncomingSystemMessage(null, blocked);
       await vi.advanceTimersByTimeAsync(800);
       expect(emitEvent).toHaveBeenLastCalledWith(expect.objectContaining({
         code: "server_notice_2",
@@ -873,16 +875,16 @@ describe("@omachine/body-minecraft v0.5", () => {
       }));
 
       await vi.advanceTimersByTimeAsync(7999);
-      bridge.handleIncomingSystemMessage(blocked);
+      chatIngest.handleIncomingSystemMessage(null, blocked);
       await vi.advanceTimersByTimeAsync(800);
       expect(emitEvent).toHaveBeenCalledTimes(3);
-      bridge.handleIncomingSystemMessage(blocked);
+      chatIngest.handleIncomingSystemMessage(null, blocked);
       await vi.advanceTimersByTimeAsync(800);
       expect(emitEvent).toHaveBeenLastCalledWith(expect.objectContaining({
         code: "server_notice_3",
       }));
     } finally {
-      bridge.clearPendingTimers();
+      reporter.clearPendingTimers();
       vi.useRealTimers();
     }
   });
@@ -979,7 +981,7 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("captures live action_bar into HUD without alert spam while alerting on auth blocks", async () => {
     const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
     const fakeBot = createFakeBot({ pos: new Vec3(-616, 153, -1645) });
-    (adapter as unknown as { bot: Bot }).bot = fakeBot;
+    (adapter.getSession() as unknown as { bot: Bot }).bot = fakeBot;
 
     const emittedEvents: Array<Record<string, unknown>> = [];
     (adapter as unknown as { activeSession: unknown }).activeSession = {

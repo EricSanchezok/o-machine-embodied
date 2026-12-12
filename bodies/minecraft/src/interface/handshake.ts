@@ -1,9 +1,11 @@
 /**
- * Layer 4 (`runtime/handshake.ts`) — Pure zero-side-effect `BodyHandshake` builder for
+ * Interface (`interface/handshake.ts`) — Pure zero-side-effect `BodyHandshake` builder for
  * `@omachine/body-minecraft`.
  *
- * Exported standalone so `om-body-check --module ./src/runtime/handshake.ts` validates offline
- * with zero internal dependencies.
+ * Responsibility: Declare the `om-body/0-alpha` body identity, 8 domain tools, 3 media streams,
+ * 3 decision axes, escalation codes, and `minecraft-ops` skill loaded from `SKILL.md`.
+ * Non-responsibility: Zero runtime side effects or internal imports so `om-body-check --module ./src/interface/handshake.ts`
+ * validates offline cleanly.
  */
 
 import { existsSync, readFileSync } from "node:fs";

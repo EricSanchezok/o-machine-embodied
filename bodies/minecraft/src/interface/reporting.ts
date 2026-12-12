@@ -1,33 +1,29 @@
 /**
- * Transitional Stage-2 `runtime/chat_bridge.ts` — Delegates incoming message ingestion to
- * `observation/ingest/chat.ts` (`ChatIngest`) while retaining debounced Brain wakeups/system
- * notices (moving to `interface/reporting.ts` in Stage 6) and `sendCommandAndCapture` (moving
- * to `action/skills/chat.ts` in Stage 4).
+ * Interface (`interface/reporting.ts`) — Single `om-body/0-alpha` `body.event` reporter for
+ * `@omachine/body-minecraft`.
+ *
+ * Responsibility: Debounce and emit player chat wakeups (`player_request_N`), server system
+ * notices (`server_notice_N` with 8 s auth-block cooldown), low-health warnings, death alerts,
+ * and unexpected disconnect alerts in full compliance with Spec 0001 (pure factual reporting
+ * without prescriptive follow-up guidance).
+ * Non-responsibility: Does NOT decode/classify raw Mineflayer messages (`observation/ingest/chat.ts`)
+ * or send outgoing Minecraft commands (`action/skills/chat.ts`).
  */
 
 import { type BodySessionHandle, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
-import { sendCommandAndCapture } from "../action/skills/chat.js";
 import type { SystemMessageKind } from "../observation/decode/commands.js";
-import { ChatIngest } from "../observation/ingest/chat.js";
 import { findNearestHostiles } from "../observation/read/sensors.js";
-import type { ObservationStore } from "../observation/record/store.js";
-import type { SecretRedactor } from "../shared/redaction.js";
 
-export interface ChatBridgeHost {
+export interface BodyReporterHost {
   getBot(): Bot | null;
   getActiveSession(): Pick<BodySessionHandle, "emitEvent"> | null;
-  getObservationStore(): ObservationStore;
-  getRedactor(): SecretRedactor;
   getActiveOptionId(): string | null;
-  isAuthHandshakeInProgress(): boolean;
-  requestPerceptionEmit(): void;
   log(message: string): void;
 }
 
-export class MinecraftChatBridge {
-  private readonly ingest: ChatIngest;
+export class BodyReporter {
   private pendingPlayerLines: string[] = [];
   private playerFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private playerWakeSequence = 0;
@@ -38,33 +34,7 @@ export class MinecraftChatBridge {
   private systemNoticeSequence = 0;
   private lastAuthBlockedAlertMs = 0;
 
-  constructor(private readonly host: ChatBridgeHost) {
-    this.ingest = new ChatIngest(host.getObservationStore(), host.getRedactor(), {
-      isAuthHandshakeInProgress: () => this.host.isAuthHandshakeInProgress(),
-      onPlayerMessage: ({ formattedLine }) => {
-        this.pendingPlayerLines.push(formattedLine);
-        this.host.requestPerceptionEmit();
-        if (!this.playerFlushTimer) {
-          const elapsedSinceLastWake = unixNowMs() - this.lastPlayerWakeMs;
-          const delayMs = Math.max(1_200, 2_500 - elapsedSinceLastWake);
-          this.playerFlushTimer = setTimeout(() => {
-            this.playerFlushTimer = null;
-            this.flushPendingPlayerChat();
-          }, delayMs);
-        }
-      },
-      onSystemNotice: ({ kind, text }) => {
-        this.queueSystemNoticeAlert(kind, text);
-      },
-      onObservedChange: () => {
-        this.host.requestPerceptionEmit();
-      },
-    });
-  }
-
-  attach(bot: Bot): () => void {
-    return this.ingest.attach(bot);
-  }
+  constructor(private readonly host: BodyReporterHost) {}
 
   clearPendingTimers(): void {
     this.clearPlayerChatTimer();
@@ -87,25 +57,62 @@ export class MinecraftChatBridge {
     this.pendingSystemNotices = [];
   }
 
-  /**
-   * Sends a `/`-prefixed Minecraft command and captures immediate server response lines.
-   */
-  sendCommandAndCapture(command: string, maxWaitMs = 650): Promise<string[]> {
-    return sendCommandAndCapture(
-      this.host.getBot(),
-      command,
-      this.ingest,
-      this.host.getRedactor(),
-      maxWaitMs,
-    );
+  queuePlayerChat(formattedLine: string): void {
+    this.pendingPlayerLines.push(formattedLine);
+    if (!this.playerFlushTimer) {
+      const elapsedSinceLastWake = unixNowMs() - this.lastPlayerWakeMs;
+      const delayMs = Math.max(1_200, 2_500 - elapsedSinceLastWake);
+      this.playerFlushTimer = setTimeout(() => {
+        this.playerFlushTimer = null;
+        this.flushPendingPlayerChat();
+      }, delayMs);
+    }
   }
 
-  handleIncomingPlayerChat(username: string, message: string, channel: "chat" | "whisper"): void {
-    this.ingest.handleIncomingPlayerChat(this.host.getBot(), username, message, channel);
+  queueSystemNotice(kind: SystemMessageKind, text: string): void {
+    const nowMs = unixNowMs();
+    if (kind === "auth_or_blocked" && nowMs - this.lastAuthBlockedAlertMs < 8_000) {
+      return;
+    }
+    if (!this.pendingSystemNotices.some((notice) => notice.text === text)) {
+      this.pendingSystemNotices.push({ kind, text });
+    }
+    if (!this.systemNoticeTimer) {
+      this.systemNoticeTimer = setTimeout(() => {
+        this.systemNoticeTimer = null;
+        this.flushSystemNotices();
+      }, 800);
+    }
   }
 
-  handleIncomingSystemMessage(rawMessage: string, messagePosition?: string): void {
-    this.ingest.handleIncomingSystemMessage(this.host.getBot(), rawMessage, messagePosition);
+  reportLowHealth(health: number, threatNote: string): void {
+    void this.host.getActiveSession()?.emitEvent({
+      event_kind: "alert",
+      code: "low_health_danger",
+      urgency: health <= 4 ? "urgent" : "high",
+      halt_cerebellum: false,
+      summary: `Low health warning (${Math.round(health)}/20 HP, ${threatNote}).`,
+    });
+  }
+
+  reportDeath(): void {
+    void this.host.getActiveSession()?.emitEvent({
+      event_kind: "alert",
+      code: "low_health_danger",
+      urgency: "high",
+      halt_cerebellum: true,
+      summary: "Minecraft avatar died and respawned (death coordinates saved as 'last_death').",
+    });
+  }
+
+  reportUnexpectedDisconnect(previousServer: string | null, detail: string): void {
+    void this.host.getActiveSession()?.emitEvent({
+      event_kind: "alert",
+      code: "server_disconnected",
+      urgency: "high",
+      halt_cerebellum: true,
+      summary: `Disconnected from ${previousServer ?? "server"}: ${detail}. Avatar is now in Lobby; inspect server_status() or call join_server to reconnect if appropriate.`,
+    });
   }
 
   private buildCompactLiveSnapshot(): string {
@@ -151,22 +158,6 @@ export class MinecraftChatBridge {
       halt_cerebellum: false,
       summary,
     });
-  }
-
-  private queueSystemNoticeAlert(kind: SystemMessageKind, text: string): void {
-    const nowMs = unixNowMs();
-    if (kind === "auth_or_blocked" && nowMs - this.lastAuthBlockedAlertMs < 8_000) {
-      return;
-    }
-    if (!this.pendingSystemNotices.some((notice) => notice.text === text)) {
-      this.pendingSystemNotices.push({ kind, text });
-    }
-    if (!this.systemNoticeTimer) {
-      this.systemNoticeTimer = setTimeout(() => {
-        this.systemNoticeTimer = null;
-        this.flushSystemNotices();
-      }, 800);
-    }
   }
 
   private flushSystemNotices(): void {

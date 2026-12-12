@@ -1,5 +1,5 @@
 /**
- * Public barrel for `@omachine/body-minecraft`.
+ * Public barrel for `@omachine/body-minecraft`, grouped by POMDP module boundary.
  */
 
 export * from "./shared/redaction.js";
@@ -10,6 +10,10 @@ export * from "./knowledge/entities.js";
 export * from "./knowledge/items.js";
 export * from "./knowledge/recipes.js";
 export * from "./knowledge/registry.js";
+
+export * from "./connection/authme.js";
+export * from "./connection/profiles.js";
+export * from "./connection/session.js";
 
 export * from "./observation/decode/commands.js";
 export * from "./observation/decode/entities.js";
@@ -52,8 +56,6 @@ export * from "./policy/cerebellum/executor.js";
 export * from "./policy/cerebellum/option_history.js";
 export * from "./policy/reflex/reflex.js";
 
-export * from "./protocol/auth.js";
-
-export * from "./runtime/adapter.js";
-export * from "./runtime/chat_bridge.js";
-export * from "./runtime/handshake.js";
+export * from "./interface/adapter.js";
+export * from "./interface/handshake.js";
+export * from "./interface/reporting.js";

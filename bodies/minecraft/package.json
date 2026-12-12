@@ -16,7 +16,7 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npx tsx ../../sdks/typescript/src/check.ts --module ./src/runtime/handshake.ts"
+    "check": "npx tsx ../../sdks/typescript/src/check.ts --module ./src/interface/handshake.ts"
   },
   "dependencies": {
     "@omachine/body-sdk": "file:../../sdks/typescript",

@@ -21,4 +21,4 @@ Exercise a player message and a server notice, check that both retain their sour
 
 ## Evidence
 
-[Chat, server notices and action tests](../../bodies/minecraft/tests/minecraft.test.ts) cover source separation and preservation of ongoing movement. [Handshake](../../bodies/minecraft/src/runtime/handshake.ts) publishes the guidance.
+[Chat, server notices and action tests](../../bodies/minecraft/tests/minecraft.test.ts) cover source separation and preservation of ongoing movement. [Handshake](../../bodies/minecraft/src/interface/handshake.ts) publishes the guidance.

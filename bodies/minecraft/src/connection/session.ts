@@ -1,0 +1,287 @@
+/**
+ * Connection (`connection/session.ts`) — Mineflayer bot connection lifecycle manager.
+ *
+ * Responsibility: Resolve saved profiles, create the Mineflayer bot, load plugins, await `spawn`,
+ * run AuthMe handshake, track disconnect/kick reasons, and disconnect cleanly.
+ * Non-responsibility: Does NOT import `observation/`, `projection/`, `action/`, `policy/`, or
+ * `interface/` — observation ingestion, reflexes, and viewer startup are injected via hooks from
+ * `interface/adapter.ts`.
+ */
+
+import mineflayer, { type Bot } from "mineflayer";
+import collectBlockPkg from "mineflayer-collectblock";
+import pathfinderPkg from "mineflayer-pathfinder";
+import pvpPkg from "mineflayer-pvp";
+import toolPkg from "mineflayer-tool";
+
+import type { SecretRedactor } from "../shared/redaction.js";
+import { type AuthMeResult, performAuthMeHandshake } from "./authme.js";
+import { type AuthMode, ProfileStore, type ServerProfile } from "./profiles.js";
+
+export interface SessionConnectParams {
+  host?: string;
+  port?: number;
+  username?: string;
+  auth?: AuthMode;
+  version?: string;
+  server_password?: string;
+  profile?: string;
+  save_profile?: string;
+}
+
+export interface SessionConnectResult {
+  bot: Bot;
+  serverLabel: string;
+  authMode: AuthMode;
+  authMe: AuthMeResult;
+  viewerUrl: string | null;
+}
+
+export interface MinecraftSessionHooks {
+  formatDisconnectReason?: (reason: unknown) => string;
+  onBeforeSpawn?: (bot: Bot) => void;
+  onSpawned?: (bot: Bot, serverLabel: string) => void;
+  onAuthHandshakeFinished?: () => void;
+  onAfterAuth?: (bot: Bot) => Promise<{ viewerUrl: string | null }>;
+  onWillDisconnect?: (bot: Bot | null, reason: string) => void;
+  onUnexpectedDisconnect?: (previousServer: string | null, detail: string) => void;
+  log?: (message: string) => void;
+}
+
+export class MinecraftSession {
+  private bot: Bot | null = null;
+  private serverLabel: string | null = null;
+  private lastKickReason: string | null = null;
+  private lastDisconnectReason: string | null = null;
+  private intentionalDisconnect = false;
+  private authHandshakeInProgress = false;
+
+  constructor(
+    private readonly profiles: ProfileStore,
+    private readonly redactor: SecretRedactor,
+    private readonly hooks: MinecraftSessionHooks = {},
+  ) {}
+
+  getBot(): Bot | null {
+    return this.bot;
+  }
+
+  getServerLabel(): string | null {
+    return this.serverLabel;
+  }
+
+  getLastDisconnectReason(): string | null {
+    return this.lastDisconnectReason;
+  }
+
+  isAuthHandshakeInProgress(): boolean {
+    return this.authHandshakeInProgress;
+  }
+
+  listSavedProfiles(): string[] {
+    return Object.keys(this.profiles.loadAll());
+  }
+
+  getOnlinePlayers(): string[] {
+    if (!this.bot?.players) return [];
+    return Object.keys(this.bot.players)
+      .filter((name) => Boolean(name && name.trim()))
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  async connect(
+    params: SessionConnectParams,
+    onProgress: (message: string) => Promise<void>,
+  ): Promise<SessionConnectResult> {
+    const savedProfile = params.profile ? this.profiles.get(params.profile) : undefined;
+    if (params.profile && !savedProfile) {
+      throw new Error(`Saved Minecraft server profile '${params.profile}' not found.`);
+    }
+
+    const host = params.host ?? savedProfile?.host;
+    if (!host) {
+      throw new Error("join_server requires 'host' (or a saved 'profile' name).");
+    }
+    const port = params.port ?? savedProfile?.port ?? 25565;
+    const username = params.username ?? savedProfile?.username ?? "OMachineBot";
+    const auth = params.auth ?? savedProfile?.auth ?? "offline";
+    const version = params.version ?? savedProfile?.version;
+    const password = params.server_password ?? savedProfile?.server_password;
+
+    if (password) {
+      this.redactor.register(password);
+    }
+
+    if (params.save_profile) {
+      const profileToSave: ServerProfile = {
+        host,
+        port,
+        username,
+        auth,
+        version,
+        server_password: password,
+      };
+      this.profiles.save(params.save_profile, profileToSave);
+    }
+
+    if (this.bot) {
+      await this.disconnect("switching server");
+    }
+
+    await onProgress(`Connecting to ${host}:${port} as ${username} (auth=${auth})...`);
+
+    const bot = mineflayer.createBot({
+      host,
+      port,
+      username,
+      auth,
+      version: version || undefined,
+      hideErrors: false,
+      onMsaCode: (data: { user_code?: string; verification_uri?: string; message?: string }) => {
+        const notice =
+          data.message ??
+          `Microsoft Login Required: open ${data.verification_uri ?? "https://microsoft.com/link"} and enter code ${data.user_code ?? ""}`;
+        void onProgress(notice);
+      },
+    });
+
+    bot.loadPlugin(pathfinderPkg.pathfinder);
+    bot.loadPlugin(collectBlockPkg.plugin);
+    bot.loadPlugin(pvpPkg.plugin);
+    bot.loadPlugin(toolPkg.plugin);
+
+    this.lastKickReason = null;
+    this.lastDisconnectReason = null;
+    this.intentionalDisconnect = false;
+
+    this.hooks.onBeforeSpawn?.(bot);
+
+    const earlyMessages: string[] = [];
+    const onEarlyMessage = (message: string) => {
+      earlyMessages.push(message);
+      if (earlyMessages.length > 20) earlyMessages.shift();
+    };
+    bot.on("messagestr", onEarlyMessage);
+
+    const formatReason = this.hooks.formatDisconnectReason ?? ((raw: unknown) => String(raw));
+
+    await new Promise<void>((resolve, reject) => {
+      const spawnTimeout = setTimeout(() => {
+        detachSpawnListeners();
+        try {
+          bot.quit("spawn timeout");
+        } catch {
+          // Ignore quit errors on timeout.
+        }
+        reject(new Error(`Timed out waiting to spawn on ${host}:${port}`));
+      }, 25_000);
+
+      const onSpawn = () => {
+        detachSpawnListeners();
+        resolve();
+      };
+      const onError = (error: Error) => {
+        detachSpawnListeners();
+        reject(error);
+      };
+      const onKicked = (reason: unknown) => {
+        detachSpawnListeners();
+        const detail = this.redactor.scrub(formatReason(reason));
+        this.lastDisconnectReason = detail;
+        reject(new Error(`Kicked by server: ${detail}`));
+      };
+      const detachSpawnListeners = () => {
+        clearTimeout(spawnTimeout);
+        bot.off("spawn", onSpawn);
+        bot.off("error", onError);
+        bot.off("kicked", onKicked);
+      };
+
+      bot.once("spawn", onSpawn);
+      bot.once("error", onError);
+      bot.once("kicked", onKicked);
+    });
+
+    const serverLabel = `${host}:${port}`;
+    this.bot = bot;
+    this.serverLabel = serverLabel;
+
+    bot.on("kicked", (reason) => {
+      this.lastKickReason = this.redactor.scrub(formatReason(reason));
+      this.hooks.log?.(`Kicked by server: ${this.lastKickReason}`);
+    });
+
+    bot.on("end", (endReason) => {
+      if (this.bot !== bot) return;
+      const wasIntentional = this.intentionalDisconnect;
+      const disconnectDetail =
+        this.lastKickReason ?? this.redactor.scrub(formatReason(endReason));
+      const previousServer = this.serverLabel;
+      this.hooks.onWillDisconnect?.(bot, disconnectDetail);
+      this.bot = null;
+      this.serverLabel = null;
+      this.lastDisconnectReason = disconnectDetail;
+      this.hooks.log?.(`Disconnected from ${previousServer ?? "server"}: ${disconnectDetail}`);
+      if (!wasIntentional) {
+        this.hooks.onUnexpectedDisconnect?.(previousServer, disconnectDetail);
+      }
+    });
+
+    bot.on("error", (error) => {
+      this.hooks.log?.(`Mineflayer error: ${error.message}`);
+    });
+
+    this.hooks.onSpawned?.(bot, serverLabel);
+
+    let authMe: AuthMeResult = {
+      authenticated: true,
+      actionTaken: "none",
+      note: "No server_password provided.",
+    };
+    if (password) {
+      await onProgress("Completing AuthMe authentication silently...");
+      bot.off("messagestr", onEarlyMessage);
+      this.authHandshakeInProgress = true;
+      try {
+        authMe = await performAuthMeHandshake(bot, password, this.redactor, 8_000, earlyMessages);
+      } finally {
+        this.authHandshakeInProgress = false;
+      }
+      this.hooks.onAuthHandshakeFinished?.();
+      if (!authMe.authenticated) {
+        await this.disconnect("AuthMe authentication failed");
+        throw new Error(authMe.note);
+      }
+    } else {
+      bot.off("messagestr", onEarlyMessage);
+    }
+
+    const afterAuth = (await this.hooks.onAfterAuth?.(bot)) ?? { viewerUrl: null };
+    return {
+      bot,
+      serverLabel,
+      authMode: auth,
+      authMe,
+      viewerUrl: afterAuth.viewerUrl,
+    };
+  }
+
+  async disconnect(reason = "requested by Brain"): Promise<string> {
+    this.intentionalDisconnect = true;
+    const botToQuit = this.bot;
+    const previousServer = this.serverLabel;
+    this.hooks.onWillDisconnect?.(botToQuit, reason);
+    if (botToQuit) {
+      this.bot = null;
+      this.serverLabel = null;
+      try {
+        botToQuit.quit(reason);
+      } catch {
+        // Ignore quit errors on already-closed sockets.
+      }
+    }
+    return previousServer
+      ? `Disconnected from ${previousServer} (${reason}); returned to Lobby.`
+      : "Already in Lobby.";
+  }
+}
