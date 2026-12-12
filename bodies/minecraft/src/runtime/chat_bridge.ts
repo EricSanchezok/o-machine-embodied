@@ -37,7 +37,7 @@ export class MinecraftChatBridge {
   private playerWakeSequence = 0;
   private lastPlayerWakeMs = 0;
 
-  private pendingSystemNotices: string[] = [];
+  private pendingSystemNotices: Array<{ kind: SystemMessageKind; text: string }> = [];
   private systemNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private systemNoticeSequence = 0;
   private lastAuthBlockedAlertMs = 0;
@@ -246,8 +246,8 @@ export class MinecraftChatBridge {
     if (kind === "auth_or_blocked" && nowMs - this.lastAuthBlockedAlertMs < 8_000) {
       return;
     }
-    if (!this.pendingSystemNotices.includes(text)) {
-      this.pendingSystemNotices.push(text);
+    if (!this.pendingSystemNotices.some((notice) => notice.text === text)) {
+      this.pendingSystemNotices.push({ kind, text });
     }
     if (!this.systemNoticeTimer) {
       this.systemNoticeTimer = setTimeout(() => {
@@ -260,7 +260,12 @@ export class MinecraftChatBridge {
   private flushSystemNotices(): void {
     if (this.pendingSystemNotices.length === 0) return;
     const batch = this.pendingSystemNotices.splice(0, 4);
-    const joinedText = batch.join(" | ");
+    const hasAuthBlocked = batch.some((notice) => notice.kind === "auth_or_blocked");
+    if (hasAuthBlocked) {
+      this.lastAuthBlockedAlertMs = unixNowMs();
+    }
+    this.systemNoticeSequence += 1;
+    const joinedText = batch.map((notice) => notice.text).join(" | ");
     this.host.log(`server notice #${this.systemNoticeSequence}: ${joinedText}`);
     void this.host.getActiveSession()?.emitEvent({
       event_kind: "alert",

@@ -856,7 +856,26 @@ describe("@omachine/body-minecraft v0.5", () => {
         halt_cerebellum: false,
       }));
       expect(events).toContainEqual(expect.objectContaining({
+        code: "server_notice_1",
         summary: `Server system notice: ${notice}`,
+      }));
+
+      const blocked = "In order to chat you must be authenticated!";
+      bridge.handleIncomingSystemMessage(blocked);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(emitEvent).toHaveBeenLastCalledWith(expect.objectContaining({
+        code: "server_notice_2",
+        summary: `Server system notice: ${blocked}`,
+      }));
+
+      await vi.advanceTimersByTimeAsync(7999);
+      bridge.handleIncomingSystemMessage(blocked);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(emitEvent).toHaveBeenCalledTimes(3);
+      bridge.handleIncomingSystemMessage(blocked);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(emitEvent).toHaveBeenLastCalledWith(expect.objectContaining({
+        code: "server_notice_3",
       }));
     } finally {
       bridge.clearPendingTimers();
