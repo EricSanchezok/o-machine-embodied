@@ -1,45 +1,52 @@
 /**
- * Transitional Stage-4 `control/tactics.ts` — Delegates execution locking to `action/arbiter.ts`
- * (`BodyArbiter`) and delegates locomotion/social/atomic execution to `action/skills/*` and
- * `action/space.ts`. Moves to `policy/cerebellum/executor.ts` in Stage 5.
+ * Policy — System-1 Cerebellum (`policy/cerebellum/executor.ts`) — Translates System-1 discrete
+ * option IDs (`follow:*`, `mine:*`, `interact:*`, `build_next:*`, etc.) into `action/skills/*`
+ * and `action/space.ts` executions through `BodyArbiter`.
+ *
+ * Responsibility: Own Cerebellum `directiveRevision` tracking, zero-stutter continuation, short
+ * atomic jitter protection, pit-escape recovery, `OptionHistory` updates, and option dispatch.
+ * Non-responsibility: Does NOT own the execution lock (`action/arbiter.ts`), run System-0 reflexes
+ * (`policy/reflex/reflex.ts`), handle System-2 Brain tools (`policy/brain/tools.ts`), or import
+ * `interface/` / `connection/`.
  */
 
 import type { ActiveExecution } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { BodyArbiter } from "../action/arbiter.js";
-import type { UnreachableBlocks } from "../action/reachability.js";
-import { digSteppedStoneShaft, harvestAndReplantCrops } from "../action/skills/blocks.js";
-import type { BlueprintBuilder } from "../action/skills/building.js";
-import { engageHostileBurst, retreatFromThreats } from "../action/skills/combat.js";
-import { equipBestArmorAndShield } from "../action/skills/items.js";
+import { BodyArbiter } from "../../action/arbiter.js";
+import type { UnreachableBlocks } from "../../action/reachability.js";
+import { digSteppedStoneShaft, harvestAndReplantCrops } from "../../action/skills/blocks.js";
+import type { BlueprintBuilder } from "../../action/skills/building.js";
+import { engageHostileBurst, retreatFromThreats } from "../../action/skills/combat.js";
+import { equipBestArmorAndShield } from "../../action/skills/items.js";
 import {
   collectNearestDrop,
   followPlayer,
   scoutDirection,
   travelToPosition,
-} from "../action/skills/locomotion.js";
+} from "../../action/skills/locomotion.js";
 import {
   buildDoorAwareMovements,
   isStuckInPitOrWater,
   tryEscapePitOrWater,
-} from "../action/skills/navigation.js";
+} from "../../action/skills/navigation.js";
 import {
   FollowGazeController,
   friendlyCrouchNod,
   refreshSharedGaze,
   standBesideAndShareGaze,
-} from "../action/skills/social.js";
-import { executeAtomicAction } from "../action/space.js";
+} from "../../action/skills/social.js";
+import { executeAtomicAction } from "../../action/space.js";
 import {
   countInventoryItem,
   findBestWeaponName,
   findNearestHostiles,
-} from "../observation/read/sensors.js";
-import type { WorldRecord } from "../observation/record/world_record.js";
+} from "../../observation/read/sensors.js";
+import type { WorldRecord } from "../../observation/record/world_record.js";
+import { OptionHistory } from "./option_history.js";
 
-export interface TacticalRuntime {
+export interface CerebellumRuntime {
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
   blueprints: BlueprintBuilder;
@@ -62,22 +69,39 @@ function shouldAllowOpenClosedDoorsForOption(optionId: string): boolean {
   return optionId !== "hold_position" && optionId !== "flee_danger";
 }
 
-export class MinecraftTactics {
+export class CerebellumExecutor {
   readonly arbiter: BodyArbiter;
+  readonly history: OptionHistory;
   private readonly followGaze = new FollowGazeController();
   private axisChoices: Record<string, string> = {};
   private directiveRevision = 0;
 
-  constructor(arbiter = new BodyArbiter()) {
+  constructor(arbiter = new BodyArbiter(), history = new OptionHistory()) {
     this.arbiter = arbiter;
+    this.history = history;
   }
 
-  isReflexActive(): boolean {
-    return this.arbiter.isReflexActive();
+  getDirectiveRevision(): number {
+    return this.directiveRevision;
   }
 
-  isBrainActionActive(): boolean {
-    return this.arbiter.isBrainActionActive();
+  advanceDirectiveRevision(revision: number, unreachable?: UnreachableBlocks): "stale" | "advanced" | "same" {
+    if (revision < this.directiveRevision) {
+      return "stale";
+    }
+    if (revision > this.directiveRevision) {
+      this.history.clearTabu();
+      unreachable?.clear();
+      this.directiveRevision = revision;
+      return "advanced";
+    }
+    return "same";
+  }
+
+  updateDirectiveRevisionOnStop(revision: number): void {
+    if (revision > this.directiveRevision) {
+      this.directiveRevision = revision;
+    }
   }
 
   getActiveExecution(bot: Bot | null): ActiveExecution | null {
@@ -88,24 +112,9 @@ export class MinecraftTactics {
     return { ...this.axisChoices };
   }
 
-  stopAll(bot: Bot | null): void {
+  stop(bot: Bot | null): void {
     this.followGaze.reset();
     this.arbiter.stopAll(bot);
-  }
-
-  async runBrainAction<T>(
-    bot: Bot,
-    label: string,
-    action: (isCancelled: () => boolean) => Promise<T>,
-    externalCancelled?: () => boolean,
-  ): Promise<T> {
-    this.followGaze.reset();
-    return this.arbiter.runBrainAction(bot, label, action, externalCancelled);
-  }
-
-  runReflexPreempt(bot: Bot, label: string, action: () => Promise<void>, onDone: () => void): void {
-    this.followGaze.reset();
-    this.arbiter.runReflex(bot, label, action, onDone);
   }
 
   executeOption(
@@ -113,7 +122,7 @@ export class MinecraftTactics {
     optionId: string,
     axisChoices: Record<string, string>,
     directiveRevision: number,
-    runtime: TacticalRuntime,
+    runtime: CerebellumRuntime,
   ): "executed" | "deferred" {
     if (this.arbiter.isReflexActive() || this.arbiter.isBrainActionActive()) {
       return "deferred";
@@ -221,10 +230,12 @@ export class MinecraftTactics {
     return this.arbiter.startCerebellumTask(
       bot,
       optionId,
-      ({ isCancelled, finish }) => this.dispatchOptionAsync(bot, optionId, isCancelled, finish, runtime),
+      ({ isCancelled, finish }) =>
+        this.dispatchOptionAsync(bot, optionId, isCancelled, finish, runtime),
       {
         continuous: isContinuous,
         onFinished: (ok, detail) => {
+          this.history.recordOutcome(optionId, ok, detail, directiveRevision);
           runtime.onActionFinished(optionId, ok, detail, directiveRevision);
         },
       },
@@ -236,7 +247,7 @@ export class MinecraftTactics {
     optionId: string,
     isStale: () => boolean,
     finish: (ok: boolean, detail: string) => void,
-    runtime: TacticalRuntime,
+    runtime: CerebellumRuntime,
   ): Promise<void> {
     if (bot.isSleeping && !optionId.startsWith("interact:") && optionId !== "hold_position") {
       await bot.wake().catch(() => {});

@@ -29,16 +29,10 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import pvpPkg from "mineflayer-pvp";
 import toolPkg from "mineflayer-tool";
 
+import { BodyArbiter } from "../action/arbiter.js";
 import { UnreachableBlocks } from "../action/reachability.js";
 import { BlueprintBuilder } from "../action/skills/building.js";
 import { attachDoorNavigationHelper } from "../action/skills/navigation.js";
-import { attachLocalReflexes } from "../control/reflex.js";
-import { MinecraftTactics } from "../control/tactics.js";
-import {
-  dispatchMinecraftTool,
-  type JoinServerParams,
-  type MinecraftToolHost,
-} from "../control/tools.js";
 import { extractDisconnectReason } from "../observation/decode/text.js";
 import { attachInventorySyncGuard } from "../observation/ingest/inventory_resync.js";
 import { attachPacketIngest } from "../observation/ingest/packets.js";
@@ -51,7 +45,14 @@ import {
   type ViewerHandle,
 } from "../observation/view/viewer.js";
 import { MinecraftVisionCapturer, resolveRequestedStreams } from "../observation/view/vision.js";
-import { WorldMemory } from "../perception/memory.js";
+import {
+  dispatchMinecraftTool,
+  type JoinServerParams,
+  type MinecraftToolHost,
+} from "../policy/brain/tools.js";
+import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
+import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_history.js";
+import { attachLocalReflexes } from "../policy/reflex/reflex.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import {
   performAuthMeHandshake,
@@ -80,11 +81,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly bodyId: string;
   private readonly profiles: ProfileStore;
   private readonly redactor = new SecretRedactor();
-  private readonly memory = new WorldMemory();
   private readonly observationStore: ObservationStore;
+  private readonly arbiter = new BodyArbiter();
+  private readonly optionHistory = new OptionHistory();
   private readonly unreachableBlocks = new UnreachableBlocks();
   private readonly blueprints = new BlueprintBuilder();
-  private readonly tactics = new MinecraftTactics();
+  private readonly cerebellum: CerebellumExecutor;
   private readonly chatBridge: MinecraftChatBridge;
   private readonly viewerPort?: number;
   private readonly defaultCamera: ViewerCameraMode;
@@ -104,7 +106,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private detachWorldEvents: (() => void) | null = null;
   private serverLabel: string | null = null;
   private sequence = 0;
-  private lastDirectiveRevision = 0;
   private lastCommandAtMs = 0;
   private lastGiftTossAtMs = 0;
   private lastPerceptionEmitMs = 0;
@@ -120,10 +121,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     super();
     this.bodyId = options.bodyId ?? "minecraft";
     this.profiles = new ProfileStore(options.profilesFile);
-    this.observationStore = new ObservationStore({
-      redactor: this.redactor,
-      worldRecord: this.memory,
-    });
+    this.observationStore = new ObservationStore({ redactor: this.redactor });
+    this.cerebellum = new CerebellumExecutor(this.arbiter, this.optionHistory);
     this.viewerPort = options.viewerPort;
     this.defaultCamera =
       options.defaultCamera ?? (options.firstPerson ? "first_person" : "overview");
@@ -142,7 +141,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       getActiveSession: () => this.activeSession,
       getObservationStore: () => this.observationStore,
       getRedactor: () => this.redactor,
-      getActiveOptionId: () => this.tactics.getActiveExecution(this.bot)?.action_id ?? null,
+      getActiveOptionId: () => this.arbiter.getActiveExecution(this.bot)?.action_id ?? null,
       isAuthHandshakeInProgress: () => this.authHandshakeInProgress,
       requestPerceptionEmit: () => {
         void this.emitPerceptionIfReady();
@@ -167,12 +166,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.serverLabel;
   }
 
-  getMemory(): WorldMemory {
-    return this.memory;
-  }
-
   getObservationStore(): ObservationStore {
     return this.observationStore;
+  }
+
+  getArbiter(): BodyArbiter {
+    return this.arbiter;
   }
 
   getUnreachableBlocks(): UnreachableBlocks {
@@ -183,8 +182,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.blueprints;
   }
 
-  getProfiles(): ProfileStore {
-    return this.profiles;
+  listSavedProfiles(): string[] {
+    return Object.keys(this.profiles.loadAll());
   }
 
   getRedactor(): SecretRedactor {
@@ -218,19 +217,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.observationStore.eventLog.prunePlayerChat();
   }
 
-  async runBrainAction<T>(
-    label: string,
-    action: (isCancelled: () => boolean) => Promise<T>,
-    externalCancelled?: () => boolean,
-  ): Promise<T> {
-    if (!this.bot || !this.bot.entity) {
-      throw new Error(
-        "You are in the lobby. A server connection is required to play.",
-      );
-    }
-    return this.tactics.runBrainAction(this.bot, label, action, externalCancelled);
-  }
-
   sendCommandAndCapture(command: string, maxWaitMs = 650): Promise<string[]> {
     return this.chatBridge.sendCommandAndCapture(command, maxWaitMs);
   }
@@ -248,18 +234,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onExecute(command: BodyExecuteCommand): Promise<BodyExecuteAck> {
-    if (command.directive_revision < this.lastDirectiveRevision) {
+    const revisionStatus = this.cerebellum.advanceDirectiveRevision(
+      command.directive_revision,
+      this.unreachableBlocks,
+    );
+    if (revisionStatus === "stale") {
       return {
         sequence: command.sequence,
         status: "stale_dropped",
-        reason: `stale directive_revision ${command.directive_revision} < ${this.lastDirectiveRevision}`,
+        reason: `stale directive_revision ${command.directive_revision} < ${this.cerebellum.getDirectiveRevision()}`,
       };
     }
-    if (command.directive_revision > this.lastDirectiveRevision) {
-      this.memory.clearTabu();
-      this.unreachableBlocks.clear();
-    }
-    this.lastDirectiveRevision = command.directive_revision;
     this.lastCommandAtMs = unixNowMs();
 
     if (!this.bot || !this.bot.entity) {
@@ -278,7 +263,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       };
     }
 
-    this.tactics.executeOption(
+    this.cerebellum.executeOption(
       this.bot,
       command.payload.option_id,
       command.payload.axis_choices,
@@ -287,8 +272,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         worldRecord: this.observationStore.worldRecord,
         unreachable: this.unreachableBlocks,
         blueprints: this.blueprints,
-        onActionFinished: (optionId, ok, detail, revision) => {
-          this.memory.recordOutcome(optionId, ok, detail, revision);
+        onActionFinished: (optionId, ok, detail) => {
           this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
           void this.emitPerceptionIfReady();
         },
@@ -309,29 +293,31 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onStop(command: BodyStopCommand): Promise<void> {
-    if (command.directive_revision > this.lastDirectiveRevision) {
-      this.lastDirectiveRevision = command.directive_revision;
-    }
-    this.tactics.stopAll(this.bot);
+    this.cerebellum.updateDirectiveRevisionOnStop(command.directive_revision);
+    this.cerebellum.stop(this.bot);
     this.log(`System-0 stopped (${command.mode}): ${command.reason}`);
   }
 
   private buildCurrentPerceptionFrame(sequence: number) {
     const blueprintProgress =
       this.bot && this.bot.entity ? this.blueprints.evaluateProgress(this.bot) : null;
-    const recentOutcomes = this.memory.getRecentOutcomes(6, this.lastDirectiveRevision, 35_000);
+    const recentOutcomes = this.optionHistory.getRecentOutcomes(
+      6,
+      this.cerebellum.getDirectiveRevision(),
+      35_000,
+    );
     return projectPerceptionFrame({
       sequence,
       bot: this.bot,
       serverLabel: this.serverLabel,
       store: this.observationStore,
       blueprintProgress,
-      activeExecution: this.tactics.getActiveExecution(this.bot),
+      activeExecution: this.arbiter.getActiveExecution(this.bot),
       recentOutcomes,
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
       filterOptions: (candidates, nowMs) =>
-        candidates.filter((option) => !this.memory.isTabu(option.id, nowMs)),
+        filterTabuOptions(candidates, this.optionHistory, nowMs),
     });
   }
 
@@ -406,7 +392,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   async onDisconnected(reason: string): Promise<void> {
     this.activeSession = null;
     this.chatBridge.clearPendingTimers();
-    this.tactics.stopAll(this.bot);
+    this.cerebellum.stop(this.bot);
     this.visionCapturer.close();
     this.log(`O-Machine transport disconnected (${reason}); tactics halted safely.`);
   }
@@ -428,11 +414,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       if (
         this.bot &&
         this.lastCommandAtMs > 0 &&
-        !this.tactics.isBrainActionActive() &&
-        this.tactics.getActiveExecution(this.bot) !== null &&
+        !this.arbiter.isBrainActionActive() &&
+        this.arbiter.getActiveExecution(this.bot) !== null &&
         nowMs - this.lastCommandAtMs > this.watchdogMs
       ) {
-        this.tactics.stopAll(this.bot);
+        this.cerebellum.stop(this.bot);
         this.log(`System-0 watchdog halted tactics after ${this.watchdogMs}ms without commands.`);
       }
 
@@ -580,10 +566,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.bot = bot;
     this.serverLabel = `${host}:${port}`;
     this.observationStore.eventLog.clear();
-    this.memory.reset();
+    this.observationStore.worldRecord.reset();
+    this.optionHistory.reset();
     this.unreachableBlocks.clear();
     this.blueprints.clear();
-    this.memory.setLandmark("spawn", bot.entity.position, "spawn", "Initial spawn point");
+    this.observationStore.worldRecord.setLandmark(
+      "spawn",
+      bot.entity.position,
+      "spawn",
+      "Initial spawn point",
+    );
     this.wireBotEvents(bot);
 
     let authMeResult = {
@@ -665,7 +657,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   async leaveServer(reason = "requested by Brain"): Promise<string> {
     this.intentionalDisconnect = true;
-    this.tactics.stopAll(this.bot);
+    this.cerebellum.stop(this.bot);
     this.chatBridge.clearPendingTimers();
     this.observationStore.clearConnectionState();
     this.detachAllBotHooks();
@@ -726,15 +718,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
     this.detachDoorNavigation = attachDoorNavigationHelper(bot);
 
-    this.detachReflexes = attachLocalReflexes(bot, {
-      isPreempting: () => this.tactics.isReflexActive(),
-      preempt: (label, action) => {
-        this.tactics.runReflexPreempt(bot, label, action, () => {
-          void this.emitPerceptionIfReady();
-        });
-      },
+    this.detachReflexes = attachLocalReflexes(bot, this.arbiter, {
       onCue: (text) => {
         this.pushCue(text);
+        void this.emitPerceptionIfReady();
+      },
+      onPreemptFinished: () => {
         void this.emitPerceptionIfReady();
       },
     });
@@ -755,7 +744,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         });
       },
       onDeath: () => {
-        this.tactics.stopAll(bot);
+        this.cerebellum.stop(bot);
         void this.activeSession?.emitEvent({
           event_kind: "alert",
           code: "low_health_danger",
@@ -776,7 +765,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       const wasIntentional = this.intentionalDisconnect;
       const disconnectDetail =
         this.lastKickReason ?? this.redactor.scrub(extractDisconnectReason(endReason));
-      this.tactics.stopAll(bot);
+      this.cerebellum.stop(bot);
       this.chatBridge.clearPendingTimers();
       this.observationStore.clearConnectionState();
       this.detachAllBotHooks();

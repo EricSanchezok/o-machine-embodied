@@ -47,13 +47,12 @@ export * from "./action/skills/navigation.js";
 export * from "./action/skills/social.js";
 export * from "./action/space.js";
 
+export * from "./policy/brain/tools.js";
+export * from "./policy/cerebellum/executor.js";
+export * from "./policy/cerebellum/option_history.js";
+export * from "./policy/reflex/reflex.js";
+
 export * from "./protocol/auth.js";
-
-export * from "./perception/memory.js";
-
-export * from "./control/reflex.js";
-export * from "./control/tactics.js";
-export * from "./control/tools.js";
 
 export * from "./runtime/adapter.js";
 export * from "./runtime/chat_bridge.js";

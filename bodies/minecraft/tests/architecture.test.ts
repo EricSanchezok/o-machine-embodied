@@ -135,6 +135,16 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
           if (sourceFile.startsWith("action/skills/") && targetFile === "action/arbiter.ts") {
             violations.push(`${sourceFile} -> ${targetFile} (skills cannot depend on arbiter)`);
           }
+          // policy/{reflex,cerebellum,brain} must never import each other
+          if (sourceFile.startsWith("policy/") && targetFile.startsWith("policy/")) {
+            const sourcePolicy = sourceFile.split("/")[1];
+            const targetPolicy = targetFile.split("/")[1];
+            if (sourcePolicy !== targetPolicy) {
+              violations.push(
+                `${sourceFile} -> ${targetFile} (policy/${sourcePolicy} cannot import policy/${targetPolicy})`,
+              );
+            }
+          }
         } else if (sourceMod in LEGACY_RANK && targetMod in LEGACY_RANK) {
           if (LEGACY_RANK[targetMod]! > LEGACY_RANK[sourceMod]!) {
             violations.push(`${sourceFile} -> ${targetFile}`);

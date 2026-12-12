@@ -1,14 +1,12 @@
 /**
- * Layer 3 (`control/tools.ts`) — System-2 Brain tool dispatcher (`body.invoke_tool`) for
- * `@omachine/body-minecraft`.
+ * Policy — System-2 Brain (`policy/brain/tools.ts`) — Domain tool dispatcher (`body.invoke_tool`)
+ * for `@omachine/body-minecraft`.
  *
- * Exposes 8 clean, orthogonal domain tools:
- * - Lifecycle & comms: `join_server`, `leave_server`, `server_status`, `chat`
- * - Spatial planning: `pin_waypoint`, `design_blueprint`
- * - Lossless discovery & precision execution: `query`, `act`
- *
- * Imports ONLY Layer 0–2 (`protocol/`, `perception/`, `motor/`) and `control/query.ts`.
- * Never imports `runtime/`.
+ * Responsibility: Route all 8 Brain tools (`join_server`, `leave_server`, `server_status`, `chat`,
+ * `pin_waypoint`, `design_blueprint`, `query`, `act`) cleanly to `observation/read/query.ts`,
+ * `action/arbiter.ts` (`runBrainAction`), `action/space.ts`, `action/skills/*`, and host callbacks.
+ * Non-responsibility: Does NOT import `connection/`, `interface/`, `policy/reflex`, or
+ * `policy/cerebellum`.
  */
 
 import {
@@ -22,26 +20,27 @@ import {
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import type { UnreachableBlocks } from "../action/reachability.js";
-import type { BlueprintBuilder, BlueprintKind, VoxelSpec } from "../action/skills/building.js";
+import type { BodyArbiter } from "../../action/arbiter.js";
+import type { UnreachableBlocks } from "../../action/reachability.js";
+import type { BlueprintBuilder, BlueprintKind, VoxelSpec } from "../../action/skills/building.js";
+import { sendChatMessage } from "../../action/skills/chat.js";
 import {
   type AtomicActionName,
   type AtomicActionParams,
   executeAtomicAction,
-} from "../action/space.js";
-import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
-import { executeWorldQuery, type QueryKind } from "../observation/read/query.js";
-import { captureHudSnapshot } from "../observation/read/scans.js";
-import { summarizeInventory } from "../observation/read/sensors.js";
-import type { ObservationStore } from "../observation/record/store.js";
-import type { AuthMode, ProfileStore } from "../protocol/auth.js";
-import type { SecretRedactor } from "../shared/redaction.js";
+} from "../../action/space.js";
+import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { executeWorldQuery, type QueryKind } from "../../observation/read/query.js";
+import { captureHudSnapshot } from "../../observation/read/scans.js";
+import { summarizeInventory } from "../../observation/read/sensors.js";
+import type { ObservationStore } from "../../observation/record/store.js";
+import type { SecretRedactor } from "../../shared/redaction.js";
 
 export interface JoinServerParams {
   host?: string;
   port?: number;
   username?: string;
-  auth?: AuthMode;
+  auth?: "offline" | "microsoft";
   version?: string;
   server_password?: string;
   profile?: string;
@@ -52,9 +51,10 @@ export interface MinecraftToolHost {
   getBot(): Bot | null;
   getServerLabel(): string | null;
   getObservationStore(): ObservationStore;
+  getArbiter(): BodyArbiter;
   getUnreachableBlocks(): UnreachableBlocks;
   getBlueprints(): BlueprintBuilder;
-  getProfiles(): ProfileStore;
+  listSavedProfiles(): string[];
   getRedactor(): SecretRedactor;
   getOnlinePlayers(): string[];
   isVisionReady(): boolean;
@@ -63,11 +63,6 @@ export interface MinecraftToolHost {
   prunePlayerChatCues(): void;
   pushCue(text: string): void;
   notifyGiftTossed(): void;
-  runBrainAction<T>(
-    label: string,
-    action: (isCancelled: () => boolean) => Promise<T>,
-    externalCancelled?: () => boolean,
-  ): Promise<T>;
   joinServer(
     params: JoinServerParams,
     onProgress: (message: string) => Promise<void>,
@@ -121,9 +116,7 @@ function errorToolResult(callId: string, message: string): BodyToolResult {
 function requireConnectedBot(host: MinecraftToolHost): Bot {
   const bot = host.getBot();
   if (!bot || !bot.entity) {
-    throw new Error(
-      "You are in the lobby. A server connection is required to play.",
-    );
+    throw new Error("You are in the lobby. A server connection is required to play.");
   }
   return bot;
 }
@@ -194,7 +187,7 @@ export async function dispatchMinecraftTool(
 
       case "server_status": {
         const bot = host.getBot();
-        const savedProfiles = Object.keys(host.getProfiles().loadAll());
+        const savedProfiles = host.listSavedProfiles();
         const lastDisconnectReason = host.getLastDisconnectReason();
         if (!bot || !bot.entity) {
           const lobbySummary = lastDisconnectReason
@@ -284,7 +277,7 @@ export async function dispatchMinecraftTool(
             server_response: serverResponse,
           });
         }
-        bot.chat(safeMessage);
+        sendChatMessage(bot, safeMessage);
         host.prunePlayerChatCues();
         return okToolResult(command.call_id, `Sent chat message: ${safeMessage}`, {
           sent: safeMessage,
@@ -350,7 +343,8 @@ export async function dispatchMinecraftTool(
           item: typeof args["item"] === "string" ? args["item"] : undefined,
         };
 
-        const outcome = await host.runBrainAction(
+        const outcome = await host.getArbiter().runBrainAction(
+          bot,
           `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
           async (isCancelled) =>
             executeAtomicAction(bot, actionParams, {

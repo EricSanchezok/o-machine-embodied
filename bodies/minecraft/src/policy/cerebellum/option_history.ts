@@ -1,14 +1,16 @@
 /**
- * Transitional Stage-4 remainder of `perception/memory.ts`.
+ * Policy — System-1 Cerebellum (`policy/cerebellum/option_history.ts`) — Directive-revision-scoped
+ * option outcomes and short-term failure tabu filter.
  *
- * Holds ONLY Cerebellum option tabu & recent action outcomes (`OptionHistory` moving to
- * `policy/cerebellum/option_history.ts` in Stage 5, after which this file is deleted).
- * Unreachable block tracking now lives in `action/reachability.ts`.
+ * Responsibility: Track recent Cerebellum option execution results, suppress repeatedly failing
+ * options for 20 s (`isTabu` / `filterTabuOptions`), and scope reported outcomes by directive
+ * revision and TTL.
+ * Non-responsibility: Does NOT store factual world records (`observation/record/world_record.ts`)
+ * or unreachable block coordinates (`action/reachability.ts`), and does NOT generate candidate
+ * menus (`projection/cerebellum_menu.ts`).
  */
 
-import { unixNowMs } from "@omachine/body-sdk";
-
-import { WorldRecord } from "../observation/record/world_record.js";
+import { type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
 export interface ActionOutcomeRecord {
   optionId: string;
@@ -27,12 +29,11 @@ const MAX_RECENT_OUTCOMES = 12;
 const FAILURE_TABU_DURATION_MS = 20_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
-export class WorldMemory extends WorldRecord {
+export class OptionHistory {
   private readonly recentOutcomes: ActionOutcomeRecord[] = [];
   private readonly optionFailures = new Map<string, FailureTracker>();
 
-  override reset(): void {
-    super.reset();
+  reset(): void {
     this.recentOutcomes.length = 0;
     this.optionFailures.clear();
   }
@@ -78,6 +79,10 @@ export class WorldMemory extends WorldRecord {
     this.optionFailures.clear();
   }
 
+  /**
+   * Returns recent outcomes scoped to `currentDirectiveRevision` (when > 0) and within `maxAgeMs`,
+   * eliminating stale `subtask_succeeded` escalation loops across directives or old completions.
+   */
   getRecentOutcomes(
     limit = 6,
     currentDirectiveRevision?: number,
@@ -97,4 +102,16 @@ export class WorldMemory extends WorldRecord {
     });
     return filtered.slice(-limit);
   }
+}
+
+/**
+ * Applies System-1 failure tabu suppression to candidate discrete options projected by
+ * `projection/cerebellum_menu.ts`.
+ */
+export function filterTabuOptions(
+  candidates: readonly DiscreteOption[],
+  history: OptionHistory,
+  nowMs = unixNowMs(),
+): DiscreteOption[] {
+  return candidates.filter((option) => !history.isTabu(option.id, nowMs));
 }

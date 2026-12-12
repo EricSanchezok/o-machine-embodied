@@ -44,7 +44,7 @@ const ARMOR_EQUIPMENT_SLOTS: Array<{
 
 /**
  * Equips the best available armor pieces and off-hand shield from inventory.
- * Shared downward by both System-0 (`control/reflex.ts`) and System-1 (`control/tactics.ts`).
+ * Shared downward by both System-0 (`policy/reflex/reflex.ts`) and System-1 (`policy/cerebellum/executor.ts`).
  */
 export async function equipBestArmorAndShield(bot: Bot): Promise<string[]> {
   const newlyEquipped: string[] = [];

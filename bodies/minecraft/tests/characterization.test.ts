@@ -22,7 +22,8 @@ import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { executeWorldQuery, type QueryKind } from "../src/observation/read/query.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
 import { ObservationStore } from "../src/observation/record/store.js";
-import { WorldMemory } from "../src/perception/memory.js";
+import { WorldRecord } from "../src/observation/record/world_record.js";
+import { filterTabuOptions, OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { buildHandshake } from "../src/runtime/handshake.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
@@ -274,12 +275,14 @@ function createDeterministicFakeBot(): Bot {
 
 async function captureBaselineBundle() {
   const bot = createDeterministicFakeBot();
-  const memory = new WorldMemory();
-  memory.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
-  memory.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
-  memory.recordOutcome("mine:birch_log", true, "Harvested 1x birch_log", 3, FIXED_TIME_MS - 4_000);
-  memory.recordOutcome("explore:N", false, "Blocked", 3, FIXED_TIME_MS - 3_000);
-  memory.recordOutcome("explore:N", false, "Blocked again", 3, FIXED_TIME_MS - 2_000);
+  const worldRecord = new WorldRecord();
+  worldRecord.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
+  worldRecord.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
+
+  const optionHistory = new OptionHistory();
+  optionHistory.recordOutcome("mine:birch_log", true, "Harvested 1x birch_log", 3, FIXED_TIME_MS - 4_000);
+  optionHistory.recordOutcome("explore:N", false, "Blocked", 3, FIXED_TIME_MS - 3_000);
+  optionHistory.recordOutcome("explore:N", false, "Blocked again", 3, FIXED_TIME_MS - 2_000);
 
   const blueprints = new BlueprintBuilder();
   blueprints.registerBlueprint(bot, {
@@ -311,7 +314,7 @@ async function captureBaselineBundle() {
 
   const store = new ObservationStore({
     redactor,
-    worldRecord: memory,
+    worldRecord,
     serverRecipes,
   });
   store.eventLog.push(
@@ -337,11 +340,10 @@ async function captureBaselineBundle() {
       interruptible: true,
       stalled: false,
     },
-    recentOutcomes: memory.getRecentOutcomes(6, 3, 35_000, FIXED_TIME_MS),
+    recentOutcomes: optionHistory.getRecentOutcomes(6, 3, 35_000, FIXED_TIME_MS),
     lastGiftTossAtMs: FIXED_TIME_MS - 15_000,
     redactor,
-    filterOptions: (candidates, nowMs) =>
-      candidates.filter((option) => !memory.isTabu(option.id, nowMs)),
+    filterOptions: (candidates, nowMs) => filterTabuOptions(candidates, optionHistory, nowMs),
   });
 
   const lobbyFrame = projectPerceptionFrame({

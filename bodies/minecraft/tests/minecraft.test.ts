@@ -6,6 +6,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
+import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { findReachableBlocks, isDigSafe } from "../src/action/skills/blocks.js";
 import { BlueprintBuilder, generatePresetVoxels } from "../src/action/skills/building.js";
@@ -15,8 +16,6 @@ import {
   computeDoorClearCenter,
   normalizeDoorWaypoints,
 } from "../src/action/skills/navigation.js";
-import { MinecraftTactics } from "../src/control/tactics.js";
-import { dispatchMinecraftTool } from "../src/control/tools.js";
 import { canHarvestBlockDynamic, classifyInteractableBlock } from "../src/knowledge/blocks.js";
 import { isHostileMob, isVehicleOrMount } from "../src/knowledge/entities.js";
 import { findBestSafeFood, getSmeltOutput } from "../src/knowledge/items.js";
@@ -34,6 +33,7 @@ import {
 } from "../src/observation/read/sensors.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
 import { ObservationStore } from "../src/observation/record/store.js";
+import { WorldRecord } from "../src/observation/record/world_record.js";
 import {
   computeAtmosphereState,
   computeLookAngles,
@@ -44,7 +44,9 @@ import {
   updateFollowCameraState,
 } from "../src/observation/view/viewer.js";
 import { resolveRequestedStreams } from "../src/observation/view/vision.js";
-import { WorldMemory } from "../src/perception/memory.js";
+import { dispatchMinecraftTool } from "../src/policy/brain/tools.js";
+import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
+import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { selectExploreDirections } from "../src/projection/salience.js";
 import { performAuthMeHandshake, ProfileStore } from "../src/protocol/auth.js";
@@ -405,12 +407,13 @@ describe("@omachine/body-minecraft v0.5", () => {
   });
 
   it("coordinates Brain act lock vs System-1 Jev without fighting while allowing System-0 reflex preemption", async () => {
-    const tactics = new MinecraftTactics();
+    const arbiter = new BodyArbiter();
+    const cerebellum = new CerebellumExecutor(arbiter);
     const bot = createFakeBot();
     let resolveBrain: (() => void) | null = null;
     let brainCancelledFlag = false;
 
-    const brainPromise = tactics.runBrainAction(bot, "place:cobblestone", async (isCancelled) => {
+    const brainPromise = arbiter.runBrainAction(bot, "place:cobblestone", async (isCancelled) => {
       await new Promise<void>((resolve) => {
         resolveBrain = resolve;
       });
@@ -418,11 +421,11 @@ describe("@omachine/body-minecraft v0.5", () => {
       return "done";
     });
 
-    expect(tactics.isBrainActionActive()).toBe(true);
+    expect(arbiter.isBrainActionActive()).toBe(true);
 
     // Concurrent Jev option must be cleanly deferred instead of killing Brain's active step.
-    const status = tactics.executeOption(bot, "explore:N", {}, 1, {
-      worldRecord: new WorldMemory(),
+    const status = cerebellum.executeOption(bot, "explore:N", {}, 1, {
+      worldRecord: new WorldRecord(),
       unreachable: new UnreachableBlocks(),
       blueprints: new BlueprintBuilder(),
       onActionFinished: () => {},
@@ -432,7 +435,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     // System-0 reflex MUST still preempt immediately!
     let reflexRan = false;
-    tactics.runReflexPreempt(
+    arbiter.runReflex(
       bot,
       "reflex:escape_lava",
       async () => {
@@ -563,9 +566,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     fakeBot.__setBlock(3, 64, 3, "chest", 15);
     fakeBot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: false });
 
-    const memory = new WorldMemory();
-    memory.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
-    memory.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
+    const worldRecord = new WorldRecord();
+    worldRecord.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
+    worldRecord.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
 
     const blueprints = new BlueprintBuilder();
     blueprints.registerBlueprint(fakeBot, {
@@ -576,7 +579,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       originZ: 8,
     });
 
-    const store = new ObservationStore({ worldRecord: memory });
+    const store = new ObservationStore({ worldRecord });
     store.eventLog.push("<Eric> give me acacia_log please!", true);
     store.setActionBar("10/20 HP | 22/22 Mana", Date.now());
     const frame = projectPerceptionFrame({
@@ -628,10 +631,10 @@ describe("@omachine/body-minecraft v0.5", () => {
     };
     fakeBot.__setBlock(2, 64, 0, "acacia_door", 15, 0, { open: false, facing: "north" });
     fakeBot.__setBlock(3, 64, 1, "chest", 15);
-    const memory = new WorldMemory();
-    memory.recordContainerContents(new Vec3(3, 64, 1), { cobblestone: 64, acacia_log: 16 });
+    const worldRecord = new WorldRecord();
+    worldRecord.recordContainerContents(new Vec3(3, 64, 1), { cobblestone: 64, acacia_log: 16 });
 
-    const queryStore = new ObservationStore({ worldRecord: memory });
+    const queryStore = new ObservationStore({ worldRecord });
     queryStore.setAvailableCommands(["help", "sit", "tpa <player>", "tpahere <player>"], 4);
     queryStore.setActionBar("Mana 22/22", Date.now());
     const qCtx = {
@@ -741,23 +744,25 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(wt.length).toBeGreaterThanOrEqual(60);
   });
 
-  it("scopes WorldMemory recent_outcomes to directive_revision + TTL and tracks unreachable blocks", () => {
-    const mem = new WorldMemory();
+  it("scopes OptionHistory recent_outcomes to directive_revision + TTL and tracks unreachable blocks", () => {
+    const history = new OptionHistory();
     const t0 = 1_000_000;
-    mem.recordOutcome("interact:white_bed", true, "Set respawn", 3, t0);
-    mem.recordOutcome("mine:stone", true, "Harvested", 4, t0 + 1_000);
+    history.recordOutcome("interact:white_bed", true, "Set respawn", 3, t0);
+    history.recordOutcome("mine:stone", true, "Harvested", 4, t0 + 1_000);
 
     // Only rev 4 appears when filtering by rev 4, and expires cleanly after 35s TTL.
-    expect(mem.getRecentOutcomes(6, 4, 35_000, t0 + 5_000).map((o) => o.optionId)).toEqual(["mine:stone"]);
-    expect(mem.getRecentOutcomes(6, 4, 35_000, t0 + 40_000)).toEqual([]);
+    expect(history.getRecentOutcomes(6, 4, 35_000, t0 + 5_000).map((o) => o.optionId)).toEqual([
+      "mine:stone",
+    ]);
+    expect(history.getRecentOutcomes(6, 4, 35_000, t0 + 40_000)).toEqual([]);
 
     // Failure tabu & unreachable blocks
-    mem.recordOutcome("mine:diamond_ore", false, "unreachable", 4, t0);
-    expect(mem.isTabu("mine:diamond_ore", t0)).toBe(false);
-    mem.recordOutcome("mine:diamond_ore", false, "unreachable again", 4, t0 + 100);
-    expect(mem.isTabu("mine:diamond_ore", t0 + 200)).toBe(true);
-    mem.clearTabu();
-    expect(mem.isTabu("mine:diamond_ore", t0 + 200)).toBe(false);
+    history.recordOutcome("mine:diamond_ore", false, "unreachable", 4, t0);
+    expect(history.isTabu("mine:diamond_ore", t0)).toBe(false);
+    history.recordOutcome("mine:diamond_ore", false, "unreachable again", 4, t0 + 100);
+    expect(history.isTabu("mine:diamond_ore", t0 + 200)).toBe(true);
+    history.clearTabu();
+    expect(history.isTabu("mine:diamond_ore", t0 + 200)).toBe(false);
 
     const unreachable = new UnreachableBlocks();
     unreachable.mark(new Vec3(10, 64, 10), 10_000, t0);
@@ -926,8 +931,8 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "overworld")).toBe(15);
     expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 18_000, "clear", "overworld")).toBe(0);
 
-    const memory = new WorldMemory();
-    const store = new ObservationStore({ worldRecord: memory });
+    const worldRecord = new WorldRecord();
+    const store = new ObservationStore({ worldRecord });
     const frame = projectPerceptionFrame({
       sequence: 10,
       bot: dryGlitchBot,
@@ -940,7 +945,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     const optIds = frame.options.map((o) => o.id);
     expect(optIds).toContain("interact:white_bed");
 
-    memory.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
+    worldRecord.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
     const afterRespawn = projectPerceptionFrame({
       sequence: 11,
       bot: dryGlitchBot,
@@ -988,7 +993,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(adapter.getObservationStore().getLastActionBar()?.text).toBe("10/20 ♥ 22/22 Mana");
 
     adapter.handleIncomingSystemMessage("Respawn point set", "system");
-    expect(adapter.getMemory().getLandmark("respawn")?.pos).toEqual(new Vec3(-616, 153, -1645));
+    expect(adapter.getObservationStore().worldRecord.getLandmark("respawn")?.pos).toEqual(
+      new Vec3(-616, 153, -1645),
+    );
     adapter.handleIncomingSystemMessage("In order to chat you must be authenticated!", "system");
 
     await new Promise((r) => setTimeout(r, 950));
