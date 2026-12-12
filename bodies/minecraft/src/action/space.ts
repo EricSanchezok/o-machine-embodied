@@ -1,10 +1,12 @@
 /**
- * Layer 2 (`motor/actions.ts`) — Unified orthogonal atomic action dispatcher shared by BOTH
+ * Action (`action/space.ts`) — Unified orthogonal atomic action space shared by BOTH
  * System-2 `act(...)` tool calls and System-1 discrete options.
  *
- * Thin, readable router over `navigation.ts`, `blocks.ts`, `items.ts`, and `interaction.ts`.
- * Imports ONLY Layer 0 (`protocol/inventory_sync.ts`), Layer 1 (`perception/*`),
- * and Layer 2 (`motor/*`). Never imports `control/` or `runtime/`.
+ * Responsibility: Route atomic action requests (`interact`, `dismount`, `mine`, `place`, `craft`,
+ * `smelt`, `chest`, `give`, `drop`, `equip`, `use`, `move_to`, `window`) to `action/skills/*`
+ * and record placed beds/stations as landmarks in `WorldRecord`.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold execution locks, or parse
+ * System-1 option prefixes (`policy/cerebellum/executor.ts`).
  */
 
 import type { Bot } from "mineflayer";
@@ -19,13 +21,14 @@ import {
 import { isPlaceableItem } from "../knowledge/items.js";
 import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
-import type { WorldMemory } from "../perception/memory.js";
+import type { WorldRecord } from "../observation/record/world_record.js";
+import type { UnreachableBlocks } from "./reachability.js";
 import {
   mineTargetBlocks,
   placeBlockAtPosition,
   placeItemOnNearbyGround,
-} from "./blocks.js";
-import { interactWithWorldTarget } from "./interaction.js";
+} from "./skills/blocks.js";
+import { interactWithWorldTarget } from "./skills/interaction.js";
 import {
   craftRecipeBatches,
   dropInventoryItem,
@@ -35,8 +38,8 @@ import {
   smeltInFurnace,
   transferContainerItems,
   useEquippedItem,
-} from "./items.js";
-import { navigateToGoal } from "./navigation.js";
+} from "./skills/items.js";
+import { navigateToGoal } from "./skills/navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -70,7 +73,8 @@ export interface AtomicActionParams {
 }
 
 export interface AtomicActionContext {
-  memory: WorldMemory;
+  worldRecord: WorldRecord;
+  unreachable: UnreachableBlocks;
   isCancelled: () => boolean;
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;
@@ -93,7 +97,7 @@ export async function executeAtomicAction(
   if (!bot.entity) {
     return { ok: false, summary: "Not connected to a Minecraft server." };
   }
-  const { isCancelled, memory } = context;
+  const { isCancelled, worldRecord, unreachable } = context;
 
   // Wake cleanly from bed before executing physical actions other than resting in bed.
   if (bot.isSleeping && params.action !== "interact") {
@@ -162,7 +166,8 @@ export async function executeAtomicAction(
         pos: params.pos,
         mode: params.mode,
         item: params.item,
-        memory,
+        worldRecord,
+        unreachable,
         isCancelled,
       });
 
@@ -172,7 +177,8 @@ export async function executeAtomicAction(
         target: params.target,
         count: params.count,
         pos: params.pos,
-        memory,
+        worldRecord,
+        unreachable,
         isCancelled,
       });
 
@@ -182,7 +188,7 @@ export async function executeAtomicAction(
         pos: params.pos,
         count: params.count,
         replant: params.replant,
-        memory,
+        unreachable,
         isCancelled,
       });
 
@@ -215,7 +221,7 @@ export async function executeAtomicAction(
             summary: `Could not place '${itemName}' at (${targetPosition.x}, ${targetPosition.y}, ${targetPosition.z}) (check reach, solid neighbor face, or target already occupied).`,
           };
         }
-        recordPlacedLandmark(memory, itemName, targetPosition);
+        recordPlacedLandmark(worldRecord, itemName, targetPosition);
         context.onCue?.(
           `Placed ${itemName} at (${targetPosition.x},${targetPosition.y},${targetPosition.z})`,
         );
@@ -237,7 +243,7 @@ export async function executeAtomicAction(
           summary: `Could not find clear flat ground nearby to place '${itemName}'.`,
         };
       }
-      recordPlacedLandmark(memory, itemName, placedPosition);
+      recordPlacedLandmark(worldRecord, itemName, placedPosition);
       context.onCue?.(
         `Placed ${itemName} at (${placedPosition.x},${placedPosition.y},${placedPosition.z})`,
       );
@@ -311,14 +317,18 @@ export async function executeAtomicAction(
   }
 }
 
-function recordPlacedLandmark(memory: WorldMemory, itemName: string, position: Vec3): void {
+function recordPlacedLandmark(
+  worldRecord: WorldRecord,
+  itemName: string,
+  position: Vec3,
+): void {
   if (isBedBlock(itemName)) {
-    memory.setLandmark("shelter", position, "shelter", `Placed ${itemName}`);
+    worldRecord.setLandmark("shelter", position, "shelter", `Placed ${itemName}`);
   } else if (
     itemName === "crafting_table" ||
     isFurnaceBlock(itemName) ||
     isContainerBlock(itemName)
   ) {
-    memory.setLandmark(itemName, position, "station", `Placed ${itemName}`);
+    worldRecord.setLandmark(itemName, position, "station", `Placed ${itemName}`);
   }
 }

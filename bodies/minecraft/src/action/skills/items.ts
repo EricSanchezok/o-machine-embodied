@@ -1,27 +1,31 @@
 /**
- * Layer 2 (`motor/items.ts`) — Item crafting, smelting, container transfer, gear equipping,
- * giving/dropping, item usage, and server GUI window interaction primitives.
+ * Action Skill (`action/skills/items.ts`) — Item crafting, smelting, container transfer, gear
+ * equipping, giving/dropping, item usage, and server GUI window interaction primitives.
  *
- * Imports ONLY Layer 0 (`protocol/inventory_sync.ts`), Layer 1 (`perception/*`),
- * and Layer 2 (`motor/navigation.ts`, `motor/blocks.ts`). Never imports `control/` or `runtime/`.
+ * Responsibility: Execute inventory, crafting, furnace, container, and GUI window interactions,
+ * recording observed container contents into `WorldRecord` and unreachable containers into
+ * `UnreachableBlocks`.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { isContainerBlock, isFurnaceBlock } from "../knowledge/blocks.js";
+import { isContainerBlock, isFurnaceBlock } from "../../knowledge/blocks.js";
 import {
   getSmeltOutput,
   isEdibleItem,
   pickBestFuelInInventory,
-} from "../knowledge/items.js";
-import { getMinecraftRegistry } from "../knowledge/registry.js";
-import { extractItemRichInfo } from "../observation/decode/items.js";
-import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
-import { summarizeOpenWindow } from "../observation/read/scans.js";
-import { countInventoryItem, getArmorTierRank } from "../observation/read/sensors.js";
-import type { WorldMemory } from "../perception/memory.js";
+} from "../../knowledge/items.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { extractItemRichInfo } from "../../observation/decode/items.js";
+import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { summarizeOpenWindow } from "../../observation/read/scans.js";
+import { countInventoryItem, getArmorTierRank } from "../../observation/read/sensors.js";
+import type { WorldRecord } from "../../observation/record/world_record.js";
+import { delay } from "../../shared/timing.js";
+import type { UnreachableBlocks } from "../reachability.js";
 import { type BlockActionOutcome, findReachableBlocks, placeItemOnNearbyGround } from "./blocks.js";
 import { navigateToGoal } from "./navigation.js";
 
@@ -247,7 +251,7 @@ export async function smeltInFurnace(
 
 /**
  * Inspects, deposits into, or withdraws from any reachable container (chest, barrel, shulker box)
- * and updates `WorldMemory` with the container's live contents.
+ * and updates `WorldRecord` with the container's live contents.
  */
 export async function transferContainerItems(
   bot: Bot,
@@ -256,11 +260,12 @@ export async function transferContainerItems(
     target?: string;
     count?: number;
     pos?: { x: number; y: number; z: number };
-    memory: WorldMemory;
+    worldRecord: WorldRecord;
+    unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
 ): Promise<BlockActionOutcome> {
-  const { isCancelled, memory } = options;
+  const { isCancelled, worldRecord, unreachable } = options;
   const registry = getMinecraftRegistry(bot);
   const mode = (options.mode ?? "inspect").toLowerCase();
   const itemName = options.target?.trim();
@@ -271,13 +276,13 @@ export async function transferContainerItems(
       new Vec3(Math.round(options.pos.x), Math.round(options.pos.y), Math.round(options.pos.z)),
     );
   } else if (mode === "take" && itemName) {
-    const remembered = memory.findContainerWithItem(itemName, bot.entity.position, 28);
+    const remembered = worldRecord.findContainerWithItem(itemName, bot.entity.position, 28);
     if (remembered) containerBlock = bot.blockAt(remembered.pos);
   }
   if (!containerBlock || !isContainerBlock(containerBlock.name)) {
     const candidates = findReachableBlocks(
       bot,
-      memory,
+      unreachable,
       (block) => isContainerBlock(block.name) && block.name !== "ender_chest",
       24,
       4,
@@ -300,7 +305,7 @@ export async function transferContainerItems(
       { timeoutMs: 8_000, isCancelled },
     );
     if (!reached && bot.entity.position.distanceTo(containerBlock.position) > 4.5) {
-      memory.markBlockUnreachable(containerBlock.position);
+      unreachable.mark(containerBlock.position);
       return {
         ok: false,
         summary: `Could not reach ${containerBlock.name} at (${containerBlock.position.x},${containerBlock.position.y},${containerBlock.position.z}).`,
@@ -370,7 +375,7 @@ export async function transferContainerItems(
       const richInfo = extractItemRichInfo(containerItem, registry, 4);
       if (richInfo) richItems.push(richInfo);
     }
-    memory.recordContainerContents(containerBlock.position, snapshotTotals);
+    worldRecord.recordContainerContents(containerBlock.position, snapshotTotals);
     const totalSlots = openContainer.inventoryStart ?? 27;
     const emptySlots = Math.max(0, totalSlots - openContainer.containerItems().length);
 
@@ -753,8 +758,4 @@ async function ensureFurnaceNearby(
     }
   }
   return null;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

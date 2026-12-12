@@ -1,9 +1,10 @@
 /**
- * Layer 2 (`motor/combat.ts`) — Combat burst (bow ranged aiming, melee weapon + off-hand shield
- * blocking, creeper standoff) and tactical threat-evasion primitives.
+ * Action Skill (`action/skills/combat.ts`) — Combat burst (bow ranged aiming, melee weapon +
+ * off-hand shield blocking, creeper standoff) and tactical threat-evasion primitives.
  *
- * Imports ONLY Layer 1 (`perception/*`) and Layer 2 (`motor/navigation.ts`, `motor/items.ts`).
- * Never imports `control/` or `runtime/`.
+ * Responsibility: Execute short, cancellable melee/ranged combat bursts and threat evasion.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or choose when
+ * to fight vs flee (`policy/*`).
  */
 
 import { unixNowMs } from "@omachine/body-sdk";
@@ -16,7 +17,8 @@ import {
   findBestWeaponName,
   findNearestHostiles,
   type HostileInfo,
-} from "../observation/read/sensors.js";
+} from "../../observation/read/sensors.js";
+import { delay } from "../../shared/timing.js";
 import { equipBestArmorAndShield } from "./items.js";
 import { buildDoorAwareMovements } from "./navigation.js";
 
@@ -244,8 +246,4 @@ export async function retreatFromThreats(
   return nearestRemaining && nearestRemaining.distance <= 10
     ? `Still evading ${nearestRemaining.name} (${nearestRemaining.distance.toFixed(1)}m)`
     : `Evaded ${closestThreat.name}`;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

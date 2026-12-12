@@ -29,6 +29,9 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import pvpPkg from "mineflayer-pvp";
 import toolPkg from "mineflayer-tool";
 
+import { UnreachableBlocks } from "../action/reachability.js";
+import { BlueprintBuilder } from "../action/skills/building.js";
+import { attachDoorNavigationHelper } from "../action/skills/navigation.js";
 import { attachLocalReflexes } from "../control/reflex.js";
 import { MinecraftTactics } from "../control/tactics.js";
 import {
@@ -36,8 +39,6 @@ import {
   type JoinServerParams,
   type MinecraftToolHost,
 } from "../control/tools.js";
-import { BlueprintManager } from "../motor/blueprint.js";
-import { attachDoorNavigationHelper } from "../motor/navigation.js";
 import { extractDisconnectReason } from "../observation/decode/text.js";
 import { attachInventorySyncGuard } from "../observation/ingest/inventory_resync.js";
 import { attachPacketIngest } from "../observation/ingest/packets.js";
@@ -81,7 +82,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly redactor = new SecretRedactor();
   private readonly memory = new WorldMemory();
   private readonly observationStore: ObservationStore;
-  private readonly blueprints = new BlueprintManager();
+  private readonly unreachableBlocks = new UnreachableBlocks();
+  private readonly blueprints = new BlueprintBuilder();
   private readonly tactics = new MinecraftTactics();
   private readonly chatBridge: MinecraftChatBridge;
   private readonly viewerPort?: number;
@@ -173,7 +175,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.observationStore;
   }
 
-  getBlueprints(): BlueprintManager {
+  getUnreachableBlocks(): UnreachableBlocks {
+    return this.unreachableBlocks;
+  }
+
+  getBlueprints(): BlueprintBuilder {
     return this.blueprints;
   }
 
@@ -251,7 +257,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
     if (command.directive_revision > this.lastDirectiveRevision) {
       this.memory.clearTabu();
-      this.memory.clearUnreachableBlocks();
+      this.unreachableBlocks.clear();
     }
     this.lastDirectiveRevision = command.directive_revision;
     this.lastCommandAtMs = unixNowMs();
@@ -278,7 +284,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       command.payload.axis_choices,
       command.directive_revision,
       {
-        memory: this.memory,
+        worldRecord: this.observationStore.worldRecord,
+        unreachable: this.unreachableBlocks,
         blueprints: this.blueprints,
         onActionFinished: (optionId, ok, detail, revision) => {
           this.memory.recordOutcome(optionId, ok, detail, revision);
@@ -574,6 +581,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.serverLabel = `${host}:${port}`;
     this.observationStore.eventLog.clear();
     this.memory.reset();
+    this.unreachableBlocks.clear();
     this.blueprints.clear();
     this.memory.setLandmark("spawn", bot.entity.position, "spawn", "Initial spawn point");
     this.wireBotEvents(bot);

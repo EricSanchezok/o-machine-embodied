@@ -124,8 +124,16 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
             violations.push(`${sourceFile} (${sourceMod}) -> ${targetFile} (${targetMod})`);
           }
           // observation/decode may only import observation/decode or knowledge/shared
-          if (sourceFile.startsWith("observation/decode/") && targetFile.startsWith("observation/") && !targetFile.startsWith("observation/decode/")) {
+          if (
+            sourceFile.startsWith("observation/decode/") &&
+            targetFile.startsWith("observation/") &&
+            !targetFile.startsWith("observation/decode/")
+          ) {
             violations.push(`${sourceFile} -> ${targetFile} (decode cannot depend on ${targetFile})`);
+          }
+          // action/skills/* may never import action/arbiter.ts
+          if (sourceFile.startsWith("action/skills/") && targetFile === "action/arbiter.ts") {
+            violations.push(`${sourceFile} -> ${targetFile} (skills cannot depend on arbiter)`);
           }
         } else if (sourceMod in LEGACY_RANK && targetMod in LEGACY_RANK) {
           if (LEGACY_RANK[targetMod]! > LEGACY_RANK[sourceMod]!) {

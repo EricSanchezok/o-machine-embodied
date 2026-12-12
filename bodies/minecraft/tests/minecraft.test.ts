@@ -6,6 +6,15 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
+import { UnreachableBlocks } from "../src/action/reachability.js";
+import { findReachableBlocks, isDigSafe } from "../src/action/skills/blocks.js";
+import { BlueprintBuilder, generatePresetVoxels } from "../src/action/skills/building.js";
+import {
+  buildDoorAwareMovements,
+  computeChunkSafeTravelRelay,
+  computeDoorClearCenter,
+  normalizeDoorWaypoints,
+} from "../src/action/skills/navigation.js";
 import { MinecraftTactics } from "../src/control/tactics.js";
 import { dispatchMinecraftTool } from "../src/control/tools.js";
 import { canHarvestBlockDynamic, classifyInteractableBlock } from "../src/knowledge/blocks.js";
@@ -13,14 +22,6 @@ import { isHostileMob, isVehicleOrMount } from "../src/knowledge/entities.js";
 import { findBestSafeFood, getSmeltOutput } from "../src/knowledge/items.js";
 import { searchAllRecipes } from "../src/knowledge/recipes.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
-import { findReachableBlocks, isDigSafe } from "../src/motor/blocks.js";
-import { BlueprintManager, generatePresetVoxels } from "../src/motor/blueprint.js";
-import {
-  buildDoorAwareMovements,
-  computeChunkSafeTravelRelay,
-  computeDoorClearCenter,
-  normalizeDoorWaypoints,
-} from "../src/motor/navigation.js";
 import { classifySystemMessage, extractAvailableCommands } from "../src/observation/decode/commands.js";
 import { extractEntityDisplayName } from "../src/observation/decode/entities.js";
 import { extractItemRichInfo } from "../src/observation/decode/items.js";
@@ -421,8 +422,9 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     // Concurrent Jev option must be cleanly deferred instead of killing Brain's active step.
     const status = tactics.executeOption(bot, "explore:N", {}, 1, {
-      memory: new WorldMemory(),
-      blueprints: new BlueprintManager(),
+      worldRecord: new WorldMemory(),
+      unreachable: new UnreachableBlocks(),
+      blueprints: new BlueprintBuilder(),
       onActionFinished: () => {},
       onCue: () => {},
     });
@@ -565,7 +567,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     memory.setLandmark("cave_base", new Vec3(30, 64, 30), "waypoint", "Iron cave");
     memory.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
 
-    const blueprints = new BlueprintManager();
+    const blueprints = new BlueprintBuilder();
     blueprints.registerBlueprint(fakeBot, {
       name: "tower",
       kind: "watchtower",
@@ -687,10 +689,10 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     // Regression: findReachableBlocks must handle Mineflayer's `b.position === null` pre-filter
     // and still reject cabin pillars via postFilter!
-    const mem = new WorldMemory();
+    const unreachable = new UnreachableBlocks();
     const logCandidates = findReachableBlocks(
       fakeBot,
-      mem,
+      unreachable,
       (b) => b.name === "oak_log" || b.name === "birch_log",
       24,
       6,
@@ -732,7 +734,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       }),
     ).toBe("");
 
-    const blueprints = new BlueprintManager();
+    const blueprints = new BlueprintBuilder();
     const bp = blueprints.registerBlueprint(fakeBot, { name: "tower", kind: "watchtower" });
     expect(Math.hypot(bp.origin.x - 6, bp.origin.z - 0)).toBeGreaterThanOrEqual(6);
     const wt = generatePresetVoxels("watchtower");
@@ -757,9 +759,10 @@ describe("@omachine/body-minecraft v0.5", () => {
     mem.clearTabu();
     expect(mem.isTabu("mine:diamond_ore", t0 + 200)).toBe(false);
 
-    mem.markBlockUnreachable(new Vec3(10, 64, 10), 10_000, t0);
-    expect(mem.isBlockUnreachable(new Vec3(10, 64, 10), t0 + 5_000)).toBe(true);
-    expect(mem.isBlockUnreachable(new Vec3(10, 64, 10), t0 + 12_000)).toBe(false);
+    const unreachable = new UnreachableBlocks();
+    unreachable.mark(new Vec3(10, 64, 10), 10_000, t0);
+    expect(unreachable.isUnreachable(new Vec3(10, 64, 10), t0 + 5_000)).toBe(true);
+    expect(unreachable.isUnreachable(new Vec3(10, 64, 10), t0 + 12_000)).toBe(false);
   });
 
   it("coalesces incoming player chat bursts and prunes player chat cues when Brain replies via chat()", async () => {

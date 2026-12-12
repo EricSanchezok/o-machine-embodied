@@ -1,9 +1,10 @@
 /**
- * Layer 2 (`motor/blocks.ts`) — Terrain, block placement, bed placement, mining,
+ * Action Skill (`action/skills/blocks.ts`) — Terrain, block placement, bed placement, mining,
  * crop harvesting/replanting, and stepped shaft excavation primitives.
  *
- * Imports ONLY Layer 0 (`protocol/inventory_sync.ts`), Layer 1 (`perception/*`),
- * and Layer 2 (`motor/navigation.ts`). Never imports `control/` or `runtime/`.
+ * Responsibility: Find reachable blocks (skipping `UnreachableBlocks`), safely dig/place blocks,
+ * harvest/replant mature crops, and excavate stepped shafts safely.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or manage landmarks.
  */
 
 import type { Bot } from "mineflayer";
@@ -17,10 +18,11 @@ import {
   isLogBlock,
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
-} from "../knowledge/blocks.js";
-import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
-import { countInventoryItem, isWildTreeLog } from "../observation/read/sensors.js";
-import type { WorldMemory } from "../perception/memory.js";
+} from "../../knowledge/blocks.js";
+import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { countInventoryItem, isWildTreeLog } from "../../observation/read/sensors.js";
+import { delay } from "../../shared/timing.js";
+import type { UnreachableBlocks } from "../reachability.js";
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
@@ -74,12 +76,12 @@ export function isDigSafe(bot: Bot, targetPosition: Vec3): boolean {
 
 /**
  * Finds the nearest reachable blocks matching `predicate` while skipping any coordinates
- * recently marked unreachable in `WorldMemory` and applying an optional live-block `postFilter`
+ * recently marked unreachable in `UnreachableBlocks` and applying an optional live-block `postFilter`
  * (guards against Mineflayer passing prototype blocks with `position === null` into `matching`).
  */
 export function findReachableBlocks(
   bot: Bot,
-  memory: WorldMemory,
+  unreachable: UnreachableBlocks,
   predicate: (block: NonNullable<ReturnType<Bot["blockAt"]>>) => boolean,
   maxDistance: number,
   maxCandidates = 8,
@@ -94,7 +96,7 @@ export function findReachableBlocks(
   });
   const reachable: Vec3[] = [];
   const sortedPositions = rawPositions
-    .filter((position) => !memory.isBlockUnreachable(position))
+    .filter((position) => !unreachable.isUnreachable(position))
     .sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
 
   for (const position of sortedPositions) {
@@ -467,11 +469,11 @@ export async function mineTargetBlocks(
     pos?: { x: number; y: number; z: number };
     count?: number;
     replant?: boolean;
-    memory: WorldMemory;
+    unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
 ): Promise<BlockActionOutcome> {
-  const { isCancelled, memory } = options;
+  const { isCancelled, unreachable } = options;
   const targetName = options.target?.trim();
   const desiredCount = Math.max(1, Math.min(16, Math.round(options.count ?? 1)));
   const shouldReplant = options.replant !== false;
@@ -495,7 +497,7 @@ export async function mineTargetBlocks(
       const searchDistance = isLogBlock(targetName) ? 32 : 24;
       const candidates = findReachableBlocks(
         bot,
-        memory,
+        unreachable,
         (block) => block.name === targetName,
         searchDistance,
         6,
@@ -526,7 +528,7 @@ export async function mineTargetBlocks(
         { timeoutMs: 9_000, isCancelled },
       );
       if (!reached && bot.entity.position.distanceTo(targetPosition) > 4.6) {
-        memory.markBlockUnreachable(targetPosition);
+        unreachable.mark(targetPosition);
         if (options.pos) {
           return {
             ok: false,
@@ -643,8 +645,4 @@ export async function digSteppedStoneShaft(
     ok: dugCount > 0,
     summary: `Dug ${dugCount} safe stepped block(s) searching for stone`,
   };
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

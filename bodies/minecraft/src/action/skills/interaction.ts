@@ -1,10 +1,11 @@
 /**
- * Layer 2 (`motor/interaction.ts`) — Unified world interaction primitive covering vehicles/mounts,
- * villagers/NPCs, animals, containers, beds, doors/gates/trapdoors, switches, and plugin blocks.
+ * Action Skill (`action/skills/interaction.ts`) — Unified world interaction primitive covering
+ * vehicles/mounts, villagers/NPCs, animals, containers, beds, doors/gates/trapdoors, switches,
+ * and plugin blocks.
  *
- * Imports ONLY Layer 0 (`protocol/inventory_sync.ts`), Layer 1 (`perception/*`),
- * and Layer 2 (`motor/navigation.ts`, `motor/blocks.ts`, `motor/items.ts`).
- * Never imports `control/` or `runtime/`.
+ * Responsibility: Walk within reach and interact with world blocks or entities, recording bed
+ * landmarks in `WorldRecord` and unreachable coordinates in `UnreachableBlocks`.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
 import type { Bot } from "mineflayer";
@@ -16,11 +17,13 @@ import {
   isBedBlock,
   isContainerBlock,
   isDoorLikeBlock,
-} from "../knowledge/blocks.js";
-import { isVehicleOrMount } from "../knowledge/entities.js";
-import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
-import { summarizeOpenWindow } from "../observation/read/scans.js";
-import type { WorldMemory } from "../perception/memory.js";
+} from "../../knowledge/blocks.js";
+import { isVehicleOrMount } from "../../knowledge/entities.js";
+import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { summarizeOpenWindow } from "../../observation/read/scans.js";
+import type { WorldRecord } from "../../observation/record/world_record.js";
+import { delay } from "../../shared/timing.js";
+import type { UnreachableBlocks } from "../reachability.js";
 import { type BlockActionOutcome, findReachableBlocks } from "./blocks.js";
 import { transferContainerItems } from "./items.js";
 import { navigateToGoal } from "./navigation.js";
@@ -39,11 +42,12 @@ export async function interactWithWorldTarget(
     pos?: { x: number; y: number; z: number };
     mode?: string;
     item?: string;
-    memory: WorldMemory;
+    worldRecord: WorldRecord;
+    unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
 ): Promise<BlockActionOutcome> {
-  const { isCancelled, memory } = options;
+  const { isCancelled, worldRecord, unreachable } = options;
   const targetName = options.target?.trim();
   const origin = bot.entity.position;
 
@@ -125,7 +129,7 @@ export async function interactWithWorldTarget(
   } else if (targetName) {
     const candidates = findReachableBlocks(
       bot,
-      memory,
+      unreachable,
       (block) =>
         block.name === targetName ||
         (targetName === "bed" && isBedBlock(block.name)) ||
@@ -139,7 +143,7 @@ export async function interactWithWorldTarget(
   } else {
     const candidates = findReachableBlocks(
       bot,
-      memory,
+      unreachable,
       (block) => classifyInteractableBlock(block.name) !== null,
       16,
       5,
@@ -166,7 +170,7 @@ export async function interactWithWorldTarget(
       { timeoutMs: 8_000, isCancelled },
     );
     if (!reached && bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
-      memory.markBlockUnreachable(targetBlock.position);
+      unreachable.mark(targetBlock.position);
       return {
         ok: false,
         summary: `Could not walk within reach of ${targetBlock.name} at (${targetBlock.position.x},${targetBlock.position.y},${targetBlock.position.z}).`,
@@ -187,7 +191,8 @@ export async function interactWithWorldTarget(
         y: freshBlock.position.y,
         z: freshBlock.position.z,
       },
-      memory,
+      worldRecord,
+      unreachable,
       isCancelled,
     });
   }
@@ -196,8 +201,8 @@ export async function interactWithWorldTarget(
   if (isBedBlock(freshBlock.name)) {
     const wrappedTick = (((bot.time?.timeOfDay ?? 0) % 24_000) + 24_000) % 24_000;
     const canSleepNow = wrappedTick >= 12_541 || bot.thunderState > 0;
-    memory.setLandmark("shelter", freshBlock.position, "shelter", "Bed / spawn point");
-    memory.setLandmark("respawn", freshBlock.position, "shelter", "Bed respawn point");
+    worldRecord.setLandmark("shelter", freshBlock.position, "shelter", "Bed / spawn point");
+    worldRecord.setLandmark("respawn", freshBlock.position, "shelter", "Bed respawn point");
     if (canSleepNow) {
       try {
         await bot.sleep(freshBlock);
@@ -286,8 +291,4 @@ export async function interactWithWorldTarget(
       ...(openWindow ? { open_window: openWindow } : {}),
     },
   };
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

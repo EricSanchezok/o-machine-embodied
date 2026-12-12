@@ -34,17 +34,22 @@ export * from "./projection/cerebellum_menu.js";
 export * from "./projection/perception_frame.js";
 export * from "./projection/salience.js";
 
+export * from "./action/arbiter.js";
+export * from "./action/reachability.js";
+export * from "./action/skills/blocks.js";
+export * from "./action/skills/building.js";
+export * from "./action/skills/chat.js";
+export * from "./action/skills/combat.js";
+export * from "./action/skills/interaction.js";
+export * from "./action/skills/items.js";
+export * from "./action/skills/locomotion.js";
+export * from "./action/skills/navigation.js";
+export * from "./action/skills/social.js";
+export * from "./action/space.js";
+
 export * from "./protocol/auth.js";
 
 export * from "./perception/memory.js";
-
-export * from "./motor/actions.js";
-export * from "./motor/blocks.js";
-export * from "./motor/blueprint.js";
-export * from "./motor/combat.js";
-export * from "./motor/interaction.js";
-export * from "./motor/items.js";
-export * from "./motor/navigation.js";
 
 export * from "./control/reflex.js";
 export * from "./control/tactics.js";

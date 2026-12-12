@@ -1,16 +1,10 @@
 /**
- * Layer 2 (`motor/navigation.ts`) — Door-aware, non-destructive movement, pathfinding,
+ * Action Skill (`action/skills/navigation.ts`) — Door-aware, non-destructive movement, pathfinding,
  * chunk-safe long-distance relays, and pit/water escape primitives.
  *
- * Fixes all four upstream `mineflayer-pathfinder` wooden-door bugs without touching
- * `node_modules` and without any hardcoded anti-grief house-block blacklist:
- * 1. Global `canDig = false` during movement/approach so walking never tunnels through walls/floors.
- * 2. Open wooden doors, fence gates, and trapdoors (`open === true`) are walkable (`safe = true, physical = false`).
- * 3. Closed hand-openable doors/gates (`*_door`, `*_fence_gate`, excluding `iron_door`) are
- *    navigable only when `allowOpenClosedDoors = true` (intentional movement, NEVER System-0).
- * 4. `normalizeDoorWaypoints` fixes `postProcessPath`'s `getPositionOnTopOf` `+1` Y lift bug.
- *
- * Imports ONLY Layer 1 (`perception/catalog.ts`). Never imports `control/` or `runtime/`.
+ * Responsibility: Configure `mineflayer-pathfinder` movements without tunneling (`canDig = false`),
+ * handle open/closed hand-openable doors cleanly, compute chunk-safe relays, and escape pits/water.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or mutate `WorldRecord`.
  */
 
 import type { Bot } from "mineflayer";
@@ -21,8 +15,9 @@ import {
   isDoorLikeBlock,
   isHandOpenableDoorLike,
   REPLACEABLE_BLOCK_NAMES,
-} from "../knowledge/blocks.js";
-import { getMinecraftRegistry } from "../knowledge/registry.js";
+} from "../../knowledge/blocks.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { delay } from "../../shared/timing.js";
 
 const { Movements } = pathfinderPkg;
 
@@ -445,8 +440,4 @@ export async function tryEscapePitOrWater(
   await delay(180);
   bot.setControlState("jump", false);
   return true;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

@@ -8,6 +8,7 @@
 import { type BodySessionHandle, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
+import { sendCommandAndCapture } from "../action/skills/chat.js";
 import type { SystemMessageKind } from "../observation/decode/commands.js";
 import { ChatIngest } from "../observation/ingest/chat.js";
 import { findNearestHostiles } from "../observation/read/sensors.js";
@@ -89,48 +90,14 @@ export class MinecraftChatBridge {
   /**
    * Sends a `/`-prefixed Minecraft command and captures immediate server response lines.
    */
-  async sendCommandAndCapture(command: string, maxWaitMs = 650): Promise<string[]> {
-    const bot = this.host.getBot();
-    if (!bot || !bot.entity) {
-      throw new Error(
-        "You are in the lobby. A server connection is required to play.",
-      );
-    }
-
-    const redactor = this.host.getRedactor();
-    const capturedLines: string[] = [];
-    return new Promise<string[]>((resolve) => {
-      let settled = false;
-      let quietTimer: ReturnType<typeof setTimeout> | null = null;
-      let releaseCapture = () => {};
-
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(hardTimeout);
-        if (quietTimer) clearTimeout(quietTimer);
-        releaseCapture();
-        resolve(capturedLines);
-      };
-
-      const onCapturedLine = (line: string) => {
-        const cleaned = redactor.scrub(line).trim();
-        if (!cleaned) return;
-        if (capturedLines.length < 12 && capturedLines[capturedLines.length - 1] !== cleaned) {
-          capturedLines.push(cleaned);
-        }
-        if (quietTimer) clearTimeout(quietTimer);
-        quietTimer = setTimeout(finish, 180);
-      };
-
-      const hardTimeout = setTimeout(finish, Math.max(150, maxWaitMs));
-      releaseCapture = this.ingest.captureCommandResponse(onCapturedLine);
-      try {
-        bot.chat(command);
-      } catch {
-        finish();
-      }
-    });
+  sendCommandAndCapture(command: string, maxWaitMs = 650): Promise<string[]> {
+    return sendCommandAndCapture(
+      this.host.getBot(),
+      command,
+      this.ingest,
+      this.host.getRedactor(),
+      maxWaitMs,
+    );
   }
 
   handleIncomingPlayerChat(username: string, message: string, channel: "chat" | "whisper"): void {

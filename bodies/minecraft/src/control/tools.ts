@@ -22,18 +22,18 @@ import {
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import type { UnreachableBlocks } from "../action/reachability.js";
+import type { BlueprintBuilder, BlueprintKind, VoxelSpec } from "../action/skills/building.js";
 import {
   type AtomicActionName,
   type AtomicActionParams,
   executeAtomicAction,
-} from "../motor/actions.js";
-import type { BlueprintKind, BlueprintManager, VoxelSpec } from "../motor/blueprint.js";
+} from "../action/space.js";
 import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
 import { executeWorldQuery, type QueryKind } from "../observation/read/query.js";
 import { captureHudSnapshot } from "../observation/read/scans.js";
 import { summarizeInventory } from "../observation/read/sensors.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import type { WorldMemory } from "../perception/memory.js";
 import type { AuthMode, ProfileStore } from "../protocol/auth.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 
@@ -51,9 +51,9 @@ export interface JoinServerParams {
 export interface MinecraftToolHost {
   getBot(): Bot | null;
   getServerLabel(): string | null;
-  getMemory(): WorldMemory;
   getObservationStore(): ObservationStore;
-  getBlueprints(): BlueprintManager;
+  getUnreachableBlocks(): UnreachableBlocks;
+  getBlueprints(): BlueprintBuilder;
   getProfiles(): ProfileStore;
   getRedactor(): SecretRedactor;
   getOnlinePlayers(): string[];
@@ -210,16 +210,17 @@ export async function dispatchMinecraftTool(
         await syncInventoryWithServer(bot);
         const position = bot.entity.position;
         const blueprintProgress = host.getBlueprints().evaluateProgress(bot);
-        const landmarks = host.getMemory().listLandmarks().map((landmark) => ({
+        const worldRecord = host.getObservationStore().worldRecord;
+        const landmarks = worldRecord.listLandmarks().map((landmark) => ({
           name: landmark.name,
           kind: landmark.kind,
           pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
         }));
-        const knownContainers = host.getMemory().listKnownContainers().map((container) => ({
+        const knownContainers = worldRecord.listKnownContainers().map((container) => ({
           pos: { x: container.pos.x, y: container.pos.y, z: container.pos.z },
           items: container.items,
         }));
-        const respawnLandmark = host.getMemory().getLandmark("respawn");
+        const respawnLandmark = worldRecord.getLandmark("respawn");
         const { commands: availableCommands, totalCount: totalCommands } =
           host.getObservationStore().getAvailableCommands();
         const onlinePlayers = host.getOnlinePlayers();
@@ -353,7 +354,8 @@ export async function dispatchMinecraftTool(
           `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
           async (isCancelled) =>
             executeAtomicAction(bot, actionParams, {
-              memory: host.getMemory(),
+              worldRecord: host.getObservationStore().worldRecord,
+              unreachable: host.getUnreachableBlocks(),
               isCancelled,
               onCue: (text) => host.pushCue(text),
               onGiftTossed: () => host.notifyGiftTossed(),
@@ -382,7 +384,9 @@ export async function dispatchMinecraftTool(
           );
         }
         const note = typeof args["note"] === "string" ? args["note"].trim() : undefined;
-        const landmark = host.getMemory().setLandmark(name, new Vec3(x, y, z), "waypoint", note);
+        const landmark = host
+          .getObservationStore()
+          .worldRecord.setLandmark(name, new Vec3(x, y, z), "waypoint", note);
         return okToolResult(
           command.call_id,
           `Pinned waypoint '${landmark.name}' at (${landmark.pos.x}, ${landmark.pos.y}, ${landmark.pos.z}). Cerebellum can now select travel_to:${landmark.name}.`,

@@ -1,18 +1,20 @@
 /**
- * Layer 2 (`motor/blueprint.ts`) — Architectural blueprint registry and interruptible incremental
- * builder (`starter_house`, `watchtower`, `shelter_box`, `bridge`, `fence_enclosure`,
- * `crafting_station`, or custom Brain-supplied voxels).
+ * Action Skill (`action/skills/building.ts`) — Architectural blueprint builder (`BlueprintBuilder`)
+ * supporting preset structures (`starter_house`, `watchtower`, `shelter_box`, `bridge`,
+ * `fence_enclosure`, `crafting_station`) and custom Brain-supplied voxels, constructed in
+ * interruptible incremental batches.
  *
- * Imports ONLY Layer 1 (`perception/catalog.ts`, `perception/sensors.ts`, `perception/snapshot.ts`)
- * and Layer 2 (`motor/blocks.ts`, `motor/items.ts`). Never imports `control/` or `runtime/`.
+ * Responsibility: Generate voxel plans, select clear build origins, evaluate progress, and place
+ * incremental construction batches via `action/skills/blocks.ts`.
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or emit protocol frames.
  */
 
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { REPLACEABLE_BLOCK_NAMES } from "../knowledge/blocks.js";
-import { countInventoryItem } from "../observation/read/sensors.js";
-import type { BlueprintProgress } from "../observation/read/snapshot.js";
+import { REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { countInventoryItem } from "../../observation/read/sensors.js";
+import type { BlueprintProgress } from "../../observation/read/snapshot.js";
 import { placeBlockAtPosition } from "./blocks.js";
 import { craftRecipeBatches } from "./items.js";
 
@@ -262,7 +264,7 @@ export function generatePresetVoxels(kind: BlueprintKind, length = 6): VoxelSpec
   return voxels;
 }
 
-export class BlueprintManager {
+export class BlueprintBuilder {
   private activeBlueprint: BlueprintDefinition | null = null;
 
   getActive(): BlueprintDefinition | null {

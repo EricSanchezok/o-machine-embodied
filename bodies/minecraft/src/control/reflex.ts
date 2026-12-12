@@ -13,8 +13,8 @@
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 
-import { equipBestArmorAndShield } from "../motor/items.js";
-import { buildDoorAwareMovements } from "../motor/navigation.js";
+import { equipBestArmorAndShield } from "../action/skills/items.js";
+import { buildDoorAwareMovements } from "../action/skills/navigation.js";
 import { isHostileMob, NEUTRAL_MOB_NAMES, RANGED_HOSTILE_NAMES } from "../knowledge/entities.js";
 import { computeEffectiveOxygen, findBestWeaponName } from "../observation/read/sensors.js";
 

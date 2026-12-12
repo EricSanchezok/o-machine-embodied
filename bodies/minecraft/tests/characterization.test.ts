@@ -17,8 +17,8 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BlueprintBuilder } from "../src/action/skills/building.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
-import { BlueprintManager } from "../src/motor/blueprint.js";
 import { executeWorldQuery, type QueryKind } from "../src/observation/read/query.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
 import { ObservationStore } from "../src/observation/record/store.js";
@@ -281,7 +281,7 @@ async function captureBaselineBundle() {
   memory.recordOutcome("explore:N", false, "Blocked", 3, FIXED_TIME_MS - 3_000);
   memory.recordOutcome("explore:N", false, "Blocked again", 3, FIXED_TIME_MS - 2_000);
 
-  const blueprints = new BlueprintManager();
+  const blueprints = new BlueprintBuilder();
   blueprints.registerBlueprint(bot, {
     name: "tower",
     kind: "watchtower",
