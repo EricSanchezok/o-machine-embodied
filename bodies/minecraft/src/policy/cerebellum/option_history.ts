@@ -33,7 +33,7 @@ const DEFAULT_OUTCOME_TTL_MS = 35_000;
 export class OptionHistory {
   private finished = false;
   private readonly completed = new Set<string>();
-  private readonly pending = new Map<string, string>();
+  private readonly pending = new Map<string, { detail: string; submittedAtMs: number }>();
   private readonly recentOutcomes: ActionOutcomeRecord[] = [];
   private readonly optionFailures = new Map<string, FailureTracker>();
 
@@ -45,8 +45,8 @@ export class OptionHistory {
     this.pending.clear();
   }
 
-  markPending(key: string, detail: string) {
-    this.pending.set(key, detail);
+  markPending(key: string, detail: string, nowMs = unixNowMs()) {
+    this.pending.set(key, { detail, submittedAtMs: nowMs });
   }
 
   resolve(key: string, once: boolean, finishAssignment = false) {
@@ -56,7 +56,7 @@ export class OptionHistory {
   }
 
   pendingEffects() {
-    return Array.from(this.pending.values());
+    return Array.from(this.pending, ([optionId, effect]) => ({ optionId, ...effect }));
   }
 
   blocks(key: string) {

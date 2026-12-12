@@ -41,8 +41,12 @@ import {
   rankCraftables,
 } from "./salience.js";
 
+// Keep evidence after the opportunity to call attention to a new result.
+const NEW_RESULT_WINDOW_MS = 5_000;
+
 export interface ProjectedOutcomeRecord {
   optionId: string;
+  timestampMs: number;
   ok: boolean;
   detail: string;
 }
@@ -51,7 +55,7 @@ export interface ProjectionContext {
   assignment?: import("@omachine/body-sdk").ProjectionContext;
   onMenu?: (menu: DecisionMenu) => void;
   movement?: unknown;
-  pendingEffects?: string[];
+  pendingEffects?: readonly { optionId: string; detail: string; submittedAtMs: number }[];
   controlRevision: number;
   interruption?: {
     control_revision: number;
@@ -336,7 +340,7 @@ function formatWorldSnapshotToFrame(
       },
       landmarks,
       recent_outcomes: recentOutcomes,
-      unconfirmed: metadata.pendingEffects ?? [],
+      unconfirmed: metadata.pendingEffects?.map((effect) => effect.detail) ?? [],
       active_option: metadata.activeExecution?.action_id ?? null,
       ...(metadata.interruption && { last_interruption: metadata.interruption }),
     },
@@ -367,10 +371,23 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
   for (const id of menu.actions.keys()) if (!permitted.has(id)) menu.actions.delete(id);
   context.onMenu?.(menu);
   const frame = formatWorldSnapshotToFrame(projectedView, menu.options, context);
-  const failure = context.recentOutcomes?.at(-1);
-  if (failure && !failure.ok) menu.topics.blocked = context.redactor.scrub(failure.detail);
-  if (context.pendingEffects?.length)
-    menu.topics.check = context.pendingEffects.join(" ").slice(0, 360);
+  if (!context.assignment?.params?.quiet) {
+    const since = projectedView.nowMs - NEW_RESULT_WINDOW_MS;
+    const failure = context.recentOutcomes?.at(-1);
+    if (failure && !failure.ok && failure.timestampMs >= since)
+      menu.topics.blocked = context.redactor.scrub(failure.detail);
+    const uncertain = context.pendingEffects?.filter(
+      (effect) =>
+        effect.submittedAtMs >= since && effect.optionId !== context.activeExecution?.action_id,
+    );
+    if (uncertain?.length)
+      menu.topics.check = context.redactor.scrub(
+        uncertain
+          .map((effect) => effect.detail)
+          .join(" ")
+          .slice(0, 360),
+      );
+  }
   if (context.assignment)
     frame.projection = {
       directive_revision: context.assignment.directive_revision,

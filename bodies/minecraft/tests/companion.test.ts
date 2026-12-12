@@ -437,7 +437,7 @@ describe("Company, ownership and coordination", () => {
     const log = new OptionHistory();
     log.markPending("give:Eric:apple", "Toss sent, receiver unknown");
     expect(log.blocks("give:Eric:apple")).toBe(true);
-    expect(log.pendingEffects()).toEqual(["Toss sent, receiver unknown"]);
+    expect(log.pendingEffects()).toMatchObject([{ detail: "Toss sent, receiver unknown" }]);
   });
   it("41 allows observation without offering unsolicited conversation", () => {
     const m = villagers().menu({ quiet: true, allowed: ["hold"] });
@@ -652,7 +652,7 @@ describe("Lifecycle and asynchronous decisions", () => {
     const log = new OptionHistory();
     log.markPending("give", "unconfirmed");
     log.resolve("place", true);
-    expect(log.pendingEffects()).toContain("unconfirmed");
+    expect(log.pendingEffects()).toMatchObject([{ detail: "unconfirmed" }]);
   });
   it("66 untrusted text cannot invent an action", () => {
     const w = world();
