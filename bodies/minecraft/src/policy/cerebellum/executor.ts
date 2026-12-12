@@ -10,7 +10,6 @@
  * `interface/` / `connection/`.
  */
 
-import type { ActiveExecution } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
@@ -28,6 +27,7 @@ import {
 } from "../../action/skills/locomotion.js";
 import {
   buildDoorAwareMovements,
+  escapeLava,
   isStuckInPitOrWater,
   tryEscapePitOrWater,
 } from "../../action/skills/navigation.js";
@@ -66,7 +66,7 @@ export interface CerebellumRuntime {
 }
 
 function shouldAllowOpenClosedDoorsForOption(optionId: string): boolean {
-  return optionId !== "hold_position" && optionId !== "flee_danger";
+  return optionId !== "hold_position" && optionId !== "flee_danger" && optionId !== "escape_lava";
 }
 
 export class CerebellumExecutor {
@@ -85,7 +85,10 @@ export class CerebellumExecutor {
     return this.directiveRevision;
   }
 
-  advanceDirectiveRevision(revision: number, unreachable?: UnreachableBlocks): "stale" | "advanced" | "same" {
+  advanceDirectiveRevision(
+    revision: number,
+    unreachable?: UnreachableBlocks,
+  ): "stale" | "advanced" | "same" {
     if (revision < this.directiveRevision) {
       return "stale";
     }
@@ -104,10 +107,6 @@ export class CerebellumExecutor {
     }
   }
 
-  getActiveExecution(bot: Bot | null): ActiveExecution | null {
-    return this.arbiter.getActiveExecution(bot);
-  }
-
   getLastAxisChoices(): Record<string, string> {
     return { ...this.axisChoices };
   }
@@ -124,11 +123,15 @@ export class CerebellumExecutor {
     directiveRevision: number,
     runtime: CerebellumRuntime,
   ): "executed" | "deferred" {
-    if (this.arbiter.isReflexActive() || this.arbiter.isBrainActionActive()) {
+    if (
+      this.arbiter.control.held ||
+      this.arbiter.isReflexActive() ||
+      this.arbiter.isBrainActionActive()
+    ) {
       return "deferred";
     }
 
-    const activeExecution = this.arbiter.getActiveExecution(bot);
+    const activeExecution = this.arbiter.getActiveExecution();
     const activeOptionId = this.arbiter.getActiveOptionId();
     const sameDirective = this.directiveRevision === directiveRevision;
 
@@ -164,6 +167,7 @@ export class CerebellumExecutor {
     // 2. Same-revision short atomic protection against minor Jev jitter.
     const isUrgentPreempt =
       optionId === "flee_danger" ||
+      optionId === "escape_lava" ||
       optionId.startsWith("protect:") ||
       optionId.startsWith("attack:") ||
       optionId.startsWith("eat:") ||
@@ -197,21 +201,21 @@ export class CerebellumExecutor {
       isStuckInPitOrWater(bot)
     ) {
       this.followGaze.reset();
-      return this.arbiter.runRecoveryManeuver(bot, async (isCancelled) => {
-        const escaped = await tryEscapePitOrWater(bot, isCancelled);
-        if (escaped) runtime.onCue("Climbed out of a pit/water hole automatically");
-      });
+      return this.arbiter.startCerebellumTask(
+        bot,
+        "recover_footing",
+        async ({ isCancelled, finish }) => {
+          const escaped = await tryEscapePitOrWater(bot, isCancelled);
+          finish(escaped, escaped ? "Regained footing" : "Could not regain footing");
+        },
+        { onFinished: (_, detail) => runtime.onCue(detail) },
+      );
     }
 
     // 4. Clean preemption for new option or new directive revision.
     this.followGaze.reset();
     this.axisChoices = { ...axisChoices };
     this.directiveRevision = directiveRevision;
-    const isContinuous =
-      optionId.startsWith("follow:") ||
-      optionId.startsWith("look_with:") ||
-      optionId.startsWith("travel_to:");
-
     const pace = axisChoices["movement_pace"] ?? "normal";
     const pathfinder = (
       bot as unknown as {
@@ -233,7 +237,6 @@ export class CerebellumExecutor {
       ({ isCancelled, finish }) =>
         this.dispatchOptionAsync(bot, optionId, isCancelled, finish, runtime),
       {
-        continuous: isContinuous,
         onFinished: (ok, detail) => {
           this.history.recordOutcome(optionId, ok, detail, directiveRevision);
           runtime.onActionFinished(optionId, ok, detail, directiveRevision);
@@ -251,6 +254,7 @@ export class CerebellumExecutor {
   ): Promise<void> {
     if (bot.isSleeping && !optionId.startsWith("interact:") && optionId !== "hold_position") {
       await bot.wake().catch(() => {});
+      if (isStale()) return;
     }
 
     if (optionId === "hold_position") {
@@ -331,6 +335,13 @@ export class CerebellumExecutor {
         callbacks: runtime,
       });
       finish(true, `Engaged ${targetThreat.name}`);
+      return;
+    }
+
+    if (optionId === "escape_lava") {
+      const escaped = await escapeLava(bot, isStale);
+      if (!isStale())
+        finish(escaped, escaped ? "Reached dry ground" : "Could not confirm dry ground");
       return;
     }
 
@@ -471,10 +482,7 @@ export class CerebellumExecutor {
         const weaponItem = bot.inventory.items().find((item) => item.name === weaponName);
         if (weaponItem) await bot.equip(weaponItem, "hand").catch(() => {});
       }
-      finish(
-        true,
-        `Equipped gear: ${equippedNames.join(", ") || weaponName || "already optimal"}`,
-      );
+      finish(true, `Equipped gear: ${equippedNames.join(", ") || weaponName || "already optimal"}`);
       return;
     }
 

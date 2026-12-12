@@ -443,17 +443,13 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     // System-0 reflex MUST still preempt immediately!
     let reflexRan = false;
-    arbiter.runReflex(
-      bot,
-      "reflex:escape_lava",
-      async () => {
-        reflexRan = true;
-      },
-      () => {},
-    );
+    arbiter.startReflex(bot, "surface_air", () => {
+      reflexRan = true;
+      return () => {};
+    });
     expect(reflexRan).toBe(true);
     resolveBrain?.();
-    await brainPromise;
+    await expect(brainPromise).rejects.toThrow("interrupted");
     expect(brainCancelledFlag).toBe(true);
   });
 

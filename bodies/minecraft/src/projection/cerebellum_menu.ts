@@ -54,6 +54,15 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
   };
 
   // 1. Acute Survival & Combat (highest priority, never truncated)
+  if (view.hazards.includes("in_lava")) {
+    pushCandidate({
+      id: "escape_lava",
+      label: "Swim toward nearby dry ground without digging or opening doors",
+      tags: ["survival", "escape"],
+      interruptible: true,
+      preempt_hysteresis: true,
+    });
+  }
   const activeHostiles = view.hostiles.filter(
     (hostile) => !hostile.is_neutral || hostile.distance <= 5.0,
   );

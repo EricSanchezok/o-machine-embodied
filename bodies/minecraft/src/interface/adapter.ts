@@ -4,7 +4,7 @@
  * `interface/`).
  *
  * Responsibility: Wire `MinecraftSession`, `ObservationStore` + ingest hooks, `projectPerceptionFrame`,
- * `BodyArbiter`, `CerebellumExecutor`, `attachLocalReflexes`, `dispatchMinecraftTool`, `BodyReporter`,
+ * `BodyArbiter`, `CerebellumExecutor`, `BreathingReflex`, `dispatchMinecraftTool`, `BodyReporter`,
  * vision capture, perception cadence throttling, and watchdog supervision.
  * Non-responsibility: Does NOT implement game sensing, salience scoring, motor skills, connection
  * protocols, or alert debouncing inline.
@@ -56,7 +56,7 @@ import {
 } from "../policy/brain/tools.js";
 import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
 import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_history.js";
-import { attachLocalReflexes } from "../policy/reflex/reflex.js";
+import { BreathingReflex } from "../policy/reflex/reflex.js";
 import { readWorldSnapshot } from "../observation/read/snapshot.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import { SecretRedactor } from "../shared/redaction.js";
@@ -81,7 +81,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly bodyId: string;
   private readonly redactor = new SecretRedactor();
   private readonly observationStore: ObservationStore;
-  private readonly arbiter = new BodyArbiter();
+  private readonly arbiter = new BodyArbiter(this.control);
   private readonly optionHistory = new OptionHistory();
   private readonly unreachableBlocks = new UnreachableBlocks();
   private readonly blueprints = new BlueprintBuilder();
@@ -102,6 +102,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private detachBotHooks: Array<() => void> = [];
   private sequence = 0;
   private lastCommandAtMs = 0;
+  private checkBreathing?: () => void;
   private lastGiftTossAtMs = 0;
   private lastPerceptionEmitMs = 0;
   private minPerceptionIntervalMs = 200;
@@ -128,8 +129,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.reporter = new BodyReporter({
       getBot: () => this.session.getBot(),
       getActiveSession: () => this.activeSession,
-      getActiveOptionId: () =>
-        this.arbiter.getActiveExecution(this.session.getBot())?.action_id ?? null,
+      getActiveOptionId: () => this.arbiter.getActiveExecution()?.action_id ?? null,
       log: (message) => this.log(message),
     });
     this.chatIngest = new ChatIngest(this.observationStore, this.redactor, {
@@ -150,9 +150,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       onBeforeSpawn: (bot) => {
         this.observationStore.clearConnectionState();
         this.detachPacketIngest?.();
-        this.detachPacketIngest = attachPacketIngest(bot, this.observationStore, this.redactor);
+        this.detachPacketIngest = attachPacketIngest(
+          bot,
+          this.observationStore,
+          this.redactor,
+          () => this.checkBreathing?.(),
+        );
       },
       onSpawned: (bot) => {
+        this.control.invalidate();
+        this.arbiter.lastInterruption = null;
         this.optionHistory.reset();
         this.unreachableBlocks.clear();
         this.blueprints.clear();
@@ -169,6 +176,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
       onAfterAuth: async (bot) => ({ viewerUrl: await this.ensureViewerStarted(bot) }),
       onWillDisconnect: (bot) => {
+        this.control.invalidate();
         this.cerebellum.stop(bot);
         this.reporter.clearPendingTimers();
         this.observationStore.clearConnectionState();
@@ -274,6 +282,23 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onExecute(command: BodyExecuteCommand): Promise<BodyExecuteAck> {
+    if (
+      command.control_revision !== this.control.revision ||
+      command.source_perception_sequence > this.sequence
+    ) {
+      return {
+        sequence: command.sequence,
+        status: "stale_dropped",
+        reason: "The decision's observation is no longer valid.",
+      };
+    }
+    if (this.control.held) {
+      return {
+        sequence: command.sequence,
+        status: "safety_rejected",
+        reason: "Control is on hold.",
+      };
+    }
     const revisionStatus = this.cerebellum.advanceDirectiveRevision(
       command.directive_revision,
       this.unreachableBlocks,
@@ -459,7 +484,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         bot &&
         this.lastCommandAtMs > 0 &&
         !this.arbiter.isBrainActionActive() &&
-        this.arbiter.getActiveExecution(bot) !== null &&
+        !this.arbiter.isReflexActive() &&
+        this.arbiter.getActiveExecution() !== null &&
         nowMs - this.lastCommandAtMs > this.watchdogMs
       ) {
         this.cerebellum.stop(bot);
@@ -538,7 +564,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         store: this.observationStore,
       }),
       blueprintProgress,
-      activeExecution: this.arbiter.getActiveExecution(bot),
+      activeExecution: this.arbiter.getActiveExecution(),
+      interruption: this.arbiter.lastInterruption
+        ? { ...this.arbiter.lastInterruption }
+        : undefined,
       recentOutcomes,
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
@@ -583,19 +612,42 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private wireBotHooks(bot: Bot): void {
     this.detachAllHooks(false);
+    const reflex = new BreathingReflex(this.arbiter, this.observationStore);
+    let queued = false;
+    const schedule = () => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (this.checkBreathing !== schedule || this.session.isAuthHandshakeInProgress()) return;
+        this.arbiter.recordMovement(bot);
+        const revision = this.control.revision;
+        reflex.update(bot);
+        if (this.control.revision !== revision)
+          setImmediate(() => {
+            if (this.checkBreathing === schedule) void this.emitPerceptionIfReady();
+          });
+      });
+    };
+    this.checkBreathing = schedule;
+    const timer = setInterval(schedule, 250);
+    const onRespawn = () => {
+      this.control.invalidate();
+      this.cerebellum.stop(bot);
+      this.arbiter.lastInterruption = null;
+      schedule();
+    };
+    bot._client.on("respawn", onRespawn);
     this.detachBotHooks = [
       attachDoorNavigationHelper(bot),
-      attachLocalReflexes(bot, this.arbiter, this.observationStore, {
-        onCue: (text) => {
-          this.pushCue(text);
-          void this.emitPerceptionIfReady();
-        },
-        onPreemptFinished: () => {
-          void this.emitPerceptionIfReady();
-        },
-      }),
+      () => {
+        clearInterval(timer);
+        this.checkBreathing = undefined;
+        bot._client.off("respawn", onRespawn);
+      },
       this.chatIngest.attach(bot),
       attachWorldEventIngest(bot, this.observationStore, {
+        onBodyUpdate: schedule,
         onObservedChange: () => {
           void this.emitPerceptionIfReady();
         },
@@ -604,6 +656,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         },
         onDeath: () => {
           this.cerebellum.stop(bot);
+          this.control.invalidate();
           this.reporter.reportDeath();
         },
       }),

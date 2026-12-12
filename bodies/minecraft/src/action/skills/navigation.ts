@@ -19,7 +19,7 @@ import {
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { delay } from "../../shared/timing.js";
 
-const { Movements } = pathfinderPkg;
+const { Movements, goals } = pathfinderPkg;
 
 export interface MovementBuildOptions {
   /** Allow opening closed hand-openable doors/gates during intentional movement (default true). */
@@ -144,9 +144,7 @@ export function buildDoorAwareMovements(
  * Computes the walkable center offset `(offsetX, offsetZ)` inside a 1x1 door block that avoids
  * the thin 0.1875 door leaf so the bot does not snag on the doorframe.
  */
-export function computeDoorClearCenter(
-  shapes: readonly number[][] | undefined,
-): [number, number] {
+export function computeDoorClearCenter(shapes: readonly number[][] | undefined): [number, number] {
   if (!shapes || shapes.length === 0) return [0.5, 0.5];
   const firstShape = shapes[0];
   if (!firstShape || firstShape.length < 6) return [0.5, 0.5];
@@ -324,7 +322,7 @@ export async function navigateToGoal(
     await new Promise<void>((resolve, reject) => {
       const timeoutHandle = setTimeout(() => {
         try {
-          pathfinder.setGoal(null);
+          if (!options.isCancelled?.()) pathfinder.setGoal(null);
         } catch {
           // Ignore pathfinder stop errors after disconnect.
         }
@@ -344,7 +342,7 @@ export async function navigateToGoal(
     return !options.isCancelled?.();
   } catch {
     try {
-      pathfinder.setGoal(null);
+      if (!options.isCancelled?.()) pathfinder.setGoal(null);
     } catch {
       // Ignore pathfinder stop errors after disconnect.
     }
@@ -387,6 +385,53 @@ export function computeChunkSafeTravelRelay(
   };
 }
 
+export function startAscent(bot: Bot): () => void {
+  bot.setControlState("jump", true);
+  return () => bot.setControlState("jump", false);
+}
+
+/** A chosen escape route. Only arrival on the observed landing counts as success. */
+export async function escapeLava(bot: Bot, isCancelled: () => boolean): Promise<boolean> {
+  if (isCancelled() || !bot.entity) return false;
+  const immersed = () =>
+    (bot.entity as Bot["entity"] & { isInLava?: boolean }).isInLava ||
+    bot.blockAt(bot.entity.position.floored())?.name === "lava";
+  if (!immersed()) return false;
+  const dry = (p: Vec3) => {
+    const support = bot.blockAt(p);
+    return (
+      support?.boundingBox === "block" &&
+      !["magma_block", "campfire", "cactus", "fire", "lava"].includes(support.name) &&
+      [1, 2].every((d) => ["air", "cave_air"].includes(bot.blockAt(p.offset(0, d, 0))?.name ?? ""))
+    );
+  };
+  const landing = bot.findBlock({
+    maxDistance: 8,
+    matching: (block) => block.boundingBox === "block",
+    useExtraInfo: (block) => dry(block.position),
+  })?.position;
+  if (!landing || isCancelled()) return false;
+  const goal = landing.offset(0, 1, 0);
+  const release = startAscent(bot);
+  try {
+    const arrived = await navigateToGoal(bot, new goals.GoalBlock(goal.x, goal.y, goal.z), {
+      timeoutMs: 2200,
+      pace: "urgent",
+      allowOpenClosedDoors: false,
+      isCancelled,
+    });
+    return (
+      !isCancelled() &&
+      arrived &&
+      dry(landing) &&
+      !immersed() &&
+      bot.entity.position.floored().equals(goal)
+    );
+  } finally {
+    if (!isCancelled()) release();
+  }
+}
+
 export function isStuckInPitOrWater(bot: Bot): boolean {
   if (!bot.entity) return false;
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) return true;
@@ -407,15 +452,13 @@ export function isStuckInPitOrWater(bot: Bot): boolean {
 /**
  * Escapes a 1-block pit or water pocket by swimming forward or jumping and pillaring one block up.
  */
-export async function tryEscapePitOrWater(
-  bot: Bot,
-  isCancelled: () => boolean,
-): Promise<boolean> {
+export async function tryEscapePitOrWater(bot: Bot, isCancelled: () => boolean): Promise<boolean> {
   if (!bot.entity || isCancelled()) return false;
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) {
     bot.setControlState("jump", true);
     bot.setControlState("forward", true);
     await delay(1_200);
+    if (isCancelled()) return false;
     bot.setControlState("jump", false);
     bot.setControlState("forward", false);
     return true;
@@ -430,14 +473,17 @@ export async function tryEscapePitOrWater(
   const blockBelow = bot.blockAt(bot.entity.position.floored().offset(0, -1, 0));
   if (!blockBelow || REPLACEABLE_BLOCK_NAMES.has(blockBelow.name)) return false;
   await bot.equip(pillarBlock, "hand").catch(() => {});
+  if (isCancelled()) return false;
   bot.setControlState("jump", true);
   await delay(220);
+  if (isCancelled()) return false;
   try {
     await bot.placeBlock(blockBelow, new Vec3(0, 1, 0));
   } catch {
     // Ignore occasional Paper anti-cheat block-place rejection mid-jump.
   }
   await delay(180);
+  if (isCancelled()) return false;
   bot.setControlState("jump", false);
   return true;
 }

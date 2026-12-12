@@ -126,6 +126,7 @@ export function attachPacketIngest(
       }
       if (kind === "position") {
         store.positionCorrection++;
+        store.previousAir = null;
         store.lastMotion = null;
         onSelfUpdate?.();
       }

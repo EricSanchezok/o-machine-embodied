@@ -295,7 +295,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   );
 
   const hazards: string[] = [];
-  if ((bot.entity as unknown as { isInLava?: boolean }).isInLava) hazards.push("in_lava");
+  if ((bot.entity as unknown as { isInLava?: boolean }).isInLava || bot.blockAt(position.floored())?.name === "lava") hazards.push("in_lava");
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
   if (isSubmerged && oxygen !== null && oxygen < 14) hazards.push("low_oxygen");
   if (lightLevel !== null && lightLevel <= 7) hazards.push("dark_area_needs_torch");

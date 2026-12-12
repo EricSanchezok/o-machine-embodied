@@ -45,6 +45,13 @@ export interface ProjectedOutcomeRecord {
 
 export interface ProjectionContext {
   controlRevision: number;
+  interruption?: {
+    control_revision: number;
+    reason: string;
+    interrupted_action: string | null;
+    effects: string;
+    outcome: string;
+  };
   snapshot: WorldSnapshot;
   blueprintProgress: BlueprintProgress | null;
   activeExecution: ActiveExecution | null;
@@ -269,6 +276,7 @@ function formatWorldSnapshotToFrame(
       landmarks,
       recent_outcomes: recentOutcomes,
       active_option: metadata.activeExecution?.action_id ?? null,
+      ...(metadata.interruption && { last_interruption: metadata.interruption }),
     },
     tensors: [],
     frames: [],

@@ -17,6 +17,7 @@ import type { ObservationStore } from "../record/store.js";
 
 export interface WorldEventIngestCallbacks {
   onObservedChange?: () => void;
+  onBodyUpdate?: () => void;
   onLowHealth?: (event: { health: number; threatNote: string }) => void;
   onDeath?: () => void;
 }
@@ -125,6 +126,7 @@ export function attachWorldEventIngest(
   ) => {
     if (!before) return;
     const pos = before.position;
+    if (bot.entity && pos.distanceTo(bot.entity.position) < 5) callbacks.onBodyUpdate?.();
     const previousRef = store.blockRef(pos);
     const key = [pos.x, pos.y, pos.z].join(",");
     if (before.name !== after?.name) {
@@ -172,6 +174,7 @@ export function attachWorldEventIngest(
       rising:
         !!previous && observedAtMs - previous.observedAtMs < 300 && position.y > previous.y + 0.005,
     };
+    callbacks.onBodyUpdate?.();
     store.record(
       "player_motion",
       {

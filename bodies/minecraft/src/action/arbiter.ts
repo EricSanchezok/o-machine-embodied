@@ -1,25 +1,14 @@
-/**
- * Action (`action/arbiter.ts`) — Single execution arbiter enforcing strict priority across the
- * three policy layers:
- *   System-0 Reflex (`runReflex`) > System-2 Brain (`runBrainAction`) > System-1 Cerebellum (`startCerebellumTask`).
- *
- * Responsibility: Hold the single active execution lock, cancel superseded tasks cleanly on
- * preemption or `stopAll`, track active execution elapsed time & stall detection, and defer
- * System-1 tasks whenever System-0 or System-2 owns the body.
- * Non-responsibility: Does NOT parse option IDs (`policy/cerebellum/executor.ts`), decide what
- * action to take (`policy/*`), or implement motor skills (`action/skills/*`).
- */
-
-import { type ActiveExecution, unixNowMs } from "@omachine/body-sdk";
+/** One actuator owner. Async continuations must still own their original execution. */
+import { type ActiveExecution, BodyControl, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-interface ArbiterState {
-  activeOptionId: string | null;
+interface Execution {
+  owner: "reflex" | "brain" | "cerebellum";
+  actionId: string;
   startedAtMs: number;
   lastProgressAtMs: number;
   lastPosition: Vec3 | null;
-  continuous: boolean;
 }
 
 export interface CerebellumTaskContext {
@@ -28,57 +17,73 @@ export interface CerebellumTaskContext {
 }
 
 export class BodyArbiter {
-  private runToken = 0;
-  private reflexActive = false;
-  private brainActionActive = false;
-  private brainActionLabel: string | null = null;
-  private state: ArbiterState = {
-    activeOptionId: null,
-    startedAtMs: 0,
-    lastProgressAtMs: 0,
-    lastPosition: null,
-    continuous: false,
-  };
+  private current: Execution | null = null;
+  lastInterruption: {
+    control_revision: number;
+    reason: string;
+    interrupted_action: string | null;
+    effects: "unconfirmed" | "none";
+    outcome: string;
+  } | null = null;
+
+  constructor(readonly control = new BodyControl()) {}
 
   isReflexActive(): boolean {
-    return this.reflexActive;
+    return this.current?.owner === "reflex";
   }
 
   isBrainActionActive(): boolean {
-    return this.brainActionActive;
+    return this.current?.owner === "brain";
   }
 
   getActiveOptionId(): string | null {
-    return this.state.activeOptionId;
+    return this.current?.actionId ?? null;
   }
 
-  getActiveExecution(bot: Bot | null): ActiveExecution | null {
-    if (!this.state.activeOptionId || !bot?.entity) return null;
-    const nowMs = unixNowMs();
-    const botPosition = bot.entity.position;
-    if (!this.state.lastPosition || botPosition.distanceTo(this.state.lastPosition) > 0.5) {
-      this.state.lastPosition = botPosition.clone();
-      this.state.lastProgressAtMs = nowMs;
+  recordMovement(bot: Bot): void {
+    const action = this.current;
+    if (!action || !bot.entity) return;
+    const { position } = bot.entity;
+    if (!action.lastPosition || position.distanceTo(action.lastPosition) > 0.5) {
+      action.lastPosition = position.clone();
+      action.lastProgressAtMs = unixNowMs();
     }
-    const elapsedMs = Math.max(0, nowMs - this.state.startedAtMs);
-    const exemptFromStall =
-      this.state.activeOptionId === "hold_position" ||
-      this.state.activeOptionId.startsWith("follow:") ||
-      this.state.activeOptionId.startsWith("look_with:") ||
-      this.brainActionActive;
-    const stalled = !exemptFromStall && nowMs - this.state.lastProgressAtMs > 12_000;
+  }
+
+  getActiveExecution(): ActiveExecution | null {
+    const action = this.current;
+    if (!action) return null;
+    const now = unixNowMs();
+    const id = action.actionId;
+    const stationary =
+      id === "hold_position" || id.startsWith("follow:") || id.startsWith("look_with:");
     return {
-      action_id: this.state.activeOptionId,
-      elapsed_ms: elapsedMs,
-      interruptible: !this.state.activeOptionId.startsWith("eat:") && !this.brainActionActive,
-      stalled,
+      action_id: id,
+      elapsed_ms: now - action.startedAtMs,
+      interruptible: action.owner === "cerebellum" && !id.startsWith("eat:"),
+      stalled:
+        action.owner === "cerebellum" && !stationary && now - action.lastProgressAtMs > 12_000,
     };
   }
 
+  private begin(bot: Bot, owner: Execution["owner"], actionId: string): Execution {
+    this.stopAll(bot);
+    if (owner !== "cerebellum") this.control.invalidate();
+    const now = unixNowMs();
+    this.current = {
+      owner,
+      actionId,
+      startedAtMs: now,
+      lastProgressAtMs: now,
+      lastPosition: bot.entity?.position.clone() ?? null,
+    };
+    return this.current;
+  }
+
   stopAll(bot: Bot | null): void {
-    this.runToken += 1;
-    this.state.activeOptionId = null;
-    this.state.continuous = false;
+    if (this.isReflexActive() && this.lastInterruption) this.lastInterruption.outcome = "cancelled";
+    if (this.current && this.current.owner !== "cerebellum") this.control.invalidate();
+    this.current = null;
     if (!bot) return;
     try {
       const pathfinder = (
@@ -111,148 +116,85 @@ export class BodyArbiter {
     }
   }
 
-  /**
-   * Highest-priority System-0 reflex preemption: cancels both System-1 and System-2 immediately.
-   */
-  runReflex(
+  startReflex(
     bot: Bot,
-    label: string,
-    action: () => Promise<void>,
-    onDone?: () => void,
-  ): boolean {
-    if (this.reflexActive) return false;
-    this.brainActionActive = false;
-    this.brainActionLabel = null;
-    this.stopAll(bot);
-    this.reflexActive = true;
-    const token = ++this.runToken;
-    const nowMs = unixNowMs();
-    this.state = {
-      activeOptionId: label,
-      startedAtMs: nowMs,
-      lastProgressAtMs: nowMs,
-      lastPosition: bot.entity ? bot.entity.position.clone() : null,
-      continuous: false,
+    reason: string,
+    start: () => () => void,
+  ): ((outcome: string) => void) | null {
+    if (this.isReflexActive() || !this.control.allowsLocalProtection || !bot.entity) return null;
+    const interrupted = this.getActiveOptionId();
+    const action = this.begin(bot, "reflex", reason);
+    this.lastInterruption = {
+      control_revision: this.control.revision,
+      reason,
+      interrupted_action: interrupted,
+      effects: interrupted ? "unconfirmed" : "none",
+      outcome: "active",
     };
-    void action()
-      .catch(() => {})
-      .finally(() => {
-        this.reflexActive = false;
-        if (this.runToken === token) {
-          this.state.activeOptionId = null;
-        }
-        onDone?.();
-      });
-    return true;
+    let release: () => void;
+    try {
+      release = start();
+    } catch (error) {
+      this.stopAll(bot);
+      throw error;
+    }
+    return (outcome) => {
+      if (this.current !== action) return;
+      this.current = null;
+      this.control.invalidate();
+      if (this.lastInterruption) this.lastInterruption.outcome = outcome;
+      release();
+    };
   }
 
-  /**
-   * Executes a System-2 Brain precision `act(...)` call under an exclusive lock so Brain and
-   * Cerebellum never fight over control, while still yielding immediately to System-0 reflexes.
-   */
   async runBrainAction<T>(
     bot: Bot,
     label: string,
     action: (isCancelled: () => boolean) => Promise<T>,
     externalCancelled?: () => boolean,
   ): Promise<T> {
-    if (this.reflexActive) {
-      throw new Error("Local safety reflex is currently active; retry once safe.");
+    if (
+      this.control.held ||
+      this.isReflexActive() ||
+      this.isBrainActionActive() ||
+      externalCancelled?.()
+    ) {
+      throw new Error("Cannot start this action now. Check the current situation before retrying.");
     }
-    this.stopAll(bot);
-    this.brainActionActive = true;
-    this.brainActionLabel = label;
-    const token = ++this.runToken;
-    const nowMs = unixNowMs();
-    this.state = {
-      activeOptionId: `brain:${label}`,
-      startedAtMs: nowMs,
-      lastProgressAtMs: nowMs,
-      lastPosition: bot.entity ? bot.entity.position.clone() : null,
-      continuous: false,
-    };
-
-    const isCancelled = () =>
-      this.runToken !== token ||
-      this.reflexActive ||
-      !bot.entity ||
-      Boolean(externalCancelled?.());
-
+    const execution = this.begin(bot, "brain", `brain:${label}`);
+    const isCancelled = () => this.current !== execution || !bot.entity || !!externalCancelled?.();
     try {
-      return await action(isCancelled);
+      const result = await action(isCancelled);
+      if (isCancelled()) throw new Error("Action interrupted. Check its effect before retrying.");
+      return result;
     } finally {
-      if (this.runToken === token) {
-        this.state.activeOptionId = null;
-        this.state.continuous = false;
-      }
-      if (this.brainActionLabel === label) {
-        this.brainActionActive = false;
-        this.brainActionLabel = null;
+      if (this.current === execution) {
+        if (externalCancelled?.()) this.stopAll(bot);
+        else {
+          this.current = null;
+          this.control.invalidate();
+        }
       }
     }
   }
 
-  /**
-   * Starts a System-1 Cerebellum task, returning `"deferred"` if System-0 reflex or System-2
-   * Brain currently holds the body lock.
-   */
   startCerebellumTask(
     bot: Bot,
     optionId: string,
     task: (context: CerebellumTaskContext) => Promise<void>,
-    options: {
-      continuous?: boolean;
-      onFinished: (ok: boolean, detail: string) => void;
-    },
+    options: { onFinished: (ok: boolean, detail: string) => void },
   ): "executed" | "deferred" {
-    if (this.reflexActive || this.brainActionActive) {
-      return "deferred";
-    }
-    this.stopAll(bot);
-    const token = ++this.runToken;
-    const nowMs = unixNowMs();
-    this.state = {
-      activeOptionId: optionId,
-      startedAtMs: nowMs,
-      lastProgressAtMs: nowMs,
-      lastPosition: bot.entity ? bot.entity.position.clone() : null,
-      continuous: Boolean(options.continuous),
-    };
-
-    const isCancelled = () => this.runToken !== token || !bot.entity;
+    if (this.control.held || this.isReflexActive() || this.isBrainActionActive()) return "deferred";
+    const action = this.begin(bot, "cerebellum", optionId);
+    const isCancelled = () => this.current !== action || !bot.entity;
     const finish = (ok: boolean, detail: string) => {
-      if (this.runToken === token) {
-        this.state.activeOptionId = null;
-        this.state.continuous = false;
-        options.onFinished(ok, detail);
-      }
+      if (this.current !== action) return;
+      this.current = null;
+      options.onFinished(ok, detail);
     };
-
-    void task({ isCancelled, finish }).catch((error) => {
-      if (this.runToken === token) {
-        this.state.activeOptionId = null;
-        this.state.continuous = false;
-        const detail = error instanceof Error ? error.message : String(error);
-        options.onFinished(false, detail);
-      }
-    });
-    return "executed";
-  }
-
-  /**
-   * Runs an untracked recovery maneuver (e.g. pit/water escape) while keeping `activeOptionId`
-   * cleared, yielding if System-0 or System-2 is currently active.
-   */
-  runRecoveryManeuver(
-    bot: Bot,
-    maneuver: (isCancelled: () => boolean) => Promise<void>,
-  ): "executed" | "deferred" {
-    if (this.reflexActive || this.brainActionActive) {
-      return "deferred";
-    }
-    this.stopAll(bot);
-    const token = ++this.runToken;
-    void maneuver(() => this.runToken !== token || !bot.entity).catch(() => {});
+    void task({ isCancelled, finish }).catch((error) =>
+      finish(false, error instanceof Error ? error.message : String(error)),
+    );
     return "executed";
   }
 }

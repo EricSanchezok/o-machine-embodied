@@ -1,7 +1,7 @@
 # Restrict autonomous preemption to bounded local protection
 
 ## Status
-Proposed
+Accepted
 Class: architecture
 
 ## Context and Problem Statement
