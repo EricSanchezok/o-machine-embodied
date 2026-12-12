@@ -4,10 +4,11 @@
  *
  * Responsibility: Declare the `om-body/0-alpha` body identity, 8 domain tools, 3 media streams,
  * 3 decision axes, escalation codes, and `minecraft-ops` skill loaded from `SKILL.md`.
- * Non-responsibility: Zero runtime side effects or internal imports so `om-body-check --module ./src/interface/handshake.ts`
+ * Non-responsibility: Zero runtime side effects so `om-body-check --module ./src/interface/handshake.ts`
  * validates offline cleanly.
  */
 
+import { querySchema } from "../observation/read/query_params.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,8 +62,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           server_password: {
             type: "string",
-            description:
-              "Optional server password for authentication. Never repeat it in chat.",
+            description: "Optional server password for authentication. Never repeat it in chat.",
           },
           profile: {
             type: "string",
@@ -72,8 +72,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           save_profile: {
             type: "string",
             minLength: 1,
-            description:
-              "Optional profile name to persist these connection settings.",
+            description: "Optional profile name to persist these connection settings.",
           },
         },
         additionalProperties: false,
@@ -95,7 +94,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "server_status",
       description:
-        "Read-only compact snapshot of connection status, coordinates, vitals, inventory totals, online_players, permitted available_commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
+        "Read-only compact snapshot of connection status, coordinates, vitals, inventory totals, online_players, recently advertised commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
       params_schema: {
         type: "object",
         properties: {},
@@ -125,56 +124,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "query",
       description:
-        "Read matching recipes, nearby blocks, entities, containers, inventory, HUD, open windows or allowed server commands. Use for exact details missing from the current view.",
-      params_schema: {
-        type: "object",
-        required: ["kind"],
-        properties: {
-          kind: {
-            type: "string",
-            enum: [
-              "recipes",
-              "blocks",
-              "entities",
-              "containers",
-              "inventory",
-              "commands",
-              "hud",
-              "window",
-            ],
-            description: "What world/catalog surface to inspect.",
-          },
-          query: {
-            type: "string",
-            description:
-              "Optional case-insensitive substring filter (e.g. 'door', 'terracotta', 'tpa', 'iron').",
-          },
-          radius: {
-            type: "integer",
-            minimum: 1,
-            maximum: 32,
-            description: "Search radius in blocks for blocks/entities/containers (default 16, max 32).",
-          },
-          craftable_only: {
-            type: "boolean",
-            description:
-              "For kind='recipes': return only recipes craftable right now with current inventory and nearby/carried crafting_table.",
-          },
-          interactable_only: {
-            type: "boolean",
-            description:
-              "For kind='blocks': return only interactable blocks (doors, containers, beds, levers, buttons, stations, etc.).",
-          },
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 150,
-            description:
-              "Maximum entries to return (default 40, max 150); response always includes total_matched and truncated.",
-          },
-        },
-        additionalProperties: false,
-      },
+        "Inspect the world without interacting. Use players for the announced roster, entities for tracked locations, and changes for events since a revision. For incomplete areas, narrow the search. Continue long results with next_cursor.",
+      params_schema: querySchema,
       interrupt_policy: "cancel",
     },
     {
@@ -227,8 +178,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           entity_id: {
             type: "integer",
-            description:
-              "Exact entity ID for an interaction, when known.",
+            description: "Exact entity ID for an interaction, when known.",
           },
           count: {
             type: "integer",
@@ -253,7 +203,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           replant: {
             type: "boolean",
-            description: "For action='mine' on mature crops: automatically replant seeds (default true).",
+            description:
+              "For action='mine' on mature crops: automatically replant seeds (default true).",
           },
           item: {
             type: "string",
@@ -267,8 +218,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "pin_waypoint",
-      description:
-        "Save a named location for future travel. Saving it does not move you.",
+      description: "Save a named location for future travel. Saving it does not move you.",
       params_schema: {
         type: "object",
         required: ["name", "x", "z"],

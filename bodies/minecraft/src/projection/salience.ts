@@ -10,33 +10,21 @@
  * Cerebellum tabu lists, or emit `om-body` protocol frames.
  */
 
-import type { Bot } from "mineflayer";
-import { Vec3 } from "vec3";
-
-import {
-  canHarvestBlockDynamic,
-  classifyInteractableBlock,
-  isFurnaceBlock,
-  isLogBlock,
-} from "../knowledge/blocks.js";
-import {
-  getSmeltOutput,
-  pickBestFuelInInventory,
-  RAW_MEAT_TO_COOKED,
-} from "../knowledge/items.js";
-import { type RecipeSearchEntry, searchAllRecipes } from "../knowledge/recipes.js";
+import type { Vec3 } from "vec3";
+import { isLogBlock } from "../knowledge/blocks.js";
+import { getSmeltOutput, RAW_MEAT_TO_COOKED } from "../knowledge/items.js";
+import type { RecipeSearchEntry } from "../knowledge/recipes.js";
 import {
   COMPASS_DIRECTIONS,
   getCompassDirectionFromDelta,
   isBuiltBlockName,
-  isWildTreeLog,
   type NearbyInteractable,
   type NearbyPlayerFact,
 } from "../observation/read/sensors.js";
 import type { ObservedEvent } from "../observation/record/event_log.js";
-import type { DynamicRecipeRegistry } from "../observation/record/server_recipes.js";
 
 export interface NearbyPlayerInfo {
+  ref: string | null;
   username: string;
   distance_m: number;
   relative_dir: string;
@@ -48,15 +36,16 @@ export interface NearbyPlayerInfo {
   is_sneaking: boolean;
   looking_at: string;
   held_item: string | null;
-  under_attack_by: string[];
+  nearby_threats: string[];
 }
 
 export function deriveSkyMood(
-  weather: "clear" | "rain" | "thunder",
-  timePhase: "dawn" | "day" | "dusk" | "night",
+  weather: "unknown" | "clear" | "rain" | "thunder",
+  timePhase: "unknown" | "dawn" | "day" | "dusk" | "night",
 ): string {
   if (weather === "thunder") return "stormy_thunder";
   if (weather === "rain") return "rainy_overcast";
+  if (weather === "unknown" || timePhase === "unknown") return "unknown";
   if (timePhase === "dusk") return "golden_sunset";
   if (timePhase === "dawn") return "soft_dawn";
   if (timePhase === "night") return "starry_night";
@@ -104,7 +93,7 @@ export function rankNearbyInteractables(
 }
 
 export function describePlayerGaze(
-  bot: Bot,
+  samples: NearbyPlayerFact["gazeSamples"],
   playerPosition: Vec3,
   playerYaw: number,
   playerPitch: number,
@@ -129,17 +118,12 @@ export function describePlayerGaze(
 
   let sawWater = false;
   let sawTrees = false;
-  for (const stepDistance of [3, 6, 9, 13]) {
-    const probePos = playerPosition
-      .offset(forwardX * stepDistance, 1.62 + forwardY * stepDistance, forwardZ * stepDistance)
-      .floored();
-    const block = bot.blockAt(probePos);
-    if (!block || block.name === "air" || block.name === "cave_air") continue;
-    if (isBuiltBlockName(block.name)) {
-      return `facing ${compass}, looking at ${block.name} structure (${stepDistance}m)`;
-    }
-    if (block.name === "water") sawWater = true;
-    else if (isLogBlock(block.name) || block.name.endsWith("_leaves")) sawTrees = true;
+  for (const { distance: stepDistance, name } of samples) {
+    if (!name) continue;
+    if (isBuiltBlockName(name))
+      return `facing ${compass}, looking at ${name} structure (${stepDistance}m)`;
+    if (name === "water") sawWater = true;
+    else if (isLogBlock(name) || name.endsWith("_leaves")) sawTrees = true;
   }
 
   if (playerPitch > 0.35) {
@@ -157,12 +141,12 @@ export function describePlayerGaze(
 }
 
 export function enrichPlayersWithGaze(
-  bot: Bot,
   players: readonly NearbyPlayerFact[],
   botPosition: Vec3,
   timePhase: string,
 ): NearbyPlayerInfo[] {
   return players.map((player) => ({
+    ref: player.ref,
     username: player.username,
     distance_m: player.distance_m,
     relative_dir: player.relative_dir,
@@ -173,7 +157,7 @@ export function enrichPlayersWithGaze(
     pitch: player.pitch,
     is_sneaking: player.is_sneaking,
     looking_at: describePlayerGaze(
-      bot,
+      player.gazeSamples,
       player.rawPosition,
       player.rawYaw,
       player.rawPitch,
@@ -181,65 +165,15 @@ export function enrichPlayersWithGaze(
       timePhase,
     ),
     held_item: player.held_item,
-    under_attack_by: player.under_attack_by,
+    nearby_threats: player.nearby_threats,
   }));
 }
 
-/**
- * Dynamically discovers harvestable nearby blocks using `minecraft-data` `harvestTools`
- * (zero hardcoded block whitelist). Prioritizes ores, wild tree logs, stone, clay, sand/dirt,
- * and any block mentioned in recent observed cues.
- */
-export function scanDynamicHarvestables(
-  bot: Bot,
+export function rankHarvestables(
+  candidates: readonly { name: string; distance_m: number; pos: Vec3 }[],
   recentKeywords: readonly string[],
   limit = 6,
-): Array<{ name: string; distance_m: number; pos: Vec3 }> {
-  if (!bot.entity) return [];
-  const origin = bot.entity.position;
-
-  const positions = bot.findBlocks({
-    matching: (block) => {
-      if (!block?.name) return false;
-      if (
-        block.name === "air" ||
-        block.name === "cave_air" ||
-        block.name === "void_air" ||
-        block.name === "water" ||
-        block.name === "lava" ||
-        block.name === "bedrock"
-      ) {
-        return false;
-      }
-      if (
-        block.name.endsWith("_leaves") ||
-        block.name === "short_grass" ||
-        block.name === "tall_grass" ||
-        block.name === "fern"
-      ) {
-        return false;
-      }
-      if (classifyInteractableBlock(block.name) !== null || isBuiltBlockName(block.name)) {
-        return false;
-      }
-      return canHarvestBlockDynamic(bot, block.name);
-    },
-    maxDistance: 24,
-    count: 140,
-  });
-
-  const closestByName = new Map<string, { name: string; distance_m: number; pos: Vec3 }>();
-  for (const position of positions) {
-    const block = bot.blockAt(position);
-    if (!block) continue;
-    if (isLogBlock(block.name) && !isWildTreeLog(bot, position)) continue;
-    const distance = Math.round(position.distanceTo(origin));
-    const existing = closestByName.get(block.name);
-    if (!existing || distance < existing.distance_m) {
-      closestByName.set(block.name, { name: block.name, distance_m: distance, pos: position.clone() });
-    }
-  }
-
+) {
   const scoreHarvestable = (blockName: string, distance: number): number => {
     let score = 20 - Math.min(18, distance * 0.6);
     for (const keyword of recentKeywords) {
@@ -279,31 +213,17 @@ export function scanDynamicHarvestables(
     return score;
   };
 
-  return [...closestByName.values()]
+  return [...candidates]
     .sort((a, b) => scoreHarvestable(b.name, b.distance_m) - scoreHarvestable(a.name, a.distance_m))
     .slice(0, limit);
 }
 
-/**
- * Dynamically scans ALL currently craftable recipes (zero whitelist) and selects the top
- * salient candidates for System-1 Cerebellum's compact per-tick menu.
- */
-export function scanSalientCraftables(
-  bot: Bot,
-  serverRecipes: DynamicRecipeRegistry | null,
+export function rankCraftables(
+  results: readonly RecipeSearchEntry[],
+  hasNearbyCraftingTable: boolean,
   recentKeywords: readonly string[],
   limit = 4,
-): Array<{ item: string; needsTable: boolean; haveCount: number }> {
-  const { results } = searchAllRecipes(bot, serverRecipes ? serverRecipes.list() : [], {
-    craftableOnly: true,
-    limit: 150,
-  });
-  if (results.length === 0) return [];
-
-  const hasNearbyCraftingTable = Boolean(
-    bot.findBlock({ matching: (block) => block.name === "crafting_table", maxDistance: 20 }),
-  );
-
+) {
   const scoreCraftable = (entry: RecipeSearchEntry): number => {
     const itemName = entry.item;
     let score = 10;
@@ -315,11 +235,7 @@ export function scanSalientCraftables(
     }
     if (itemName === "furnace") return entry.have_count === 0 ? 88 : -50;
     if (itemName === "shield") return entry.have_count === 0 ? 85 : -50;
-    if (
-      itemName.endsWith("_pickaxe") ||
-      itemName.endsWith("_sword") ||
-      itemName.endsWith("_axe")
-    ) {
+    if (itemName.endsWith("_pickaxe") || itemName.endsWith("_sword") || itemName.endsWith("_axe")) {
       score += entry.have_count === 0 ? 75 : 5;
     } else if (itemName === "torch" || itemName === "lantern") {
       score += entry.have_count < 8 ? 72 : 10;
@@ -365,27 +281,15 @@ export function scanSalientCraftables(
     }));
 }
 
-/**
- * Dynamically scans ALL currently smeltable items in inventory (zero hardcoded subset).
- */
-export function scanDynamicSmeltables(
-  bot: Bot,
+export function rankSmeltables(
+  countsByName: Record<string, number>,
+  hasFurnaceAndFuel: boolean,
   limit = 3,
-): Array<{ input: string; output: string; haveInput: number }> {
-  const hasFurnaceAvailable =
-    bot.inventory.items().some((item) => isFurnaceBlock(item.name)) ||
-    Boolean(bot.findBlock({ matching: (block) => isFurnaceBlock(block.name), maxDistance: 20 }));
-  if (!hasFurnaceAvailable) return [];
-  if (!pickBestFuelInInventory(bot)) return [];
-
-  const countsByName = new Map<string, number>();
-  for (const item of bot.inventory.items()) {
-    countsByName.set(item.name, (countsByName.get(item.name) ?? 0) + item.count);
-  }
-
+) {
+  if (!hasFurnaceAndFuel) return [];
   const candidates: Array<{ input: string; output: string; haveInput: number; priority: number }> =
     [];
-  for (const [inputName, haveInput] of countsByName.entries()) {
+  for (const [inputName, haveInput] of Object.entries(countsByName)) {
     const outputName = getSmeltOutput(inputName);
     if (!outputName) continue;
     let priority = 20;
@@ -400,13 +304,11 @@ export function scanDynamicSmeltables(
     .map(({ input, output, haveInput }) => ({ input, output, haveInput }));
 }
 
-export function probeCompassHeadings(
-  bot: Bot,
+export function describeCompassHeadings(
+  samples: Record<string, (string | null)[]>,
   players: ReadonlyArray<{ username: string; compass: string }>,
 ): Record<string, string> {
   const headings: Record<string, string> = {};
-  if (!bot.entity) return headings;
-  const origin = bot.entity.position.floored();
 
   for (const direction of COMPASS_DIRECTIONS) {
     const tags = new Set<string>();
@@ -415,22 +317,13 @@ export function probeCompassHeadings(
     let sawStone = false;
     let sawBuilt = false;
 
-    for (const probeDistance of [8, 15, 22]) {
-      const probeX = Math.round(origin.x + direction.dx * probeDistance);
-      const probeZ = Math.round(origin.z + direction.dz * probeDistance);
-      for (let deltaY = -3; deltaY <= 4; deltaY++) {
-        const block = bot.blockAt(new Vec3(probeX, origin.y + deltaY, probeZ));
-        if (!block || block.name === "air" || block.name === "cave_air") continue;
-        if (block.name === "water") sawWater = true;
-        else if (isLogBlock(block.name) || block.name.endsWith("_leaves")) sawTrees = true;
-        else if (
-          block.name === "stone" ||
-          block.name === "deepslate" ||
-          block.name.endsWith("_ore")
-        ) {
-          sawStone = true;
-        } else if (isBuiltBlockName(block.name)) sawBuilt = true;
-      }
+    const blocks = samples[direction.name] ?? [];
+    for (const name of blocks) {
+      if (!name || name === "air" || name === "cave_air") continue;
+      if (name === "water") sawWater = true;
+      else if (isLogBlock(name) || name.endsWith("_leaves")) sawTrees = true;
+      else if (name === "stone" || name === "deepslate" || name.endsWith("_ore")) sawStone = true;
+      else if (isBuiltBlockName(name)) sawBuilt = true;
     }
 
     for (const player of players) {
@@ -440,7 +333,8 @@ export function probeCompassHeadings(
     if (sawTrees) tags.add("trees");
     if (sawStone) tags.add("stone_or_cave");
     if (sawWater) tags.add("water");
-    if (tags.size === 0) tags.add("open_terrain");
+    if (tags.size === 0)
+      tags.add(blocks.length && !blocks.includes(null) ? "open_terrain" : "unknown");
 
     headings[direction.name] = [...tags].join(", ");
   }
@@ -497,10 +391,7 @@ export function pickDynamicShareableItems(
     .map(([name, count]) => ({ name, count }));
 }
 
-export function extractRecentKeywords(
-  events: readonly ObservedEvent[],
-  nowMs: number,
-): string[] {
+export function extractRecentKeywords(events: readonly ObservedEvent[], nowMs: number): string[] {
   const keywords = new Set<string>();
   for (const event of events) {
     if (nowMs - event.timestampMs > 25_000) continue;

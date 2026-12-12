@@ -13,11 +13,7 @@ import type { DiscreteOption } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
 
 import { isBedBlock, isFurnaceBlock, isLogBlock } from "../knowledge/blocks.js";
-import {
-  getPickaxeTier,
-  hasUnequippedBetterGear,
-  type NearbyInteractable,
-} from "../observation/read/sensors.js";
+import { getPickaxeTier, type NearbyInteractable } from "../observation/read/sensors.js";
 import type { BlueprintProgress, ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
 import {
   type NearbyPlayerInfo,
@@ -72,13 +68,15 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
       tags: ["survival", "escape"],
       interruptible: true,
       preempt_hysteresis:
-        hasCloseCreeper || view.health <= 10 || closestHostile.distance <= 5,
+        hasCloseCreeper ||
+        (view.health !== null && view.health <= 10) ||
+        closestHostile.distance <= 5,
     });
 
     const rangedCreeper = view.hasRangedBow
       ? activeHostiles.find((hostile) => hostile.name === "creeper" && hostile.distance >= 4.0)
       : undefined;
-    if (rangedCreeper && view.health >= 7) {
+    if (rangedCreeper && view.health !== null && view.health >= 7) {
       pushCandidate({
         id: "attack:creeper",
         label: `Shoot nearest creeper (${rangedCreeper.distance.toFixed(1)}m ${rangedCreeper.relative_dir}) with bow and arrows`,
@@ -89,7 +87,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
     }
 
     const meleeTarget = activeHostiles.find((hostile) => hostile.name !== "creeper");
-    if (meleeTarget && view.health >= 7) {
+    if (meleeTarget && view.health !== null && view.health >= 7) {
       pushCandidate({
         id: `attack:${meleeTarget.name}`,
         label: `Fight nearest ${meleeTarget.display_name ?? meleeTarget.name} (${meleeTarget.distance.toFixed(1)}m ${meleeTarget.relative_dir}) with best weapon & shield`,
@@ -100,7 +98,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
     }
   }
 
-  if (view.bot.isSleeping && activeHostiles.length === 0) {
+  if (view.isSleeping && activeHostiles.length === 0) {
     pushCandidate({
       id: "hold_position",
       label: "Stay peacefully asleep in bed until morning or woken by a new order",
@@ -120,17 +118,21 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
     });
   }
 
-  if (view.bestSafeFood && (view.food < 18 || view.health < 16)) {
+  if (
+    view.bestSafeFood &&
+    ((view.food !== null && view.food < 18) || (view.health !== null && view.health < 16))
+  ) {
     pushCandidate({
       id: `eat:${view.bestSafeFood}`,
       label: `Eat ${view.bestSafeFood} (hp=${view.health}/20, food=${view.food}/20)`,
       tags: ["survival", "heal"],
       interruptible: false,
-      preempt_hysteresis: view.health <= 12 || view.food <= 8,
+      preempt_hysteresis:
+        (view.health !== null && view.health <= 12) || (view.food !== null && view.food <= 8),
     });
   }
 
-  if (hasUnequippedBetterGear(view.bot)) {
+  if (view.betterGearAvailable) {
     pushCandidate({
       id: "equip_best_gear",
       label: "Equip better armor, off-hand shield, and best weapon from inventory",
@@ -142,10 +144,10 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
 
   // 2. Social & Co-op Player Options (Follow, Protect, Shared Gaze, Dynamic Give)
   for (const player of view.players.slice(0, 2)) {
-    if (player.under_attack_by.length > 0) {
+    if (player.nearby_threats.length > 0) {
       pushCandidate({
         id: `protect:${player.username}`,
-        label: `Protect ${player.username} (${player.distance_m}m ${player.relative_dir}) from ${player.under_attack_by.join(", ")}`,
+        label: `Protect ${player.username} (${player.distance_m}m ${player.relative_dir}) from ${player.nearby_threats.join(", ")}`,
         tags: ["coop", "combat"],
         interruptible: true,
         preempt_hysteresis: true,
@@ -185,7 +187,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
   }
 
   // 3. Dynamic World Interactions (`interact:<target>`)
-  const respawnLandmark = view.store.worldRecord.getLandmark("respawn");
+  const respawnLandmark = view.landmarks.find((landmark) => landmark.name === "respawn");
   let interactOptionCount = 0;
   for (const interactable of view.interactables) {
     if (interactOptionCount >= 6) break;
@@ -234,7 +236,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
   }
 
   // 4. Unified Placement (`place:<item>`)
-  if (view.lightLevel <= 7 && view.torchesCount > 0) {
+  if (view.lightLevel !== null && view.lightLevel <= 7 && view.torchesCount > 0) {
     pushCandidate({
       id: "place:torch",
       label: `Place a torch nearby (light=${view.lightLevel}, have ${view.torchesCount}) to illuminate area`,
@@ -325,9 +327,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
 
   const hasVisibleStone = view.harvestableResources.some(
     (resource) =>
-      resource.name === "stone" ||
-      resource.name === "deepslate" ||
-      resource.name.endsWith("_ore"),
+      resource.name === "stone" || resource.name === "deepslate" || resource.name.endsWith("_ore"),
   );
   if (
     !hasVisibleStone &&
@@ -343,7 +343,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
     });
   }
 
-  if (view.animals.length > 0 && (view.food < 16 || !view.bestSafeFood)) {
+  if (view.animals.length > 0 && ((view.food !== null && view.food < 16) || !view.bestSafeFood)) {
     const closestAnimal = view.animals[0]!;
     pushCandidate({
       id: `hunt:${closestAnimal.name}`,
@@ -378,8 +378,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
   if (view.nearbyContainerDistance !== null && view.freeSlots <= 8) {
     const largestSurplus = Object.entries(view.inventoryCounts)
       .filter(
-        ([itemName, count]) =>
-          count > 16 && itemName !== "torch" && itemName !== view.bestSafeFood,
+        ([itemName, count]) => count > 16 && itemName !== "torch" && itemName !== view.bestSafeFood,
       )
       .sort((a, b) => b[1] - a[1])[0];
     if (largestSurplus) {
@@ -393,9 +392,9 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
     }
   }
 
-  const nearbyContainers = view.store.worldRecord
-    .listKnownContainers(view.nowMs)
-    .filter((container) => container.pos.distanceTo(view.position) <= 24);
+  const nearbyContainers = view.containers.filter(
+    (container) => container.pos.distanceTo(view.position) <= 24,
+  );
   if (nearbyContainers.length > 0) {
     const withdrawCandidates: Array<{
       item: string;
@@ -435,7 +434,7 @@ export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] 
   const visiblePlayerLandmarks = new Set(
     view.players.map((player) => `player_${player.username.toLowerCase()}`),
   );
-  for (const landmark of view.store.worldRecord.listLandmarks()) {
+  for (const landmark of view.landmarks) {
     if (visiblePlayerLandmarks.has(landmark.name)) continue;
     const distance = Math.round(landmark.pos.distanceTo(view.position));
     if (distance <= 4) continue;

@@ -9,6 +9,7 @@
  */
 
 import { unixNowMs } from "@omachine/body-sdk";
+import type { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 
 import { detectBiomeName, findNearestHostiles } from "../read/sensors.js";
@@ -43,7 +44,9 @@ export function attachWorldEventIngest(
     const nowMs = unixNowMs();
     if (distanceMeters <= 24 && nowMs - lastTeammateHurtCueMs > 4_000) {
       lastTeammateHurtCueMs = nowMs;
-      store.eventLog.push(`Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`);
+      store.eventLog.push(
+        `Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`,
+      );
       callbacks.onObservedChange?.();
     }
   };
@@ -76,7 +79,7 @@ export function attachWorldEventIngest(
           : "other";
     if (scenicPhase !== "other" && scenicPhase !== lastScenicPhase) {
       lastScenicPhase = scenicPhase;
-      const biome = detectBiomeName(bot, bot.entity.position);
+      const biome = detectBiomeName(bot, bot.entity.position, store);
       store.eventLog.push(
         scenicPhase === "sunset"
           ? `Golden sunset starting over ${biome}`
@@ -111,12 +114,99 @@ export function attachWorldEventIngest(
         "Dropped gear location",
       );
     }
-    store.eventLog.push(
-      "Avatar died and respawned; gear location saved as landmark 'last_death'.",
-    );
+    store.eventLog.push("Avatar died and respawned; gear location saved as landmark 'last_death'.");
     callbacks.onDeath?.();
   };
 
+  const onBlockUpdate = (
+    before: { name: string; position: Vec3 } | null,
+    after: { name: string } | null,
+  ) => {
+    if (!before) return;
+    const pos = before.position;
+    const previousRef = store.blockRef(pos);
+    const key = [pos.x, pos.y, pos.z].join(",");
+    if (before.name !== after?.name) {
+      store.worldRecord.forgetContainer(pos);
+      store.replacements.set(key, store.revision + 1);
+    }
+    const oldState = (before as { stateId?: number }).stateId;
+    const newState = (after as { stateId?: number } | null)?.stateId;
+    if (oldState !== newState || before.name !== after?.name) {
+      store.record(
+        "block_update",
+        {
+          pos,
+          ref: store.blockRef(pos),
+          previous_ref: previousRef,
+          previous: before.name,
+          current: after?.name ?? null,
+          previous_state: oldState,
+          state: newState,
+        },
+        "client",
+      );
+    }
+  };
+  const onUnload = (corner: Vec3) => {
+    const x = Math.floor(corner.x / 16),
+      z = Math.floor(corner.z / 16);
+    if (store.columns.has(x + "," + z))
+      store.record("unload_chunk", { x, z, requires_detail: true }, "client");
+    store.unloadColumn(x, z);
+  };
+  const onRespawn = () => store.worldRecord.reset();
+  let lastPosition = "";
+  const onMove = () => {
+    if (!bot.entity) return;
+    const { position, yaw, pitch } = bot.entity;
+    const pose = [position.x, position.y, position.z, yaw, pitch].join(",");
+    if (lastPosition === pose) return;
+    lastPosition = pose;
+    store.record(
+      "player_motion",
+      {
+        pos: position,
+        yaw,
+        pitch,
+        entityId: bot.entity.id,
+        ref: store.entityRef(bot.entity.id, bot.entity.uuid),
+      },
+      "client",
+    );
+  };
+  bot.on("move", onMove);
+  bot.on("blockUpdate", onBlockUpdate);
+  bot.on("chunkColumnUnload", onUnload);
+  bot._client?.on?.("respawn", onRespawn);
+
+  const onPlayerPosition = (entity: Bot["entity"]) => {
+    if (entity === bot.entity || !entity.position) return;
+    if (!entity.username) {
+      store.record(
+        "tracked_entity_position",
+        { entityId: entity.id, ref: store.entityRef(entity.id, entity.uuid), pos: entity.position },
+        "client",
+      );
+      return;
+    }
+    if (entity.username) {
+      store.worldRecord.recordPlayerSeen(entity.username, entity.position);
+      store.record(
+        "tracked_player_position",
+        {
+          entityId: entity.id,
+          ref: store.entityRef(entity.id, entity.uuid),
+          uuid: entity.uuid,
+          username: entity.username,
+          pos: entity.position,
+        },
+        "client",
+      );
+    }
+  };
+  bot.on("entitySpawn", onPlayerPosition);
+  bot.on("entityMoved", onPlayerPosition);
   bot.on("entityHurt", onEntityHurt as (...args: unknown[]) => void);
   bot.on("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
   bot.on("time", onTime);
@@ -124,6 +214,12 @@ export function attachWorldEventIngest(
   bot.on("death", onDeath);
 
   const detach = () => {
+    bot.off("move", onMove);
+    bot.off("blockUpdate", onBlockUpdate);
+    bot.off("chunkColumnUnload", onUnload);
+    bot._client?.off?.("respawn", onRespawn);
+    bot.off("entitySpawn", onPlayerPosition);
+    bot.off("entityMoved", onPlayerPosition);
     bot.off("entityHurt", onEntityHurt as (...args: unknown[]) => void);
     bot.off("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
     bot.off("time", onTime);

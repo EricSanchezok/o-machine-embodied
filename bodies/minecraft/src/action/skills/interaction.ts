@@ -19,7 +19,7 @@ import {
   isDoorLikeBlock,
 } from "../../knowledge/blocks.js";
 import { isVehicleOrMount } from "../../knowledge/entities.js";
-import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { syncInventoryWithServer } from "../inventory_resync.js";
 import { summarizeOpenWindow } from "../../observation/read/scans.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import { delay } from "../../shared/timing.js";

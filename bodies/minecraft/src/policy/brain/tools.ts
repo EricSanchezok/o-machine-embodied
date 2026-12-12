@@ -29,10 +29,10 @@ import {
   type AtomicActionParams,
   executeAtomicAction,
 } from "../../action/space.js";
-import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
-import { executeWorldQuery, type QueryKind } from "../../observation/read/query.js";
+import { readServerOverview } from "../../observation/read/server.js";
+import { executeWorldQuery } from "../../observation/read/query.js";
 import { captureHudSnapshot } from "../../observation/read/scans.js";
-import { summarizeInventory } from "../../observation/read/sensors.js";
+import { readInventory } from "../../observation/read/inventory.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 
@@ -69,17 +69,6 @@ export interface MinecraftToolHost {
   ): Promise<Record<string, unknown>>;
   leaveServer(reason?: string): Promise<string>;
 }
-
-const VALID_QUERY_KINDS = new Set<QueryKind>([
-  "recipes",
-  "blocks",
-  "entities",
-  "containers",
-  "inventory",
-  "commands",
-  "hud",
-  "window",
-]);
 
 const VALID_ACTION_NAMES = new Set<AtomicActionName>([
   "interact",
@@ -121,9 +110,7 @@ function requireConnectedBot(host: MinecraftToolHost): Bot {
   return bot;
 }
 
-function parseCoordinateArgument(
-  raw: unknown,
-): { x: number; y: number; z: number } | undefined {
+function parseCoordinateArgument(raw: unknown): { x: number; y: number; z: number } | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as Record<string, unknown>;
   const x = Number(record["x"]);
@@ -200,10 +187,10 @@ export async function dispatchMinecraftTool(
             last_disconnect_reason: lastDisconnectReason,
           });
         }
-        await syncInventoryWithServer(bot);
         const position = bot.entity.position;
         const blueprintProgress = host.getBlueprints().evaluateProgress(bot);
-        const worldRecord = host.getObservationStore().worldRecord;
+        const store = host.getObservationStore();
+        const worldRecord = store.worldRecord;
         const landmarks = worldRecord.listLandmarks().map((landmark) => ({
           name: landmark.name,
           kind: landmark.kind,
@@ -211,36 +198,24 @@ export async function dispatchMinecraftTool(
         }));
         const knownContainers = worldRecord.listKnownContainers().map((container) => ({
           pos: { x: container.pos.x, y: container.pos.y, z: container.pos.z },
-          items: container.items,
+          items: { ...container.items },
         }));
         const respawnLandmark = worldRecord.getLandmark("respawn");
-        const { commands: availableCommands, totalCount: totalCommands } =
-          host.getObservationStore().getAvailableCommands();
-        const onlinePlayers = host.getOnlinePlayers();
-        const hud = captureHudSnapshot(
-          bot,
-          host.getObservationStore().getLastActionBar(),
-          Date.now(),
-        );
+        const overview = readServerOverview(store, host.getOnlinePlayers());
+        const hud = captureHudSnapshot(bot, store, Date.now());
         return okToolResult(
           command.call_id,
-          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(position.x)}, ${Math.round(position.y)}, ${Math.round(position.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}/${totalCommands}.`,
+          `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(position.x)}, ${Math.round(position.y)}, ${Math.round(position.z)}) hp=${bot.health ?? "?"} food=${bot.food ?? "?"} | listed players=${overview.listed_players} | advertised command roots=${overview.advertised_roots}.`,
           {
             connected: true,
             server: host.getServerLabel(),
             username: bot.username,
             version: bot.version,
-            pos: {
-              x: Math.round(position.x),
-              y: Math.round(position.y),
-              z: Math.round(position.z),
-            },
-            health: Math.round(bot.health),
-            food: Math.round(bot.food),
-            inventory: summarizeInventory(bot),
-            online_players: onlinePlayers,
-            available_commands: availableCommands,
-            total_commands: totalCommands,
+            pos: { x: position.x, y: position.y, z: position.z },
+            health: bot.health ?? null,
+            food: bot.food ?? null,
+            inventory: readInventory(bot, store.inventory).totals,
+            ...overview,
             respawn_point: respawnLandmark
               ? {
                   x: respawnLandmark.pos.x,
@@ -287,31 +262,7 @@ export async function dispatchMinecraftTool(
 
       case "query": {
         const bot = requireConnectedBot(host);
-        const kind = String(args["kind"] ?? "").trim() as QueryKind;
-        if (!VALID_QUERY_KINDS.has(kind)) {
-          return errorToolResult(
-            command.call_id,
-            `Invalid query kind '${kind}'. Use one of: recipes, blocks, entities, containers, inventory, commands, hud, window.`,
-          );
-        }
-        const result = await executeWorldQuery(
-          {
-            kind,
-            query: typeof args["query"] === "string" ? args["query"] : undefined,
-            radius: typeof args["radius"] === "number" ? args["radius"] : undefined,
-            craftable_only:
-              typeof args["craftable_only"] === "boolean" ? args["craftable_only"] : undefined,
-            interactable_only:
-              typeof args["interactable_only"] === "boolean"
-                ? args["interactable_only"]
-                : undefined,
-            limit: typeof args["limit"] === "number" ? args["limit"] : undefined,
-          },
-          {
-            bot,
-            store: host.getObservationStore(),
-          },
-        );
+        const result = executeWorldQuery(args, { bot, store: host.getObservationStore() });
         return okToolResult(command.call_id, redactor.scrub(result.summary), result.data);
       }
 
@@ -450,7 +401,10 @@ export async function dispatchMinecraftTool(
       }
 
       default:
-        return errorToolResult(command.call_id, `Unknown Minecraft domain tool '${command.tool_name}'.`);
+        return errorToolResult(
+          command.call_id,
+          `Unknown Minecraft domain tool '${command.tool_name}'.`,
+        );
     }
   } catch (error) {
     const message = redactor.scrub(error instanceof Error ? error.message : String(error));

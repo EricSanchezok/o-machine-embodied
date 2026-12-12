@@ -30,16 +30,9 @@ export function extractEntityDisplayName(entity: unknown): string | null {
       const cleaned = extractComponentPlainText(customNameMeta);
       if (cleaned) return cleaned;
     }
-    // `text_display` entities store their chat component around metadata index 23.
-    if (candidate.name === "text_display") {
-      for (const metaIndex of [23, 22, 24]) {
-        const displayMeta = candidate.metadata[metaIndex];
-        if (displayMeta) {
-          const cleaned = extractComponentPlainText(displayMeta);
-          if (cleaned) return cleaned;
-        }
-      }
-    }
+    // Java 1.21.4 uses 22 for glow color, 23 for text, and 24 for line width.
+    if (candidate.name === "text_display")
+      return extractComponentPlainText(candidate.metadata[23]) || null;
   }
 
   return null;

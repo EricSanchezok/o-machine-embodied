@@ -15,6 +15,9 @@ export interface ServerRecipeRecord {
   resultItem: string;
   resultCount: number;
   ingredients: string[];
+  alternatives?: string[][];
+  width?: number;
+  height?: number;
   category: string;
 }
 
@@ -27,6 +30,12 @@ export interface RecipeSearchEntry {
   ingredients: Record<string, number>;
   missing: Record<string, number>;
   source: "vanilla" | "server";
+  recipe_id?: string;
+  category?: string;
+  variant?: number;
+  shape?: (string | null)[][];
+  unresolved?: boolean;
+  alternatives?: string[][];
 }
 
 function summarizeRecipeIngredients(
@@ -76,6 +85,39 @@ function recipeRequiresCraftingTable(recipeRecord: Record<string, unknown>): boo
   return false;
 }
 
+/** Match one unit to each ingredient slot, moving an earlier choice if a later slot needs it. */
+function matchIngredients(slots: string[][], inventory: Record<string, number>) {
+  const assigned = new Map<string, number[]>();
+  function assign(slot: number, seen: Set<string>): boolean {
+    for (const name of slots[slot]!) {
+      if (seen.has(name) || !inventory[name]) continue;
+      seen.add(name);
+      const taken = assigned.get(name) ?? [];
+      if (taken.length < inventory[name]!) {
+        taken.push(slot);
+        assigned.set(name, taken);
+        return true;
+      }
+      for (const [i, previous] of taken.entries()) {
+        if (!assign(previous, seen)) continue;
+        taken[i] = slot;
+        return true;
+      }
+    }
+    return false;
+  }
+  const ingredients: Record<string, number> = {};
+  const missing: Record<string, number> = {};
+  for (const [index, choices] of slots.entries()) {
+    if (!choices.length || assign(index, new Set())) continue;
+    const name = choices.join(" | ");
+    missing[name] = (missing[name] ?? 0) + 1;
+    ingredients[name] = missing[name]!;
+  }
+  for (const [name, slots] of assigned) ingredients[name] = (ingredients[name] ?? 0) + slots.length;
+  return { ingredients, missing };
+}
+
 /**
  * Searches across ALL vanilla `minecraft-data` recipes (803+ outputs) plus any server-pushed
  * custom/datapack/plugin recipe records with zero artificial whitelist.
@@ -83,17 +125,24 @@ function recipeRequiresCraftingTable(recipeRecord: Record<string, unknown>): boo
 export function searchAllRecipes(
   bot: Bot,
   serverRecipes: readonly ServerRecipeRecord[],
-  options: { query?: string; craftableOnly?: boolean; limit?: number } = {},
+  options: {
+    query?: string;
+    craftableOnly?: boolean;
+    limit?: number;
+    detail?: boolean;
+    inventoryCounts?: Record<string, number>;
+  } = {},
 ): { results: RecipeSearchEntry[]; totalMatched: number; truncated: boolean } {
   const registry = getMinecraftRegistry(bot);
   const normalizedQuery = options.query?.trim().toLowerCase() ?? "";
   const craftableOnly = Boolean(options.craftableOnly);
-  const limit = Math.max(1, Math.min(150, options.limit ?? 40));
+  const limit = Math.max(1, options.limit ?? 40);
 
-  const inventoryCounts: Record<string, number> = {};
-  for (const item of bot.inventory.items()) {
-    inventoryCounts[item.name] = (inventoryCounts[item.name] ?? 0) + item.count;
-  }
+  const inventoryCounts = options.inventoryCounts ?? {};
+  if (!options.inventoryCounts)
+    for (const item of bot.inventory.items()) {
+      inventoryCounts[item.name] = (inventoryCounts[item.name] ?? 0) + item.count;
+    }
 
   const nearbyCraftingTable = bot.findBlock({
     matching: (block) => block.name === "crafting_table",
@@ -102,12 +151,8 @@ export function searchAllRecipes(
   const canUseCraftingTable = Boolean(
     nearbyCraftingTable || (inventoryCounts["crafting_table"] ?? 0) > 0,
   );
-  const craftingTableMarker =
-    nearbyCraftingTable ??
-    ({ name: "crafting_table" } as unknown as NonNullable<ReturnType<Bot["blockAt"]>>);
-
   const matchedRecipes: RecipeSearchEntry[] = [];
-  const seenItemNames = new Set<string>();
+
   const itemsById = registry.items as Record<number, { id: number; name: string } | undefined>;
   const rawRecipes = registry.recipes as unknown as Record<
     string,
@@ -122,54 +167,49 @@ export function searchAllRecipes(
     const itemName = itemDefinition.name;
     if (normalizedQuery && !itemName.toLowerCase().includes(normalizedQuery)) continue;
 
-    let inventoryRecipes: unknown[] = [];
-    let tableRecipes: unknown[] = [];
-    try {
-      inventoryRecipes = bot.recipesFor(itemId, null, 1, null);
-      if (inventoryRecipes.length === 0 && canUseCraftingTable) {
-        tableRecipes = bot.recipesFor(itemId, null, 1, craftingTableMarker);
+    // Compare every variant with the very same accepted slots used by inventory and self.
+    // Grouped results show one feasible variant first. A detailed search lists each layout.
+    let representative: RecipeSearchEntry | undefined;
+    for (const [index, recipe] of recipeVariants.entries()) {
+      const ingredients = summarizeRecipeIngredients(recipe, registry);
+      const missing: Record<string, number> = {};
+      for (const [name, required] of Object.entries(ingredients)) {
+        const shortage = required - (inventoryCounts[name] ?? 0);
+        if (shortage > 0) missing[name] = shortage;
       }
-    } catch {
-      // Minimal mock bots without full prismarine-recipe loader.
-    }
-
-    const craftableNow = inventoryRecipes.length > 0 || tableRecipes.length > 0;
-    if (craftableOnly && !craftableNow) continue;
-
-    const representativeRecipe = recipeVariants[0]!;
-    const ingredients = summarizeRecipeIngredients(representativeRecipe, registry);
-    const missing: Record<string, number> = {};
-    if (!craftableNow) {
-      for (const [ingredientName, requiredCount] of Object.entries(ingredients)) {
-        const availableCount = inventoryCounts[ingredientName] ?? 0;
-        if (availableCount < requiredCount) {
-          missing[ingredientName] = requiredCount - availableCount;
-        }
+      const needsTable = recipeRequiresCraftingTable(recipe);
+      const craftable =
+        Object.keys(ingredients).length > 0 &&
+        !Object.keys(missing).length &&
+        (!needsTable || canUseCraftingTable);
+      if (craftableOnly && !craftable) continue;
+      const entry: RecipeSearchEntry = {
+        item: itemName,
+        result_count: Number((recipe.result as { count?: number })?.count ?? 1),
+        needs_table: needsTable,
+        craftable_now: craftable,
+        have_count: inventoryCounts[itemName] ?? 0,
+        ingredients,
+        missing,
+        source: "vanilla",
+      };
+      if (options.detail) {
+        entry.variant = index;
+        if (Array.isArray(recipe.inShape))
+          entry.shape = recipe.inShape.map((row: (number | null)[]) =>
+            row.map((id) => (id == null ? null : (itemsById[id]?.name ?? "unknown_item_" + id))),
+          );
+        matchedRecipes.push(entry);
+      } else {
+        if (!representative || craftable) representative = entry;
+        if (craftable) break;
       }
     }
-    const resultCount =
-      representativeRecipe["result"] &&
-      typeof (representativeRecipe["result"] as { count?: unknown }).count === "number"
-        ? Number((representativeRecipe["result"] as { count: number }).count)
-        : 1;
-
-    seenItemNames.add(itemName);
-    matchedRecipes.push({
-      item: itemName,
-      result_count: resultCount,
-      needs_table:
-        inventoryRecipes.length > 0 ? false : recipeRequiresCraftingTable(representativeRecipe),
-      craftable_now: craftableNow,
-      have_count: inventoryCounts[itemName] ?? 0,
-      ingredients,
-      missing,
-      source: "vanilla",
-    });
+    if (representative) matchedRecipes.push(representative);
   }
 
-  // Merge live server-pushed custom/datapack/plugin recipes not already in vanilla catalog.
+  // Same-output variants retain their server display id.
   for (const serverRecipe of serverRecipes) {
-    if (seenItemNames.has(serverRecipe.resultItem)) continue;
     if (
       normalizedQuery &&
       !serverRecipe.resultItem.toLowerCase().includes(normalizedQuery) &&
@@ -177,30 +217,36 @@ export function searchAllRecipes(
     ) {
       continue;
     }
-    const ingredients: Record<string, number> = {};
-    const missing: Record<string, number> = {};
-    for (const ingredientName of serverRecipe.ingredients) {
-      ingredients[ingredientName] = (ingredients[ingredientName] ?? 0) + 1;
-    }
-    let allIngredientsPresent = serverRecipe.ingredients.length > 0;
-    for (const [ingredientName, requiredCount] of Object.entries(ingredients)) {
-      const availableCount = inventoryCounts[ingredientName] ?? 0;
-      if (availableCount < requiredCount) {
-        allIngredientsPresent = false;
-        missing[ingredientName] = requiredCount - availableCount;
-      }
-    }
+    const slots = serverRecipe.alternatives ?? serverRecipe.ingredients.map((name) => [name]);
+    const { ingredients, missing } = matchIngredients(slots, inventoryCounts);
+    const crafting = serverRecipe.category.startsWith("crafting");
+    const needsTable =
+      crafting &&
+      ((serverRecipe.width ?? 0) > 2 ||
+        (serverRecipe.height ?? 0) > 2 ||
+        slots.filter((slot) => slot.length).length > 4);
+    const unresolved =
+      !crafting ||
+      !slots.some((slot) => slot.length) ||
+      slots.some((slot) =>
+        slot.some((name) => name.startsWith("#") || name.startsWith("unknown_item_")),
+      );
+    const allIngredientsPresent =
+      !unresolved && !Object.keys(missing).length && (!needsTable || canUseCraftingTable);
     if (craftableOnly && !allIngredientsPresent) continue;
-    seenItemNames.add(serverRecipe.resultItem);
     matchedRecipes.push({
       item: serverRecipe.resultItem,
       result_count: serverRecipe.resultCount,
-      needs_table: true,
+      category: serverRecipe.category,
+      needs_table: needsTable,
+      ...(unresolved ? { unresolved: true } : {}),
       craftable_now: allIngredientsPresent,
       have_count: inventoryCounts[serverRecipe.resultItem] ?? 0,
       ingredients,
       missing,
       source: "server",
+      recipe_id: serverRecipe.id,
+      alternatives: serverRecipe.alternatives,
     });
   }
 

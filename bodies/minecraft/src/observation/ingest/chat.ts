@@ -109,16 +109,11 @@ export class ChatIngest {
     this.callbacks.onPlayerMessage?.({ username, channel, formattedLine });
   }
 
-  handleIncomingSystemMessage(
-    bot: Bot | null,
-    rawMessage: string,
-    messagePosition?: string,
-  ): void {
+  handleIncomingSystemMessage(bot: Bot | null, rawMessage: string, messagePosition?: string): void {
+    if (messagePosition === "chat") return;
     if (messagePosition === "game_info") {
       const cleanedActionBar = stripMinecraftFormatting(this.redactor.scrub(rawMessage));
-      if (cleanedActionBar) {
-        this.store.setActionBar(cleanedActionBar.slice(0, 140), unixNowMs());
-      }
+      this.store.setActionBar(cleanedActionBar, unixNowMs());
       return;
     }
 

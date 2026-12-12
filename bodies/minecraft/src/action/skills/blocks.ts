@@ -19,7 +19,7 @@ import {
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../knowledge/blocks.js";
-import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { syncInventoryWithServer } from "../inventory_resync.js";
 import { countInventoryItem, isWildTreeLog } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
 import type { UnreachableBlocks } from "../reachability.js";

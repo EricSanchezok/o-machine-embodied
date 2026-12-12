@@ -74,136 +74,40 @@ function getCommandRedirectIndex(node: RawCommandNode | undefined): number | nul
   return hasRedirect ? node.redirectNode : null;
 }
 
-function resolveCommandChildNodes(
-  nodes: readonly RawCommandNode[],
-  node: RawCommandNode,
-): RawCommandNode[] {
-  let targetNode: RawCommandNode | undefined = node;
-  const visitedIndices = new Set<number>();
-  for (let hops = 0; hops < 3 && targetNode; hops++) {
-    const redirectIndex = getCommandRedirectIndex(targetNode);
-    if (
-      redirectIndex === null ||
-      visitedIndices.has(redirectIndex) ||
-      redirectIndex < 0 ||
-      redirectIndex >= nodes.length
-    ) {
-      break;
-    }
-    visitedIndices.add(redirectIndex);
-    targetNode = nodes[redirectIndex];
-  }
-
-  const children: RawCommandNode[] = [];
-  for (const childIndex of targetNode?.children ?? []) {
-    if (typeof childIndex === "number" && childIndex >= 0 && childIndex < nodes.length) {
-      const childNode = nodes[childIndex];
-      if (childNode) children.push(childNode);
-    }
-  }
-  return children;
-}
-
-function formatCommandSignature(
-  commandName: string,
-  node: RawCommandNode,
-  nodes: readonly RawCommandNode[],
-): string {
-  const children = resolveCommandChildNodes(nodes, node);
-  if (children.length === 0) return commandName.slice(0, 48);
-
-  const literals: string[] = [];
-  const argumentNames: string[] = [];
-  for (const child of children) {
-    const childType = getCommandNodeType(child);
-    const childName = child.extraNodeData?.name?.trim();
-    if (!childName) continue;
-    if (childType === 1 && !literals.includes(childName)) {
-      literals.push(childName);
-    } else if (childType === 2 && !argumentNames.includes(childName)) {
-      argumentNames.push(childName);
-    }
-  }
-
-  let signature = commandName;
-  const argumentsOptional = commandNodeIsExecutable(node);
-  if (literals.length > 0 && literals.length <= 4 && argumentNames.length === 0) {
-    const joined = literals.join("|");
-    signature = argumentsOptional ? `${commandName} [${joined}]` : `${commandName} <${joined}>`;
-  } else if (literals.length > 4 && argumentNames.length === 0) {
-    const joined = `${literals.slice(0, 3).join("|")}|...`;
-    signature = argumentsOptional ? `${commandName} [${joined}]` : `${commandName} <${joined}>`;
-  } else if (argumentNames.length > 0) {
-    const firstArgument = argumentNames[0]!;
-    signature = argumentsOptional
-      ? `${commandName} [${firstArgument}]`
-      : `${commandName} <${firstArgument}>`;
-  }
-  return signature.length > 48 ? `${signature.slice(0, 45)}...` : signature;
-}
-
-/**
- * Extracts deduplicated, currently permitted commands from Minecraft's native
- * Brigadier `declare_commands` packet.
- */
+/** Preserve namespaces and all reachable syntax. Redirects are edges, including cycles. */
 export function extractAvailableCommands(
   packet: DeclareCommandsPacket | null | undefined,
-  maxCommands = 250,
 ): ExtractedCommands {
-  const nodes = packet?.nodes;
-  if (!Array.isArray(nodes) || nodes.length === 0) {
-    return { commands: [], totalCount: 0 };
-  }
-  const rootIndex =
-    typeof packet?.rootIndex === "number" &&
-    packet.rootIndex >= 0 &&
-    packet.rootIndex < nodes.length
-      ? packet.rootIndex
-      : 0;
-  const rootNode = nodes[rootIndex];
-  if (!rootNode || !Array.isArray(rootNode.children)) {
-    return { commands: [], totalCount: 0 };
-  }
-
-  const bareCommands = new Map<string, RawCommandNode>();
-  const namespacedCommands: Array<{ fullName: string; baseName: string; node: RawCommandNode }> =
-    [];
-
-  for (const childIndex of rootNode.children) {
-    if (typeof childIndex !== "number" || childIndex < 0 || childIndex >= nodes.length) continue;
-    const node = nodes[childIndex];
-    if (!node || getCommandNodeType(node) !== 1) continue;
-    const rawName = node.extraNodeData?.name?.trim();
-    if (!rawName || rawName.length > 48) continue;
-
-    const colonIndex = rawName.indexOf(":");
-    if (colonIndex === -1) {
-      if (!bareCommands.has(rawName)) {
-        bareCommands.set(rawName, node);
-      }
-    } else {
-      const baseName = rawName.slice(colonIndex + 1);
-      if (baseName) {
-        namespacedCommands.push({ fullName: rawName, baseName, node });
-      }
+  const nodes = packet?.nodes ?? [];
+  const root = nodes[packet?.rootIndex ?? 0];
+  const commands: string[] = [];
+  let totalCount = 0;
+  function visit(index: number, prefix: string, ancestors: Set<number>) {
+    const node = nodes[index];
+    if (!node || ancestors.has(index)) return;
+    const value = node.extraNodeData?.name;
+    if (!value) return;
+    const token = getCommandNodeType(node) === 2 ? "<" + value + ">" : value;
+    const path = prefix ? prefix + " " + token : token;
+    const redirect = getCommandRedirectIndex(node);
+    if (redirect !== null) {
+      const target =
+        nodes[redirect]?.extraNodeData?.name ??
+        (redirect === packet?.rootIndex ? "/" : "#" + redirect);
+      commands.push(path + " → " + target);
     }
+    if (commandNodeIsExecutable(node) || (!node.children?.length && redirect === null))
+      commands.push(path);
+    ancestors.add(index);
+    for (const child of node.children ?? []) visit(child, path, ancestors);
+    ancestors.delete(index);
   }
-
-  const mergedCommands = new Map<string, RawCommandNode>(bareCommands);
-  for (const entry of namespacedCommands) {
-    if (!bareCommands.has(entry.baseName) && !mergedCommands.has(entry.fullName)) {
-      mergedCommands.set(entry.fullName, entry.node);
-    }
+  for (const index of root?.children ?? []) {
+    if (getCommandNodeType(nodes[index]) !== 1) continue;
+    totalCount++;
+    visit(index, "", new Set());
   }
-
-  const formattedSignatures = [...mergedCommands.entries()]
-    .sort(([nameA], [nameB]) => nameA.localeCompare(nameB))
-    .map(([commandName, node]) => formatCommandSignature(commandName, node, nodes));
-
-  return {
-    commands: formattedSignatures.slice(0, Math.max(1, maxCommands)),
-    totalCount: formattedSignatures.length,
-  };
+  return { commands: commands.sort(), totalCount };
 }
 
 /**
@@ -216,7 +120,10 @@ export function classifySystemMessage(
   const cleanedText = stripMinecraftFormatting(rawMessage);
   if (!cleanedText) return null;
 
-  if (PLAYER_CHAT_LINE_PATTERN.test(cleanedText) || VANILLA_WHISPER_LINE_PATTERN.test(cleanedText)) {
+  if (
+    PLAYER_CHAT_LINE_PATTERN.test(cleanedText) ||
+    VANILLA_WHISPER_LINE_PATTERN.test(cleanedText)
+  ) {
     return null;
   }
   if (botUsername && cleanedText.startsWith(`<${botUsername}>`)) {

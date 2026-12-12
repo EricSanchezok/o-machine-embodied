@@ -19,7 +19,7 @@ import {
   isFurnaceBlock,
 } from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
-import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
+import { syncInventoryWithServer } from "./inventory_resync.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { UnreachableBlocks } from "./reachability.js";

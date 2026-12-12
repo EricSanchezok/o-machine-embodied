@@ -121,14 +121,17 @@ const DIRECT_SMELT_OUTPUTS: Record<string, string> = {
  * Returns the highest-effective-quality safe food item carried in inventory, using
  * `minecraft-data`'s complete food table dynamically.
  */
-export function findBestSafeFood(bot: Bot): string | null {
+export function findBestSafeFood(
+  bot: Bot,
+  items: readonly { name: string }[] = bot.inventory.items(),
+): string | null {
   const registry = getMinecraftRegistry(bot);
   const foodsByName = registry.foodsByName as Record<
     string,
     { name: string; effectiveQuality?: number } | undefined
   >;
   let bestFood: { name: string; score: number } | null = null;
-  for (const item of bot.inventory.items()) {
+  for (const item of items) {
     if (UNSAFE_AUTONOMOUS_FOODS.has(item.name)) continue;
     const definition = foodsByName[item.name];
     if (!definition) continue;

@@ -20,7 +20,6 @@ export * from "./observation/decode/entities.js";
 export * from "./observation/decode/items.js";
 export * from "./observation/decode/text.js";
 export * from "./observation/ingest/chat.js";
-export * from "./observation/ingest/inventory_resync.js";
 export * from "./observation/ingest/packets.js";
 export * from "./observation/ingest/world_events.js";
 export * from "./observation/read/query.js";
@@ -39,6 +38,7 @@ export * from "./projection/perception_frame.js";
 export * from "./projection/salience.js";
 
 export * from "./action/arbiter.js";
+export * from "./action/inventory_resync.js";
 export * from "./action/reachability.js";
 export * from "./action/skills/blocks.js";
 export * from "./action/skills/building.js";

@@ -7,8 +7,8 @@ Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition com
 - **System-2 Brain (Multimodal LLM) — 8 Clean Orthogonal Tools + On-Demand Multi-Angle Vision**:
   - `join_server` / `leave_server` / `server_status` (Offline LAN, AuthMe silent `/register`+`/login`, `0600` saved profiles, Microsoft Device Code Flow, full Brigadier `declare_commands` discovery, live `online_players`, and live HUD snapshot)
   - `chat` (natural in-game conversation + `'/'`-prefixed server command execution with captured `server_response`)
-  - **`query`** *(read-only lossless discovery)*: unbounded search across all 803+ vanilla + live server/datapack/mod recipes (`recipes`), exact nearby block coordinates & door/crop states (`blocks`), entities & plugin text displays/holograms (`entities`), containers (`containers`), full inventory with 1.21.4 item components (`inventory`: custom names, lore, enchantments, potions, durability), live HUD (`hud`: action bar, boss bars, scoreboard), active plugin/server GUI window slots (`window`), and permitted server commands (`commands`).
-  - **`act`** *(precision short atomic execution, zero whitelists)*: exact-parameter `interact` (doors with `open`/`closed`/`toggle`, beds, chests, switches, vehicles, NPCs, animals), `dismount`, `mine`, `place` (exact coordinates or nearby flat ground), `craft`, `smelt`, `chest` (`inspect`/`store`/`take`), `give`, `drop`, `equip`, `use`, `move_to`, and `window` (`inspect`/`click`/`close`). Safely coordinated with System-1 Jev via a brief execution lock while preserving immediate System-0 safety preemption, and backed by Paper 1.21.4 `bot._syncWindow` inventory sync.
+  - **`query`** reads `self`, `world`, `players`, `entities`, `blocks`, `containers`, `inventory`, `window`, `hud`, `commands`, `recipes`, `server` and `changes`. A closed container retains its last inspection until replacement, unload or world reset. Commands describe the last tree announced to this character. Neither `query` nor `server_status` requests a refresh.
+  - **`act`** *(precision short atomic execution, zero whitelists)*: exact-parameter `interact` (doors with `open`/`closed`/`toggle`, beds, chests, switches, vehicles, NPCs, animals), `dismount`, `mine`, `place` (exact coordinates or nearby flat ground), `craft`, `smelt`, `chest` (`inspect`/`store`/`take`), `give`, `drop`, `equip`, `use`, `move_to`, and `window` (`inspect`/`click`/`close`). Safely coordinated with System-1 Jev via a brief execution lock while preserving immediate System-0 safety preemption, and backed by an explicit inventory refresh that waits for a full player window update.
   - `pin_waypoint` & `design_blueprint` (instant spatial landmarks & multi-block blueprints)
   - **Built-in Multi-Angle Vision** (`observe(include_media=true, stream_ids=[...])` with background pre-warm & bounded capture budget): `pov_first_person`, `pov_overview`, and `pov_surround` (360° 2×2 labeled mosaic).
 - **System-1 Cerebellum (TypeSafe `Jev`, up to 5 Hz Event-Driven) — Crisp Dynamic Orthogonal Options (≤ 40)**:
@@ -17,7 +17,27 @@ Visually grounded, orthogonal three-layer multiplayer Minecraft Java Edition com
 - **System-0 Local Spinal Reflexes (4 Hz / 250 ms) — Strictly Life-Saving & Equipment Muscle Memory**:
   - Instant local escape from lava/fire, true drowning rescue, point-blank creeper (`< 5.5 m`) and vulnerable melee (`< 3.5 m`) evasion, and auto-equipping strictly superior picked-up armor/shields. Never opens closed doors autonomously.
 
-### Source Module Layout (Strict POMDP Boundaries)
+### Reading a world
+
+Each result carries the connection, world instance, observation revision and read time. The sequence on a perception frame counts frames separately. Keep a revision from a current read for `changes`. An explicit gap calls for a new read. History covers at most 60 seconds and 32 MiB of encoded changes. An event marked `requires_detail` identifies data to inspect again, such as updated terrain. There is no archive of every previous chunk.
+
+| Question | Example query |
+| --- | --- |
+| What changed after the last read? | `{"kind":"changes","since_revision":100}` |
+| What is at this coordinate? | `{"kind":"blocks","shape":"point","center":[-1,65,4]}` |
+| What is on this floor? | `{"kind":"world","shape":"slice","center":[8,64,8],"radius":10}` |
+| Which chests were seen in this volume? | `{"kind":"containers","shape":"box","center":[0,60,0],"end":[16,80,16],"query":"chest"}` |
+| What syntax did the server advertise? | `{"kind":"commands","query":"market","detail":true}` |
+| Which recipes yield this result? | `{"kind":"recipes","query":"stick","detail":true}` |
+
+- Coordinates use X, Y, Z. Boxes include their lower corner and exclude their upper corner. The default sphere has radius 16. Point and object reads include sight geometry. The 90° square view, collision line to a target, and rendered pixels answer different questions.
+- `coverage` distinguishes unknown cells, work limits and empty results. Exact counts apply before pagination. For partial coverage the count is a lower bound. Use a smaller area or move the center to read another section. A ref identifies one instance and expires with it.
+- Continue with the same `kind` and `cursor` set to the previous `next_cursor`. A page contains up to 150 rows and at most 7 KiB of JSON. A large overview uses named fields. For a split value, concatenate `fragment` in part order through `final` and decode the complete JSON value. Each cursor is single-use and expires on a world change, cache eviction or 60 seconds of inactivity.
+- Player profiles, listed players and tracked positions have separate counts. A server may not advertise every player, command or plugin. An unknown plugin channel records its name, size and reason. Private payloads and credentials are excluded. A resource pack acknowledgment alone leaves the actual application state unknown.
+
+See the [acceptance contract](../../docs/specs/0002-minecraft-observation.md) and the [protocol inventory](tests/protocol_coverage.test.ts).
+
+## Source Module Layout (Strict POMDP Boundaries)
 
 All source files under `bodies/minecraft/src/` follow POMDP dataflow boundaries (`Minecraft -> Mineflayer -> observation -> projection -> policy -> arbiter -> action/skills -> Mineflayer`), mechanically enforced by `tests/architecture.test.ts` (strict directory whitelist, unidirectional dependency matrix, intra-module isolation, zero circular dependencies):
 
@@ -25,12 +45,12 @@ All source files under `bodies/minecraft/src/` follow POMDP dataflow boundaries 
 - **`src/knowledge/`** — Static `minecraft-data` knowledge with zero live-world state: versioned registry (`registry.ts`), entity/block/item classifiers (`entities.ts`, `blocks.ts`, `items.ts`), and merged vanilla + server recipe search (`recipes.ts`).
 - **`src/connection/`** — Mineflayer connection lifecycle: `0600` local profiles (`profiles.ts`), silent AuthMe handshake (`authme.ts`), and bot session creation/spawn/disconnect handling (`session.ts`).
 - **`src/observation/`** — Strictly scoped to observing the Minecraft world and exposing factual read interfaces:
-  - `decode/` — Pure 1.21.4 text/NBT, Brigadier command tree, item component, and entity/hologram decoders (`text.ts`, `commands.ts`, `items.ts`, `entities.ts`).
-  - `record/` — Session observation records (`world_record.ts`, `server_recipes.ts`, `event_log.ts`, `store.ts`).
-  - `ingest/` — Protocol packet tap (`packets.ts`), incoming chat/system-message ingestion & command-response capture (`chat.ts`), Mineflayer world events (`world_events.ts`), and Paper 1.21.4 active inventory resync (`inventory_resync.ts`).
-  - `read/` — Pure side-effect-free sensors (`sensors.ts`), radius/HUD/window scanners (`scans.ts`), factual world snapshot assembly (`snapshot.ts`), and lossless `query` execution (`query.ts`).
-  - `view/` — Optional 3D `prismarine-viewer` server (`viewer.ts`) and lazy headless Chrome multi-angle vision capture (`vision.ts`).
-- **`src/projection/`** — Interpretive views over factual observations: gaze/salience/ranking heuristics (`salience.ts`), unfiltered ≤40 System-1 candidate menu (`cerebellum_menu.ts`), and `om-body/0-alpha` frame assembly (`perception_frame.ts`).
+  - `decode/` decodes text, items, entity labels, command syntax, biome palettes and recipes. `evidence.ts` filters private fields before recording packet data.
+  - `record/` holds inspected locations, server recipes, item slots, connection and world identities, the cue log and a separate change history bounded by 60 seconds and 32 MiB of encoded changes.
+  - `ingest/` listens to protocol data and Mineflayer events, including existing completion requests and replies. It does not send requests. Active refresh belongs to [action/inventory_resync.ts](src/action/inventory_resync.ts).
+  - `read/` assembles factual snapshots and validates all queries against [their shared input definition](src/observation/read/query_params.ts). Spatial, history and page reads have regression tests in [spatial.test.ts](tests/spatial.test.ts), [observation.test.ts](tests/observation.test.ts) and [pages.test.ts](tests/pages.test.ts).
+  - `view/` provides horizontal block slices, the optional 3D viewer and multi-angle vision capture.
+- **`src/projection/`** — Interprets one detached snapshot without consulting live Mineflayer objects. Includes gaze/salience/ranking heuristics (`salience.ts`), unfiltered ≤40 System-1 candidate menu (`cerebellum_menu.ts`), and `om-body/0-alpha` frame assembly (`perception_frame.ts`).
 - **`src/action/`** — Execution arbiter & motor skills: single priority lock (`arbiter.ts`: System-0 > System-2 > System-1), unreachable-block TTL cache (`reachability.ts`), unified atomic action space (`space.ts`), and 9 modular skills under `skills/` (`navigation`, `blocks`, `items`, `interaction`, `combat`, `locomotion`, `social`, `building`, `chat`).
 - **`src/policy/`** — Three mutually isolated decision layers: System-0 reflexes (`reflex/reflex.ts`), System-1 Cerebellum option executor & tabu history (`cerebellum/{executor,option_history}.ts`), and System-2 Brain 8-tool dispatcher (`brain/tools.ts`).
 - **`src/interface/`** — `om-body/0-alpha` adapter shell: pure handshake declaration (`handshake.ts`), debounced `body.event` reporter (`reporting.ts`), and thin top-level assembly (`adapter.ts`).

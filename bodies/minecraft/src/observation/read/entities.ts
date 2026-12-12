@@ -1,0 +1,146 @@
+import type { Bot } from "mineflayer";
+import type { ObservationStore } from "../record/store.js";
+import { publicEvidence } from "../decode/evidence.js";
+import { extractEntityDisplayName } from "../decode/entities.js";
+import { extractItemRichInfo } from "../decode/items.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { isHostileMob, isVehicleOrMount } from "../../knowledge/entities.js";
+import { readSight } from "./sight.js";
+import { searchRegion, type Region } from "./spatial.js";
+
+export function listedPlayerNames(bot: Bot) {
+  const names = new Map<string, string>();
+  for (const [key, profile] of Object.entries(bot.players ?? {})) {
+    const name = profile.username || key;
+    if (name.trim() && "listed" in profile && Number(profile.listed) === 1)
+      names.set(profile.uuid || name, name);
+  }
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
+}
+
+export function readPlayers(bot: Bot, store: ObservationStore) {
+  const seen = new Map<string, Record<string, unknown>>();
+  for (const [key, profile] of Object.entries(bot.players ?? {})) {
+    const name = profile.username || key;
+    const uuid = profile.uuid;
+    const entity = profile.entity;
+    const known = store.worldRecord.getLandmark("player_" + name);
+    const tracked = entity && entity === bot.entities[entity.id] && (!uuid || uuid === entity.uuid);
+    const flag = "listed" in profile ? profile.listed : null;
+    const listed = flag === true || flag === 1 ? true : flag === false || flag === 0 ? false : null;
+    const current = tracked ? entity.position : null;
+    seen.set(uuid || name, {
+      uuid,
+      username: name,
+      self: name === bot.username,
+      listed,
+      tracked: Boolean(tracked),
+      display_name: profile.displayName?.toString(),
+      game_mode: profile.gamemode,
+      latency_ms: profile.ping,
+      entity_id: tracked ? entity.id : null,
+      ref: tracked ? store.entityRef(entity.id, entity.uuid) : null,
+      pos: current ? { x: current.x, y: current.y, z: current.z } : null,
+      last_seen: known
+        ? { pos: known.pos.clone(), at: new Date(known.updatedAtMs).toISOString() }
+        : null,
+      team: bot.teamMap?.[name]?.name ?? null,
+    });
+  }
+  return [...seen.values()];
+}
+
+export function readEntities(
+  bot: Bot,
+  store: ObservationStore,
+  params: Region & { query?: string; ref?: string; detail?: boolean },
+) {
+  const region = searchRegion(params, bot.entity.position);
+  const { min, max, origin } = region;
+  const query = params.query?.trim().toLowerCase();
+  const registry = getMinecraftRegistry(bot);
+  const result = [];
+  for (const entity of Object.values(bot.entities)) {
+    if (!entity || entity === bot.entity || !entity.position) continue;
+    const p = entity.position;
+    const ref = store.entityRef(entity.id, entity.uuid);
+    if (params.ref) {
+      if (ref !== params.ref) continue;
+    } else if (
+      p.x < min.x ||
+      p.y < min.y ||
+      p.z < min.z ||
+      p.x >= max.x ||
+      p.y >= max.y ||
+      p.z >= max.z ||
+      !region.contains(p)
+    )
+      continue;
+    const name = entity.name ?? entity.username ?? "unknown";
+    const displayName = extractEntityDisplayName(entity);
+    let dropped;
+    if (name === "item") {
+      try {
+        dropped = extractItemRichInfo(entity.getDroppedItem?.(), registry, Infinity);
+      } catch {
+        dropped = { unknown_reason: "unrecognized_stack" };
+      }
+    }
+    if (
+      query &&
+      ![name, entity.username, displayName, JSON.stringify(dropped)]
+        .join(" ")
+        .toLowerCase()
+        .includes(query)
+    )
+      continue;
+    const category =
+      entity.type === "player"
+        ? "player"
+        : name === "item"
+          ? "dropped_item"
+          : name.endsWith("_display") || name === "armor_stand"
+            ? "label_or_display"
+            : isHostileMob(bot, name)
+              ? "hostile"
+              : isVehicleOrMount(bot, name)
+                ? "vehicle_or_mount"
+                : (entity.type ?? "unknown");
+    const details =
+      params.ref || params.detail
+        ? {
+            sight: params.ref
+              ? readSight(bot, p.offset(0, (entity.height ?? 0) / 2, 0), false)
+              : undefined,
+            velocity: entity.velocity,
+            width: entity.width,
+            height: entity.height,
+            yaw_rad: entity.yaw,
+            pitch_rad: entity.pitch,
+            equipment: entity.equipment?.map((item) =>
+              extractItemRichInfo(item, registry, Infinity),
+            ),
+            metadata: entity.metadata,
+            effects: entity.effects,
+            attributes: (entity as { attributes?: unknown }).attributes,
+            passengers: entity.passengers?.map((p) => p.id),
+            vehicle: entity.vehicle?.id,
+          }
+        : {};
+    const row = {
+      id: entity.id,
+      ref,
+      uuid: entity.uuid,
+      name: entity.username ?? name,
+      type: entity.type,
+      category,
+      display_name: displayName,
+      pos: { x: p.x, y: p.y, z: p.z },
+      distance_m: p.distanceTo(origin),
+      dropped_item: dropped,
+      ...details,
+    };
+    result.push(publicEvidence(row, store.redactor) as typeof row);
+  }
+  return result.sort((a, b) => a.distance_m - b.distance_m || a.id - b.id);
+}

@@ -31,10 +31,10 @@ import { extractEntityDisplayName } from "../src/observation/decode/entities.js"
 import { extractItemRichInfo } from "../src/observation/decode/items.js";
 import { extractComponentPlainText, extractDisconnectReason } from "../src/observation/decode/text.js";
 import { ChatIngest } from "../src/observation/ingest/chat.js";
+import { readBreathing } from "../src/observation/read/self.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
 import {
   computeEffectiveLightLevel,
-  computeEffectiveOxygen,
   isWildTreeLog,
 } from "../src/observation/read/sensors.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
@@ -53,6 +53,7 @@ import { resolveRequestedStreams } from "../src/observation/view/vision.js";
 import { dispatchMinecraftTool } from "../src/policy/brain/tools.js";
 import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
+import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { selectExploreDirections } from "../src/projection/salience.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
@@ -64,6 +65,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       name: string;
       position: Vec3;
       light?: number;
+      skyLight?: number;
       metadata?: number;
       boundingBox?: string;
       shapes?: number[][];
@@ -92,6 +94,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
       name,
       position: pos,
       light,
+      skyLight: 0,
       metadata,
       boundingBox,
       shapes: shapes ?? (boundingBox === "block" ? [[0, 0, 0, 1, 1, 1]] : []),
@@ -131,7 +134,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     isRaining: overrides["isRaining"] ?? false,
     thunderState: overrides["thunderState"] ?? 0,
     time: { timeOfDay: overrides["timeOfDay"] ?? 14_000 },
-    game: { dimension: "overworld" },
+    game: { dimension: "overworld", minY: -64 },
     heldItem: invItems[0] ?? null,
     world: {
       getBiome: () => (overrides["biomeId"] as number) ?? 27,
@@ -147,7 +150,9 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
     },
     inventory: {
       items: () => invItems,
-      slots: new Array(46).fill(null),
+      slots: Array.from({ length: 46 }, (_, slot) =>
+        slot >= 9 && slot < 45 ? invItems[slot - 9] ?? null : null,
+      ),
     },
     players: overrides["players"] ?? {},
     entities: overrides["entities"] ?? {},
@@ -158,6 +163,7 @@ function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
           name: "air",
           position: p.floored(),
           light: (overrides["light"] as number) ?? 15,
+          skyLight: 0,
           metadata: 0,
           boundingBox: "empty",
           shapes: [],
@@ -485,10 +491,12 @@ describe("@omachine/body-minecraft v0.5", () => {
 
   it("emits empty options[] in Lobby state so oms-ext-embodied skips Cerebellum safely", () => {
     const frame = projectPerceptionFrame({
-      sequence: 1,
-      bot: null,
-      serverLabel: null,
-      store: new ObservationStore(),
+      snapshot: readWorldSnapshot({
+        sequence: 1,
+        bot: null,
+        serverLabel: null,
+        store: new ObservationStore(),
+      }),
       blueprintProgress: null,
       activeExecution: null,
       redactor: new SecretRedactor(),
@@ -582,13 +590,16 @@ describe("@omachine/body-minecraft v0.5", () => {
     });
 
     const store = new ObservationStore({ worldRecord });
+    store.columns.set("0,0", { revision: 1, blockLight: 512n, skyLight: 512n, biomes: true });
     store.eventLog.push("<Eric> give me acacia_log please!", true);
     store.setActionBar("10/20 HP | 22/22 Mana", Date.now());
     const frame = projectPerceptionFrame({
-      sequence: 7,
-      bot: fakeBot,
-      serverLabel: "127.0.0.1:25565",
-      store,
+      snapshot: readWorldSnapshot({
+        sequence: 7,
+        bot: fakeBot,
+        serverLabel: "127.0.0.1:25565",
+        store,
+      }),
       blueprintProgress: blueprints.evaluateProgress(fakeBot),
       activeExecution: null,
       redactor: new SecretRedactor(),
@@ -926,8 +937,8 @@ describe("@omachine/body-minecraft v0.5", () => {
     };
     dryGlitchBot.__setBlock(2, 64, 0, "white_bed", 0);
 
-    expect(computeEffectiveOxygen(dryGlitchBot, new Vec3(0, 64, 0))).toEqual({
-      oxygen: 20,
+    expect(readBreathing(dryGlitchBot, new Vec3(0, 64, 0))).toMatchObject({
+      oxygen: null,
       isSubmerged: false,
     });
     expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 6_000, "clear", "overworld")).toBe(15);
@@ -936,10 +947,12 @@ describe("@omachine/body-minecraft v0.5", () => {
     const worldRecord = new WorldRecord();
     const store = new ObservationStore({ worldRecord });
     const frame = projectPerceptionFrame({
-      sequence: 10,
-      bot: dryGlitchBot,
-      serverLabel: "127.0.0.1:25565",
-      store,
+      snapshot: readWorldSnapshot({
+        sequence: 10,
+        bot: dryGlitchBot,
+        serverLabel: "127.0.0.1:25565",
+        store,
+      }),
       blueprintProgress: null,
       activeExecution: null,
       redactor: new SecretRedactor(),
@@ -949,10 +962,12 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     worldRecord.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
     const afterRespawn = projectPerceptionFrame({
-      sequence: 11,
-      bot: dryGlitchBot,
-      serverLabel: "127.0.0.1:25565",
-      store,
+      snapshot: readWorldSnapshot({
+        sequence: 11,
+        bot: dryGlitchBot,
+        serverLabel: "127.0.0.1:25565",
+        store,
+      }),
       blueprintProgress: null,
       activeExecution: null,
       redactor: new SecretRedactor(),

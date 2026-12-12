@@ -10,9 +10,11 @@
  */
 
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 
 import {
+  canHarvestBlockDynamic,
+  isLogBlock,
   classifyInteractableBlock,
   type InteractableCategory,
   isContainerBlock,
@@ -31,7 +33,9 @@ import {
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { extractEntityDisplayName } from "../decode/entities.js";
 import { extractItemRichInfo } from "../decode/items.js";
-import type { WorldRecord } from "../record/world_record.js";
+import { readCarriedItems } from "./inventory.js";
+import type { ObservationStore } from "../record/store.js";
+import type { ItemRichInfo } from "../decode/items.js";
 
 const ARMOR_TIER_RANKS: Record<string, number> = {
   leather: 1,
@@ -77,13 +81,15 @@ export const FLOWER_BLOCK_NAMES = new Set([
  * Pure factual observation of a nearby player (raw yaw/pitch/position; no interpretive narration).
  */
 export interface NearbyPlayerFact {
+  ref: string | null;
   username: string;
   distance_m: number;
   relative_dir: string;
   compass: string;
   pos: { x: number; y: number; z: number };
-  /** Unrounded entity position used by `observation/read/snapshot.ts` to update `WorldRecord` and by `projection/` for gaze rays. */
+  /** Unrounded entity position for deriving player gaze geometry. */
   rawPosition: Vec3;
+  gazeSamples: Array<{ distance: number; name: string | null }>;
   height_diff: number;
   yaw: number;
   pitch: number;
@@ -91,10 +97,11 @@ export interface NearbyPlayerFact {
   rawPitch: number;
   is_sneaking: boolean;
   held_item: string | null;
-  under_attack_by: string[];
+  nearby_threats: string[];
 }
 
 export interface HostileInfo {
+  ref?: string | null;
   name: string;
   display_name?: string;
   id: number;
@@ -107,9 +114,11 @@ export interface HostileInfo {
 }
 
 export interface NearbyDropInfo {
+  ref: string | null;
   id: number;
   distance_m: number;
   item_name: string | null;
+  count: number | null;
   custom_name?: string;
 }
 
@@ -120,6 +129,7 @@ export interface NearbyAnimalInfo {
 }
 
 export interface NearbyInteractable {
+  ref: string | null;
   target: string;
   kind: "block" | "entity";
   category: InteractableCategory | "vehicle" | "npc" | "animal";
@@ -131,6 +141,7 @@ export interface NearbyInteractable {
 }
 
 export interface NearbyWorldLabel {
+  ref: string | null;
   text: string;
   entity: string;
   distance_m: number;
@@ -145,15 +156,14 @@ export interface NearbyStructuresSummary {
 
 export function summarizeInventory(bot: Bot): Record<string, number> {
   const counts: Record<string, number> = {};
-  for (const item of bot.inventory.items()) {
+  for (const item of readCarriedItems(bot)) {
     counts[item.name] = (counts[item.name] ?? 0) + item.count;
   }
   return counts;
 }
 
 export function countInventoryItem(bot: Bot, itemName: string): number {
-  return bot.inventory
-    .items()
+  return readCarriedItems(bot)
     .filter((item) => item.name === itemName)
     .reduce((total, item) => total + item.count, 0);
 }
@@ -167,9 +177,12 @@ export function getPickaxeTier(inventoryCounts: Record<string, number>): number 
   return 0;
 }
 
-export function findBestWeaponName(bot: Bot): string | null {
+export function findBestWeaponName(
+  bot: Bot,
+  inventoryItems: readonly { name: string }[] = readCarriedItems(bot),
+): string | null {
   const materialTiers = ["netherite", "diamond", "iron", "stone", "golden", "wooden"];
-  const inventoryItems = bot.inventory.items();
+
   for (const tier of materialTiers) {
     const sword = inventoryItems.find((item) => item.name === `${tier}_sword`);
     if (sword) return sword.name;
@@ -185,22 +198,14 @@ export function findBestWeaponName(bot: Bot): string | null {
 }
 
 export function findBestPickaxeInfo(
-  bot: Bot,
+  inventoryItems: readonly ItemRichInfo[],
 ): { name: string; durabilityPct: number | null } | null {
   const materialTiers = ["netherite", "diamond", "iron", "stone", "golden", "wooden"];
-  const inventoryItems = bot.inventory.items();
+
   for (const tier of materialTiers) {
     const pickaxe = inventoryItems.find((item) => item.name === `${tier}_pickaxe`);
     if (pickaxe) {
-      const maxDurability = (pickaxe as unknown as { maxDurability?: number }).maxDurability;
-      const durabilityUsed = (pickaxe as unknown as { durabilityUsed?: number }).durabilityUsed;
-      const durabilityPct =
-        typeof maxDurability === "number" &&
-        maxDurability > 0 &&
-        typeof durabilityUsed === "number"
-          ? Math.max(0, Math.round(((maxDurability - durabilityUsed) / maxDurability) * 100))
-          : null;
-      return { name: pickaxe.name, durabilityPct };
+      return { name: pickaxe.name, durabilityPct: pickaxe.durability_pct ?? null };
     }
   }
   return null;
@@ -211,12 +216,14 @@ export function getArmorTierRank(itemName: string): number {
   return ARMOR_TIER_RANKS[materialPrefix] ?? 0;
 }
 
-export function hasUnequippedBetterGear(bot: Bot): boolean {
-  const slots = bot.inventory.slots;
+export function hasUnequippedBetterGear(
+  slots: readonly (ItemRichInfo | null)[],
+  carried: readonly ItemRichInfo[],
+): boolean {
   const offhandItem = slots[45];
   if (
     (!offhandItem || offhandItem.name !== "shield") &&
-    bot.inventory.items().some((item) => item.name === "shield")
+    carried.some((item) => item.name === "shield")
   ) {
     return true;
   }
@@ -229,7 +236,7 @@ export function hasUnequippedBetterGear(bot: Bot): boolean {
   for (const { slotIndex, suffix } of armorChecks) {
     const equippedItem = slots[slotIndex];
     const equippedRank = equippedItem ? getArmorTierRank(equippedItem.name) : 0;
-    for (const item of bot.inventory.items()) {
+    for (const item of carried) {
       if (item.name.endsWith(suffix) && getArmorTierRank(item.name) > equippedRank) {
         return true;
       }
@@ -355,21 +362,25 @@ export function findNearestHostiles(bot: Bot, maxDistance = 24): HostileInfo[] {
   return hostiles;
 }
 
-export function detectBiomeName(bot: Bot, position: Vec3): string {
-  try {
-    const world = bot.world as unknown as { getBiome?: (pos: Vec3) => number } | undefined;
-    const biomeId = world?.getBiome?.(position.floored());
-    if (typeof biomeId === "number") {
-      const registry = getMinecraftRegistry(bot);
-      const biomeEntry = (registry.biomes as Record<number, { name?: string }> | undefined)?.[
-        biomeId
-      ];
-      if (biomeEntry?.name) return biomeEntry.name;
-    }
-  } catch {
-    // Ignore in minimal mock bots.
-  }
-  return "overworld";
+export function detectBiomeName(bot: Bot, position: Vec3, store?: ObservationStore): string {
+  const p = position.floored();
+  if (!bot.blockAt(p)) return "unknown";
+  const column = store?.columns.get(Math.floor(p.x / 16) + "," + Math.floor(p.z / 16));
+  if (column?.biomes === false) return "unknown";
+  let id: number | undefined;
+  if (column?.biomeIds) {
+    const minY = (bot.game as { minY?: number })?.minY;
+    if (minY === undefined) return "unknown";
+    const sampleY = Math.floor((p.y - minY) / 4);
+    const index = sampleY * 16 + ((p.z & 15) >> 2) * 4 + ((p.x & 15) >> 2);
+    id = column.biomeIds[index];
+  } else id = bot.world?.getBiome?.(p);
+  if (typeof id !== "number") return "unknown";
+  const registry = store?.server.get("registry:minecraft:worldgen/biome") as
+    | { entries?: { key: string }[] }
+    | undefined;
+  if (registry?.entries) return registry.entries[id]?.key?.replace(/^minecraft:/, "") ?? "unknown";
+  return getMinecraftRegistry(bot).biomes[id]?.name ?? "unknown";
 }
 
 export function findMatureCrops(bot: Bot, maxDistance = 18): Vec3[] {
@@ -400,6 +411,7 @@ export function findMatureCrops(bot: Bot, maxDistance = 18): Vec3[] {
  */
 export function findNearbyPlayers(
   bot: Bot,
+  store: ObservationStore,
   hostiles: readonly HostileInfo[],
   maxDistance = 64,
 ): NearbyPlayerFact[] {
@@ -426,7 +438,8 @@ export function findNearbyPlayers(
       .map((hostile) => `${hostile.name}@${hostile.pos.distanceTo(playerPosition).toFixed(1)}m`);
 
     players.push({
-      username,
+      ref: store.entityRef(playerEntity.id, playerEntity.uuid),
+      username: player.username || username,
       distance_m: Number(distance.toFixed(1)),
       relative_dir: getRelativeDirection(bot, playerPosition),
       compass: getCompassDirectionFromDelta(
@@ -439,6 +452,15 @@ export function findNearbyPlayers(
         z: Math.round(playerPosition.z),
       },
       rawPosition: playerPosition.clone(),
+      gazeSamples: [3, 6, 9, 13].map((distance) => {
+        const horizontal = distance * Math.cos(playerPitch);
+        const point = playerPosition.offset(
+          -Math.sin(playerYaw) * horizontal,
+          1.62 + Math.sin(playerPitch) * distance,
+          -Math.cos(playerYaw) * horizontal,
+        );
+        return { distance, name: bot.blockAt(point.floored())?.name ?? null };
+      }),
       height_diff: Math.round(playerPosition.y - origin.y),
       yaw: Number(playerYaw.toFixed(2)),
       pitch: Number(playerPitch.toFixed(2)),
@@ -446,7 +468,7 @@ export function findNearbyPlayers(
       rawPitch: playerPitch,
       is_sneaking: isSneaking,
       held_item: heldItem,
-      under_attack_by: nearbyThreats,
+      nearby_threats: nearbyThreats,
     });
   }
 
@@ -454,7 +476,11 @@ export function findNearbyPlayers(
   return players;
 }
 
-export function findNearbyDrops(bot: Bot, maxDistance = 14): NearbyDropInfo[] {
+export function findNearbyDrops(
+  bot: Bot,
+  store: ObservationStore,
+  maxDistance = 14,
+): NearbyDropInfo[] {
   if (!bot.entity) return [];
   const origin = bot.entity.position;
   const registry = getMinecraftRegistry(bot);
@@ -465,18 +491,24 @@ export function findNearbyDrops(bot: Bot, maxDistance = 14): NearbyDropInfo[] {
     const distance = entity.position.distanceTo(origin);
     if (distance > maxDistance) continue;
     let itemName: string | null = null;
+    let count: number | null = null;
     let customName: string | undefined;
     try {
-      const droppedItem = (entity as unknown as { getDroppedItem?: () => unknown }).getDroppedItem?.();
+      const droppedItem = (
+        entity as unknown as { getDroppedItem?: () => unknown }
+      ).getDroppedItem?.();
       const richInfo = extractItemRichInfo(droppedItem, registry, 1);
       if (richInfo) {
         itemName = richInfo.name;
+        count = richInfo.count;
         customName = richInfo.custom_name;
       }
     } catch {
       // Ignore incompatible dropped-item metadata shape.
     }
     drops.push({
+      ref: store.entityRef(entity.id, entity.uuid),
+      count,
       id: entity.id,
       distance_m: Number(distance.toFixed(1)),
       item_name: itemName,
@@ -492,7 +524,12 @@ export function findNearbyAnimals(bot: Bot, maxDistance = 20): NearbyAnimalInfo[
   const origin = bot.entity.position;
   const animals: NearbyAnimalInfo[] = [];
   for (const entity of Object.values(bot.entities)) {
-    if (!entity || entity === bot.entity || !entity.name || !isPassiveFoodAnimal(bot, entity.name)) {
+    if (
+      !entity ||
+      entity === bot.entity ||
+      !entity.name ||
+      !isPassiveFoodAnimal(bot, entity.name)
+    ) {
       continue;
     }
     const distance = entity.position.distanceTo(origin);
@@ -511,7 +548,7 @@ export function findNearbyAnimals(bot: Bot, maxDistance = 20): NearbyAnimalInfo[
  */
 export function scanNearbyInteractables(
   bot: Bot,
-  worldRecord: WorldRecord,
+  store: ObservationStore,
   inventoryCounts: Record<string, number>,
   maxDistance = 18,
 ): NearbyInteractable[] {
@@ -538,6 +575,7 @@ export function scanNearbyInteractables(
       block as unknown as { getProperties?: () => Record<string, unknown> }
     ).getProperties?.();
     const record: NearbyInteractable = {
+      ref: store.blockRef(position),
       target: block.name,
       kind: "block",
       category,
@@ -548,7 +586,7 @@ export function scanNearbyInteractables(
       record.open = properties["open"];
     }
     if (isContainerBlock(block.name)) {
-      const remembered = worldRecord.getContainerAt(position);
+      const remembered = store.worldRecord.getContainerAt(position);
       if (remembered) {
         record.known_items_count = Object.values(remembered.items).reduce(
           (sum, count) => sum + count,
@@ -581,6 +619,7 @@ export function scanNearbyInteractables(
     if (existing && existing.distance_m <= distanceMeters) continue;
     const displayName = extractEntityDisplayName(entity);
     closestByTarget.set(entity.name, {
+      ref: store.entityRef(entity.id, entity.uuid),
       target: entity.name,
       kind: "entity",
       category,
@@ -601,7 +640,11 @@ export function scanNearbyInteractables(
  * Scans nearby world text labels/holograms (named `armor_stand`, `text_display`, named NPCs/mobs)
  * so plugin markers (Waystones, AxGraves, Brewery, LevelledMobs) are perceived uniformly.
  */
-export function scanNearbyWorldLabels(bot: Bot, maxDistance = 18): NearbyWorldLabel[] {
+export function scanNearbyWorldLabels(
+  bot: Bot,
+  store: ObservationStore,
+  maxDistance = 18,
+): NearbyWorldLabel[] {
   if (!bot.entity) return [];
   const origin = bot.entity.position;
   const labels: NearbyWorldLabel[] = [];
@@ -617,6 +660,7 @@ export function scanNearbyWorldLabels(bot: Bot, maxDistance = 18): NearbyWorldLa
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
     labels.push({
+      ref: store.entityRef(entity.id, entity.uuid),
       text: displayText.slice(0, 80),
       entity: entity.name ?? "entity",
       distance_m: Number(distance.toFixed(1)),
@@ -668,24 +712,22 @@ export function scanNearbyStructuresSummary(bot: Bot): NearbyStructuresSummary {
   };
 }
 
-/**
- * Computes accurate oxygen level while guarding against Paper 1.21.4 / plugin
- * entity-metadata glitches that emit spurious `oxygenLevel` readings on dry land.
- */
-export function computeEffectiveOxygen(
+export function readLight(
   bot: Bot,
+  store: ObservationStore,
   position: Vec3,
-): { oxygen: number; isSubmerged: boolean } {
-  const headBlock = bot.blockAt(position.offset(0, 1.62, 0));
-  const inWater = Boolean(
-    (bot.entity as unknown as { isInWater?: boolean } | undefined)?.isInWater,
-  );
-  const isSubmerged = headBlock?.name === "water" || inWater;
-  if (!isSubmerged) {
-    return { oxygen: 20, isSubmerged: false };
-  }
-  const rawOxygen = Math.round(bot.oxygenLevel ?? 20);
-  return { oxygen: Math.max(0, Math.min(20, rawOxygen)), isSubmerged: true };
+  block: { light?: number; skyLight?: number } | null,
+) {
+  const column = store.columns.get(Math.floor(position.x / 16) + "," + Math.floor(position.z / 16));
+  const minY = (bot.game as { minY?: number })?.minY;
+  if (!column || minY === undefined) return { light: null, skyLight: null };
+  const section = Math.floor((position.y - minY) / 16) + 1;
+  if (section < 0 || section > 4096) return { light: null, skyLight: null };
+  const mask = 1n << BigInt(section);
+  return {
+    light: column.blockLight & mask ? (block?.light ?? null) : null,
+    skyLight: column.skyLight & mask ? (block?.skyLight ?? null) : null,
+  };
 }
 
 /**
@@ -693,12 +735,13 @@ export function computeEffectiveOxygen(
  * time/weather-adjusted sky light so sunlit surface terrain is never misreported as pitch dark.
  */
 export function computeEffectiveLightLevel(
-  feetBlock: { light?: number; skyLight?: number } | null | undefined,
+  feetBlock: { light?: number | null; skyLight?: number | null } | null | undefined,
   timeOfDay: number,
   weather: string,
   dimension: string,
-): number {
-  const blockLight = typeof feetBlock?.light === "number" ? feetBlock.light : 15;
+): number | null {
+  if (typeof feetBlock?.light !== "number") return null;
+  const blockLight = feetBlock.light;
   const skyLight = feetBlock?.skyLight;
   if (typeof skyLight !== "number") {
     return blockLight;
@@ -720,4 +763,75 @@ export function computeEffectiveLightLevel(
     effectiveSkyLight = Math.max(0, skyLight - 4);
   }
   return Math.max(blockLight, effectiveSkyLight);
+}
+
+/** Geometry samples only. Projection ranks these candidates against the current conversation. */
+export function readHarvestableBlocks(bot: Bot) {
+  const origin = bot.entity.position;
+
+  const positions = bot.findBlocks({
+    matching: (block) => {
+      if (!block?.name) return false;
+      if (
+        block.name === "air" ||
+        block.name === "cave_air" ||
+        block.name === "void_air" ||
+        block.name === "water" ||
+        block.name === "lava" ||
+        block.name === "bedrock"
+      ) {
+        return false;
+      }
+      if (
+        block.name.endsWith("_leaves") ||
+        block.name === "short_grass" ||
+        block.name === "tall_grass" ||
+        block.name === "fern"
+      ) {
+        return false;
+      }
+      if (classifyInteractableBlock(block.name) !== null || isBuiltBlockName(block.name)) {
+        return false;
+      }
+      return canHarvestBlockDynamic(bot, block.name);
+    },
+    maxDistance: 24,
+    count: 140,
+  });
+
+  const closestByName = new Map<string, { name: string; distance_m: number; pos: Vec3 }>();
+  for (const position of positions) {
+    const block = bot.blockAt(position);
+    if (!block) continue;
+    if (isLogBlock(block.name) && !isWildTreeLog(bot, position)) continue;
+    const distance = Math.round(position.distanceTo(origin));
+    const existing = closestByName.get(block.name);
+    if (!existing || distance < existing.distance_m) {
+      closestByName.set(block.name, {
+        name: block.name,
+        distance_m: distance,
+        pos: position.clone(),
+      });
+    }
+  }
+
+  return [...closestByName.values()];
+}
+
+export function readCompassBlocks(bot: Bot) {
+  const { x, y, z } = bot.entity.position.floored();
+  const samples: Record<string, (string | null)[]> = {};
+  for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
+    const blocks: (string | null)[] = [];
+    for (const distance of [8, 15, 22]) {
+      const probeX = Math.round(x + dx * distance);
+      const probeZ = Math.round(z + dz * distance);
+      for (let offset = -3; offset <= 4; offset++) {
+        const point = new Vec3(probeX, y + offset, probeZ);
+        blocks.push(bot.blockAt(point)?.name ?? null);
+      }
+    }
+    samples[name] = blocks;
+  }
+  return samples;
 }

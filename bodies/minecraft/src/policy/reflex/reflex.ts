@@ -16,7 +16,8 @@ import type { BodyArbiter } from "../../action/arbiter.js";
 import { equipBestArmorAndShield } from "../../action/skills/items.js";
 import { buildDoorAwareMovements } from "../../action/skills/navigation.js";
 import { isHostileMob, NEUTRAL_MOB_NAMES, RANGED_HOSTILE_NAMES } from "../../knowledge/entities.js";
-import { computeEffectiveOxygen, findBestWeaponName } from "../../observation/read/sensors.js";
+import { readBreathing } from "../../observation/read/self.js";
+import { findBestWeaponName } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
 
 const { goals } = pathfinderPkg;
@@ -115,8 +116,8 @@ export function attachLocalReflexes(
     }
 
     // 2. True drowning rescue (head submerged + oxygen < 10)
-    const { oxygen, isSubmerged } = computeEffectiveOxygen(bot, botPosition);
-    if (isSubmerged && oxygen < 10) {
+    const { oxygen, isSubmerged } = readBreathing(bot, botPosition);
+    if (isSubmerged && oxygen !== null && oxygen < 10) {
       arbiter.runReflex(
         bot,
         "reflex:surface_air",
@@ -126,7 +127,7 @@ export function attachLocalReflexes(
           while (
             Date.now() < deadlineMs &&
             bot.entity &&
-            computeEffectiveOxygen(bot, bot.entity.position).isSubmerged
+            readBreathing(bot, bot.entity.position).isSubmerged
           ) {
             await delay(200);
           }

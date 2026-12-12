@@ -13,7 +13,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import type { Vec3 } from "vec3";
 
-import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { syncInventoryWithServer } from "../inventory_resync.js";
 import { delay } from "../../shared/timing.js";
 import { computeChunkSafeTravelRelay, navigateToGoal } from "./navigation.js";
 import type { FollowGazeController } from "./social.js";

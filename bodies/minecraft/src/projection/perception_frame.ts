@@ -16,15 +16,13 @@ import type {
   DiscreteOption,
   SensoryCue,
 } from "@omachine/body-sdk";
-import type { Bot } from "mineflayer";
 
 import {
   type BlueprintProgress,
   type ConnectedWorldSnapshot,
   type DisconnectedWorldSnapshot,
-  senseWorldSnapshot,
+  type WorldSnapshot,
 } from "../observation/read/snapshot.js";
-import type { ObservationStore } from "../observation/record/store.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import { buildDynamicOptions, type ProjectedWorldView } from "./cerebellum_menu.js";
 import {
@@ -32,11 +30,11 @@ import {
   deriveVantage,
   enrichPlayersWithGaze,
   extractRecentKeywords,
-  probeCompassHeadings,
+  describeCompassHeadings,
   rankNearbyInteractables,
-  scanDynamicHarvestables,
-  scanDynamicSmeltables,
-  scanSalientCraftables,
+  rankHarvestables,
+  rankSmeltables,
+  rankCraftables,
 } from "./salience.js";
 
 export interface ProjectedOutcomeRecord {
@@ -46,10 +44,7 @@ export interface ProjectedOutcomeRecord {
 }
 
 export interface ProjectionContext {
-  sequence: number;
-  bot: Bot | null;
-  serverLabel: string | null;
-  store: ObservationStore;
+  snapshot: WorldSnapshot;
   blueprintProgress: BlueprintProgress | null;
   activeExecution: ActiveExecution | null;
   recentOutcomes?: readonly ProjectedOutcomeRecord[];
@@ -64,23 +59,18 @@ export function buildProjectedWorldView(
   blueprintProgress: BlueprintProgress | null,
   lastGiftTossAtMs?: number,
 ): ProjectedWorldView {
-  const recentKeywords = extractRecentKeywords(snapshot.store.eventLog.list(), snapshot.nowMs);
-  const players = enrichPlayersWithGaze(
-    snapshot.bot,
-    snapshot.players,
-    snapshot.position,
-    snapshot.timePhase,
-  );
+  const recentKeywords = extractRecentKeywords(snapshot.events, snapshot.nowMs);
+  const players = enrichPlayersWithGaze(snapshot.players, snapshot.position, snapshot.timePhase);
   const interactables = rankNearbyInteractables(snapshot.interactables);
-  const harvestableResources = scanDynamicHarvestables(snapshot.bot, recentKeywords, 6);
-  const headings = probeCompassHeadings(snapshot.bot, players);
-  const craftableNow = scanSalientCraftables(
-    snapshot.bot,
-    snapshot.store.serverRecipes,
+  const harvestableResources = rankHarvestables(snapshot.harvestableBlocks, recentKeywords, 6);
+  const headings = describeCompassHeadings(snapshot.compassBlocks, players);
+  const craftableNow = rankCraftables(
+    snapshot.craftableRecipes,
+    snapshot.nearbyCraftingTable,
     recentKeywords,
     6,
   );
-  const smeltableNow = scanDynamicSmeltables(snapshot.bot, 3);
+  const smeltableNow = rankSmeltables(snapshot.inventoryCounts, snapshot.hasFurnaceAndFuel, 3);
   const skyMood = deriveSkyMood(snapshot.weather, snapshot.timePhase);
   const vantage = deriveVantage(
     snapshot.depthBand,
@@ -131,12 +121,11 @@ export function formatWorldSnapshotToFrame(
     };
   }
 
-  const cues: SensoryCue[] = view.store.eventLog
-    .list()
+  const cues: SensoryCue[] = view.events
     .filter((cue) => view.nowMs - cue.timestampMs <= 30_000)
     .slice(-6)
     .map((cue) => ({
-      source: "minecraft_world",
+      source: cue.isPlayerChat ? "minecraft_player" : "minecraft_world",
       text: metadata.redactor.scrub(cue.text),
       age_ms: Math.max(0, view.nowMs - cue.timestampMs),
     }));
@@ -146,7 +135,7 @@ export function formatWorldSnapshotToFrame(
       ? `players: ${view.players
           .map(
             (player) =>
-              `${player.username}@${player.distance_m}m(${player.relative_dir}${player.under_attack_by.length > 0 ? `, UNDER_ATTACK:${player.under_attack_by[0]}` : ""})`,
+              `${player.username}@${player.distance_m}m(${player.relative_dir}${player.nearby_threats.length > 0 ? `, NEARBY:${player.nearby_threats[0]}` : ""})`,
           )
           .join(", ")}`
       : "no players nearby";
@@ -155,7 +144,9 @@ export function formatWorldSnapshotToFrame(
     view.hostiles.length > 0
       ? `HOSTILES: ${view.hostiles
           .slice(0, 3)
-          .map((hostile) => `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m`)
+          .map(
+            (hostile) => `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m`,
+          )
           .join(", ")}`
       : "no hostiles";
 
@@ -171,25 +162,19 @@ export function formatWorldSnapshotToFrame(
     `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.roundedPos.x},${view.roundedPos.y},${view.roundedPos.z}) hp=${view.health}/20 food=${view.food}/20 light=${view.lightLevel} | ${playerBrief} | ${hostileBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
   );
 
-  const landmarks = view.store.worldRecord
-    .listLandmarks()
-    .slice(0, 8)
-    .map((landmark) => ({
-      name: landmark.name,
-      kind: landmark.kind,
-      distance_m: Math.round(landmark.pos.distanceTo(view.position)),
-      pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
-      note: landmark.note ?? null,
-    }));
+  const landmarks = view.landmarks.slice(0, 8).map((landmark) => ({
+    name: landmark.name,
+    kind: landmark.kind,
+    distance_m: Math.round(landmark.pos.distanceTo(view.position)),
+    pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
+    note: landmark.note ?? null,
+  }));
 
-  const knownContainers = view.store.worldRecord
-    .listKnownContainers(view.nowMs)
-    .slice(0, 6)
-    .map((container) => ({
-      pos: { x: container.pos.x, y: container.pos.y, z: container.pos.z },
-      distance_m: Math.round(container.pos.distanceTo(view.position)),
-      items: container.items,
-    }));
+  const knownContainers = view.containers.slice(0, 6).map((container) => ({
+    pos: { x: container.pos.x, y: container.pos.y, z: container.pos.z },
+    distance_m: Math.round(container.pos.distanceTo(view.position)),
+    items: container.items,
+  }));
 
   const recentOutcomes = (metadata.recentOutcomes ?? []).map((outcome) => ({
     option: outcome.optionId,
@@ -203,10 +188,13 @@ export function formatWorldSnapshotToFrame(
     summary_text: summaryText,
     state: {
       connected: true,
+      revision: view.revision,
+      connection: view.connection,
+      world: view.world,
       server: view.serverLabel,
       self: {
-        username: view.bot.username,
-        pos: view.roundedPos,
+        username: view.username,
+        pos: { x: view.position.x, y: view.position.y, z: view.position.z },
         facing: view.facing,
         dimension: view.dimension,
         depth_band: view.depthBand,
@@ -218,7 +206,7 @@ export function formatWorldSnapshotToFrame(
         food: view.food,
         saturation: view.saturation,
         oxygen: view.oxygen,
-        is_sleeping: Boolean(view.bot.isSleeping),
+        is_sleeping: Boolean(view.isSleeping),
         mounted_vehicle: view.mountedVehicle,
         open_window: view.openWindowTitle,
         held_item: view.heldItem,
@@ -230,13 +218,12 @@ export function formatWorldSnapshotToFrame(
         torches: view.torchesCount,
         free_slots: view.freeSlots,
         inventory: view.inventoryCounts,
-        ...(view.customItems.length > 0
-          ? { custom_or_enchanted_items: view.customItems }
-          : {}),
+        ...(view.customItems.length > 0 ? { custom_or_enchanted_items: view.customItems } : {}),
       },
       players: view.players,
       online_players: view.onlinePlayers,
       threats: view.hostiles.slice(0, 6).map((hostile) => ({
+        ref: hostile.ref,
         name: hostile.name,
         ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
         distance_m: Number(hostile.distance.toFixed(1)),
@@ -292,19 +279,9 @@ export function formatWorldSnapshotToFrame(
   };
 }
 
-/**
- * Senses the live world via `observation/read/snapshot.ts`, enriches it with salience projections,
- * builds the System-1 candidate menu, optionally applies policy-layer option filtering, and
- * formats the `om-body/0-alpha` `BodyPerceptionFrame`.
- */
+/** Compose the frame exclusively from the captured facts and caller-supplied metadata. */
 export function projectPerceptionFrame(context: ProjectionContext): BodyPerceptionFrame {
-  const snapshot = senseWorldSnapshot({
-    sequence: context.sequence,
-    bot: context.bot,
-    serverLabel: context.serverLabel,
-    store: context.store,
-  });
-
+  const { snapshot } = context;
   if (!snapshot.connected) {
     return formatWorldSnapshotToFrame(snapshot, [], {
       activeExecution: context.activeExecution,

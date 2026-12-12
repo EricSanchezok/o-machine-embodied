@@ -82,13 +82,6 @@ export class MinecraftSession {
     return Object.keys(this.profiles.loadAll());
   }
 
-  getOnlinePlayers(): string[] {
-    if (!this.bot?.players) return [];
-    return Object.keys(this.bot.players)
-      .filter((name) => Boolean(name && name.trim()))
-      .sort((a, b) => a.localeCompare(b));
-  }
-
   async connect(
     params: SessionConnectParams,
     onProgress: (message: string) => Promise<void>,

@@ -20,7 +20,7 @@ import {
 } from "../../knowledge/items.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { extractItemRichInfo } from "../../observation/decode/items.js";
-import { syncInventoryWithServer } from "../../observation/ingest/inventory_resync.js";
+import { syncInventoryWithServer } from "../inventory_resync.js";
 import { summarizeOpenWindow } from "../../observation/read/scans.js";
 import { countInventoryItem, getArmorTierRank } from "../../observation/read/sensors.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";

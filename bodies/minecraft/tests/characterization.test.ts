@@ -3,8 +3,8 @@
  *
  * Pins exact observable outputs for:
  * 1. `buildPerceptionFrame` (connected world + lobby) — summary, full state, cues, and dynamic options
- * 2. `executeWorldQuery` across all 8 query kinds (`recipes`, `blocks`, `entities`, `containers`,
- *    `inventory`, `commands`, `hud`, `window`)
+ * 2. `executeWorldQuery` across all 13 query kinds (`recipes`, `blocks`, `entities`, `containers`,
+ *    `inventory`, `commands`, `hud`, `window`, `world`, `self`, `players`, `server`, `changes`)
  * 3. `buildHandshake` — full `om-body/0-alpha` handshake contract (8 tools, 3 media streams, skill)
  *
  * Any structural refactor MUST preserve these golden outputs byte-for-byte.
@@ -24,6 +24,7 @@ import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.
 import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldRecord } from "../src/observation/record/world_record.js";
 import { filterTabuOptions, OptionHistory } from "../src/policy/cerebellum/option_history.js";
+import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { buildHandshake } from "../src/interface/handshake.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
@@ -149,9 +150,10 @@ function createDeterministicFakeBot(): Bot {
       isInLava: false,
     },
     players: {
-      Emily: { username: "Emily" },
+      Emily: { username: "Emily", listed: true },
       Eric: {
         username: "Eric",
+        listed: true,
         entity: {
           id: 2,
           type: "player",
@@ -202,15 +204,6 @@ function createDeterministicFakeBot(): Bot {
     },
     bossBars: {
       bar1: { title: '{"text":"§dBoss Event"}', health: 0.75 },
-    },
-    scoreboard: {
-      sidebar: {
-        title: '{"text":"§aSurvival"}',
-        items: [
-          { displayName: '{"text":"Day 12"}', value: 2 },
-          { displayName: '{"text":"Online: 2"}', value: 1 },
-        ],
-      },
     },
     currentWindow: {
       id: 7,
@@ -280,7 +273,13 @@ async function captureBaselineBundle() {
   worldRecord.recordContainerContents(new Vec3(3, 64, 3), { cooked_beef: 12, iron_pickaxe: 1 });
 
   const optionHistory = new OptionHistory();
-  optionHistory.recordOutcome("mine:birch_log", true, "Harvested 1x birch_log", 3, FIXED_TIME_MS - 4_000);
+  optionHistory.recordOutcome(
+    "mine:birch_log",
+    true,
+    "Harvested 1x birch_log",
+    3,
+    FIXED_TIME_MS - 4_000,
+  );
   optionHistory.recordOutcome("explore:N", false, "Blocked", 3, FIXED_TIME_MS - 3_000);
   optionHistory.recordOutcome("explore:N", false, "Blocked again", 3, FIXED_TIME_MS - 2_000);
 
@@ -317,22 +316,29 @@ async function captureBaselineBundle() {
     worldRecord,
     serverRecipes,
   });
+  store.sidebar = "survival";
+  store.objectives.set("survival", {
+    title: "Survival",
+    scores: new Map([
+      ["day", { label: "Day 12", value: 2 }],
+      ["online", { label: "Online: 2", value: 1 }],
+    ]),
+  });
   store.eventLog.push(
     "<Eric> grab oak planks and check SuperSecretPass",
     true,
     FIXED_TIME_MS - 2_000,
   );
   store.setActionBar("20/20 HP  20/20 Mana", FIXED_TIME_MS - 1_200);
-  store.setAvailableCommands(
-    ["help", "sit", "skills", "tpa <player>", "tpahere <player>"],
-    5,
-  );
+  store.setAvailableCommands(["help", "sit", "skills", "tpa <player>", "tpahere <player>"], 5);
 
   const connectedFrame = projectPerceptionFrame({
-    sequence: 12,
-    bot,
-    serverLabel: "play.example.test:25565",
-    store,
+    snapshot: readWorldSnapshot({
+      sequence: 12,
+      bot,
+      serverLabel: "play.example.test:25565",
+      store,
+    }),
     blueprintProgress: blueprints.evaluateProgress(bot),
     activeExecution: {
       action_id: "follow:Eric",
@@ -347,10 +353,12 @@ async function captureBaselineBundle() {
   });
 
   const lobbyFrame = projectPerceptionFrame({
-    sequence: 1,
-    bot: null,
-    serverLabel: null,
-    store,
+    snapshot: readWorldSnapshot({
+      sequence: 1,
+      bot: null,
+      serverLabel: null,
+      store,
+    }),
     blueprintProgress: null,
     activeExecution: null,
     redactor,
@@ -370,6 +378,11 @@ async function captureBaselineBundle() {
     "commands",
     "hud",
     "window",
+    "self",
+    "world",
+    "server",
+    "players",
+    "changes",
   ];
   const queries: Record<string, unknown> = {};
   for (const kind of kinds) {
@@ -378,7 +391,7 @@ async function captureBaselineBundle() {
         ? { kind, query: "stick", limit: 10 }
         : kind === "blocks"
           ? { kind, interactable_only: true, radius: 16, limit: 20 }
-          : { kind, radius: 16, limit: 20 },
+          : { kind, limit: 20 },
       queryContext,
     );
   }
@@ -402,7 +415,46 @@ describe("Minecraft Body characterization baselines", () => {
     vi.useRealTimers();
   });
 
-  it("matches golden outputs for perception frames, all 8 query kinds, and handshake", async () => {
+  it("projects a detached version regardless of later movement, tasks and menu budget", () => {
+    const bot = createDeterministicFakeBot();
+    const store = new ObservationStore();
+    const redactor = new SecretRedactor();
+    store.eventLog.push("<Eric> gather wood", true, FIXED_TIME_MS - 1);
+    const snapshot = readWorldSnapshot({ bot, store, sequence: 1, serverLabel: "local" });
+    const render = () =>
+      projectPerceptionFrame({
+        snapshot,
+        redactor,
+        blueprintProgress: null,
+        activeExecution: null,
+      });
+    const original = JSON.stringify(render());
+    const originalFacts = JSON.stringify(snapshot);
+    const observe = () =>
+      executeWorldQuery({ kind: "blocks", query: "chest", radius: 16 }, { bot, store }).data;
+    const before = observe();
+    store.eventLog.push("<Eric> look for a village", true, FIXED_TIME_MS);
+    const alternative = readWorldSnapshot({ bot, store, sequence: 2, serverLabel: "local" });
+    const compact = projectPerceptionFrame({
+      snapshot: alternative,
+      redactor,
+      blueprintProgress: null,
+      activeExecution: null,
+      filterOptions: (items) => items.slice(0, 1),
+    });
+    expect(compact.options.length).toBeLessThanOrEqual(1);
+    expect(observe()).toEqual(before);
+    bot.entity.position.set(30, 80, 30);
+    bot.health = 3;
+    store.reset();
+    bot.blockAt = () => {
+      throw new Error("late world read");
+    };
+    expect(JSON.stringify(render())).toBe(original);
+    expect(JSON.stringify(snapshot)).toBe(originalFacts);
+  });
+
+  it("matches golden outputs for perception frames, all 13 query kinds, and handshake", async () => {
     const actual = await captureBaselineBundle();
     const serialized = `${JSON.stringify(actual, null, 2)}\n`;
 

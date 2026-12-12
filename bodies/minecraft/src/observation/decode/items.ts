@@ -19,6 +19,10 @@ export interface ItemRichInfo {
   durability_pct?: number;
   potion?: string;
   is_custom: boolean;
+  item_id?: number;
+  max_stack?: number;
+  components?: Record<string, unknown>;
+  unknown_reason?: string;
 }
 
 /**
@@ -63,7 +67,7 @@ export function extractItemRichInfo(
     for (const line of rawLore) {
       if (loreLines.length >= maxLoreLines) break;
       const cleaned = extractComponentPlainText(line);
-      if (cleaned) loreLines.push(cleaned.slice(0, 140));
+      if (cleaned) loreLines.push(cleaned);
     }
     if (loreLines.length > 0) lore = loreLines;
   }
@@ -178,4 +182,66 @@ function extractItemEnchantments(
     }
   }
   return enchantments;
+}
+
+/** Decode a protocol stack without changing Mineflayer's live window or logging private NBT. */
+export function decodeItemStack(
+  value: unknown,
+  registry: MinecraftRegistry,
+  slot?: number,
+): ItemRichInfo | null {
+  if (!value || typeof value !== "object") return null;
+  const stack = value as {
+    itemId?: number;
+    itemCount?: number;
+    components?: { type: string; data: unknown }[];
+  };
+  if (stack.itemCount === 0) return null;
+  const definition = stack.itemId === undefined ? undefined : registry.items[stack.itemId];
+  const componentMap = new Map((stack.components ?? []).map((c) => [c.type, c]));
+  const item = extractItemRichInfo(
+    {
+      name: definition?.name ?? "unknown_item",
+      count: stack.itemCount,
+      maxDurability: componentMap.get("max_damage")?.data ?? definition?.maxDurability,
+      durabilityUsed: componentMap.get("damage")?.data ?? 0,
+      componentMap,
+      slot,
+    },
+    registry,
+    Infinity,
+  );
+  if (item) {
+    item.item_id = stack.itemId;
+    item.max_stack =
+      Number(componentMap.get("max_stack_size")?.data ?? definition?.stackSize) || undefined;
+    item.components = Object.fromEntries(
+      [...componentMap]
+        .filter(([name]) =>
+          [
+            "damage",
+            "max_damage",
+            "max_stack_size",
+            "map_id",
+            "potion_contents",
+            "custom_model_data",
+            "dyed_color",
+            "rarity",
+            "repair_cost",
+            "trim",
+            "fire_resistant",
+            "food",
+            "consumable",
+            "unbreakable",
+            "glider",
+            "item_model",
+            "instrument",
+          ].includes(name),
+        )
+        .map(([name, component]) => [name, component.data]),
+    );
+    if (!Object.keys(item.components).length) delete item.components;
+    if (!definition) item.unknown_reason = "unrecognized_item_id";
+  }
+  return item;
 }

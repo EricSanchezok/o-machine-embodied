@@ -27,9 +27,6 @@ export interface ContainerRecord {
   updatedAtMs: number;
 }
 
-const CONTAINER_CACHE_TTL_MS = 15 * 60_000;
-const MAX_TRACKED_CONTAINERS = 16;
-
 function formatBlockKey(position: Vec3): string {
   const floored = position.floored();
   return `${floored.x},${floored.y},${floored.z}`;
@@ -82,9 +79,13 @@ export class WorldRecord {
     this.setLandmark(`player_${username}`, position, "player_last_seen", `Last seen ${username}`);
   }
 
-  recordPlayersSeen(players: ReadonlyArray<{ username: string; position: Vec3 }>): void {
-    for (const player of players) {
-      this.recordPlayerSeen(player.username, player.position);
+  forgetContainer(position: Vec3): void {
+    this.containers.delete(formatBlockKey(position));
+  }
+
+  unloadColumn(x: number, z: number): void {
+    for (const [key, { pos }] of this.containers) {
+      if (Math.floor(pos.x / 16) === x && Math.floor(pos.z / 16) === z) this.containers.delete(key);
     }
   }
 
@@ -100,40 +101,17 @@ export class WorldRecord {
       items: { ...items },
       updatedAtMs: unixNowMs(),
     });
-    if (this.containers.size > MAX_TRACKED_CONTAINERS) {
-      const oldest = [...this.containers.values()].sort((a, b) => a.updatedAtMs - b.updatedAtMs)[0];
-      if (oldest) this.containers.delete(oldest.key);
-    }
   }
 
-  getContainerAt(position: Vec3, nowMs = unixNowMs()): ContainerRecord | undefined {
-    const key = formatBlockKey(position);
-    const record = this.containers.get(key);
-    if (!record) return undefined;
-    if (nowMs - record.updatedAtMs > CONTAINER_CACHE_TTL_MS) {
-      this.containers.delete(key);
-      return undefined;
-    }
-    return record;
+  getContainerAt(position: Vec3): ContainerRecord | undefined {
+    return this.containers.get(formatBlockKey(position));
   }
 
-  listKnownContainers(nowMs = unixNowMs()): ContainerRecord[] {
-    const activeRecords: ContainerRecord[] = [];
-    for (const [key, record] of this.containers.entries()) {
-      if (nowMs - record.updatedAtMs > CONTAINER_CACHE_TTL_MS) {
-        this.containers.delete(key);
-      } else {
-        activeRecords.push(record);
-      }
-    }
-    return activeRecords.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  listKnownContainers(): ContainerRecord[] {
+    return [...this.containers.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
-  findContainerWithItem(
-    itemName: string,
-    origin: Vec3,
-    maxDistance = 28,
-  ): ContainerRecord | null {
+  findContainerWithItem(itemName: string, origin: Vec3, maxDistance = 28): ContainerRecord | null {
     const matchingContainers = this.listKnownContainers()
       .filter(
         (container) =>
