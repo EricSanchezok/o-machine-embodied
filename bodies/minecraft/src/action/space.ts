@@ -47,6 +47,7 @@ export interface AtomicActionContext {
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;
   onSubmitted?: () => void;
+  targetChanged?: () => boolean;
 }
 
 export interface AtomicActionOutcome {
@@ -144,6 +145,7 @@ export async function executeAtomicAction(
     case "chest":
       return transferContainerItems(bot, {
         mode: params.mode,
+        targetChanged: context.targetChanged,
         onSubmitted: context.onSubmitted,
         target: params.target,
         count: params.count,

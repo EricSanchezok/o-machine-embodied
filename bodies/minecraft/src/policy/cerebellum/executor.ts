@@ -217,7 +217,8 @@ export class CerebellumExecutor {
             );
             const result = await executeAtomicAction(bot, operation.params, {
               ...runtime,
-              isCancelled: stale,
+              isCancelled: operation.params.action === "chest" ? isCancelled : stale,
+              targetChanged: stale,
               onSubmitted: () => {
                 submitted = true;
                 this.history.markPending(

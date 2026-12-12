@@ -12,6 +12,7 @@ import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 
+import { isContainerBlock } from "../../knowledge/blocks.js";
 import { detectBiomeName, findNearestHostiles } from "../read/sensors.js";
 import type { ObservationStore } from "../record/store.js";
 
@@ -129,19 +130,24 @@ export function attachWorldEventIngest(
     if (bot.entity && pos.distanceTo(bot.entity.position) < 5) callbacks.onBodyUpdate?.();
     const previousRef = store.blockRef(pos);
     const key = [pos.x, pos.y, pos.z].join(",");
-    if (before.name !== after?.name) {
+    const oldState = (before as { stateId?: number }).stateId;
+    const newState = (after as { stateId?: number } | null)?.stateId;
+    // Paper may coalesce removal and replacement within one tick into an
+    // identical state update. Treat the container identity as uncertain.
+    const uncertain =
+      before.name === after?.name && oldState === newState && isContainerBlock(before.name);
+    if (before.name !== after?.name || uncertain) {
       store.worldRecord.forgetContainer(pos);
       store.replacements.set(key, store.revision + 1);
     }
-    const oldState = (before as { stateId?: number }).stateId;
-    const newState = (after as { stateId?: number } | null)?.stateId;
-    if (oldState !== newState || before.name !== after?.name) {
+    if (oldState !== newState || before.name !== after?.name || uncertain) {
       store.record(
         "block_update",
         {
           pos,
           ref: store.blockRef(pos),
           previous_ref: previousRef,
+          ...(uncertain && { identity_uncertain: true }),
           previous: before.name,
           current: after?.name ?? null,
           previous_state: oldState,

@@ -272,6 +272,7 @@ export async function transferContainerItems(
     count?: number;
     pos?: { x: number; y: number; z: number };
     worldRecord: WorldRecord;
+    targetChanged?: () => boolean;
     onSubmitted?: () => void;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
@@ -333,10 +334,18 @@ export async function transferContainerItems(
     return { ok: false, summary: "The selected container changed. Inspect that location again." };
   if (mode !== "inspect" && mode !== "store" && mode !== "take")
     return { ok: false, summary: "Choose inspect, store or take for a container." };
+  // Opening a chest can itself produce a same-state block update. Validate the
+  // original reference up to open, then bind the transfer to the server window.
+  if (options.targetChanged?.()) return { ok: false, summary: "The selected container changed." };
   const openContainer = await bot.openContainer(containerBlock);
   try {
     await delay(180);
     checkInventoryAction(isCancelled);
+    if (
+      bot.currentWindow !== openContainer ||
+      bot.blockAt(containerBlock.position)?.name !== containerBlock.name
+    )
+      return { ok: false, summary: "The container closed or changed before the transfer." };
     let movedCount = 0;
     if (mode !== "inspect") {
       if (!itemName) throw new Error("Choose an item to store or take.");
@@ -365,7 +374,12 @@ export async function transferContainerItems(
           .filter((it) => it.name === itemName)
           .reduce((sum, it) => sum + it.count, 0) - containerBefore;
       const expected = depositing ? amount : -amount;
-      if (isCancelled() || inventoryChange !== -expected || containerChange !== expected)
+      if (
+        isCancelled() ||
+        bot.currentWindow !== openContainer ||
+        inventoryChange !== -expected ||
+        containerChange !== expected
+      )
         return {
           ok: false,
           summary: `Transfer unconfirmed. ${itemName} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
@@ -421,7 +435,7 @@ export async function transferContainerItems(
       },
     };
   } finally {
-    if (!isCancelled()) {
+    if (!isCancelled() && bot.currentWindow === openContainer) {
       openContainer.close();
       await delay(120);
       if (!isCancelled()) await syncInventoryWithServer(bot);

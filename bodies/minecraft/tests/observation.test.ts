@@ -186,6 +186,12 @@ it("invalidates a removed container across a replacement, unload and respawn", a
   const position = new Vec3(-1, 65, 8);
   const world = store.worldRecord;
   world.recordContainerContents(position, { apple: 7 });
+  const ref=store.blockRef(position);
+  const chest={name:"chest",position,stateId:3010};
+  bot.emit("blockUpdate",chest,chest);
+  expect(store.blockRef(position)).not.toBe(ref);
+  expect(world.getContainerAt(position)).toBeUndefined();
+  world.recordContainerContents(position, { apple: 7 });
   bot.emit("blockUpdate", { name: "chest", position }, { name: "air", position });
   expect(world.getContainerAt(position)).toBeUndefined();
   world.recordContainerContents(position, { carrot: 5 });
