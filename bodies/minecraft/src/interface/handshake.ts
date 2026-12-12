@@ -116,9 +116,40 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       interrupt_policy: "cancel",
     },
     {
+      name: "command",
+      description:
+        "Send one authorized server command with a leading slash. Check advertised commands and permissions. Never include credentials.",
+      params_schema: {
+        type: "object",
+        properties: { command: { type: "string", minLength: 2, maxLength: 200 } },
+        required: ["command"],
+        additionalProperties: false,
+      },
+      interrupt_policy: "cancel",
+    },
+    {
+      name: "update_project",
+      description:
+        "Save the current agreement, constraints, locations, evidence and next open question for this world. Review a pending effect only after checking what actually changed. Does not cause action.",
+      params_schema: {
+        type: "object",
+        properties: {
+          note: { type: "string", minLength: 1, maxLength: 4096 },
+          reviewed: {
+            type: "string",
+            description:
+              "Exact pending effect key from server_status, after checking its outcome and recording the evidence.",
+          },
+        },
+        required: ["note"],
+        additionalProperties: false,
+      },
+      interrupt_policy: "cancel",
+    },
+    {
       name: "chat",
       description:
-        "Send a public message on the connected server. A leading slash runs a command and briefly waits for server output. Check permission first and never ask for or share credentials in chat.",
+        "Send a public message on the connected server. Use plain text only. Keep private information private.",
       params_schema: {
         type: "object",
         required: ["message"],
@@ -127,7 +158,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "string",
             minLength: 1,
             maxLength: 200,
-            description: "Chat text to send, or a '/'-prefixed Minecraft server command.",
+            description: "Public single-line chat.",
           },
         },
         additionalProperties: false,
@@ -199,7 +230,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             minimum: 1,
             maximum: 64,
             description:
-              "Quantity or recipe batches. Mine one exact block or up to 16 by name. Collect takes a full output stack.",
+              "Quantity or recipe batches. Mining changes one block. Use ongoing activity for gathering. Collect takes a full output stack.",
           },
           mode: {
             type: "string",

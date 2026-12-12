@@ -67,11 +67,13 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("produces a 100% om-body/0-beta compliant handshake with domain tools (including query & act) and 3 vision streams", () => {
     const hs = buildHandshake("minecraft");
     expect(() => BodyHandshakeSchema.parse(hs)).not.toThrow();
-    expect(hs.domain_tools).toHaveLength(9);
+    expect(hs.domain_tools).toHaveLength(11);
     expect(hs.domain_tools.map((t) => t.name)).toEqual([
       "join_server",
       "leave_server",
       "server_status",
+      "command",
+      "update_project",
       "chat",
       "query",
       "act",

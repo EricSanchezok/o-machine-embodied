@@ -45,6 +45,13 @@ export interface JoinServerParams {
 }
 
 export interface MinecraftToolHost {
+  project: {
+    summary(): unknown;
+    update(note: string, reviewed?: string): void;
+    submit(bot: Bot, params: AtomicActionParams): (confirmed: boolean, summary: string) => void;
+    saveDesign(plans: BlueprintBuilder): void;
+    remember(store: ObservationStore): void;
+  };
   getBot(): Bot | null;
   getServerLabel(): string | null;
   getObservationStore(): ObservationStore;
@@ -223,6 +230,7 @@ export async function dispatchMinecraftTool(
                 }
               : null,
             last_death: store.lastDeath,
+            project: host.project.summary(),
             known_containers: knownContainers,
             hud,
             vision_ready: host.isVisionReady(),
@@ -236,6 +244,34 @@ export async function dispatchMinecraftTool(
         );
       }
 
+      case "update_project": {
+        requireConnectedBot(host);
+        host.project.update(
+          redactor.scrub(String(args.note ?? "")),
+          typeof args.reviewed === "string" ? args.reviewed : undefined,
+        );
+        return okToolResult(
+          command.call_id,
+          "Recorded for this world.",
+          host.project.summary() as Record<string, unknown>,
+        );
+      }
+      case "command": {
+        requireConnectedBot(host);
+        const line = String(args.command ?? "").trim();
+        if (
+          !/^\/[^/\s][^\r\n]{0,198}$/.test(line) ||
+          redactor.scrub(line) !== line ||
+          /^\/(?:\w+:)?(?:login|l|register|reg|changepassword)\b/i.test(line)
+        )
+          throw new Error("Provide one non-sensitive server command.");
+        const replies = await host.sendCommandAndCapture(line, 650);
+        return okToolResult(
+          command.call_id,
+          "Sent the command. Check the server response and resulting state.",
+          { replies: replies.map((r) => redactor.scrub(r)) },
+        );
+      }
       case "chat": {
         const bot = requireConnectedBot(host);
         const rawMessage = String(args["message"] ?? "").trim();
@@ -243,18 +279,8 @@ export async function dispatchMinecraftTool(
           return errorToolResult(command.call_id, "chat requires a non-empty message.");
         }
         const safeMessage = redactor.scrub(rawMessage).slice(0, 200);
-        if (safeMessage.startsWith("/")) {
-          const serverResponse = await host.sendCommandAndCapture(safeMessage, 650);
-          const summary =
-            serverResponse.length > 0
-              ? `Executed command '${safeMessage}'. Server response:\n${serverResponse.join("\n")}`
-              : `Executed command '${safeMessage}' (no immediate text response from server).`;
-          return okToolResult(command.call_id, summary, {
-            sent: safeMessage,
-            is_command: true,
-            server_response: serverResponse,
-          });
-        }
+        if (safeMessage.startsWith("/") || /[\r\n]/.test(safeMessage))
+          throw new Error("Use plain single-line chat. Server commands need a separate request.");
         sendChatMessage(bot, safeMessage);
         host.prunePlayerChatCues();
         return okToolResult(command.call_id, `Sent chat message: ${safeMessage}`, {
@@ -299,6 +325,11 @@ export async function dispatchMinecraftTool(
           properties: args.properties as AtomicActionParams["properties"],
         };
 
+        const observed = host.getObservationStore();
+        const world = observed.world,
+          health = bot.health,
+          dialogue = observed.eventLog.chatRevision;
+        let receipt: ReturnType<MinecraftToolHost["project"]["submit"]> | undefined;
         const outcome = await host.getArbiter().runBrainAction(
           bot,
           `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
@@ -306,14 +337,22 @@ export async function dispatchMinecraftTool(
             executeAtomicAction(bot, actionParams, {
               worldRecord: host.getObservationStore().worldRecord,
               unreachable: host.getUnreachableBlocks(),
+              onSubmitted: () => {
+                receipt ??= host.project.submit(bot, actionParams);
+              },
               isCancelled,
               onCue: (text) => host.pushCue(text),
               onGiftTossed: () => host.notifyGiftTossed(),
             }),
-          () => cancelToken.isCancelled,
+          () =>
+            cancelToken.isCancelled ||
+            bot.health < health ||
+            observed.world !== world ||
+            (!receipt && observed.eventLog.chatRevision !== dialogue),
         );
 
         const cleanSummary = redactor.scrub(outcome.summary);
+        receipt?.(outcome.ok && action !== "give", cleanSummary);
         if (!outcome.ok) {
           return errorToolResult(command.call_id, cleanSummary);
         }
@@ -337,6 +376,7 @@ export async function dispatchMinecraftTool(
         const landmark = host
           .getObservationStore()
           .worldRecord.setLandmark(name, new Vec3(x, y, z), "waypoint", note);
+        host.project.remember(host.getObservationStore());
         return okToolResult(
           command.call_id,
           `Pinned waypoint '${landmark.name}' at (${landmark.pos.x}, ${landmark.pos.y}, ${landmark.pos.z}).`,
@@ -370,6 +410,7 @@ export async function dispatchMinecraftTool(
           voxels: geometry.voxels,
           editRevision: args.edit_revision,
         } as Parameters<BlueprintBuilder["registerBlueprint"]>[1]);
+        host.project.saveDesign(builder);
         const progress = builder.evaluateProgress(bot, host.getObservationStore())!;
         return okToolResult(
           command.call_id,

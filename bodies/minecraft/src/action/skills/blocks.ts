@@ -409,16 +409,12 @@ export async function placeItemOnNearbyGround(
   return null;
 }
 
-/**
- * Mines up to `count` blocks matching `target` (or exact `pos`) using the best tool in inventory,
- * skipping unreachable blocks and wild-tree filtering natural logs.
- */
-export async function mineTargetBlocks(
+export async function mineTargetBlock(
   bot: Bot,
   options: {
     target?: string;
     pos?: { x: number; y: number; z: number };
-    count?: number;
+
     replant?: boolean;
     onSubmitted?: () => void;
     unreachable: UnreachableBlocks;
@@ -427,126 +423,119 @@ export async function mineTargetBlocks(
 ): Promise<BlockActionOutcome> {
   const { isCancelled, unreachable } = options;
   const targetName = options.target?.trim();
-  const desiredCount = Math.max(1, Math.min(16, Math.round(options.count ?? 1)));
   const shouldReplant = options.replant !== false;
   const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } })
     .tool;
 
-  let minedCount = 0;
-  let lastBlockName = targetName ?? "block";
+  const missing = {
+    ok: false,
+    summary: "Block unavailable, changed, interrupted or beyond reach. Check again.",
+  };
+  if (isCancelled() || !bot.entity) return missing;
+  let targetPosition: Vec3 | null = null;
 
-  for (let iteration = 0; iteration < desiredCount; iteration++) {
-    if (isCancelled() || !bot.entity) break;
+  if (options.pos) {
+    targetPosition = new Vec3(
+      Math.round(options.pos.x),
+      Math.round(options.pos.y),
+      Math.round(options.pos.z),
+    );
+  } else if (targetName) {
+    const searchDistance = isLogBlock(targetName) ? 32 : 24;
+    const candidates = findReachableBlocks(
+      bot,
+      unreachable,
+      (block) => block.name === targetName,
+      searchDistance,
+      6,
+      (position, block) => !isLogBlock(block.name) || isWildTreeLog(bot, position),
+    );
+    targetPosition = candidates[0] ?? null;
+  } else {
+    return { ok: false, summary: "mine requires 'target' (block name) or exact 'pos'." };
+  }
 
-    let targetPosition: Vec3 | null = null;
-    if (options.pos && iteration > 0) break;
-    if (options.pos) {
-      targetPosition = new Vec3(
-        Math.round(options.pos.x),
-        Math.round(options.pos.y),
-        Math.round(options.pos.z),
-      );
-    } else if (targetName) {
-      const searchDistance = isLogBlock(targetName) ? 32 : 24;
-      const candidates = findReachableBlocks(
-        bot,
-        unreachable,
-        (block) => block.name === targetName,
-        searchDistance,
-        6,
-        (position, block) => !isLogBlock(block.name) || isWildTreeLog(bot, position),
-      );
-      targetPosition = candidates[0] ?? null;
-    } else {
-      return { ok: false, summary: "mine requires 'target' (block name) or exact 'pos'." };
-    }
+  if (!targetPosition) return missing;
 
-    if (!targetPosition) break;
+  const initialBlock = bot.blockAt(targetPosition);
+  if (!initialBlock || initialBlock.name === "air" || initialBlock.name === "cave_air") {
+    return missing;
+  }
+  if (targetName && initialBlock.name !== targetName) return missing;
+  if (!canHarvestBlockDynamic(bot, initialBlock.name)) {
+    return {
+      ok: false,
+      summary: `Cannot harvest '${initialBlock.name}' with current tools in inventory (upgrade pickaxe/tool first).`,
+    };
+  }
 
-    const initialBlock = bot.blockAt(targetPosition);
-    if (!initialBlock || initialBlock.name === "air" || initialBlock.name === "cave_air") {
-      break;
-    }
-    if (targetName && initialBlock.name !== targetName) break;
-    if (!canHarvestBlockDynamic(bot, initialBlock.name)) {
-      return {
-        ok: false,
-        summary: `Cannot harvest '${initialBlock.name}' with current tools in inventory (upgrade pickaxe/tool first).`,
-      };
-    }
-
-    if (bot.entity.position.distanceTo(targetPosition.offset(0.5, 0.5, 0.5)) > 3.6) {
-      const reached = await navigateToGoal(
-        bot,
-        new goals.GoalNear(targetPosition.x, targetPosition.y, targetPosition.z, 2.4),
-        { timeoutMs: 9_000, isCancelled },
-      );
-      if (!reached && bot.entity.position.distanceTo(targetPosition) > 4.6) {
-        unreachable.mark(targetPosition);
-        if (options.pos) {
-          return {
-            ok: false,
-            summary: `Could not reach ${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}).`,
-          };
-        }
-        continue;
+  if (bot.entity.position.distanceTo(targetPosition.offset(0.5, 0.5, 0.5)) > 3.6) {
+    const reached = await navigateToGoal(
+      bot,
+      new goals.GoalNear(targetPosition.x, targetPosition.y, targetPosition.z, 2.4),
+      { timeoutMs: 9_000, isCancelled },
+    );
+    if (!reached && bot.entity.position.distanceTo(targetPosition) > 4.6) {
+      unreachable.mark(targetPosition);
+      if (options.pos) {
+        return {
+          ok: false,
+          summary: `Could not reach ${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}).`,
+        };
       }
+      return missing;
     }
-    if (isCancelled() || !bot.entity) break;
+  }
+  if (isCancelled() || !bot.entity) return missing;
 
-    const freshBlock = bot.blockAt(targetPosition);
-    if (!freshBlock || freshBlock.name !== initialBlock.name) continue;
-    lastBlockName = freshBlock.name;
+  const freshBlock = bot.blockAt(targetPosition);
+  if (!freshBlock || freshBlock.name !== initialBlock.name) return missing;
+  const lastBlockName = freshBlock.name;
 
-    await toolPlugin?.equipForBlock(freshBlock).catch(() => {});
-    if (isCancelled()) break;
-    options.onSubmitted?.();
-    await bot.dig(freshBlock);
-    const after = bot.blockAt(targetPosition);
-    if (!after || after.name === freshBlock.name) break;
-    minedCount += 1;
+  await toolPlugin?.equipForBlock(freshBlock).catch(() => {});
+  if (isCancelled()) return missing;
+  options.onSubmitted?.();
+  await bot.dig(freshBlock);
+  const after = bot.blockAt(targetPosition);
+  if (!after || after.name === freshBlock.name) return missing;
 
-    // Step gently onto the drop to collect it.
-    if (!isCancelled()) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(targetPosition.x, targetPosition.y, targetPosition.z, 0.9),
-        { timeoutMs: 2_200, isCancelled },
-      );
-      await delay(180);
-    }
+  // Step gently onto the drop to collect it.
+  if (!isCancelled()) {
+    await navigateToGoal(
+      bot,
+      new goals.GoalNear(targetPosition.x, targetPosition.y, targetPosition.z, 0.9),
+      { timeoutMs: 2_200, isCancelled },
+    );
+    await delay(180);
+  }
 
-    // Replant mature crops automatically when enabled.
-    if (shouldReplant && Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, lastBlockName)) {
-      const seedName = CROP_REPLANT_SEED[lastBlockName];
-      if (seedName) {
-        if (!isCancelled()) await syncInventoryWithServer(bot);
-        const seedItem = bot.inventory.items().find((item) => item.name === seedName);
-        const soilBlock = bot.blockAt(targetPosition.offset(0, -1, 0));
-        const openAir = bot.blockAt(targetPosition);
-        if (
-          !isCancelled() &&
-          seedItem &&
-          soilBlock &&
-          (soilBlock.name === "farmland" || soilBlock.name === "soul_sand") &&
-          openAir &&
-          openAir.name === "air"
-        ) {
-          await bot.equip(seedItem, "hand").catch(() => {});
-          if (isCancelled()) break;
-          await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
-        }
+  // Replant mature crops automatically when enabled.
+  if (shouldReplant && Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, lastBlockName)) {
+    const seedName = CROP_REPLANT_SEED[lastBlockName];
+    if (seedName) {
+      if (!isCancelled()) await syncInventoryWithServer(bot);
+      const seedItem = bot.inventory.items().find((item) => item.name === seedName);
+      const soilBlock = bot.blockAt(targetPosition.offset(0, -1, 0));
+      const openAir = bot.blockAt(targetPosition);
+      if (
+        !isCancelled() &&
+        seedItem &&
+        soilBlock &&
+        (soilBlock.name === "farmland" || soilBlock.name === "soul_sand") &&
+        openAir &&
+        openAir.name === "air"
+      ) {
+        await bot.equip(seedItem, "hand").catch(() => {});
+        if (isCancelled()) return missing;
+        await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
       }
     }
   }
 
-  if (minedCount > 0 && !isCancelled()) await syncInventoryWithServer(bot);
+  if (!isCancelled()) await syncInventoryWithServer(bot);
   return {
-    ok: minedCount > 0,
-    summary:
-      minedCount > 0
-        ? `Harvested ${minedCount}x ${lastBlockName}.`
-        : `No reachable ${targetName ?? "target block"} could be mined.`,
-    data: { block: lastBlockName, mined: minedCount },
+    ok: true,
+    summary: "Removed " + lastBlockName + ". Check inventory for pickup.",
+    data: { block: lastBlockName, mined: 1, pos: targetPosition },
   };
 }

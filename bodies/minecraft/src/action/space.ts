@@ -18,11 +18,7 @@ import { syncInventoryWithServer } from "./inventory_resync.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { UnreachableBlocks } from "./reachability.js";
-import {
-  mineTargetBlocks,
-  placeBlockAtPosition,
-  placeItemOnNearbyGround,
-} from "./skills/blocks.js";
+import { mineTargetBlock, placeBlockAtPosition, placeItemOnNearbyGround } from "./skills/blocks.js";
 import { interactWithWorldTarget } from "./skills/interaction.js";
 import {
   craftRecipeBatches,
@@ -80,10 +76,11 @@ export async function executeAtomicAction(
     (!Number.isInteger(params.count) || params.count < 1 || params.count > 64)
   )
     return { ok: false, summary: "Choose a positive whole count up to 64." };
-  if (params.action === "mine" && (params.count ?? 1) > (params.pos ? 1 : 16))
+  if (params.action === "mine" && (params.count ?? 1) > 1)
     return {
       ok: false,
-      summary: "A fixed position identifies one block. Mine up to 16 matching blocks by name.",
+      summary:
+        "Mine one block at a time. For sustained gathering, agree on the material, quantity and when to stop.",
     };
   if (params.action === "chest" && params.mode !== "inspect" && (!params.pos || !params.target))
     return { ok: false, summary: "Choose an exact container position and item to transfer." };
@@ -149,6 +146,7 @@ export async function executeAtomicAction(
         pos: params.pos,
         mode: params.mode,
         item: params.held_item,
+        onSubmitted: context.onSubmitted,
         worldRecord,
         unreachable,
         isCancelled,
@@ -168,10 +166,9 @@ export async function executeAtomicAction(
       });
 
     case "mine":
-      return mineTargetBlocks(bot, {
+      return mineTargetBlock(bot, {
         target: params.target,
         pos: params.pos,
-        count: params.count,
         replant: params.replant,
         onSubmitted: context.onSubmitted,
         unreachable,
@@ -293,13 +290,23 @@ export async function executeAtomicAction(
       });
 
     case "drop":
-      return dropInventoryItem(bot, { isCancelled, target: params.target, count: params.count });
+      return dropInventoryItem(bot, {
+        onSubmitted: context.onSubmitted,
+        isCancelled,
+        target: params.target,
+        count: params.count,
+      });
 
     case "equip":
       return equipSpecificItem(bot, { isCancelled, target: params.target, slot: params.slot });
 
     case "use":
-      return useEquippedItem(bot, { target: params.target, pos: params.pos, isCancelled });
+      return useEquippedItem(bot, {
+        onSubmitted: context.onSubmitted,
+        target: params.target,
+        pos: params.pos,
+        isCancelled,
+      });
 
     case "window":
       return interactWithOpenWindow(bot, {

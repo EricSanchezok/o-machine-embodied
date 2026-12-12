@@ -553,7 +553,12 @@ export async function giveItemToPlayer(
 
 export async function dropInventoryItem(
   bot: Bot,
-  options: { target?: string; count?: number; isCancelled: () => boolean },
+  options: {
+    target?: string;
+    count?: number;
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+  },
 ): Promise<BlockActionOutcome> {
   const itemName = options.target?.trim();
   if (!itemName) {
@@ -573,6 +578,7 @@ export async function dropInventoryItem(
     Math.min(totalAvailable, Math.round(options.count ?? totalAvailable)),
   );
   checkInventoryAction(options.isCancelled);
+  options.onSubmitted?.();
   await bot.toss(item.type, null, amountToDrop);
   checkInventoryAction(options.isCancelled);
   await syncInventoryWithServer(bot);
@@ -614,6 +620,7 @@ export async function equipSpecificItem(
 export async function useEquippedItem(
   bot: Bot,
   options: {
+    onSubmitted?: () => void;
     target?: string;
     pos?: { x: number; y: number; z: number };
     isCancelled: () => boolean;
@@ -639,6 +646,7 @@ export async function useEquippedItem(
     itemName === "potion" ||
     itemName === "honey_bottle"
   ) {
+    options.onSubmitted?.();
     await bot.consume();
     checkInventoryAction(options.isCancelled);
     await syncInventoryWithServer(bot);
@@ -667,6 +675,7 @@ export async function useEquippedItem(
       checkInventoryAction(options.isCancelled);
       await bot.lookAt(targetPosition.offset(0.5, 0.5, 0.5), true);
       checkInventoryAction(options.isCancelled);
+      options.onSubmitted?.();
       await bot.activateBlock(targetBlock);
       await delay(160);
       checkInventoryAction(options.isCancelled);
@@ -685,6 +694,7 @@ export async function useEquippedItem(
   }
 
   checkInventoryAction(options.isCancelled);
+  options.onSubmitted?.();
   bot.activateItem();
   await delay(320);
   checkInventoryAction(options.isCancelled);

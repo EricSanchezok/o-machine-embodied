@@ -44,6 +44,7 @@ export async function interactWithWorldTarget(
     item?: string;
     worldRecord: WorldRecord;
     unreachable: UnreachableBlocks;
+    onSubmitted?: () => void;
     isCancelled: () => boolean;
   },
 ): Promise<BlockActionOutcome> {
@@ -102,6 +103,7 @@ export async function interactWithWorldTarget(
         if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       }
       if (isVehicleOrMount(bot, entityMatch.name ?? "")) {
+        options.onSubmitted?.();
         await bot.mount(entityMatch);
         return {
           ok: true,
@@ -109,6 +111,7 @@ export async function interactWithWorldTarget(
           data: { entity_id: entityMatch.id, target: entityMatch.name, mounted: true },
         };
       }
+      options.onSubmitted?.();
       await bot.activateEntity(entityMatch);
       await delay(220);
       if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
@@ -222,6 +225,7 @@ export async function interactWithWorldTarget(
 
     if (canSleepNow) {
       try {
+        options.onSubmitted?.();
         await bot.sleep(freshBlock);
         return {
           ok: true,
@@ -230,6 +234,7 @@ export async function interactWithWorldTarget(
         };
       } catch (error) {
         if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
+        options.onSubmitted?.();
         await bot.activateBlock(freshBlock).catch(() => {});
         const note = error instanceof Error ? error.message : String(error);
         return {
@@ -239,6 +244,7 @@ export async function interactWithWorldTarget(
         };
       }
     }
+    options.onSubmitted?.();
     await bot.activateBlock(freshBlock);
     return {
       ok: true,
@@ -269,6 +275,7 @@ export async function interactWithWorldTarget(
         data: { block: freshBlock.name, open: false, changed: false, pos: freshBlock.position },
       };
     }
+    options.onSubmitted?.();
     await bot.activateBlock(freshBlock);
     await delay(160);
     const updatedBlock = bot.blockAt(freshBlock.position);
@@ -302,6 +309,7 @@ export async function interactWithWorldTarget(
     await bot.equip(heldItem, "hand");
     if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   }
+  options.onSubmitted?.();
   await bot.activateBlock(freshBlock);
   await delay(220);
   if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };

@@ -1,0 +1,77 @@
+import { afterEach, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Vec3 } from "vec3";
+import { WorldProject } from "../src/interface/project.js";
+import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { ObservationStore } from "../src/observation/record/store.js";
+import { createFakeBot } from "./fixtures/world.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
+});
+function setup() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "mc-work-"));
+  dirs.push(dir);
+  const bot = createFakeBot();
+  function open(seed = "one", body = "emily", server = "local") {
+    const work = new WorldProject(dir, body),
+      plan = new BlueprintBuilder(),
+      store = new ObservationStore();
+    store.worldIdentity = seed;
+    work.open(bot, server, store, plan);
+    return { work, store, plan };
+  }
+  return { open, bot };
+}
+it("reopens authored geometry and evidence for that identity only", () => {
+  const { bot, open } = setup();
+  const { work, store, plan } = open();
+  plan.registerBlueprint(bot, {
+    name: "landing",
+    originX: 1,
+    originY: 64,
+    originZ: -1,
+    voxels: [{ dx: 0, dy: 0, dz: 0, block: "oak_log", properties: { axis: "x" } }],
+  });
+  work.saveDesign(plan);
+  store.lastDeath = {
+    at: 123,
+    dimension: "overworld",
+    pos: new Vec3(2020, 67, 3),
+    inventory: { oak_planks: 8 },
+  };
+  store.worldRecord.setLandmark("pier", new Vec3(14, 73, 0), "waypoint");
+  work.remember(store);
+  work.update("Waiting for a decision.");
+  for (const other of [open("two"), open("one", "friend"), open("one", "emily", "elsewhere")]) {
+    expect(other.work.summary().note).toBeUndefined();
+    expect(other.plan.getActive()).toBeNull();
+    expect(other.store.lastDeath).toBeNull();
+  }
+  const later = open();
+  expect(later.plan.getActive()).toEqual(plan.getActive());
+  expect(later.store.lastDeath).toEqual(store.lastDeath);
+  expect(later.store.worldRecord.getLandmark("pier")?.pos).toEqual(new Vec3(14, 73, 0));
+  expect(later.work.summary().note).toContain("Waiting");
+});
+it("interrupted effects require review and old callbacks cannot clear current work", () => {
+  const { bot, open } = setup();
+  const { work } = open();
+  const effect = { action: "give" as const, player: "Alice", target: "apple", count: 1 };
+  const finish = work.submit(bot, effect);
+  const next = open();
+  expect(() => next.work.submit(bot, effect)).toThrow(/uncertain/);
+  expect(() => next.work.update("Looking", "unrelated")).toThrow();
+  const key = next.work.summary().pending[0]!.key;
+  next.work.update("Confirmed inventory unchanged.", key);
+  const confirmed = next.work.submit(bot, effect);
+  confirmed(true, "Confirmed");
+  expect(open().work.summary().pending).toHaveLength(0);
+  const other = open("two");
+  work.open(bot, "local", other.store, other.plan);
+  finish(false, "Late submission");
+  expect(other.work.summary().recent).toHaveLength(0);
+});

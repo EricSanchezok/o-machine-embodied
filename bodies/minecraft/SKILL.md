@@ -40,3 +40,7 @@ Check a recipe's output and ingredients before crafting. Choose a variant with e
 Survey before choosing an origin. Decide the form, proportions, materials, access, usable interior and how to reach upper work. Leave other people's work out of the footprint. Plan the order of clearance, supports, construction, access and removal of temporary work. An explicit air cell asks to clear space.
 
 Save a design and inspect it. Assign the exact build_revision for agreed work. Include the operations needed for that stage. Use destination to travel without restricting work to one cell. Keep target for a single exact interaction. A revised plan needs a new agreement. When blocked, check mismatches, inventory changes and safe approaches. Inspect the finished result before reporting success.
+
+## Continuing after a break
+
+Use update_project to keep the agreement, remaining work, location, materials and evidence current across sessions. Recheck server_status and the site when returning. Previous notes describe what happened. Only the current agreement permits action. If a transfer, toss or change is pending, compare the observed result and quantities before reviewing its exact key. Record uncertainty when evidence is missing. A death location is a last sighting. Verify recovery by what actually returned to inventory.

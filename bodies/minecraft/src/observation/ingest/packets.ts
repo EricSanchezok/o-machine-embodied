@@ -157,6 +157,10 @@ export function attachPacketIngest(
       }
       if (kind === "respawn" || kind === "login") {
         store.resetWorld();
+        const world = (packet.worldState ?? packet) as Record<string, unknown>;
+        if (world.hashedSeed != null)
+          store.worldIdentity =
+            String(world.name ?? world.worldName ?? "") + "/" + String(world.hashedSeed);
         if (kind === "respawn" && bot.entity)
           store.trackedEntities.set(bot.entity.id, store.revision + 1);
       }
@@ -249,8 +253,12 @@ export function attachPacketIngest(
       if (kind === "system_chat" && packet.isActionBar) {
         store.setActionBar(redactor.scrub(extractComponentPlainText(packet.content)));
       }
-      if (kind==="player_chat" || kind==="profileless_chat" || (kind==="system_chat" && !packet.isActionBar)) {
-        store.record(kind,{text_withheld:true});
+      if (
+        kind === "player_chat" ||
+        kind === "profileless_chat" ||
+        (kind === "system_chat" && !packet.isActionBar)
+      ) {
+        store.record(kind, { text_withheld: true });
         return;
       }
       const data = publicEvidence(packet, redactor) as Record<string, unknown>;

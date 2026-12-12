@@ -174,6 +174,21 @@ export class BlueprintBuilder {
   clear() {
     this.active = null;
   }
+  restore(bot: Bot, saved: BlueprintDefinition) {
+    const { origin, voxels, name, revision, material } = saved;
+    if (!Number.isSafeInteger(revision) || revision <= 0)
+      throw new Error("Invalid saved revision.");
+    const parsed = design.parse({
+      originX: origin.x,
+      originY: origin.y,
+      originZ: origin.z,
+      voxels,
+      name,
+      material,
+    });
+    this.revision = Math.max(this.revision, revision);
+    this.active = { ...compile(bot, parsed), revision };
+  }
   registerBlueprint(bot: Bot, params: Design) {
     const input = design.parse(params);
     if (input.editRevision !== undefined && input.editRevision !== this.active?.revision)

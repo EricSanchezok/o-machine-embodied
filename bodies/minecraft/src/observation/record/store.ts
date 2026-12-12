@@ -33,7 +33,12 @@ export interface AirReading {
 }
 
 export class ObservationStore {
-  lastDeath: {dimension:string | null; pos:Vec3; at:number; inventory:Record<string,number>} | null = null;
+  lastDeath: {
+    dimension: string | null;
+    pos: Vec3;
+    at: number;
+    inventory: Record<string, number>;
+  } | null = null;
   air: AirReading | null = null;
   previousAir: AirReading | null = null;
   lastMotion: { y: number; observedAtMs: number; rising: boolean } | null = null;
@@ -73,6 +78,7 @@ export class ObservationStore {
   readonly replacements = new Map<string, number>();
   connection = 0;
   world = 0;
+  worldIdentity: string | null = null;
   registryVersion = 0;
   readonly completions = new Map<
     number,
@@ -129,6 +135,7 @@ export class ObservationStore {
     this.resetBody();
     this.pages.clear();
     this.world++;
+    this.worldIdentity = null;
     this.worldRecord.reset();
     this.columns.clear();
     for (const key of this.server.keys()) {
@@ -200,7 +207,10 @@ export class ObservationStore {
    * on disconnect or pre-spawn reconnect setup.
    */
   clearConnectionState(keepHistory = false): void {
-    if (!keepHistory) {this.history.reset(); this.lastDeath=null;}
+    if (!keepHistory) {
+      this.history.reset();
+      this.lastDeath = null;
+    }
     this.resetWorld();
     this.channels.clear();
     this.objectives.clear();

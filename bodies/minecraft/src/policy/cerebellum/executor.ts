@@ -14,6 +14,10 @@ import { OptionHistory } from "./option_history.js";
 export interface CerebellumRuntime {
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
+  submit?: (
+    params: import("../../shared/actions.js").AtomicActionParams,
+    id: string,
+  ) => (confirmed: boolean, summary: string) => void;
   matches: (target: Target) => boolean;
   canContinue?: (choice: ActionChoice) => boolean;
   onActionFinished: (
@@ -234,11 +238,13 @@ export class CerebellumExecutor {
                     runtime.canContinue?.(step) === false));
               if (changed() || this.history.blocks(step.id))
                 return finish(false, completed + " confirmed. Recheck the next target.");
+              let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
               const result = await executeAtomicAction(bot, params, {
                 ...runtime,
                 isCancelled: params.action === "chest" ? isCancelled : changed,
                 targetChanged: changed,
                 onSubmitted: () => {
+                  receipt ??= runtime.submit?.(params, step.id);
                   submitted = true;
                   this.history.markPending(
                     step.id,
@@ -247,6 +253,7 @@ export class CerebellumExecutor {
                 },
               });
               if (isCancelled()) return;
+              receipt?.(result.ok && params.action !== "give", result.summary);
               if (result.ok && params.action !== "give")
                 this.history.resolve(step.id, !!step.once, step.finishAssignment);
               if (params.action === "give" && submitted)

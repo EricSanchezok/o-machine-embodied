@@ -34,6 +34,7 @@ import { UnreachableBlocks } from "../action/reachability.js";
 import { BlueprintBuilder } from "../action/skills/building.js";
 import { sendCommandAndCapture } from "../action/skills/chat.js";
 import { attachDoorNavigationHelper } from "../action/skills/navigation.js";
+import { WorldProject } from "./project.js";
 import { ProfileStore } from "../connection/profiles.js";
 import { MinecraftSession } from "../connection/session.js";
 import { extractDisconnectReason } from "../observation/decode/text.js";
@@ -90,6 +91,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private projectedWorld?: number;
   private readonly menus = new Map<number, DecisionMenu>();
   private readonly optionHistory = new OptionHistory();
+  readonly project: WorldProject;
   private readonly unreachableBlocks = new UnreachableBlocks();
   private readonly blueprints = new BlueprintBuilder();
   private readonly cerebellum: CerebellumExecutor;
@@ -153,7 +155,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         void this.emitPerceptionIfReady();
       },
     });
-    this.session = new MinecraftSession(new ProfileStore(options.profilesFile), this.redactor, {
+    const profiles = new ProfileStore(options.profilesFile);
+    this.project = new WorldProject(profiles.filePath + ".work", this.bodyId);
+    this.session = new MinecraftSession(profiles, this.redactor, {
       formatDisconnectReason: extractDisconnectReason,
       onBeforeSpawn: (bot) => {
         this.observationStore.clearConnectionState();
@@ -165,13 +169,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           () => this.checkBreathing?.(),
         );
       },
-      onSpawned: (bot) => {
+      onSpawned: (bot, server) => {
         this.control.invalidate();
         this.arbiter.lastInterruption = null;
         this.menus.clear();
         this.optionHistory.reset();
         this.unreachableBlocks.clear();
-        this.blueprints.clear();
+        this.projectedWorld = this.observationStore.world;
+        this.project.open(bot, server, this.observationStore, this.blueprints);
         this.observationStore.worldRecord.setLandmark(
           "spawn",
           bot.entity.position,
@@ -425,6 +430,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         worldRecord: this.observationStore.worldRecord,
         unreachable: this.unreachableBlocks,
         matches: (target) => this.matches(bot, target),
+        submit: (params, id) => this.project.submit(bot, params, id),
         canContinue: (step) => {
           if (
             command.directive_revision !== this.assignment?.directive_revision ||
@@ -587,7 +593,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     session: BodySessionHandle,
     cancelToken: ToolCancelToken,
   ): Promise<ToolResponse> {
+    const reviewed =
+      command.tool_name === "update_project" && typeof command.args.reviewed === "string"
+        ? this.project.pendingOption(command.args.reviewed)
+        : undefined;
     const result = await dispatchMinecraftTool(command, this, session, cancelToken);
+    if (!result.is_error && reviewed) this.optionHistory.resolve(reviewed, false);
     if (
       command.tool_name === "act" ||
       command.tool_name === "chat" ||
@@ -701,7 +712,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const bot = this.session.getBot();
     if (this.projectedWorld !== this.observationStore.world) {
       if (this.projectedWorld !== undefined) {
-        this.blueprints.clear();
+        if (bot?.entity && this.session.getServerLabel())
+          this.project.open(
+            bot,
+            this.session.getServerLabel()!,
+            this.observationStore,
+            this.blueprints,
+          );
+        else this.blueprints.clear();
         this.menus.clear();
         this.optionHistory.beginAssignment();
         if (!this.arbiter.isReflexActive() && !this.arbiter.isBrainActionActive())
@@ -800,6 +818,13 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           });
       });
     };
+    const recordDeath = () => {
+      this.cerebellum.stop(bot);
+      queueMicrotask(() => {
+        if (this.session.getBot() === bot) this.project.remember(this.observationStore);
+      });
+    };
+    bot.on("death", recordDeath);
     this.checkBreathing = schedule;
     const timer = setInterval(schedule, 250);
     const onRespawn = () => {
@@ -814,6 +839,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       () => {
         clearInterval(timer);
         this.checkBreathing = undefined;
+        bot.off("death", recordDeath);
         bot._client.off("respawn", onRespawn);
       },
       this.chatIngest.attach(bot),
