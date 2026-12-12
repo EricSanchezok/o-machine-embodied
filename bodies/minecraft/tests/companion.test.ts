@@ -70,9 +70,12 @@ async function issued() {
   vi.spyOn(MinecraftSession.prototype, "getBot").mockReturnValue(bot);
   const activity = { directive_revision: 1, intent: "Explore", params: {}, rules: [] };
   await adapter.onProjectionContext(activity);
-  const sense = async () =>
-    (await adapter.onSense({ include_media: false, stream_ids: [], request_id: "sample" }))
-      .perception;
+  const emitPerception = vi.fn(async (_frame:import("@omachine/body-sdk").BodyPerceptionFrame) => {});
+  Object.assign(adapter,{activeSession:{emitPerception}});
+  const sense=async()=> {
+    await adapter.emitPerceptionIfReady(true);
+    return emitPerception.mock.calls.at(-1)![0];
+  };
   const frame = await sense();
   return { bot, adapter, activity, frame, sense };
 }
@@ -538,7 +541,7 @@ describe("Lifecycle and asynchronous decisions", () => {
     );
   });
   it("54 an ongoing precise placement defers an unrelated choice", async () => {
-    const { adapter, frame, bot } = await issued();
+    const { adapter, frame, bot, sense } = await issued();
     const arbiter = adapter.getArbiter();
     let release!: () => void;
     const running = arbiter.runBrainAction(
@@ -546,12 +549,8 @@ describe("Lifecycle and asynchronous decisions", () => {
       "place",
       () => new Promise<void>((done) => (release = done)),
     );
-    const newer = await adapter.onSense({
-      include_media: false,
-      stream_ids: [],
-      request_id: "while-busy",
-    });
-    const cmd = command(newer.perception.sequence, "hold_position");
+    const newer = await sense();
+    const cmd = command(newer.sequence,"hold_position");
     cmd.control_revision = adapter.control.revision;
     expect((await adapter.onExecute(cmd)).status).toBe("deferred");
     expect(arbiter.getActiveOptionId()).toBe("brain:place");

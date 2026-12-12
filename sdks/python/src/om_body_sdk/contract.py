@@ -293,8 +293,20 @@ class BodyToolResult(BaseModel):
         return {"type": "body.tool_result", **data}
 
 
+class Utterance(BaseModel):
+    sequence: int
+    received_at_ms: int
+    speaker: str
+    text: str
+    scene: dict[str, object]
+
+
 class BodyEvent(BaseModel):
+    batch_id: str | None = None
+    lines: list[Utterance] | None = None
+    pending: bool | None = None
     event_kind: Literal[
+        "dialogue",
         "emergency",
         "alert",
         "execution_stuck",

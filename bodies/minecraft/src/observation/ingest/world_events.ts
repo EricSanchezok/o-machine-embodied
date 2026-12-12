@@ -110,14 +110,11 @@ export function attachWorldEventIngest(
   const onDeath = () => {
     store.resetBody();
     if (bot.entity) {
-      store.worldRecord.setLandmark(
-        "last_death",
-        bot.entity.position,
-        "death",
-        "Dropped gear location",
-      );
+      const inventory:Record<string,number>={};
+      for(const item of bot.inventory?.items?.() ?? []) inventory[item.name]=(inventory[item.name]??0)+item.count;
+      store.lastDeath={dimension:bot.game?.dimension??null,pos:bot.entity.position.floored(),at:Date.now(),inventory};
     }
-    store.eventLog.push("Avatar died and respawned; gear location saved as landmark 'last_death'.");
+    store.eventLog.push("Avatar died. Dropped items are unconfirmed.");
     callbacks.onDeath?.();
   };
 
@@ -164,7 +161,9 @@ export function attachWorldEventIngest(
       store.record("unload_chunk", { x, z, requires_detail: true }, "client");
     store.unloadColumn(x, z);
   };
+
   const onRespawn = () => store.worldRecord.reset();
+  bot._client?.on?.("respawn", onRespawn);
   let lastPosition = "";
   const onMove = () => {
     if (!bot.entity) return;
@@ -205,7 +204,7 @@ export function attachWorldEventIngest(
   bot.on("move", onMove);
   bot.on("blockUpdate", onBlockUpdate);
   bot.on("chunkColumnUnload", onUnload);
-  bot._client?.on?.("respawn", onRespawn);
+
 
   const onPlayerPosition = (entity: Bot["entity"]) => {
     if (entity === bot.entity || !entity.position) return;
@@ -241,10 +240,11 @@ export function attachWorldEventIngest(
   bot.on("death", onDeath);
 
   const detach = () => {
+    bot._client?.off?.("respawn", onRespawn);
     bot.off("move", onMove);
     bot.off("blockUpdate", onBlockUpdate);
     bot.off("chunkColumnUnload", onUnload);
-    bot._client?.off?.("respawn", onRespawn);
+
     bot.off("entitySpawn", onPlayerPosition);
     bot.off("entityMoved", onPlayerPosition);
     bot.off("entityHurt", onEntityHurt as (...args: unknown[]) => void);

@@ -661,10 +661,9 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     expect(emittedEvents).toHaveLength(1);
     const ev = emittedEvents[0]!;
-    expect(ev["event_kind"]).toBe("alert");
-    expect(ev["halt_cerebellum"]).toBe(false);
-    expect(String(ev["summary"])).toContain("跟着我走");
-    expect(String(ev["summary"])).not.toContain("TopSecret123");
+    expect(ev.event_kind).toBe("dialogue");
+    expect(JSON.stringify(ev.lines)).toContain("跟着我走");
+    expect(JSON.stringify(ev)).not.toContain("TopSecret123");
 
     // Replying via chat() clears answered player chat cues so Cerebellum doesn't re-escalate.
     const fakeSession = { emitToolProgress: async () => {} } as unknown as Parameters<
@@ -711,7 +710,8 @@ describe("@omachine/body-minecraft v0.5", () => {
     });
     const chatIngest = new ChatIngest(new ObservationStore(), new SecretRedactor(), {
       isAuthHandshakeInProgress: () => false,
-      onPlayerMessage: ({ formattedLine }) => reporter.queuePlayerChat(formattedLine),
+      onPrivateNotice: () => reporter.reportPrivateNotice(),
+      onPlayerMessage: (line) => reporter.queuePlayerChat(line),
       onSystemNotice: ({ kind, text }) => reporter.queueSystemNotice(kind, text),
     });
     try {
@@ -720,10 +720,11 @@ describe("@omachine/body-minecraft v0.5", () => {
       chatIngest.handleIncomingSystemMessage(null, notice);
       await vi.advanceTimersByTimeAsync(3000);
       const events = emitEvent.mock.calls.map(([event]) => event);
+      expect(JSON.stringify(events)).not.toContain("等我一下");
       expect(events).toHaveLength(2);
       expect(events).toContainEqual(expect.objectContaining({
-        summary: "Player spoke in Minecraft: [whisper from Eric] 等我一下",
-        urgency: "high",
+        code:"private_notice",
+        urgency:"normal",
         halt_cerebellum: false,
       }));
       expect(events).toContainEqual(expect.objectContaining({

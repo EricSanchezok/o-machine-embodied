@@ -373,20 +373,7 @@ export class BlueprintBuilder {
   private resolveGroundOrigin(bot: Bot, x: number, y: number | undefined, z: number): Vec3 {
     const roundedX = Math.round(x);
     const roundedZ = Math.round(z);
-    if (y !== undefined) {
-      let roundedY = Math.round(y);
-      const currentBlock = bot.blockAt(new Vec3(roundedX, roundedY, roundedZ));
-      if (currentBlock && REPLACEABLE_BLOCK_NAMES.has(currentBlock.name)) {
-        for (let drop = 1; drop <= 3; drop++) {
-          const below = bot.blockAt(new Vec3(roundedX, roundedY - drop, roundedZ));
-          if (below && !REPLACEABLE_BLOCK_NAMES.has(below.name)) {
-            roundedY -= drop;
-            break;
-          }
-        }
-      }
-      return new Vec3(roundedX, roundedY, roundedZ);
-    }
+    if (y !== undefined) return new Vec3(roundedX, Math.round(y), roundedZ);
 
     const referenceY = Math.floor(bot.entity.position.y);
     for (let dy = 3; dy >= -4; dy--) {

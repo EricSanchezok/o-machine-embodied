@@ -280,7 +280,14 @@ export const BodyToolResultSchema = z.object({
 });
 export type BodyToolResult = z.input<typeof BodyToolResultSchema>;
 
+export const UtteranceSchema = z.object({
+  sequence: z.number().int().positive(), received_at_ms: z.number().int().nonnegative(),
+  speaker: z.string().min(1), text: z.string().min(1), scene: z.record(z.unknown()),
+});
+export type Utterance = z.infer<typeof UtteranceSchema>;
 export const BodyEventSchema = z.discriminatedUnion("event_kind", [
+  z.object({event_kind:z.literal("dialogue"), batch_id:z.string().regex(/^[a-zA-Z0-9-]{1,64}$/),
+    lines:z.array(UtteranceSchema).min(1).max(12),pending:z.boolean()}),
   z.object({
     event_kind: z.literal("emergency"),
     code: z.string().min(1),

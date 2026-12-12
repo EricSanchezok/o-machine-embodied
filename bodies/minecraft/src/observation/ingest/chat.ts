@@ -22,16 +22,14 @@ const AUTHME_CHAT_NOISE_PATTERN =
 
 export interface ChatIngestCallbacks {
   isAuthHandshakeInProgress?: () => boolean;
-  onPlayerMessage?: (event: {
-    username: string;
-    channel: "chat" | "whisper";
-    formattedLine: string;
-  }) => void;
+  onPlayerMessage?: (line: import("@omachine/body-sdk").Utterance) => void;
+  onPrivateNotice?: () => void;
   onSystemNotice?: (event: { kind: SystemMessageKind; text: string }) => void;
   onObservedChange?: () => void;
 }
 
 export class ChatIngest {
+  private sequence = 0;
   private activeCommandCapture: ((line: string) => void) | null = null;
 
   constructor(
@@ -89,24 +87,32 @@ export class ChatIngest {
     const scrubbedMessage = this.redactor.scrub(message).trim();
     if (!scrubbedMessage || AUTHME_CHAT_NOISE_PATTERN.test(scrubbedMessage)) return;
 
-    let distanceLabel = "";
-    if (bot?.entity && bot.players[username]?.entity) {
-      const playerEntity = bot.players[username]!.entity!;
-      const distanceMeters = playerEntity.position.distanceTo(bot.entity.position).toFixed(1);
-      const heldItem = (playerEntity as unknown as { heldItem?: { name?: string } | null }).heldItem
-        ?.name;
-      distanceLabel = heldItem
-        ? ` (${distanceMeters}m away, holding ${heldItem})`
-        : ` (${distanceMeters}m away)`;
+    // Public and private replies share the same Bot history. Withhold private content.
+    if (channel === "whisper") {
+      this.callbacks.onPrivateNotice?.();
+      return;
     }
-
-    const speakerPrefix =
-      channel === "whisper"
-        ? `[whisper from ${username}${distanceLabel}]`
-        : `<${username}${distanceLabel}>`;
-    const formattedLine = `${speakerPrefix} ${scrubbedMessage}`;
-    this.store.eventLog.push(formattedLine, true);
-    this.callbacks.onPlayerMessage?.({ username, channel, formattedLine });
+    const player = bot?.players[username];
+    const entity = player?.entity;
+    const scene = {
+      dimension: bot?.game?.dimension,
+      world: this.store.world,
+      revision: this.store.revision,
+      self: bot?.entity?.position?.clone(),
+      speaker: entity?.position?.clone(),
+      yaw: entity?.yaw,
+      pitch: entity?.pitch,
+      player_id: player?.uuid,
+      held: (entity as { heldItem?: { name?: string } } | undefined)?.heldItem?.name,
+    };
+    this.store.eventLog.push(`<${username}> ${scrubbedMessage}`, true);
+    this.callbacks.onPlayerMessage?.({
+      sequence: ++this.sequence,
+      speaker: username,
+      text: scrubbedMessage,
+      received_at_ms: Date.now(),
+      scene,
+    });
   }
 
   handleIncomingSystemMessage(bot: Bot | null, rawMessage: string, messagePosition?: string): void {

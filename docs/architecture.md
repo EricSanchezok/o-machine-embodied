@@ -52,3 +52,5 @@ o-machine-embodied/
 ## Minecraft decisions
 
 [Instance-bound decisions](decisions/0009-minecraft-instance-choices.md) use a synchronized agreement, a factual observation and a menu retained by the interface. Projection prepares labelled choices. Policy checks ownership and outcomes. Action owns motion and interaction. The shared action descriptions carry data only. See [Minecraft](../bodies/minecraft/README.md) for operating details.
+
+The [Minecraft project contract](specs/0005-minecraft-projects.md) separates attributed public dialogue, deliberate observations and instance-bound local action menus.

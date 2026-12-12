@@ -21,7 +21,7 @@ Authoritative Rust source: `o-machine/extensions/embodied/src/contract/mod.rs` a
 3. `body.sense_result` — `{ type: "body.sense_result", request_id, perception }` replying to `body.sense`.
 4. `body.execute_ack` — `{ type: "body.execute_ack", sequence, status: "accepted"|"deferred"|"stale_dropped"|"safety_rejected", reason? }`.
 5. `body.tool_progress` / `body.tool_result` — Progress & multimodal parts (`{ kind: "text"|"media"|"json", ... }`, `is_error`) for `body.invoke_tool`.
-6. `body.event` — Asynchronous hard events (`event_kind`: `emergency`, `alert` [supports `urgency` and optional `halt_cerebellum: bool` to soft-pause `CerebellumActive -> ReadyIdle` without entering `EmergencyHold`], `execution_stuck`, `human_takeover`, `safety_lock_changed`).
+6. `body.event` — Public `dialogue` carries a stable `batch_id` (1–64 alphanumeric characters or hyphens), `pending` and 1–12 ordered `lines` with positive `sequence`, `received_at_ms`, `speaker`, `text` and `scene` (4 KiB per line). Never include private text. Pending means wait for the tail before committing changes. See [example](vectors/dialogue.json). Asynchronous hard events (`event_kind`: `emergency`, `alert` [supports `urgency` and optional `halt_cerebellum: bool` to soft-pause `CerebellumActive -> ReadyIdle` without entering `EmergencyHold`], `execution_stuck`, `human_takeover`, `safety_lock_changed`).
 7. `body.pong` — `{ type: "body.pong", timestamp_ms }` echoing `body.ping`.
 8. `body.control_ack` — `{ type: "body.control_ack", mode, directive_revision, control_revision, held }` confirming effective local control.
 

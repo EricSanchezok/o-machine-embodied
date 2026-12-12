@@ -1,0 +1,15 @@
+{
+  "type": "body.event",
+  "event_kind": "dialogue",
+  "batch_id": "example-1",
+  "pending": false,
+  "lines": [
+    {
+      "sequence": 1,
+      "received_at_ms": 1,
+      "speaker": "Kai",
+      "text": "Look here",
+      "scene": {}
+    }
+  ]
+}

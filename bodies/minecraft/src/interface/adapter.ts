@@ -61,6 +61,7 @@ import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_hi
 import { BreathingReflex } from "../policy/reflex/reflex.js";
 import { readInventory } from "../observation/read/inventory.js";
 import { readWorldSnapshot } from "../observation/read/snapshot.js";
+import {projectBrainView} from "../projection/brain_view.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import { SecretRedactor } from "../shared/redaction.js";
 import { sleepAbortable } from "../shared/timing.js";
@@ -140,8 +141,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     });
     this.chatIngest = new ChatIngest(this.observationStore, this.redactor, {
       isAuthHandshakeInProgress: () => this.session.isAuthHandshakeInProgress(),
-      onPlayerMessage: ({ formattedLine }) => {
-        this.reporter.queuePlayerChat(formattedLine);
+      onPrivateNotice: () => this.reporter.reportPrivateNotice(),
+      onPlayerMessage: (line) => {
+        this.reporter.queuePlayerChat(line);
         void this.emitPerceptionIfReady();
       },
       onSystemNotice: ({ kind, text }) => {
@@ -455,8 +457,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   async onSense(request: BodySenseRequest): Promise<SenseResponse> {
     const sequence = ++this.sequence;
-    const perception = this.buildCurrentPerceptionFrame(sequence);
     const bot = this.session.getBot();
+    const store = this.observationStore;
+    const perception = projectBrainView({
+      snapshot: readWorldSnapshot({sequence,bot,serverLabel:this.session.getServerLabel(),store}),
+      controlRevision:this.control.revision,assignment:this.assignment,
+      activeExecution:this.arbiter.getActiveExecution(),interruption:this.arbiter.lastInterruption ?? undefined,
+      pendingEffects:this.optionHistory.pendingEffects(),recentOutcomes:this.optionHistory.getRecentOutcomes(),
+      blueprintProgress:bot?.entity?this.blueprints.evaluateProgress(bot,store):null,
+      lastGiftTossAtMs:this.lastGiftTossAtMs,redactor:this.redactor
+    },store.lastDeath);
 
     const attachments: BinaryMediaAttachment[] = [];
     if (request.include_media && bot && bot.entity) {

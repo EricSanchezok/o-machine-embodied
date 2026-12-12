@@ -220,6 +220,7 @@ export async function dispatchMinecraftTool(
                   z: respawnLandmark.pos.z,
                 }
               : null,
+            last_death: store.lastDeath,
             known_containers: knownContainers,
             hud,
             vision_ready: host.isVisionReady(),

@@ -249,6 +249,10 @@ export function attachPacketIngest(
       if (kind === "system_chat" && packet.isActionBar) {
         store.setActionBar(redactor.scrub(extractComponentPlainText(packet.content)));
       }
+      if (kind==="player_chat" || kind==="profileless_chat" || (kind==="system_chat" && !packet.isActionBar)) {
+        store.record(kind,{text_withheld:true});
+        return;
+      }
       const data = publicEvidence(packet, redactor) as Record<string, unknown>;
       if (kind === "tab_complete") {
         const id = Number(packet.transactionId);
