@@ -44,3 +44,5 @@ Save a design and inspect it. Assign the exact build_revision for agreed work. I
 ## Continuing after a break
 
 Use update_project to keep the agreement, remaining work, location, materials and evidence current across sessions. Recheck server_status and the site when returning. Previous notes describe what happened. Only the current agreement permits action. If a transfer, toss or change is pending, compare the observed result and quantities before reviewing its exact key. Record uncertainty when evidence is missing. A death location is a last sighting. Verify recovery by what actually returned to inventory.
+
+For multi-stage work, check materials for the desired quantities before committing supplies. Account for access, station placement and fuel as well as final materials. When several outputs share a batch, use the surplus. Keep the worktable reachable and use it for wide recipes. Compare the actual inventory change with the expected output before counting a batch.

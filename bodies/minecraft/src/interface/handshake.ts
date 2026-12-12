@@ -360,6 +360,31 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       interrupt_policy: "cancel",
     },
     {
+      name: "materials",
+      effect: { type: "read_only" },
+      description:
+        "Estimate a production route from carried supplies for item goals, or omit goals for the active design. Includes shared ingredients, output surplus, stations, furnace loads and raw shortages. Confirm variants and station access before starting.",
+      params_schema: {
+        type: "object",
+        properties: {
+          goals: {
+            type: "object",
+            minProperties: 1,
+            maxProperties: 128,
+            additionalProperties: { type: "integer", minimum: 1, maximum: 100000 },
+          },
+          reserve: { type: "object", additionalProperties: { type: "integer", minimum: 0 } },
+          sources: {
+            type: "array",
+            items: { type: "string" },
+            description: "Items to obtain directly. Stop expanding their recipes.",
+          },
+        },
+        additionalProperties: false,
+      },
+      interrupt_policy: "cancel",
+    },
+    {
       name: "inspect_blueprint",
       effect: { type: "read_only" },
       description:

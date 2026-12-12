@@ -67,7 +67,7 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("produces a 100% om-body/0-beta compliant handshake with domain tools (including query & act) and 3 vision streams", () => {
     const hs = buildHandshake("minecraft");
     expect(() => BodyHandshakeSchema.parse(hs)).not.toThrow();
-    expect(hs.domain_tools).toHaveLength(11);
+    expect(hs.domain_tools).toHaveLength(12);
     expect(hs.domain_tools.map((t) => t.name)).toEqual([
       "join_server",
       "leave_server",
@@ -79,6 +79,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       "act",
       "pin_waypoint",
       "design_blueprint",
+      "materials",
       "inspect_blueprint",
     ]);
     expect(hs.media_streams.map((m) => m.stream_id)).toEqual([

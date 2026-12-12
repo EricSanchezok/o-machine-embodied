@@ -22,7 +22,7 @@ import { countInventoryItem, getArmorTierRank } from "../../observation/read/sen
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import { delay } from "../../shared/timing.js";
 import type { UnreachableBlocks } from "../reachability.js";
-import { type BlockActionOutcome, findReachableBlocks, placeItemOnNearbyGround } from "./blocks.js";
+import { type BlockActionOutcome, findReachableBlocks } from "./blocks.js";
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
@@ -78,9 +78,103 @@ export async function equipBestArmorAndShield(
   return newlyEquipped;
 }
 
+/** Fill all matching slots from one stack before picking up a different material.
+ * Only take a result actually returned by the server. */
+async function assembleRecipe(
+  bot: Bot,
+  recipe: ReturnType<Bot["recipesFor"]>[number],
+  table: ReturnType<Bot["blockAt"]>,
+  cancelled: () => boolean,
+  onSubmitted?: () => void,
+) {
+  if (bot.currentWindow || bot.inventory.selectedItem)
+    throw new Error("Close the current window and empty the cursor before crafting.");
+  const window = table ? await bot.openBlock(table) : bot.inventory;
+  const width = table ? 3 : 2;
+  const cursor = () => window.selectedItem;
+  const slots = new Map<number, number[]>();
+  function add(id: number, slot: number) {
+    if (id < 0) return;
+    const targets = slots.get(id) ?? [];
+    targets.push(slot);
+    slots.set(id, targets);
+  }
+  if (recipe.inShape)
+    recipe.inShape.forEach((row, y) => row.forEach((item, x) => add(item.id, 1 + x + y * width)));
+  else recipe.ingredients.forEach((item, i) => add(item.id, i + 1));
+  const click = async (slot: number, button = 0) => {
+    check();
+    await bot.clickWindow(slot, button, 0);
+    // Paper can send the computed result before the inventory and cursor
+    // corrections for that click. Let the correction arrive before changing stacks.
+    await delay(85);
+    check();
+  };
+  const check = () => {
+    checkInventoryAction(cancelled);
+    if ((bot.currentWindow ?? bot.inventory) !== window)
+      throw new Error("The crafting window changed.");
+  };
+  try {
+    check();
+    if (
+      (table && window.type !== "minecraft:crafting") ||
+      window.selectedItem ||
+      window.slots.slice(1, 1 + width * width).some(Boolean)
+    )
+      throw new Error("The crafting grid is occupied.");
+    for (const [id, targets] of slots) {
+      for (let i = 0; i < targets.length; ) {
+        check();
+        const source = window.slots
+          .slice(window.inventoryStart, window.inventoryEnd)
+          .find((item) => item?.type === id);
+        if (!source)
+          throw new Error("The selected ingredients changed. Check the current inventory.");
+        const start = source.slot,
+          n = Math.min(source.count, targets.length - i);
+        onSubmitted?.();
+        await click(start);
+        for (let placed = 0; placed < n; placed++) {
+          check();
+          if (cursor()?.type !== id) throw new Error("The crafting cursor changed.");
+          await click(targets[i++]!, 1);
+        }
+        if (cursor()) {
+          check();
+          await click(start);
+        }
+      }
+    }
+    for (let i = 0; i < 20 && window.slots[0]?.type !== recipe.result.id; i++) {
+      check();
+      await delay(40);
+    }
+    check();
+    if (window.slots[0]?.type !== recipe.result.id || window.slots[0].count !== recipe.result.count)
+      throw new Error("No matching output in the crafting grid.");
+    const target = window.slots.findIndex(
+      (item, i) =>
+        i >= window.inventoryStart &&
+        i < window.inventoryEnd &&
+        (!item ||
+          (item.type === recipe.result.id && item.stackSize - item.count >= recipe.result.count)),
+    );
+    if (target < 0) throw new Error("Free inventory space for the result.");
+    await click(0);
+    check();
+    if (cursor()?.type !== recipe.result.id) throw new Error("Output pickup unconfirmed.");
+    await click(target);
+    await delay(100);
+    check();
+  } finally {
+    if (table && bot.currentWindow === window) bot.closeWindow(window);
+  }
+}
+
 /**
  * Crafts ANY valid Minecraft recipe (`batches` iterations) using 2x2 inventory or a nearby /
- * carried `crafting_table`, with PaperMC 1.21.4 cursor put-away and authoritative resync.
+ * observed `crafting_table`, with PaperMC 1.21.4 cursor put-away and authoritative resync.
  */
 export async function craftRecipeBatches(
   bot: Bot,
@@ -102,7 +196,7 @@ export async function craftRecipeBatches(
   let recipes = bot.recipesFor(itemDefinition.id, null, 1, null);
 
   if (recipes.length === 0) {
-    craftingTableBlock = await ensureStationNearby(bot, "crafting_table", isCancelled);
+    craftingTableBlock = await approachCraftingTable(bot, isCancelled);
     if (craftingTableBlock) {
       recipes = bot.recipesFor(itemDefinition.id, null, 1, craftingTableBlock);
     }
@@ -140,21 +234,7 @@ export async function craftRecipeBatches(
       break;
     }
     checkInventoryAction(isCancelled);
-    onSubmitted?.();
-    await bot.craft(recipe, 1, craftingTableBlock ?? undefined);
-    await delay(160);
-    if (bot.inventory.selectedItem) {
-      checkInventoryAction(isCancelled);
-      await bot
-        .putSelectedItemRange(
-          bot.inventory.inventoryStart,
-          bot.inventory.inventoryEnd,
-          bot.inventory,
-          null,
-        )
-        .catch(() => {});
-      await delay(100);
-    }
+    await assembleRecipe(bot, recipe, craftingTableBlock, isCancelled, onSubmitted);
     craftedBatches += 1;
   }
 
@@ -779,35 +859,19 @@ export async function interactWithOpenWindow(
   return { ok: false, summary: `Unknown window mode '${mode}' (use inspect | click | close).` };
 }
 
-async function ensureStationNearby(
-  bot: Bot,
-  stationName: "crafting_table" | "furnace",
-  isCancelled: () => boolean,
-): Promise<ReturnType<Bot["blockAt"]>> {
-  const existingBlock = bot.findBlock({
-    matching: (block) => block.name === stationName,
+async function approachCraftingTable(bot: Bot, isCancelled: () => boolean) {
+  const table = bot.findBlock({
+    matching: (block) => block.name === "crafting_table",
     maxDistance: 20,
   });
-  if (existingBlock) {
-    if (bot.entity.position.distanceTo(existingBlock.position) > 3.5) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(
-          existingBlock.position.x,
-          existingBlock.position.y,
-          existingBlock.position.z,
-          2.2,
-        ),
-        { timeoutMs: 8_000, isCancelled },
-      );
-    }
-    return existingBlock;
-  }
-  if (countInventoryItem(bot, stationName) === 0 || isCancelled()) {
-    return null;
-  }
-  const placedPosition = await placeItemOnNearbyGround(bot, stationName, isCancelled);
-  return placedPosition ? bot.blockAt(placedPosition) : null;
+  if (!table) return null;
+  const { x, y, z } = table.position;
+  if (bot.entity.position.distanceTo(table.position) > 3.5)
+    await navigateToGoal(bot, new goals.GoalNear(x, y, z, 2), { timeoutMs: 8000, isCancelled });
+  const current = bot.blockAt(table.position);
+  return current?.name === "crafting_table" && bot.entity.position.distanceTo(table.position) <= 4.5
+    ? current
+    : null;
 }
 
 async function approachFurnace(

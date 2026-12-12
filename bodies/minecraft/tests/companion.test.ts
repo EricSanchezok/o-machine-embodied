@@ -593,7 +593,7 @@ describe("Lifecycle and asynchronous decisions", () => {
         ?.filter((t) => t.effect?.type === "read_only")
         .map((t) => t.name)
         .sort(),
-    ).toEqual(["inspect_blueprint", "query", "server_status"]);
+    ).toEqual(["inspect_blueprint", "materials", "query", "server_status"]);
   });
   it("59 a cancelled action cannot finish under a new owner", async () => {
     const { bot } = world();

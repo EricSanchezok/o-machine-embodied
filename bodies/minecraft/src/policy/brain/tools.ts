@@ -29,6 +29,10 @@ import { executeAtomicAction } from "../../action/space.js";
 import { readServerOverview } from "../../observation/read/server.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
 import { captureHudSnapshot } from "../../observation/read/scans.js";
+import { estimateMaterials } from "../../knowledge/materials.js";
+import { searchAllRecipes } from "../../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { getSmeltOutput } from "../../knowledge/items.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
@@ -416,6 +420,37 @@ export async function dispatchMinecraftTool(
           command.call_id,
           `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells. No blocks changed. Assign build_revision when ready.`,
           { ...progress, cells: progress.cells.slice(0, 12) },
+        );
+      }
+      case "materials": {
+        const bot = requireConnectedBot(host),
+          store = host.getObservationStore();
+        const plan = args.goals ? null : host.getBlueprints().evaluateProgress(bot, store);
+        const goals = (args.goals ?? plan?.missing) as Record<string, number>;
+        if (!goals) throw new Error("Supply item goals or save a design first.");
+        const inventory = readInventory(bot, store.inventory).totals;
+        const smelting = new Map<string, string[]>();
+        for (const input of Object.keys(getMinecraftRegistry(bot).itemsByName)) {
+          const output = getSmeltOutput(input);
+          if (output) smelting.set(output, [...(smelting.get(output) ?? []), input]);
+        }
+        const { results } = searchAllRecipes(bot, store.serverRecipes.list(), {
+          inventoryCounts: inventory,
+          detail: true,
+          limit: Number.MAX_SAFE_INTEGER,
+        });
+        const estimate = estimateMaterials(
+          goals,
+          inventory,
+          (args.reserve ?? {}) as Record<string, number>,
+          results,
+          smelting,
+          args.sources as string[] | undefined,
+        );
+        return okToolResult(
+          command.call_id,
+          "One estimated route. Unknown cells, access structures, station construction and fuel are not included in raw shortages.",
+          { ...estimate, unknown: plan?.unknown, revision: plan?.revision },
         );
       }
       case "inspect_blueprint": {
