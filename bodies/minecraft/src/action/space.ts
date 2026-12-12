@@ -30,7 +30,7 @@ import {
   equipSpecificItem,
   giveItemToPlayer,
   interactWithOpenWindow,
-  smeltInFurnace,
+  operateFurnace,
   transferContainerItems,
   useEquippedItem,
 } from "./skills/items.js";
@@ -75,6 +75,18 @@ export async function executeAtomicAction(
   }
 
   if (isCancelled()) return { ok: false, summary: "Action interrupted." };
+  if (
+    params.count !== undefined &&
+    (!Number.isInteger(params.count) || params.count < 1 || params.count > 64)
+  )
+    return { ok: false, summary: "Choose a positive whole count up to 64." };
+  if (params.action === "mine" && (params.count ?? 1) > (params.pos ? 1 : 16))
+    return {
+      ok: false,
+      summary: "A fixed position identifies one block. Mine up to 16 matching blocks by name.",
+    };
+  if (params.action === "chest" && params.mode !== "inspect" && (!params.pos || !params.target))
+    return { ok: false, summary: "Choose an exact container position and item to transfer." };
   switch (params.action) {
     case "dismount": {
       const mountedVehicle = (bot as unknown as { vehicle?: unknown }).vehicle;
@@ -106,14 +118,14 @@ export async function executeAtomicAction(
       }
 
       const arrivalRange = params.player ? 2.4 : 1.5;
-      const reached = await navigateToGoal(
+      await navigateToGoal(
         bot,
         new goals.GoalNear(destination.x, destination.y, destination.z, arrivalRange),
         { timeoutMs: 10_000, isCancelled },
       );
       const currentPosition = bot.entity.position;
       const distanceMeters = Number(currentPosition.distanceTo(destination).toFixed(1));
-      const arrived = reached || distanceMeters <= arrivalRange + 1.5;
+      const arrived = !isCancelled() && distanceMeters <= arrivalRange;
       return {
         ok: arrived,
         summary: arrived
@@ -136,7 +148,7 @@ export async function executeAtomicAction(
         entityId: params.entity_id,
         pos: params.pos,
         mode: params.mode,
-        item: params.item,
+        item: params.held_item,
         worldRecord,
         unreachable,
         isCancelled,
@@ -194,6 +206,7 @@ export async function executeAtomicAction(
           itemName,
           isCancelled,
           context.onSubmitted,
+          params.properties,
         );
         if (!placed) {
           return {
@@ -243,17 +256,18 @@ export async function executeAtomicAction(
       if (!itemName) {
         return { ok: false, summary: "craft requires 'target' (recipe output item name)." };
       }
-      const batches = Math.max(1, Math.min(64, Math.round(params.count ?? 1)));
+      const batches = params.count ?? 1;
       const result = await craftRecipeBatches(
         bot,
         itemName,
         batches,
         isCancelled,
         context.onSubmitted,
+        params.ingredients,
       );
       context.onCue?.(`Crafted ${itemName} (+${result.delta}, total=${result.total})`);
       return {
-        ok: true,
+        ok: result.crafted === batches,
         summary: `Crafted ${itemName} (${result.crafted} batch(es), +${result.delta}, inventory total=${result.total}).`,
         data: {
           item: itemName,
@@ -264,28 +278,8 @@ export async function executeAtomicAction(
       };
     }
 
-    case "smelt": {
-      const inputName = params.target?.trim();
-      if (!inputName) {
-        return { ok: false, summary: "smelt requires 'target' (smeltable input item name)." };
-      }
-      const count = Math.max(1, Math.min(8, Math.round(params.count ?? 2)));
-      const result = await smeltInFurnace(
-        bot,
-        inputName,
-        count,
-        isCancelled,
-        params.fuel,
-        params.pos,
-        context.onSubmitted,
-      );
-      context.onCue?.(`Smelted ${result.smelted}x ${inputName} -> ${result.output}`);
-      return {
-        ok: result.smelted > 0,
-        summary: `Smelted ${result.smelted}x ${inputName} into ${result.output}.`,
-        data: { input: inputName, output: result.output, smelted: result.smelted },
-      };
-    }
+    case "smelt":
+      return operateFurnace(bot, params, context);
 
     case "give":
       return giveItemToPlayer(bot, {
@@ -308,7 +302,12 @@ export async function executeAtomicAction(
       return useEquippedItem(bot, { target: params.target, pos: params.pos, isCancelled });
 
     case "window":
-      return interactWithOpenWindow(bot, { isCancelled, mode: params.mode, slot: params.slot });
+      return interactWithOpenWindow(bot, {
+        isCancelled,
+        mode: params.mode,
+        slot: params.slot,
+        onSubmitted: context.onSubmitted,
+      });
   }
 }
 

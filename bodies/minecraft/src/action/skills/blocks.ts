@@ -1,9 +1,9 @@
 /**
  * Action Skill (`action/skills/blocks.ts`) — Terrain, block placement, bed placement, mining,
- * crop harvesting/replanting, and stepped shaft excavation primitives.
+ * and crop replanting.
  *
  * Responsibility: Find reachable blocks (skipping `UnreachableBlocks`), safely dig/place blocks,
- * harvest/replant mature crops, and excavate stepped shafts safely.
+ * and replant mature crops when requested.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or manage landmarks.
  */
 
@@ -121,28 +121,37 @@ export async function placeBlockAtPosition(
   itemName: string,
   isCancelled: () => boolean,
   onSubmitted?: () => void,
+  properties: Record<string, string | number | boolean> = {},
 ): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
   const floored = targetPosition.floored();
-  const existingBlock = bot.blockAt(floored);
-  if (!existingBlock) return false;
-  if (!REPLACEABLE_BLOCK_NAMES.has(existingBlock.name)) {
-    return existingBlock.name === itemName;
-  }
-
-  if (
-    existingBlock.name !== "air" &&
-    existingBlock.name !== "cave_air" &&
-    existingBlock.name !== "void_air" &&
-    existingBlock.name !== "water"
-  ) {
-    await bot.dig(existingBlock).catch(() => {});
-    if (isCancelled()) return false;
-  }
-
+  const matches = () => {
+    const block = bot.blockAt(floored);
+    return (
+      block?.name === itemName &&
+      Object.entries(properties).every(
+        ([key, value]) => (block.getProperties() as Record<string, unknown>)[key] === value,
+      )
+    );
+  };
+  if (matches()) return true;
+  const existing = bot.blockAt(floored);
+  if (!existing || !["air", "cave_air", "void_air", "water"].includes(existing.name)) return false;
+  const half = properties.half ?? properties.type;
+  const yaw = new Map([
+    ["north", 0],
+    ["south", Math.PI],
+    ["west", Math.PI / 2],
+    ["east", -Math.PI / 2],
+  ]).get(String(properties.facing));
+  if (properties.facing !== undefined && yaw === undefined) return false;
   let referenceBlock: ReturnType<Bot["blockAt"]> = null;
   let placementFace: Vec3 | null = null;
   for (const candidateFace of CARDINAL_PLACEMENT_FACES) {
+    const { x, y, z } = candidateFace.face;
+    if (properties.axis && properties.axis !== (x ? "x" : y ? "y" : "z")) continue;
+    if ((half === "top" && y > 0) || (half === "bottom" && y < 0)) continue;
+    if (itemName.endsWith("_door") && y !== 1) continue;
     const neighbor = bot.blockAt(floored.plus(candidateFace.offset));
     if (neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) {
       referenceBlock = neighbor;
@@ -205,15 +214,33 @@ export async function placeBlockAtPosition(
       !["cave_air", "void_air", "water"].includes(bot.blockAt(floored)?.name ?? "")
     )
       return false;
+    if (yaw !== undefined)
+      await bot.look(yaw + (/(_stairs|_door|_bed)$/.test(itemName) ? 0 : Math.PI), 0, true);
+    if (
+      isCancelled() ||
+      bot.blockAt(floored)?.stateId !== existing.stateId ||
+      bot.blockAt(referenceBlock.position)?.stateId !== referenceBlock.stateId
+    )
+      return false;
     onSubmitted?.();
-    await bot.placeBlock(referenceBlock, placementFace);
-    if (!isCancelled()) await syncInventoryWithServer(bot);
-    return bot.blockAt(floored)?.name === itemName;
+    if (yaw === undefined && half !== "top" && half !== "bottom")
+      await bot.placeBlock(referenceBlock, placementFace);
+    else {
+      // Mineflayer's regular placeBlock turns to the support before placing.
+      const oriented = bot as Bot & {
+        _placeBlockWithOptions: (
+          ...args: [...Parameters<Bot["placeBlock"]>, { half?: string; forceLook?: string }]
+        ) => Promise<void>;
+      };
+      await oriented._placeBlockWithOptions(referenceBlock, placementFace, {
+        half: half === "top" || half === "bottom" ? half : undefined,
+        forceLook: yaw === undefined ? undefined : "ignore",
+      });
+    }
+    return matches();
   } catch {
     await delay(140);
-    if (!isCancelled()) await syncInventoryWithServer(bot);
-    const placedBlock = bot.blockAt(floored);
-    return placedBlock?.name === itemName;
+    return matches();
   } finally {
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
@@ -383,96 +410,6 @@ export async function placeItemOnNearbyGround(
 }
 
 /**
- * Harvests up to `maxCrops` mature crops (`wheat`, `carrots`, `potatoes`, `beetroots`,
- * `nether_wart`) and immediately replants the matching seeds without trampling farmland.
- */
-export async function harvestAndReplantCrops(
-  bot: Bot,
-  maxCrops: number,
-  isCancelled: () => boolean,
-): Promise<{ harvested: number; replanted: number }> {
-  if (!bot.entity) return { harvested: 0, replanted: 0 };
-
-  const candidatePositions = bot.findBlocks({
-    matching: (block) => Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, block.name),
-    maxDistance: 18,
-    count: 24,
-  });
-
-  const matureCrops: Array<{ pos: Vec3; name: string }> = [];
-  for (const position of candidatePositions) {
-    const block = bot.blockAt(position);
-    if (!block) continue;
-    const maxAge = MATURE_CROP_MAX_AGE[block.name];
-    if (maxAge !== undefined && (block.metadata ?? 0) >= maxAge) {
-      matureCrops.push({ pos: position.clone(), name: block.name });
-    }
-  }
-  matureCrops.sort(
-    (a, b) => a.pos.distanceTo(bot.entity.position) - b.pos.distanceTo(bot.entity.position),
-  );
-
-  let harvested = 0;
-  let replanted = 0;
-  for (const crop of matureCrops.slice(0, maxCrops)) {
-    if (isCancelled()) break;
-    if (bot.entity.position.distanceTo(crop.pos) > 3.0) {
-      await navigateToGoal(bot, new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 2.2), {
-        pace: "cautious",
-        timeoutMs: 5_000,
-        isCancelled,
-      });
-    }
-    if (isCancelled()) break;
-
-    const freshBlock = bot.blockAt(crop.pos);
-    if (!freshBlock || freshBlock.name !== crop.name) continue;
-    await bot.dig(freshBlock).catch(() => {});
-    harvested += 1;
-    await delay(220);
-
-    const seedName = CROP_REPLANT_SEED[crop.name];
-    if (seedName) {
-      let seedItem = bot.inventory.items().find((item) => item.name === seedName);
-      if (!seedItem) {
-        await navigateToGoal(bot, new goals.GoalNear(crop.pos.x, crop.pos.y, crop.pos.z, 0.9), {
-          pace: "cautious",
-          timeoutMs: 2_000,
-          isCancelled,
-        });
-        await delay(180);
-        if (!isCancelled()) await syncInventoryWithServer(bot);
-        seedItem = bot.inventory.items().find((item) => item.name === seedName);
-      }
-      const farmlandBlock = bot.blockAt(crop.pos.offset(0, -1, 0));
-      const clearedSpace = bot.blockAt(crop.pos);
-      if (
-        !isCancelled() &&
-        seedItem &&
-        farmlandBlock &&
-        (farmlandBlock.name === "farmland" || farmlandBlock.name === "soul_sand") &&
-        clearedSpace &&
-        (clearedSpace.name === "air" || clearedSpace.name === "cave_air")
-      ) {
-        await bot.equip(seedItem, "hand").catch(() => {});
-        if (isCancelled()) break;
-        try {
-          await bot.placeBlock(farmlandBlock, new Vec3(0, 1, 0));
-          replanted += 1;
-        } catch {
-          // Ignore if crop tile became obstructed.
-        }
-      }
-    }
-  }
-
-  if (harvested > 0) {
-    if (!isCancelled()) await syncInventoryWithServer(bot);
-  }
-  return { harvested, replanted };
-}
-
-/**
  * Mines up to `count` blocks matching `target` (or exact `pos`) using the best tool in inventory,
  * skipping unreachable blocks and wild-tree filtering natural logs.
  */
@@ -611,59 +548,5 @@ export async function mineTargetBlocks(
         ? `Harvested ${minedCount}x ${lastBlockName}.`
         : `No reachable ${targetName ?? "target block"} could be mined.`,
     data: { block: lastBlockName, mined: minedCount },
-  };
-}
-
-/**
- * Safely digs a short stepped shaft downward in search of exposed stone/ores, stopping
- * immediately on lava/gravel hazards and placing a torch when lighting drops.
- */
-export async function digSteppedStoneShaft(
-  bot: Bot,
-  isCancelled: () => boolean,
-): Promise<BlockActionOutcome> {
-  if (!bot.entity) return { ok: false, summary: "Not connected." };
-  const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } })
-    .tool;
-  const baseCell = bot.entity.position.floored();
-  const forwardX = Math.round(-Math.sin(bot.entity.yaw)) || 1;
-  const forwardZ = Math.round(-Math.cos(bot.entity.yaw));
-  let dugCount = 0;
-
-  for (let step = 1; step <= 3 && !isCancelled(); step++) {
-    const stepTargets = [
-      baseCell.offset(forwardX * step, 1 - step, forwardZ * step),
-      baseCell.offset(forwardX * step, -step, forwardZ * step),
-    ];
-    for (const targetPos of stepTargets) {
-      if (isCancelled()) break;
-      const block = bot.blockAt(targetPos);
-      if (!block || REPLACEABLE_BLOCK_NAMES.has(block.name) || block.name === "bedrock") continue;
-      if (!isDigSafe(bot, targetPos)) {
-        return {
-          ok: false,
-          summary: `Stopped digging at (${targetPos.x},${targetPos.y},${targetPos.z}) due to lava/falling block hazard`,
-        };
-      }
-      await toolPlugin?.equipForBlock(block).catch(() => {});
-      if (isCancelled()) break;
-      await bot.dig(block).catch(() => {});
-      dugCount += 1;
-      if (block.name === "stone" || block.name === "deepslate" || block.name.endsWith("_ore")) {
-        if (!isCancelled()) await syncInventoryWithServer(bot);
-        return { ok: true, summary: `Reached and harvested ${block.name} safely` };
-      }
-    }
-  }
-
-  const feetCell = bot.entity.position.floored();
-  const lightLevel = bot.blockAt(feetCell)?.light ?? 15;
-  if (lightLevel <= 7 && countInventoryItem(bot, "torch") > 0 && !isCancelled()) {
-    await placeBlockAtPosition(bot, feetCell, "torch", isCancelled).catch(() => {});
-  }
-  if (!isCancelled()) await syncInventoryWithServer(bot);
-  return {
-    ok: dugCount > 0,
-    summary: `Dug ${dugCount} safe stepped block(s) searching for stone`,
   };
 }

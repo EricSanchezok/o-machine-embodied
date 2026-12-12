@@ -194,12 +194,12 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             minimum: 1,
             maximum: 64,
             description:
-              "Quantity or batch count (for give, drop, chest, craft, smelt, mine; default 1).",
+              "Quantity or recipe batches. Mine one exact block or up to 16 by name. Collect takes a full output stack.",
           },
           mode: {
             type: "string",
             description:
-              "Sub-mode: 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; 'inspect'|'click'|'close' for window.",
+              "Sub-mode: 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; inspect, click, right_click, quick_move or close for window. For smelt choose a position and start with an input, check, or collect with the output name.",
           },
           slot: {
             type: ["string", "integer"],
@@ -215,7 +215,17 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             description:
               "For action='mine' on mature crops: automatically replant seeds (default true).",
           },
-          item: {
+          ingredients: {
+            type: "object",
+            additionalProperties: { type: "integer", minimum: 1 },
+            description: "Exact ingredients per craft batch, by item name.",
+          },
+          properties: {
+            type: "object",
+            additionalProperties: { type: ["string", "boolean", "integer"] },
+            description: "Required block state after placement.",
+          },
+          held_item: {
             type: "string",
             description:
               "Optional item to hold in hand before action='interact' (e.g. 'wheat' to breed cows, 'bucket' to milk).",

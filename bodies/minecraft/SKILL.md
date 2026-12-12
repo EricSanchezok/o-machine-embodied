@@ -30,3 +30,7 @@ For ongoing work, put the goal and stopping point in the agreement. Use `params`
 - `target` is a block position with integer `x`, `y` and `z`. `protected` lists positions to leave alone. `reserve` sets minimum quantities to retain by item name. `material` names the requested item. `count` sets a transfer amount. Use `strict_count` when surplus recipe output would be unwelcome.
 - `allowed` can also include `travel`, `collect`, `defend`, `interact`, `dismount`, `mine`, `place`, `craft`, `smelt`, `chest`, `give`, `drop`, `equip`, `use` and `window`. Use `once` for a single operation. Agree on `discard`, `replant` or a specific `window_slot` only when needed.
 - A plan describes expected blocks. Check missing supplies, mismatches and unexplored cells before promising completion. Verify who picked up a gift before saying it was received. Recheck an interrupted action before repeating it.
+
+## Materials and production
+
+Check a recipe's output and ingredients before crafting. Choose a variant with exact ingredient counts when materials matter. For smelting, select the furnace at its position, start a batch, do other work while it cooks and check before collecting the observed output stack. Loading a furnace confirms the input only. For precise placement, include the required block state and inspect mismatches before changing neighboring blocks.

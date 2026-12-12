@@ -136,6 +136,7 @@ export function buildDecisionMenu(
         const name = action.target!;
         choice.required = { [name]: (action.count ?? 1) + (reserve[name] ?? 0) };
       }
+      if (action.action === "smelt" && action.mode === "collect") delete choice.required;
       if (["craft", "smelt"].includes(action.action)) choice.inventory = view.inventoryCounts;
       if (building && ["place", "mine", "craft"].includes(action.action))
         choice.blueprintRevision = building.revision;
@@ -197,10 +198,6 @@ export function buildDecisionMenu(
   offerInventoryActions();
   offerConstruction();
 
-  const ahead = view.players.filter((player) => player.relative_dir === "ahead");
-  const attention = ahead.length
-    ? `${ahead.map((player) => player.username).join(", ")} in front of you. On a casual walk a brief glance is enough. Enjoy nearby scenery during pauses.`
-    : "Look around at points of interest. Glance at companions when interacting.";
   const axes: DecisionAxisSpec[] = [
     {
       name: "gait",
@@ -213,7 +210,7 @@ export function buildDecisionMenu(
     },
     {
       name: "gaze",
-      instructions: `${orientation} ${attention} Let a glance settle for a few seconds. When you have been looking one way for a while, take in another sight or turn with the route. Avoid long stretches of walking backwards and rapid back-and-forth glances.`,
+      instructions: `${orientation} Keep a comfortable view, turn with movement or focus on something relevant. Let the current activity and recent motion guide your choice.`,
       choices: gazeChoices,
     },
   ];
@@ -462,6 +459,19 @@ export function buildDecisionMenu(
         )
           continue;
         if (entry.category === "furnace") {
+          act(
+            "check:" + key,
+            "Inspect furnace at " + key,
+            { action: "smelt", mode: "check", pos },
+            target,
+          );
+          if (item && site)
+            act(
+              "collect_output:" + key,
+              `Collect ${item} from ${key}`,
+              { action: "smelt", mode: "collect", target: item, pos },
+              target,
+            );
           const fuel = Object.keys(view.inventoryCounts).find(
             (name) => isValidFuel(name) && available(name) > 0,
           );
@@ -469,7 +479,7 @@ export function buildDecisionMenu(
             if (!fuel || available(input) < (input === fuel ? 2 : 1)) continue;
             act(
               `smelt:${input}:${key}`,
-              `Smelt one ${input} into ${output} using ${fuel} at ${key}`,
+              `Start smelting one ${input} into ${output} using ${fuel} at ${key}`,
               { action: "smelt", target: input, count: 1, pos, fuel },
               target,
             );
@@ -486,7 +496,7 @@ export function buildDecisionMenu(
           act(
             "shear:" + key,
             "Shear " + what,
-            { action: "interact", target: "sheep", ...location, item: "shears" },
+            { action: "interact", target: "sheep", ...location, held_item: "shears" },
             target,
           );
       }
@@ -568,7 +578,7 @@ export function buildDecisionMenu(
       act(
         "craft:" + recipe.item,
         `Craft ${recipe.result_count} ${recipe.item} using ${JSON.stringify(recipe.ingredients)}`,
-        { action: "craft", target: recipe.item, count: 1 },
+        { action: "craft", target: recipe.item, count: 1, ingredients: recipe.ingredients },
       );
     }
   }

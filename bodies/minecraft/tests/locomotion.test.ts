@@ -94,3 +94,26 @@ it("slows near a view, then looks back without starting to walk", async () => {
   await vi.advanceTimersByTimeAsync(50);
   await work;
 });
+
+it("stays beside a resting partner when they turn to look at different things", async () => {
+  vi.useFakeTimers();
+  const { bot, entity, held } = swimmer();
+  entity.isInWater = false;
+  let stopped = false,
+    yaw = 0;
+  const work = moveContinuously(
+    bot,
+    "follow",
+    () => ({ pos: entity.position.offset(2.6, 0, 0), yaw }),
+    () => ({ gait: "walk", spacing: "right", look: "keep" }),
+    () => stopped,
+  );
+  for (yaw = 0; yaw < 6.28; yaw += 0.25) {
+    await vi.advanceTimersByTimeAsync(50);
+    for (const key of ["forward", "back", "left", "right", "sprint"])
+      expect(held.get(key)).toBe(false);
+  }
+  stopped = true;
+  await vi.advanceTimersByTimeAsync(50);
+  await work;
+});

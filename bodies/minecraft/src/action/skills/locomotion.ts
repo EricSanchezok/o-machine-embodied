@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import { delay } from "../../shared/timing.js";
-import { buildDoorAwareMovements } from "./navigation.js";
+import { buildDoorAwareMovements, computeChunkSafeTravelRelay } from "./navigation.js";
 
 export interface MotionControls {
   gait: string;
@@ -145,6 +145,8 @@ export async function moveContinuously(
   let waypoint: Vec3 | null = null;
   let replanAt = 0;
   let stepping = false;
+  let leader: Vec3 | undefined, heading: number | undefined;
+  let movingUntil = 0;
   let lastProgress = started;
   let previous = bot.entity.position.clone();
   let movements: ReturnType<typeof buildDoorAwareMovements> | undefined;
@@ -162,11 +164,37 @@ export async function moveContinuously(
       if (mode === "surface" && now - started > 2400)
         return { ok: false, detail: "Still in water. Check air and nearby exits." };
       if (mode === "follow") {
-        if (settings.spacing === "loose") {
-          if (horizontal < 2) delta = delta.scaled(-1);
-          else if (horizontal < 4.8) delta = new Vec3(0, 0, 0);
-        } else {
-          delta = delta.plus(companionOffset(destination.yaw ?? 0, settings.spacing));
+        leader ??= destination.pos.clone();
+        const change = destination.pos.minus(leader);
+        if (Math.hypot(change.x, change.z) > 0.12) {
+          const direction = Math.atan2(-change.x, -change.z);
+          heading = heading === undefined ? direction : heading + angle(direction - heading) * 0.32;
+          movingUntil = now + 310;
+          leader = destination.pos.clone();
+        }
+        // Match the line of travel. Turning to talk does not move the meeting point.
+        heading ??= destination.yaw ?? 0;
+        const loose = settings.spacing === "loose";
+        if (
+          now >= movingUntil &&
+          horizontal >= 1.75 &&
+          horizontal <= (loose ? 4.8 : 3.8) &&
+          Math.abs(delta.y) < 1.6
+        )
+          delta = new Vec3(0, 0, 0);
+        else if (horizontal < 1.5 && now >= movingUntil)
+          delta = delta.scaled(-2 / Math.max(0.01, horizontal));
+        else {
+          delta = delta.plus(companionOffset(heading, loose ? "trail" : settings.spacing));
+          if (now < movingUntil) {
+            const forward = new Vec3(-Math.sin(heading), 0, -Math.cos(heading));
+            const along = delta.dot(forward);
+            if (along > -0.55)
+              delta = delta
+                .minus(forward.scaled(along))
+                .scaled(0.65)
+                .plus(forward.scaled(Math.max(2, along)));
+          }
         }
       }
       if (mode === "away") {
@@ -213,7 +241,11 @@ export async function moveContinuously(
         (!clearStep(bot, step) || now - lastProgress > 1000 || Math.abs(step.y) > 1.6)
       ) {
         if (now >= replanAt) {
-          const goal = here.plus(step).floored();
+          const end = here.plus(step).floored();
+          const goal =
+            mode === "travel"
+              ? computeChunkSafeTravelRelay(here, end, 32, now - lastProgress > 2500 ? 0.55 : 0)
+              : end;
           movements ??= buildDoorAwareMovements(bot, "cautious", {
             allowOpenClosedDoors: false,
             allowDig: false,

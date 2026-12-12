@@ -25,7 +25,9 @@ export interface AtomicActionParams {
   mode?: string;
   slot?: string | number;
   fuel?: string;
-  item?: string;
+  held_item?: string;
+  ingredients?: Record<string, number>;
+  properties?: Record<string, string | number | boolean>;
   replant?: boolean;
 }
 

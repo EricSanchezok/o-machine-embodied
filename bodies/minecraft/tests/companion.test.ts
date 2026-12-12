@@ -70,9 +70,11 @@ async function issued() {
   vi.spyOn(MinecraftSession.prototype, "getBot").mockReturnValue(bot);
   const activity = { directive_revision: 1, intent: "Explore", params: {}, rules: [] };
   await adapter.onProjectionContext(activity);
-  const emitPerception = vi.fn(async (_frame:import("@omachine/body-sdk").BodyPerceptionFrame) => {});
-  Object.assign(adapter,{activeSession:{emitPerception}});
-  const sense=async()=> {
+  const emitPerception = vi.fn(
+    async (_frame: import("@omachine/body-sdk").BodyPerceptionFrame) => {},
+  );
+  Object.assign(adapter, { activeSession: { emitPerception } });
+  const sense = async () => {
     await adapter.emitPerceptionIfReady(true);
     return emitPerception.mock.calls.at(-1)![0];
   };
@@ -97,7 +99,7 @@ describe("Resource instances and production", () => {
       invItems: [{ name: "shears", type: 1, count: 1 }],
     });
     expect(menu().actions.get("shear:e8")?.operation).toMatchObject({
-      params: { entity_id: 8, item: "shears" },
+      params: { entity_id: 8, held_item: "shears" },
     });
   });
   it("03 separates immature crops and requires seeds when replanting", () => {
@@ -550,7 +552,7 @@ describe("Lifecycle and asynchronous decisions", () => {
       () => new Promise<void>((done) => (release = done)),
     );
     const newer = await sense();
-    const cmd = command(newer.sequence,"hold_position");
+    const cmd = command(newer.sequence, "hold_position");
     cmd.control_revision = adapter.control.revision;
     expect((await adapter.onExecute(cmd)).status).toBe("deferred");
     expect(arbiter.getActiveOptionId()).toBe("brain:place");

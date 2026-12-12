@@ -88,6 +88,7 @@ export async function craftRecipeBatches(
   batches: number,
   isCancelled: () => boolean,
   onSubmitted?: () => void,
+  ingredients?: Record<string, number>,
 ): Promise<{ crafted: number; delta: number; total: number }> {
   const registry = getMinecraftRegistry(bot);
   const itemDefinition = registry.itemsByName[itemName];
@@ -117,8 +118,27 @@ export async function craftRecipeBatches(
   for (let batchIndex = 0; batchIndex < Math.max(1, batches); batchIndex++) {
     if (isCancelled()) break;
     const currentRecipes = bot.recipesFor(itemDefinition.id, null, 1, craftingTableBlock);
-    const recipe = currentRecipes[0];
-    if (!recipe) break;
+    const recipe = currentRecipes.find((candidate) => {
+      if (!ingredients) return true;
+      const consumed: Record<string, number> = {};
+      for (const input of candidate.delta) {
+        if (input.count >= 0) continue;
+        const name = registry.items[input.id]?.name;
+        if (!name) return false;
+        consumed[name] = (consumed[name] ?? 0) - input.count;
+      }
+      return (
+        Object.keys(consumed).length === Object.keys(ingredients).length &&
+        Object.entries(ingredients).every(([name, n]) => consumed[name] === n)
+      );
+    });
+    if (!recipe) {
+      if (!craftedBatches)
+        throw new Error(
+          "The selected ingredients are unavailable. Inspect the recipe and inventory.",
+        );
+      break;
+    }
     checkInventoryAction(isCancelled);
     onSubmitted?.();
     await bot.craft(recipe, 1, craftingTableBlock ?? undefined);
@@ -157,107 +177,100 @@ export async function craftRecipeBatches(
   };
 }
 
-/**
- * Smelts/cooks ANY smeltable item in a nearby `furnace`, `blast_furnace`, or `smoker`
- * (or places a carried furnace), reusing active fuel cleanly and resyncing inventory.
- */
-export async function smeltInFurnace(
+/** Leave the machine free to work while the player does something else. */
+export async function operateFurnace(
   bot: Bot,
-  inputName: string,
-  count: number,
-  isCancelled: () => boolean,
-  preferredFuel?: string,
-  position?: { x: number; y: number; z: number },
-  onSubmitted?: () => void,
-): Promise<{ smelted: number; output: string }> {
-  const registry = getMinecraftRegistry(bot);
-  const inputDefinition = registry.itemsByName[inputName];
-  if (!inputDefinition) throw new Error(`Unknown smelt input '${inputName}'`);
-
-  const expectedOutput = getSmeltOutput(inputName);
-  if (!expectedOutput) {
-    throw new Error(`'${inputName}' is not a known smeltable/cookable input.`);
-  }
-
+  params: import("../../shared/actions.js").AtomicActionParams,
+  context: { isCancelled: () => boolean; onSubmitted?: () => void },
+): Promise<BlockActionOutcome> {
+  const { isCancelled, onSubmitted } = context;
+  const { target, pos, mode = "start", count = 1 } = params;
+  if (!pos || !["start", "check", "collect"].includes(mode))
+    return { ok: false, summary: "Select a furnace position and start, check or collect." };
+  const station = await approachFurnace(bot, isCancelled, pos);
   checkInventoryAction(isCancelled);
-  await syncInventoryWithServer(bot);
-  const fuelName = pickBestFuelInInventory(bot, preferredFuel);
-  if (!fuelName) throw new Error("No valid furnace fuel in inventory");
-  const fuelDefinition = registry.itemsByName[fuelName];
-  if (!fuelDefinition) throw new Error(`Unknown fuel item '${fuelName}'`);
-
-  const furnaceBlock = await ensureFurnaceNearby(bot, isCancelled, position);
-  if (!furnaceBlock) {
-    throw new Error("No furnace/blast_furnace/smoker available nearby or in inventory");
-  }
-
-  checkInventoryAction(isCancelled);
-  const furnace = await bot.openFurnace(furnaceBlock);
+  if (!station) return { ok: false, summary: "The selected furnace is absent." };
+  const furnace = await bot.openFurnace(station);
   try {
     await delay(220);
-    const batchCount = Math.min(Math.max(1, count), countInventoryItem(bot, inputName), 8);
-    if (batchCount <= 0) {
-      throw new Error(`No '${inputName}' available in inventory for smelting`);
+    checkInventoryAction(isCancelled);
+    const output = furnace.outputItem(),
+      input = furnace.inputItem();
+    const snapshot = {
+      input: input?.name,
+      remaining: input?.count ?? 0,
+      output: output?.name,
+      available: output?.count ?? 0,
+      fuel: furnace.fuelItem()?.count ?? 0,
+      burning: furnace.fuel > 0,
+    };
+    if (mode === "check") return { ok: true, summary: "Inspected the furnace.", data: snapshot };
+    if (mode === "collect") {
+      if (
+        !output ||
+        output.name !== target ||
+        (params.count !== undefined && output.count !== count)
+      )
+        return {
+          ok: false,
+          summary: "Check the output and full stack size before collecting.",
+          data: snapshot,
+        };
+      const before = countInventoryItem(bot, output.name);
+      const expected = output.count;
+      onSubmitted?.();
+      await furnace.takeOutput();
+      checkInventoryAction(isCancelled);
+      await syncInventoryWithServer(bot);
+      const received = countInventoryItem(bot, output.name) - before;
+      return {
+        ok: received === expected,
+        summary: `Inventory gained ${received} ${output.name} of ${expected} expected.`,
+        data: { received },
+      };
     }
-
-    if (furnace.inputItem() || furnace.outputItem()) {
-      throw new Error(
-        "This furnace already contains work. Check ownership and output before adding more.",
-      );
+    if (!target || !getSmeltOutput(target) || input || output)
+      return {
+        ok: false,
+        summary: "Use an empty compatible furnace and a known input.",
+        data: snapshot,
+      };
+    const registry = getMinecraftRegistry(bot);
+    const fuel = pickBestFuelInInventory(bot, params.fuel);
+    const source = registry.itemsByName[target];
+    if (!source || countInventoryItem(bot, target) < count) throw new Error("Insufficient input.");
+    if (!snapshot.fuel && !snapshot.burning) {
+      if (!fuel || (params.fuel && fuel !== params.fuel)) throw new Error("Fuel unavailable.");
+      const n = Math.ceil(count / fuelCapacity(fuel));
+      if (countInventoryItem(bot, fuel) < n + (fuel === target ? count : 0))
+        throw new Error("Insufficient fuel.");
+      onSubmitted?.();
+      await furnace.putFuel(registry.itemsByName[fuel]!.id, null, n);
     }
     checkInventoryAction(isCancelled);
     onSubmitted?.();
-    const outputBefore = countInventoryItem(bot, expectedOutput);
-    // Reuse existing fuel already burning or sitting in the fuel slot instead of throwing `destination full`.
-    const existingFuel = furnace.fuelItem();
-    const hasActiveBurn = typeof furnace.fuel === "number" && furnace.fuel > 0;
-    const desiredFuelCount = Math.min(
-      Math.max(1, Math.ceil(batchCount / 4)),
-      countInventoryItem(bot, fuelName),
-    );
-    if (!existingFuel && !hasActiveBurn) {
-      checkInventoryAction(isCancelled);
-      await furnace.putFuel(fuelDefinition.id, null, desiredFuelCount);
-      await delay(180);
-    } else if (
-      existingFuel &&
-      existingFuel.type === fuelDefinition.id &&
-      existingFuel.count < desiredFuelCount
-    ) {
-      checkInventoryAction(isCancelled);
-      await furnace
-        .putFuel(fuelDefinition.id, null, desiredFuelCount - existingFuel.count)
-        .catch(() => {});
-      await delay(160);
-    }
-
-    checkInventoryAction(isCancelled);
-    await furnace.putInput(inputDefinition.id, null, batchCount);
-
-    const deadlineMs = Date.now() + batchCount * 11_500 + 3_500;
-    while (Date.now() < deadlineMs && !isCancelled()) {
-      await delay(500);
-      checkInventoryAction(isCancelled);
-      const output = furnace.outputItem();
-      if (!output || output.count < batchCount) continue;
-      if (output.name !== expectedOutput || output.count !== batchCount)
-        throw new Error("Furnace output changed unexpectedly. Inspect it before collecting.");
-      await furnace.takeOutput();
-      await delay(120);
-      if (countInventoryItem(bot, expectedOutput) - outputBefore !== batchCount)
-        throw new Error(
-          "Furnace output collection is unconfirmed. Inspect inventory before retrying.",
-        );
-      return { smelted: batchCount, output: expectedOutput };
-    }
-    throw new Error("Input was submitted. Check this furnace before submitting any more.");
+    await furnace.putInput(source.id, null, count);
+    await delay(180);
+    const placed = furnace.inputItem();
+    const confirmed = placed?.name === target && placed.count === count;
+    return {
+      ok: confirmed,
+      summary: confirmed
+        ? `Loaded ${count} ${target}. Check the output later.`
+        : "Input submitted. Inspect this furnace before retrying.",
+      data: { pos, expected: getSmeltOutput(target), count, finished: false },
+    };
   } finally {
-    if (!isCancelled()) {
-      furnace.close();
-      await delay(120);
-      if (!isCancelled()) await syncInventoryWithServer(bot);
-    }
+    if (!isCancelled() && bot.currentWindow) furnace.close();
   }
+}
+function fuelCapacity(name: string) {
+  if (name === "coal" || name === "charcoal") return 8;
+  if (name === "coal_block") return 80;
+  if (name === "lava_bucket") return 100;
+  if (name === "stick") return 0.5;
+  if (name === "bamboo") return 0.25;
+  return 1;
 }
 
 /**
@@ -693,7 +706,12 @@ export async function useEquippedItem(
 
 export async function interactWithOpenWindow(
   bot: Bot,
-  options: { mode?: string; slot?: string | number; isCancelled: () => boolean },
+  options: {
+    mode?: string;
+    slot?: string | number;
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+  },
 ): Promise<BlockActionOutcome> {
   const registry = getMinecraftRegistry(bot);
   const mode = (options.mode ?? "inspect").toLowerCase();
@@ -719,7 +737,7 @@ export async function interactWithOpenWindow(
       data: windowSummary as unknown as Record<string, unknown>,
     };
   }
-  if (mode === "click") {
+  if (["click", "right_click", "quick_move"].includes(mode)) {
     const slotIndex =
       typeof options.slot === "number" ? Math.round(options.slot) : Number(options.slot);
     if (!Number.isFinite(slotIndex) || slotIndex < 0 || slotIndex >= activeWindow.slots.length) {
@@ -730,7 +748,9 @@ export async function interactWithOpenWindow(
     }
     const clickedItem = extractItemRichInfo(activeWindow.slots[slotIndex], registry, 4);
     checkInventoryAction(options.isCancelled);
-    await bot.clickWindow(slotIndex, 0, 0);
+    if (bot.currentWindow !== activeWindow) throw new Error("Window changed.");
+    options.onSubmitted?.();
+    await bot.clickWindow(slotIndex, mode === "right_click" ? 1 : 0, mode === "quick_move" ? 1 : 0);
     await delay(220);
     checkInventoryAction(options.isCancelled);
     await syncInventoryWithServer(bot);
@@ -780,38 +800,21 @@ async function ensureStationNearby(
   return placedPosition ? bot.blockAt(placedPosition) : null;
 }
 
-async function ensureFurnaceNearby(
+async function approachFurnace(
   bot: Bot,
   isCancelled: () => boolean,
-  position?: { x: number; y: number; z: number },
-): Promise<ReturnType<Bot["blockAt"]>> {
-  const existingFurnace = position
-    ? bot.blockAt(new Vec3(position.x, position.y, position.z))
-    : bot.findBlock({
-        matching: (block) => isFurnaceBlock(block.name),
-        maxDistance: 20,
-      });
-  if (position && (!existingFurnace || !isFurnaceBlock(existingFurnace.name))) return null;
-  if (existingFurnace) {
-    if (bot.entity.position.distanceTo(existingFurnace.position) > 3.5) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(
-          existingFurnace.position.x,
-          existingFurnace.position.y,
-          existingFurnace.position.z,
-          2.2,
-        ),
-        { timeoutMs: 8_000, isCancelled },
-      );
-    }
-    return existingFurnace;
-  }
-  for (const furnaceName of ["furnace", "smoker", "blast_furnace"] as const) {
-    if (countInventoryItem(bot, furnaceName) > 0 && !isCancelled()) {
-      const placedPosition = await placeItemOnNearbyGround(bot, furnaceName, isCancelled);
-      if (placedPosition) return bot.blockAt(placedPosition);
-    }
-  }
-  return null;
+  position: { x: number; y: number; z: number },
+) {
+  const pos = new Vec3(position.x, position.y, position.z);
+  const furnace = bot.blockAt(pos);
+  if (!furnace || !isFurnaceBlock(furnace.name)) return null;
+  if (bot.entity.position.distanceTo(pos) > 3.5)
+    await navigateToGoal(bot, new goals.GoalNear(pos.x, pos.y, pos.z, 2), {
+      timeoutMs: 8000,
+      isCancelled,
+    });
+  const current = bot.blockAt(pos);
+  return current?.name === furnace.name && bot.entity.position.distanceTo(pos) <= 4.5
+    ? current
+    : null;
 }

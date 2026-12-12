@@ -185,7 +185,9 @@ export async function dispatchMinecraftTool(
           });
         }
         const position = bot.entity.position;
-        const blueprintProgress = host.getBlueprints().evaluateProgress(bot,host.getObservationStore());
+        const blueprintProgress = host
+          .getBlueprints()
+          .evaluateProgress(bot, host.getObservationStore());
         const store = host.getObservationStore();
         const worldRecord = store.worldRecord;
         const landmarks = worldRecord.listLandmarks().map((landmark) => ({
@@ -289,7 +291,9 @@ export async function dispatchMinecraftTool(
               : undefined,
           fuel: typeof args["fuel"] === "string" ? args["fuel"] : undefined,
           replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
-          item: typeof args["item"] === "string" ? args["item"] : undefined,
+          held_item: typeof args.held_item === "string" ? args.held_item : undefined,
+          ingredients: args.ingredients as Record<string, number> | undefined,
+          properties: args.properties as AtomicActionParams["properties"],
         };
 
         const outcome = await host.getArbiter().runBrainAction(
@@ -386,7 +390,7 @@ export async function dispatchMinecraftTool(
           length,
           voxels,
         });
-        const progress = host.getBlueprints().evaluateProgress(bot,host.getObservationStore())!;
+        const progress = host.getBlueprints().evaluateProgress(bot, host.getObservationStore())!;
 
         return okToolResult(
           command.call_id,

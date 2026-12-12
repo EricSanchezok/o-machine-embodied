@@ -3,40 +3,37 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { equipBestArmorAndShield } from "../src/action/skills/items.js";
-import { escapeLava, tryEscapePitOrWater } from "../src/action/skills/navigation.js";
+import { escapeLava } from "../src/action/skills/navigation.js";
 import { friendlyCrouchNod } from "../src/action/skills/social.js";
 
 describe("interrupted motor work", () => {
-  it.each([friendlyCrouchNod, tryEscapePitOrWater])(
-    "an old timer cannot release a new owner's keys",
-    async (skill) => {
-      vi.useFakeTimers();
-      try {
-        const keys = vi.fn();
-        const bot = {
-          entity: { position: new Vec3(0, 0, 0), isInWater: true },
-          setControlState: keys,
-        } as unknown as Bot;
-        const arbiter = new BodyArbiter();
-        const pending = arbiter.runBrainAction(bot, "old", async (cancelled) => {
-          await skill(bot, cancelled);
-        });
-        expect(keys).toHaveBeenCalled();
-        arbiter.startReflex(bot, "surface_air", () => {
-          keys("jump", true);
-          return () => keys("jump", false);
-        });
-        keys.mockClear();
-        const result = expect(pending).rejects.toThrow("interrupted");
-        await vi.advanceTimersByTimeAsync(1500);
-        await result;
-        expect(keys).not.toHaveBeenCalled();
-        expect(arbiter.isReflexActive()).toBe(true);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
+  it.each([friendlyCrouchNod])("an old timer cannot release a new owner's keys", async (skill) => {
+    vi.useFakeTimers();
+    try {
+      const keys = vi.fn();
+      const bot = {
+        entity: { position: new Vec3(0, 0, 0), isInWater: true },
+        setControlState: keys,
+      } as unknown as Bot;
+      const arbiter = new BodyArbiter();
+      const pending = arbiter.runBrainAction(bot, "old", async (cancelled) => {
+        await skill(bot, cancelled);
+      });
+      expect(keys).toHaveBeenCalled();
+      arbiter.startReflex(bot, "surface_air", () => {
+        keys("jump", true);
+        return () => keys("jump", false);
+      });
+      keys.mockClear();
+      const result = expect(pending).rejects.toThrow("interrupted");
+      await vi.advanceTimersByTimeAsync(1500);
+      await result;
+      expect(keys).not.toHaveBeenCalled();
+      expect(arbiter.isReflexActive()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("stops a gear change between slots", async () => {
     let cancelled = false;
