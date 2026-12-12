@@ -6,7 +6,6 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
-import { buildPerceptionFrame } from "../src/control/options.js";
 import { MinecraftTactics } from "../src/control/tactics.js";
 import { dispatchMinecraftTool } from "../src/control/tools.js";
 import { canHarvestBlockDynamic, classifyInteractableBlock } from "../src/knowledge/blocks.js";
@@ -45,7 +44,8 @@ import {
 } from "../src/observation/view/viewer.js";
 import { resolveRequestedStreams } from "../src/observation/view/vision.js";
 import { WorldMemory } from "../src/perception/memory.js";
-import { selectExploreDirections } from "../src/perception/sensors.js";
+import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
+import { selectExploreDirections } from "../src/projection/salience.js";
 import { performAuthMeHandshake, ProfileStore } from "../src/protocol/auth.js";
 import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
 import { MinecraftChatBridge } from "../src/runtime/chat_bridge.js";
@@ -477,14 +477,13 @@ describe("@omachine/body-minecraft v0.5", () => {
   });
 
   it("emits empty options[] in Lobby state so oms-ext-embodied skips Cerebellum safely", () => {
-    const frame = buildPerceptionFrame({
+    const frame = projectPerceptionFrame({
       sequence: 1,
       bot: null,
       serverLabel: null,
-      memory: new WorldMemory(),
-      blueprints: new BlueprintManager(),
+      store: new ObservationStore(),
+      blueprintProgress: null,
       activeExecution: null,
-      recentCues: [],
       redactor: new SecretRedactor(),
     });
     expect(frame.options).toEqual([]);
@@ -575,15 +574,16 @@ describe("@omachine/body-minecraft v0.5", () => {
       originZ: 8,
     });
 
-    const frame = buildPerceptionFrame({
+    const store = new ObservationStore({ worldRecord: memory });
+    store.eventLog.push("<Eric> give me acacia_log please!", true);
+    store.setActionBar("10/20 HP | 22/22 Mana", Date.now());
+    const frame = projectPerceptionFrame({
       sequence: 7,
       bot: fakeBot,
       serverLabel: "127.0.0.1:25565",
-      memory,
-      blueprints,
+      store,
+      blueprintProgress: blueprints.evaluateProgress(fakeBot),
       activeExecution: null,
-      recentCues: [{ text: "<Eric> give me acacia_log please!", timestampMs: Date.now(), isPlayerChat: true }],
-      lastActionBar: { text: "10/20 HP | 22/22 Mana", timestampMs: Date.now() },
       redactor: new SecretRedactor(),
     });
 
@@ -924,28 +924,27 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(computeEffectiveLightLevel({ light: 0, skyLight: 15 }, 18_000, "clear", "overworld")).toBe(0);
 
     const memory = new WorldMemory();
-    const frame = buildPerceptionFrame({
+    const store = new ObservationStore({ worldRecord: memory });
+    const frame = projectPerceptionFrame({
       sequence: 10,
       bot: dryGlitchBot,
       serverLabel: "127.0.0.1:25565",
-      memory,
-      blueprints: new BlueprintManager(),
+      store,
+      blueprintProgress: null,
       activeExecution: null,
-      recentCues: [],
       redactor: new SecretRedactor(),
     });
     const optIds = frame.options.map((o) => o.id);
     expect(optIds).toContain("interact:white_bed");
 
     memory.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
-    const afterRespawn = buildPerceptionFrame({
+    const afterRespawn = projectPerceptionFrame({
       sequence: 11,
       bot: dryGlitchBot,
       serverLabel: "127.0.0.1:25565",
-      memory,
-      blueprints: new BlueprintManager(),
+      store,
+      blueprintProgress: null,
       activeExecution: null,
-      recentCues: [],
       redactor: new SecretRedactor(),
     });
     expect(afterRespawn.options.map((o) => o.id)).not.toContain("interact:white_bed");

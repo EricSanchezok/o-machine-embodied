@@ -17,13 +17,13 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildPerceptionFrame } from "../src/control/options.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { BlueprintManager } from "../src/motor/blueprint.js";
 import { executeWorldQuery, type QueryKind } from "../src/observation/read/query.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldMemory } from "../src/perception/memory.js";
+import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { buildHandshake } from "../src/runtime/handshake.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
@@ -309,53 +309,54 @@ async function captureBaselineBundle() {
   const redactor = new SecretRedactor();
   redactor.register("SuperSecretPass");
 
-  const connectedFrame = buildPerceptionFrame({
+  const store = new ObservationStore({
+    redactor,
+    worldRecord: memory,
+    serverRecipes,
+  });
+  store.eventLog.push(
+    "<Eric> grab oak planks and check SuperSecretPass",
+    true,
+    FIXED_TIME_MS - 2_000,
+  );
+  store.setActionBar("20/20 HP  20/20 Mana", FIXED_TIME_MS - 1_200);
+  store.setAvailableCommands(
+    ["help", "sit", "skills", "tpa <player>", "tpahere <player>"],
+    5,
+  );
+
+  const connectedFrame = projectPerceptionFrame({
     sequence: 12,
     bot,
     serverLabel: "play.example.test:25565",
-    memory,
-    blueprints,
-    serverRecipes,
+    store,
+    blueprintProgress: blueprints.evaluateProgress(bot),
     activeExecution: {
       action_id: "follow:Eric",
       elapsed_ms: 1_500,
       interruptible: true,
       stalled: false,
     },
-    currentDirectiveRevision: 3,
-    recentCues: [
-      { text: "<Eric> grab oak planks and check SuperSecretPass", timestampMs: FIXED_TIME_MS - 2_000, isPlayerChat: true },
-    ],
-    lastActionBar: { text: "20/20 HP  20/20 Mana", timestampMs: FIXED_TIME_MS - 1_200 },
+    recentOutcomes: memory.getRecentOutcomes(6, 3, 35_000, FIXED_TIME_MS),
     lastGiftTossAtMs: FIXED_TIME_MS - 15_000,
     redactor,
+    filterOptions: (candidates, nowMs) =>
+      candidates.filter((option) => !memory.isTabu(option.id, nowMs)),
   });
 
-  const lobbyFrame = buildPerceptionFrame({
+  const lobbyFrame = projectPerceptionFrame({
     sequence: 1,
     bot: null,
     serverLabel: null,
-    memory,
-    blueprints,
-    serverRecipes,
+    store,
+    blueprintProgress: null,
     activeExecution: null,
-    recentCues: [],
     redactor,
   });
 
-  const queryStore = new ObservationStore({
-    redactor,
-    worldRecord: memory,
-    serverRecipes,
-  });
-  queryStore.setAvailableCommands(
-    ["help", "sit", "skills", "tpa <player>", "tpahere <player>"],
-    5,
-  );
-  queryStore.setActionBar("20/20 HP  20/20 Mana", FIXED_TIME_MS - 1_200);
   const queryContext = {
     bot,
-    store: queryStore,
+    store,
   };
 
   const kinds: QueryKind[] = [

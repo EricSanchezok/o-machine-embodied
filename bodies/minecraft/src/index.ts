@@ -30,12 +30,13 @@ export * from "./observation/record/world_record.js";
 export * from "./observation/view/viewer.js";
 export * from "./observation/view/vision.js";
 
+export * from "./projection/cerebellum_menu.js";
+export * from "./projection/perception_frame.js";
+export * from "./projection/salience.js";
+
 export * from "./protocol/auth.js";
 
-export * from "./perception/catalog.js";
 export * from "./perception/memory.js";
-export * from "./perception/sensors.js";
-export * from "./perception/snapshot.js";
 
 export * from "./motor/actions.js";
 export * from "./motor/blocks.js";
@@ -45,7 +46,6 @@ export * from "./motor/interaction.js";
 export * from "./motor/items.js";
 export * from "./motor/navigation.js";
 
-export * from "./control/options.js";
 export * from "./control/reflex.js";
 export * from "./control/tactics.js";
 export * from "./control/tools.js";

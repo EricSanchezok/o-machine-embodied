@@ -1,97 +1,64 @@
 /**
- * Layer 3 (`control/options.ts`) — System-1 Cerebellum dynamic affordance projector (<= 40
- * orthogonal options) and `buildPerceptionFrame` coordinator.
+ * Projection (`projection/cerebellum_menu.ts`) — System-1 Cerebellum dynamic affordance
+ * candidate menu builder (<= 40 orthogonal discrete options).
  *
- * Projects a pure L1 `ConnectedWorldSnapshot` into the compact, low-entropy discrete option menu
- * evaluated by TypeSafe Jev at up to 5 Hz, keeping System-1 decisive while System-2 Brain uses
- * `query` + `act` for high-cardinality symbolic precision.
- *
- * Imports ONLY Layer 0 (`protocol/auth.ts`), Layer 1 (`perception/*`), and Layer 2 (`motor/blueprint.ts`
- * type). Never imports `runtime/` or peer L3 modules.
+ * Responsibility: Project a salience-enriched connected world view into a crisp, orthogonal,
+ * priority-ordered candidate option list for System-1 Cerebellum (Jev).
+ * Non-responsibility: Does NOT apply Cerebellum failure tabu suppression (that policy concern
+ * belongs in `policy/cerebellum/option_history.ts` via `filterTabuOptions`) and does NOT execute
+ * any option (`policy/cerebellum/executor.ts`).
  */
 
-import type { ActiveExecution, BodyPerceptionFrame, DiscreteOption } from "@omachine/body-sdk";
-import type { Bot } from "mineflayer";
+import type { DiscreteOption } from "@omachine/body-sdk";
+import type { Vec3 } from "vec3";
 
 import { isBedBlock, isFurnaceBlock, isLogBlock } from "../knowledge/blocks.js";
-import type { BlueprintManager } from "../motor/blueprint.js";
-import { getPickaxeTier, hasUnequippedBetterGear } from "../observation/read/sensors.js";
-import type { ObservedEvent } from "../observation/record/event_log.js";
-import type { DynamicRecipeRegistry } from "../observation/record/server_recipes.js";
-import type { WorldMemory } from "../perception/memory.js";
 import {
+  getPickaxeTier,
+  hasUnequippedBetterGear,
+  type NearbyInteractable,
+} from "../observation/read/sensors.js";
+import type { BlueprintProgress, ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
+import {
+  type NearbyPlayerInfo,
   pickDynamicShareableItems,
   selectExploreDirections,
-} from "../perception/sensors.js";
-import {
-  formatWorldSnapshotToFrame,
-  type ProjectedWorldSnapshot,
-  senseProjectedSnapshot,
-} from "../perception/snapshot.js";
-import type { SecretRedactor } from "../shared/redaction.js";
+} from "./salience.js";
 
-const MAX_CEREBELLUM_OPTIONS = 40;
+export const MAX_CEREBELLUM_OPTIONS = 40;
 
-export interface PerceptionContext {
-  sequence: number;
-  bot: Bot | null;
-  serverLabel: string | null;
-  memory: WorldMemory;
-  blueprints: BlueprintManager;
-  serverRecipes?: DynamicRecipeRegistry;
-  activeExecution: ActiveExecution | null;
-  currentDirectiveRevision?: number;
-  recentCues: readonly ObservedEvent[];
-  lastActionBar?: { text: string; timestampMs: number } | null;
+export interface ProjectedWorldView
+  extends Omit<ConnectedWorldSnapshot, "players" | "interactables"> {
+  players: NearbyPlayerInfo[];
+  interactables: NearbyInteractable[];
+  recentKeywords: string[];
+  harvestableResources: Array<{ name: string; distance_m: number; pos: Vec3 }>;
+  headings: Record<string, string>;
+  craftableNow: Array<{ item: string; needsTable: boolean; haveCount: number }>;
+  smeltableNow: Array<{ input: string; output: string; haveInput: number }>;
+  blueprintProgress: BlueprintProgress | null;
+  skyMood: string;
+  vantage: string;
   lastGiftTossAtMs?: number;
-  redactor: SecretRedactor;
 }
 
 /**
- * Senses the live world via Layer 1 (`senseWorldSnapshot`), projects dynamic orthogonal options
- * for System-1 Cerebellum (`buildDynamicOptions`), and formats the `om-body/0-alpha` frame.
+ * Projects a live `ProjectedWorldView` into <= 40 crisp, orthogonal System-1 candidate affordances
+ * (unfiltered by policy tabu history).
  */
-export function buildPerceptionFrame(context: PerceptionContext): BodyPerceptionFrame {
-  const blueprintProgress =
-    context.bot && context.bot.entity ? context.blueprints.evaluateProgress(context.bot) : null;
-
-  const snapshot = senseProjectedSnapshot({
-    sequence: context.sequence,
-    bot: context.bot,
-    serverLabel: context.serverLabel,
-    memory: context.memory,
-    blueprintProgress,
-    serverRecipes: context.serverRecipes,
-    activeExecution: context.activeExecution,
-    currentDirectiveRevision: context.currentDirectiveRevision,
-    recentCues: context.recentCues,
-    lastActionBar: context.lastActionBar,
-    lastGiftTossAtMs: context.lastGiftTossAtMs,
-    redactor: context.redactor,
-  });
-
-  const options = snapshot.connected ? buildDynamicOptions(snapshot) : [];
-  return formatWorldSnapshotToFrame(snapshot, options);
-}
-
-/**
- * Projects a live `ConnectedWorldSnapshot` into <= 40 crisp, orthogonal System-1 affordances.
- */
-export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteOption[] {
+export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] {
   const options: DiscreteOption[] = [];
   const seenOptionIds = new Set<string>();
 
-  const pushIfAllowed = (option: DiscreteOption) => {
+  const pushCandidate = (option: DiscreteOption) => {
     if (options.length >= MAX_CEREBELLUM_OPTIONS) return;
     if (seenOptionIds.has(option.id)) return;
-    if (!snapshot.memory.isTabu(option.id, snapshot.nowMs)) {
-      seenOptionIds.add(option.id);
-      options.push(option);
-    }
+    seenOptionIds.add(option.id);
+    options.push(option);
   };
 
   // 1. Acute Survival & Combat (highest priority, never truncated)
-  const activeHostiles = snapshot.hostiles.filter(
+  const activeHostiles = view.hostiles.filter(
     (hostile) => !hostile.is_neutral || hostile.distance <= 5.0,
   );
   if (activeHostiles.length > 0) {
@@ -99,20 +66,20 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     const hasCloseCreeper = activeHostiles.some(
       (hostile) => hostile.name === "creeper" && hostile.distance < 8,
     );
-    pushIfAllowed({
+    pushCandidate({
       id: "flee_danger",
       label: `Sprint away from ${activeHostiles.length} hostile(s) (closest: ${closestHostile.display_name ?? closestHostile.name} ${closestHostile.distance.toFixed(1)}m ${closestHostile.relative_dir})`,
       tags: ["survival", "escape"],
       interruptible: true,
       preempt_hysteresis:
-        hasCloseCreeper || snapshot.health <= 10 || closestHostile.distance <= 5,
+        hasCloseCreeper || view.health <= 10 || closestHostile.distance <= 5,
     });
 
-    const rangedCreeper = snapshot.hasRangedBow
+    const rangedCreeper = view.hasRangedBow
       ? activeHostiles.find((hostile) => hostile.name === "creeper" && hostile.distance >= 4.0)
       : undefined;
-    if (rangedCreeper && snapshot.health >= 7) {
-      pushIfAllowed({
+    if (rangedCreeper && view.health >= 7) {
+      pushCandidate({
         id: "attack:creeper",
         label: `Shoot nearest creeper (${rangedCreeper.distance.toFixed(1)}m ${rangedCreeper.relative_dir}) with bow and arrows`,
         tags: ["combat", "ranged"],
@@ -122,8 +89,8 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     }
 
     const meleeTarget = activeHostiles.find((hostile) => hostile.name !== "creeper");
-    if (meleeTarget && snapshot.health >= 7) {
-      pushIfAllowed({
+    if (meleeTarget && view.health >= 7) {
+      pushCandidate({
         id: `attack:${meleeTarget.name}`,
         label: `Fight nearest ${meleeTarget.display_name ?? meleeTarget.name} (${meleeTarget.distance.toFixed(1)}m ${meleeTarget.relative_dir}) with best weapon & shield`,
         tags: ["combat"],
@@ -133,8 +100,8 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     }
   }
 
-  if (snapshot.bot.isSleeping && activeHostiles.length === 0) {
-    pushIfAllowed({
+  if (view.bot.isSleeping && activeHostiles.length === 0) {
+    pushCandidate({
       id: "hold_position",
       label: "Stay peacefully asleep in bed until morning or woken by a new order",
       tags: ["rest", "idle"],
@@ -143,28 +110,28 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
 
-  if (snapshot.mountedVehicle) {
-    pushIfAllowed({
+  if (view.mountedVehicle) {
+    pushCandidate({
       id: "dismount",
-      label: `Dismount from ${snapshot.mountedVehicle}`,
+      label: `Dismount from ${view.mountedVehicle}`,
       tags: ["movement", "vehicle"],
       interruptible: true,
       preempt_hysteresis: activeHostiles.length > 0,
     });
   }
 
-  if (snapshot.bestSafeFood && (snapshot.food < 18 || snapshot.health < 16)) {
-    pushIfAllowed({
-      id: `eat:${snapshot.bestSafeFood}`,
-      label: `Eat ${snapshot.bestSafeFood} (hp=${snapshot.health}/20, food=${snapshot.food}/20)`,
+  if (view.bestSafeFood && (view.food < 18 || view.health < 16)) {
+    pushCandidate({
+      id: `eat:${view.bestSafeFood}`,
+      label: `Eat ${view.bestSafeFood} (hp=${view.health}/20, food=${view.food}/20)`,
       tags: ["survival", "heal"],
       interruptible: false,
-      preempt_hysteresis: snapshot.health <= 12 || snapshot.food <= 8,
+      preempt_hysteresis: view.health <= 12 || view.food <= 8,
     });
   }
 
-  if (hasUnequippedBetterGear(snapshot.bot)) {
-    pushIfAllowed({
+  if (hasUnequippedBetterGear(view.bot)) {
+    pushCandidate({
       id: "equip_best_gear",
       label: "Equip better armor, off-hand shield, and best weapon from inventory",
       tags: ["combat", "gear"],
@@ -174,9 +141,9 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
   }
 
   // 2. Social & Co-op Player Options (Follow, Protect, Shared Gaze, Dynamic Give)
-  for (const player of snapshot.players.slice(0, 2)) {
+  for (const player of view.players.slice(0, 2)) {
     if (player.under_attack_by.length > 0) {
-      pushIfAllowed({
+      pushCandidate({
         id: `protect:${player.username}`,
         label: `Protect ${player.username} (${player.distance_m}m ${player.relative_dir}) from ${player.under_attack_by.join(", ")}`,
         tags: ["coop", "combat"],
@@ -184,7 +151,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
         preempt_hysteresis: true,
       });
     }
-    pushIfAllowed({
+    pushCandidate({
       id: `follow:${player.username}`,
       label: `Follow ${player.username} smoothly at ~3m (currently ${player.distance_m}m ${player.relative_dir}, holding ${player.held_item ?? "nothing"})`,
       tags: ["coop", "movement"],
@@ -192,7 +159,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
       preempt_hysteresis: false,
     });
     if (player.distance_m <= 16) {
-      pushIfAllowed({
+      pushCandidate({
         id: `look_with:${player.username}`,
         label: `Stand beside ${player.username} (${player.distance_m}m) and look the same way they are gazing (${player.looking_at})`,
         tags: ["coop", "social"],
@@ -202,11 +169,11 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     }
     if (player.distance_m <= 24) {
       for (const shareable of pickDynamicShareableItems(
-        snapshot.inventoryCounts,
-        snapshot.recentKeywords,
+        view.inventoryCounts,
+        view.recentKeywords,
         3,
       )) {
-        pushIfAllowed({
+        pushCandidate({
           id: `give:${player.username}:${shareable.name}`,
           label: `Walk to ${player.username} (${player.distance_m}m) and toss ${shareable.name} (have ${shareable.count})`,
           tags: ["coop", "item"],
@@ -218,16 +185,16 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
   }
 
   // 3. Dynamic World Interactions (`interact:<target>`)
-  const respawnLandmark = snapshot.memory.getLandmark("respawn");
+  const respawnLandmark = view.store.worldRecord.getLandmark("respawn");
   let interactOptionCount = 0;
-  for (const interactable of snapshot.interactables) {
+  for (const interactable of view.interactables) {
     if (interactOptionCount >= 6) break;
     if (
       interactable.category === "bed" &&
-      !snapshot.isNightOrDusk &&
-      snapshot.weather !== "thunder" &&
+      !view.isNightOrDusk &&
+      view.weather !== "thunder" &&
       respawnLandmark &&
-      respawnLandmark.pos.distanceTo(snapshot.position) <= 12
+      respawnLandmark.pos.distanceTo(view.position) <= 12
     ) {
       continue;
     }
@@ -238,7 +205,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     let label = `Interact with nearby ${interactable.target} (${interactable.distance_m}m away)`;
     if (interactable.category === "bed") {
       label =
-        snapshot.isNightOrDusk || snapshot.weather === "thunder"
+        view.isNightOrDusk || view.weather === "thunder"
           ? `Sleep in nearby ${interactable.target} (${interactable.distance_m}m away) to pass night and set spawn`
           : `Touch nearby ${interactable.target} (${interactable.distance_m}m away) to set daytime respawn point`;
     } else if (interactable.category === "container") {
@@ -256,7 +223,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
       label = `Feed / interact with nearby ${interactable.target} (${interactable.distance_m}m away)`;
     }
 
-    pushIfAllowed({
+    pushCandidate({
       id: `interact:${interactable.target}`,
       label,
       tags: ["interact", interactable.category],
@@ -267,20 +234,20 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
   }
 
   // 4. Unified Placement (`place:<item>`)
-  if (snapshot.lightLevel <= 7 && snapshot.torchesCount > 0) {
-    pushIfAllowed({
+  if (view.lightLevel <= 7 && view.torchesCount > 0) {
+    pushCandidate({
       id: "place:torch",
-      label: `Place a torch nearby (light=${snapshot.lightLevel}, have ${snapshot.torchesCount}) to illuminate area`,
+      label: `Place a torch nearby (light=${view.lightLevel}, have ${view.torchesCount}) to illuminate area`,
       tags: ["place", "lighting"],
       interruptible: true,
       preempt_hysteresis: false,
     });
   }
-  const carriedBed = Object.keys(snapshot.inventoryCounts).find(
-    (itemName) => isBedBlock(itemName) && (snapshot.inventoryCounts[itemName] ?? 0) > 0,
+  const carriedBed = Object.keys(view.inventoryCounts).find(
+    (itemName) => isBedBlock(itemName) && (view.inventoryCounts[itemName] ?? 0) > 0,
   );
-  if (carriedBed && (snapshot.nearbyBedDistance === null || snapshot.nearbyBedDistance > 14)) {
-    pushIfAllowed({
+  if (carriedBed && (view.nearbyBedDistance === null || view.nearbyBedDistance > 14)) {
+    pushCandidate({
       id: `place:${carriedBed}`,
       label: `Place 2-block ${carriedBed} on clear flat ground nearby`,
       tags: ["place", "rest"],
@@ -289,15 +256,15 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
   for (const [stationName, nearbyDistance] of [
-    ["crafting_table", snapshot.nearbyTableDistance],
-    ["furnace", snapshot.nearbyFurnaceDistance],
-    ["chest", snapshot.nearbyContainerDistance],
+    ["crafting_table", view.nearbyTableDistance],
+    ["furnace", view.nearbyFurnaceDistance],
+    ["chest", view.nearbyContainerDistance],
   ] as const) {
     if (
-      (snapshot.inventoryCounts[stationName] ?? 0) > 0 &&
+      (view.inventoryCounts[stationName] ?? 0) > 0 &&
       (nearbyDistance === null || nearbyDistance > 14)
     ) {
-      pushIfAllowed({
+      pushCandidate({
         id: `place:${stationName}`,
         label: `Place carried ${stationName} on clear flat ground nearby`,
         tags: ["place", "station"],
@@ -309,25 +276,25 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
 
   // 5. Loot, Blueprint, Crops, Mining, Hunting, Crafting, Smelting, Container Logistics
   if (
-    snapshot.drops.length > 0 &&
-    (!snapshot.lastGiftTossAtMs || snapshot.nowMs - snapshot.lastGiftTossAtMs > 6_000)
+    view.drops.length > 0 &&
+    (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 6_000)
   ) {
-    const dropPreview = snapshot.drops
+    const dropPreview = view.drops
       .slice(0, 3)
       .map((drop) => `${drop.item_name ?? "item"}@${drop.distance_m}m`)
       .join(", ");
-    pushIfAllowed({
+    pushCandidate({
       id: "gather_drops",
-      label: `Pick up ${snapshot.drops.length} dropped item(s) nearby (${dropPreview})`,
+      label: `Pick up ${view.drops.length} dropped item(s) nearby (${dropPreview})`,
       tags: ["gather", "loot"],
       interruptible: true,
       preempt_hysteresis: false,
     });
   }
 
-  if (snapshot.blueprintProgress && snapshot.blueprintProgress.readyToBuildNow) {
-    const progress = snapshot.blueprintProgress;
-    pushIfAllowed({
+  if (view.blueprintProgress && view.blueprintProgress.readyToBuildNow) {
+    const progress = view.blueprintProgress;
+    pushCandidate({
       id: `build_next:${progress.name}`,
       label: `Place next 4 blocks of '${progress.name}' (${progress.placed}/${progress.total}, ${progress.pctDone}% done)`,
       tags: ["build"],
@@ -336,18 +303,18 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
 
-  if (snapshot.matureCropsCount > 0) {
-    pushIfAllowed({
+  if (view.matureCropsCount > 0) {
+    pushCandidate({
       id: "farm_crops",
-      label: `Harvest ${snapshot.matureCropsCount} mature crop(s) nearby and immediately replant seeds`,
+      label: `Harvest ${view.matureCropsCount} mature crop(s) nearby and immediately replant seeds`,
       tags: ["gather", "farming"],
       interruptible: true,
       preempt_hysteresis: false,
     });
   }
 
-  for (const resource of snapshot.harvestableResources.slice(0, 5)) {
-    pushIfAllowed({
+  for (const resource of view.harvestableResources.slice(0, 5)) {
+    pushCandidate({
       id: `mine:${resource.name}`,
       label: `Harvest nearby ${resource.name} (${resource.distance_m}m away) with best tool`,
       tags: ["gather", isLogBlock(resource.name) ? "wood" : "mining"],
@@ -356,7 +323,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
 
-  const hasVisibleStone = snapshot.harvestableResources.some(
+  const hasVisibleStone = view.harvestableResources.some(
     (resource) =>
       resource.name === "stone" ||
       resource.name === "deepslate" ||
@@ -364,10 +331,10 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
   );
   if (
     !hasVisibleStone &&
-    getPickaxeTier(snapshot.inventoryCounts) >= 1 &&
-    snapshot.depthBand === "surface"
+    getPickaxeTier(view.inventoryCounts) >= 1 &&
+    view.depthBand === "surface"
   ) {
-    pushIfAllowed({
+    pushCandidate({
       id: "dig_to_stone",
       label: "Safely dig a stepped shaft down to exposed stone/ores (checks lava/gravel safety)",
       tags: ["gather", "mining"],
@@ -376,9 +343,9 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
 
-  if (snapshot.animals.length > 0 && (snapshot.food < 16 || !snapshot.bestSafeFood)) {
-    const closestAnimal = snapshot.animals[0]!;
-    pushIfAllowed({
+  if (view.animals.length > 0 && (view.food < 16 || !view.bestSafeFood)) {
+    const closestAnimal = view.animals[0]!;
+    pushCandidate({
       id: `hunt:${closestAnimal.name}`,
       label: `Hunt nearby ${closestAnimal.name} (${closestAnimal.distance_m}m away) for food/wool`,
       tags: ["gather", "food"],
@@ -387,8 +354,8 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
 
-  for (const craftable of snapshot.craftableNow.slice(0, 4)) {
-    pushIfAllowed({
+  for (const craftable of view.craftableNow.slice(0, 4)) {
+    pushCandidate({
       id: `craft:${craftable.item}`,
       label: `Craft ${craftable.item} NOW (have ${craftable.haveCount}${craftable.needsTable ? ", uses crafting_table" : ""})`,
       tags: ["craft"],
@@ -397,8 +364,8 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     });
   }
 
-  for (const smeltable of snapshot.smeltableNow.slice(0, 2)) {
-    pushIfAllowed({
+  for (const smeltable of view.smeltableNow.slice(0, 2)) {
+    pushCandidate({
       id: `smelt:${smeltable.input}`,
       label: `Smelt ${smeltable.input} into ${smeltable.output} in furnace (have ${smeltable.haveInput})`,
       tags: ["smelt"],
@@ -408,17 +375,17 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
   }
 
   // Dynamic container deposit/withdraw (zero hardcoded item whitelist).
-  if (snapshot.nearbyContainerDistance !== null && snapshot.freeSlots <= 8) {
-    const largestSurplus = Object.entries(snapshot.inventoryCounts)
+  if (view.nearbyContainerDistance !== null && view.freeSlots <= 8) {
+    const largestSurplus = Object.entries(view.inventoryCounts)
       .filter(
         ([itemName, count]) =>
-          count > 16 && itemName !== "torch" && itemName !== snapshot.bestSafeFood,
+          count > 16 && itemName !== "torch" && itemName !== view.bestSafeFood,
       )
       .sort((a, b) => b[1] - a[1])[0];
     if (largestSurplus) {
-      pushIfAllowed({
+      pushCandidate({
         id: `store:${largestSurplus[0]}`,
-        label: `Store ${largestSurplus[0]} (${largestSurplus[1]}) into nearby container (${Math.round(snapshot.nearbyContainerDistance)}m away, ${snapshot.freeSlots} free slots)`,
+        label: `Store ${largestSurplus[0]} (${largestSurplus[1]}) into nearby container (${Math.round(view.nearbyContainerDistance)}m away, ${view.freeSlots} free slots)`,
         tags: ["storage"],
         interruptible: true,
         preempt_hysteresis: false,
@@ -426,9 +393,9 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
     }
   }
 
-  const nearbyContainers = snapshot.memory
-    .listKnownContainers(snapshot.nowMs)
-    .filter((container) => container.pos.distanceTo(snapshot.position) <= 24);
+  const nearbyContainers = view.store.worldRecord
+    .listKnownContainers(view.nowMs)
+    .filter((container) => container.pos.distanceTo(view.position) <= 24);
   if (nearbyContainers.length > 0) {
     const withdrawCandidates: Array<{
       item: string;
@@ -437,12 +404,12 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
       score: number;
     }> = [];
     for (const container of nearbyContainers) {
-      const distance = Math.round(container.pos.distanceTo(snapshot.position));
+      const distance = Math.round(container.pos.distanceTo(view.position));
       for (const [itemName, count] of Object.entries(container.items)) {
         if (count <= 0) continue;
-        const ownedCount = snapshot.inventoryCounts[itemName] ?? 0;
+        const ownedCount = view.inventoryCounts[itemName] ?? 0;
         let score = ownedCount === 0 ? 40 : ownedCount < 4 ? 20 : 0;
-        for (const keyword of snapshot.recentKeywords) {
+        for (const keyword of view.recentKeywords) {
           if (keyword.length >= 3 && itemName.includes(keyword)) score += 100;
         }
         if (score > 0) withdrawCandidates.push({ item: itemName, count, distance, score });
@@ -454,7 +421,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
       if (seenWithdrawItems.size >= 2) break;
       if (seenWithdrawItems.has(candidate.item)) continue;
       seenWithdrawItems.add(candidate.item);
-      pushIfAllowed({
+      pushCandidate({
         id: `take:${candidate.item}`,
         label: `Withdraw ${candidate.item} from remembered container (${candidate.distance}m away, chest had ${candidate.count})`,
         tags: ["storage", "supply"],
@@ -466,27 +433,27 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
 
   // 6. Named Landmarks Travel
   const visiblePlayerLandmarks = new Set(
-    snapshot.players.map((player) => `player_${player.username.toLowerCase()}`),
+    view.players.map((player) => `player_${player.username.toLowerCase()}`),
   );
-  for (const landmark of snapshot.memory.listLandmarks()) {
+  for (const landmark of view.store.worldRecord.listLandmarks()) {
     if (visiblePlayerLandmarks.has(landmark.name)) continue;
-    const distance = Math.round(landmark.pos.distanceTo(snapshot.position));
+    const distance = Math.round(landmark.pos.distanceTo(view.position));
     if (distance <= 4) continue;
-    pushIfAllowed({
+    pushCandidate({
       id: `travel_to:${landmark.name}`,
       label: `Travel safely to landmark '${landmark.name}' (${landmark.kind}, ${distance}m away${landmark.note ? `: ${landmark.note}` : ""})`,
       tags: ["movement", "travel"],
       interruptible: true,
       preempt_hysteresis:
-        landmark.kind === "shelter" && snapshot.isNightOrDusk && activeHostiles.length > 0,
+        landmark.kind === "shelter" && view.isNightOrDusk && activeHostiles.length > 0,
     });
     if (options.length >= MAX_CEREBELLUM_OPTIONS - 5) break;
   }
 
   // 7. Spatially Spread Compass Scouting & Hold
-  const exploreDirections = selectExploreDirections(snapshot.headings, 4);
+  const exploreDirections = selectExploreDirections(view.headings, 4);
   for (const [direction, description] of exploreDirections) {
-    pushIfAllowed({
+    pushCandidate({
       id: `explore:${direction}`,
       label: `Scout ${direction} (~14m): ${description}`,
       tags: ["explore"],
@@ -496,7 +463,7 @@ export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteO
   }
 
   if (!options.some((option) => option.id === "hold_position")) {
-    pushIfAllowed({
+    pushCandidate({
       id: "hold_position",
       label: "Hold current position safely and stay alert",
       tags: ["idle"],

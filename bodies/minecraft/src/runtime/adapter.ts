@@ -29,7 +29,6 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import pvpPkg from "mineflayer-pvp";
 import toolPkg from "mineflayer-tool";
 
-import { buildPerceptionFrame } from "../control/options.js";
 import { attachLocalReflexes } from "../control/reflex.js";
 import { MinecraftTactics } from "../control/tactics.js";
 import {
@@ -52,6 +51,7 @@ import {
 } from "../observation/view/viewer.js";
 import { MinecraftVisionCapturer, resolveRequestedStreams } from "../observation/view/vision.js";
 import { WorldMemory } from "../perception/memory.js";
+import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import {
   performAuthMeHandshake,
   ProfileStore,
@@ -309,22 +309,28 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.log(`System-0 stopped (${command.mode}): ${command.reason}`);
   }
 
-  async onSense(request: BodySenseRequest): Promise<SenseResponse> {
-    const sequence = ++this.sequence;
-    const perception = buildPerceptionFrame({
+  private buildCurrentPerceptionFrame(sequence: number) {
+    const blueprintProgress =
+      this.bot && this.bot.entity ? this.blueprints.evaluateProgress(this.bot) : null;
+    const recentOutcomes = this.memory.getRecentOutcomes(6, this.lastDirectiveRevision, 35_000);
+    return projectPerceptionFrame({
       sequence,
       bot: this.bot,
       serverLabel: this.serverLabel,
-      memory: this.memory,
-      blueprints: this.blueprints,
-      serverRecipes: this.observationStore.serverRecipes,
+      store: this.observationStore,
+      blueprintProgress,
       activeExecution: this.tactics.getActiveExecution(this.bot),
-      currentDirectiveRevision: this.lastDirectiveRevision,
-      recentCues: this.observationStore.eventLog.list(),
-      lastActionBar: this.observationStore.getLastActionBar(),
+      recentOutcomes,
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
+      filterOptions: (candidates, nowMs) =>
+        candidates.filter((option) => !this.memory.isTabu(option.id, nowMs)),
     });
+  }
+
+  async onSense(request: BodySenseRequest): Promise<SenseResponse> {
+    const sequence = ++this.sequence;
+    const perception = this.buildCurrentPerceptionFrame(sequence);
 
     const attachments: BinaryMediaAttachment[] = [];
     if (request.include_media && this.bot && this.bot.entity) {
@@ -441,20 +447,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.lastPerceptionEmitMs = nowMs;
 
     const sequence = ++this.sequence;
-    const frame = buildPerceptionFrame({
-      sequence,
-      bot: this.bot,
-      serverLabel: this.serverLabel,
-      memory: this.memory,
-      blueprints: this.blueprints,
-      serverRecipes: this.observationStore.serverRecipes,
-      activeExecution: this.tactics.getActiveExecution(this.bot),
-      currentDirectiveRevision: this.lastDirectiveRevision,
-      recentCues: this.observationStore.eventLog.list(),
-      lastActionBar: this.observationStore.getLastActionBar(),
-      lastGiftTossAtMs: this.lastGiftTossAtMs,
-      redactor: this.redactor,
-    });
+    const frame = this.buildCurrentPerceptionFrame(sequence);
 
     try {
       await session.emitPerception(frame);
