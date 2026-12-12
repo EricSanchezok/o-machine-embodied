@@ -87,6 +87,7 @@ export async function craftRecipeBatches(
   itemName: string,
   batches: number,
   isCancelled: () => boolean,
+  onSubmitted?: () => void,
 ): Promise<{ crafted: number; delta: number; total: number }> {
   const registry = getMinecraftRegistry(bot);
   const itemDefinition = registry.itemsByName[itemName];
@@ -118,6 +119,8 @@ export async function craftRecipeBatches(
     const currentRecipes = bot.recipesFor(itemDefinition.id, null, 1, craftingTableBlock);
     const recipe = currentRecipes[0];
     if (!recipe) break;
+    checkInventoryAction(isCancelled);
+    onSubmitted?.();
     await bot.craft(recipe, 1, craftingTableBlock ?? undefined);
     await delay(160);
     if (bot.inventory.selectedItem) {
@@ -164,6 +167,8 @@ export async function smeltInFurnace(
   count: number,
   isCancelled: () => boolean,
   preferredFuel?: string,
+  position?: { x: number; y: number; z: number },
+  onSubmitted?: () => void,
 ): Promise<{ smelted: number; output: string }> {
   const registry = getMinecraftRegistry(bot);
   const inputDefinition = registry.itemsByName[inputName];
@@ -181,7 +186,7 @@ export async function smeltInFurnace(
   const fuelDefinition = registry.itemsByName[fuelName];
   if (!fuelDefinition) throw new Error(`Unknown fuel item '${fuelName}'`);
 
-  const furnaceBlock = await ensureFurnaceNearby(bot, isCancelled);
+  const furnaceBlock = await ensureFurnaceNearby(bot, isCancelled, position);
   if (!furnaceBlock) {
     throw new Error("No furnace/blast_furnace/smoker available nearby or in inventory");
   }
@@ -195,6 +200,14 @@ export async function smeltInFurnace(
       throw new Error(`No '${inputName}' available in inventory for smelting`);
     }
 
+    if (furnace.inputItem() || furnace.outputItem()) {
+      throw new Error(
+        "This furnace already contains work. Check ownership and output before adding more.",
+      );
+    }
+    checkInventoryAction(isCancelled);
+    onSubmitted?.();
+    const outputBefore = countInventoryItem(bot, expectedOutput);
     // Reuse existing fuel already burning or sitting in the fuel slot instead of throwing `destination full`.
     const existingFuel = furnace.fuelItem();
     const hasActiveBurn = typeof furnace.fuel === "number" && furnace.fuel > 0;
@@ -218,46 +231,26 @@ export async function smeltInFurnace(
       await delay(160);
     }
 
-    // Clear foreign input or output slots before inserting our smelting batch.
-    const existingInput = furnace.inputItem();
-    if (existingInput && existingInput.type !== inputDefinition.id) {
-      checkInventoryAction(isCancelled);
-      await furnace.takeInput();
-      await delay(160);
-    }
-    const existingOutput = furnace.outputItem();
-    if (existingOutput && existingOutput.name !== expectedOutput) {
-      checkInventoryAction(isCancelled);
-      await furnace.takeOutput();
-      await delay(160);
-    }
-
-    const outputCountBefore =
-      furnace.outputItem()?.name === expectedOutput ? (furnace.outputItem()?.count ?? 0) : 0;
     checkInventoryAction(isCancelled);
     await furnace.putInput(inputDefinition.id, null, batchCount);
 
-    let smeltedCount = 0;
     const deadlineMs = Date.now() + batchCount * 11_500 + 3_500;
-    while (smeltedCount < batchCount && Date.now() < deadlineMs && !isCancelled()) {
-      await delay(1_100);
-      const outputItem = furnace.outputItem();
-      if (outputItem && outputItem.count >= outputCountBefore + batchCount) {
-        checkInventoryAction(isCancelled);
-        await furnace.takeOutput();
-        smeltedCount = outputItem.count - outputCountBefore;
-        break;
-      }
+    while (Date.now() < deadlineMs && !isCancelled()) {
+      await delay(500);
+      checkInventoryAction(isCancelled);
+      const output = furnace.outputItem();
+      if (!output || output.count < batchCount) continue;
+      if (output.name !== expectedOutput || output.count !== batchCount)
+        throw new Error("Furnace output changed unexpectedly. Inspect it before collecting.");
+      await furnace.takeOutput();
+      await delay(120);
+      if (countInventoryItem(bot, expectedOutput) - outputBefore !== batchCount)
+        throw new Error(
+          "Furnace output collection is unconfirmed. Inspect inventory before retrying.",
+        );
+      return { smelted: batchCount, output: expectedOutput };
     }
-    if (smeltedCount === 0 && furnace.outputItem()) {
-      const outputItem = furnace.outputItem()!;
-      if (outputItem.count > outputCountBefore) {
-        checkInventoryAction(isCancelled);
-        await furnace.takeOutput();
-        smeltedCount = outputItem.count - outputCountBefore;
-      }
-    }
-    return { smelted: smeltedCount, output: expectedOutput };
+    throw new Error("Input was submitted. Check this furnace before submitting any more.");
   } finally {
     if (!isCancelled()) {
       furnace.close();
@@ -279,6 +272,7 @@ export async function transferContainerItems(
     count?: number;
     pos?: { x: number; y: number; z: number };
     worldRecord: WorldRecord;
+    onSubmitted?: () => void;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
@@ -297,7 +291,7 @@ export async function transferContainerItems(
     const remembered = worldRecord.findContainerWithItem(itemName, bot.entity.position, 28);
     if (remembered) containerBlock = bot.blockAt(remembered.pos);
   }
-  if (!containerBlock || !isContainerBlock(containerBlock.name)) {
+  if (!options.pos && (!containerBlock || !isContainerBlock(containerBlock.name))) {
     const candidates = findReachableBlocks(
       bot,
       unreachable,
@@ -335,59 +329,53 @@ export async function transferContainerItems(
   checkInventoryAction(isCancelled);
   await syncInventoryWithServer(bot);
   checkInventoryAction(isCancelled);
+  if (bot.blockAt(containerBlock.position)?.name !== containerBlock.name)
+    return { ok: false, summary: "The selected container changed. Inspect that location again." };
+  if (mode !== "inspect" && mode !== "store" && mode !== "take")
+    return { ok: false, summary: "Choose inspect, store or take for a container." };
   const openContainer = await bot.openContainer(containerBlock);
   try {
     await delay(180);
+    checkInventoryAction(isCancelled);
     let movedCount = 0;
-
-    if (mode === "store") {
-      if (itemName) {
-        const matchingItem = bot.inventory.items().find((item) => item.name === itemName);
-        if (!matchingItem) {
-          throw new Error(`No '${itemName}' in inventory to deposit.`);
-        }
-        const totalAvailable = countInventoryItem(bot, itemName);
-        const amountToDeposit = Math.max(
-          1,
-          Math.min(totalAvailable, Math.round(options.count ?? totalAvailable)),
-        );
-        checkInventoryAction(isCancelled);
-        await openContainer.deposit(matchingItem.type, null, amountToDeposit);
-        movedCount = amountToDeposit;
-      } else {
-        // Deposit excess stacks (> 32 of common stackable blocks) when no specific item was passed.
-        for (const item of bot.inventory.items()) {
-          if (item.count > 32 && !isEdibleItem(bot, item.name) && item.name !== "torch") {
-            const excessAmount = item.count - 16;
-            checkInventoryAction(isCancelled);
-            await openContainer.deposit(item.type, null, excessAmount).catch(() => {});
-            movedCount += excessAmount;
-          }
-        }
-      }
-      await delay(160);
-    } else if (mode === "take") {
-      if (!itemName) {
-        throw new Error("chest mode='take' requires 'target' (item name to withdraw).");
-      }
-      const containerMatches = openContainer
+    if (mode !== "inspect") {
+      if (!itemName) throw new Error("Choose an item to store or take.");
+      const inventoryBefore = countInventoryItem(bot, itemName);
+      const containerBefore = openContainer
         .containerItems()
-        .filter((item) => item.name === itemName);
-      const availableInContainer = containerMatches.reduce((sum, item) => sum + item.count, 0);
-      if (availableInContainer === 0 || !containerMatches[0]) {
-        throw new Error(`Container has no '${itemName}'.`);
-      }
-      const amountToWithdraw = Math.max(
-        1,
-        Math.min(
-          availableInContainer,
-          Math.round(options.count ?? Math.min(availableInContainer, 16)),
-        ),
-      );
-      checkInventoryAction(isCancelled);
-      await openContainer.withdraw(containerMatches[0].type, null, amountToWithdraw);
-      movedCount = amountToWithdraw;
+        .filter((it) => it.name === itemName)
+        .reduce((sum, it) => sum + it.count, 0);
+      const depositing = mode === "store";
+      const source = depositing ? bot.inventory.items() : openContainer.containerItems();
+      const stack = source.find((it) => it.name === itemName);
+      const available = depositing ? inventoryBefore : containerBefore;
+      const amount = options.count ?? (depositing ? available : Math.min(16, available));
+      if (!stack || !Number.isInteger(amount) || amount < 1 || available < amount)
+        throw new Error(
+          `Need ${amount} ${itemName}, only ${available} available. Nothing transferred.`,
+        );
+      options.onSubmitted?.();
+      if (depositing) await openContainer.deposit(stack.type, null, amount);
+      else await openContainer.withdraw(stack.type, null, amount);
       await delay(160);
+      const inventoryChange = countInventoryItem(bot, itemName) - inventoryBefore;
+      const containerChange =
+        openContainer
+          .containerItems()
+          .filter((it) => it.name === itemName)
+          .reduce((sum, it) => sum + it.count, 0) - containerBefore;
+      const expected = depositing ? amount : -amount;
+      if (isCancelled() || inventoryChange !== -expected || containerChange !== expected)
+        return {
+          ok: false,
+          summary: `Transfer unconfirmed. ${itemName} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
+          data: {
+            unconfirmed: true,
+            inventory_change: inventoryChange,
+            container_change: containerChange,
+          },
+        };
+      movedCount = amount;
     }
 
     const snapshotTotals: Record<string, number> = {};
@@ -450,6 +438,7 @@ export async function giveItemToPlayer(
     isCancelled: () => boolean;
     onCue?: (text: string) => void;
     onGiftTossed?: () => void;
+    onSubmitted?: () => void;
   },
 ): Promise<BlockActionOutcome> {
   const username = options.player?.trim();
@@ -509,27 +498,27 @@ export async function giveItemToPlayer(
       : isSingleGear
         ? 1
         : Math.max(1, Math.min(8, Math.ceil(totalAvailable / 2)));
-  const amountToGive = Math.max(1, Math.min(totalAvailable, requestedCount));
+  if (totalAvailable < requestedCount || requestedCount < 1)
+    return { ok: false, summary: `Only ${totalAvailable} ${itemName} available. Nothing tossed.` };
+  const amountToGive = requestedCount;
 
   checkInventoryAction(options.isCancelled);
+  options.onSubmitted?.();
   await bot.toss(item.type, null, amountToGive);
-  checkInventoryAction(options.isCancelled);
   options.onGiftTossed?.();
-  bot.setControlState("back", true);
-  await delay(360);
   checkInventoryAction(options.isCancelled);
-  bot.setControlState("back", false);
   await syncInventoryWithServer(bot);
 
   const remaining = countInventoryItem(bot, itemName);
   options.onCue?.(`Tossed ${amountToGive}x ${itemName} to ${username}`);
   return {
-    ok: true,
-    summary: `Gave ${amountToGive}x ${itemName} to ${username} (remaining=${remaining}).`,
+    ok: totalAvailable - remaining === amountToGive,
+    summary: `Tossed ${amountToGive}x ${itemName} towards ${username} (remaining=${remaining}). Receipt unconfirmed.`,
     data: {
       player: username,
       item: itemName,
-      given: amountToGive,
+      tossed: amountToGive,
+      receipt_confirmed: false,
       remaining,
     },
   };
@@ -550,6 +539,8 @@ export async function dropInventoryItem(
     return { ok: false, summary: `No '${itemName}' in inventory to drop.` };
   }
   const totalAvailable = countInventoryItem(bot, itemName);
+  if (options.count !== undefined && totalAvailable < options.count)
+    return { ok: false, summary: "Insufficient items. Nothing dropped." };
   const amountToDrop = Math.max(
     1,
     Math.min(totalAvailable, Math.round(options.count ?? totalAvailable)),
@@ -778,11 +769,15 @@ async function ensureStationNearby(
 async function ensureFurnaceNearby(
   bot: Bot,
   isCancelled: () => boolean,
+  position?: { x: number; y: number; z: number },
 ): Promise<ReturnType<Bot["blockAt"]>> {
-  const existingFurnace = bot.findBlock({
-    matching: (block) => isFurnaceBlock(block.name),
-    maxDistance: 20,
-  });
+  const existingFurnace = position
+    ? bot.blockAt(new Vec3(position.x, position.y, position.z))
+    : bot.findBlock({
+        matching: (block) => isFurnaceBlock(block.name),
+        maxDistance: 20,
+      });
+  if (position && (!existingFurnace || !isFurnaceBlock(existingFurnace.name))) return null;
   if (existingFurnace) {
     if (bot.entity.position.distanceTo(existingFurnace.position) > 3.5) {
       await navigateToGoal(

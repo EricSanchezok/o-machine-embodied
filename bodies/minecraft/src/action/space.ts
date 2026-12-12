@@ -5,8 +5,7 @@
  * Responsibility: Route atomic action requests (`interact`, `dismount`, `mine`, `place`, `craft`,
  * `smelt`, `chest`, `give`, `drop`, `equip`, `use`, `move_to`, `window`) to `action/skills/*`
  * and record placed beds/stations as landmarks in `WorldRecord`.
- * Non-responsibility: Does NOT import `action/arbiter.ts`, hold execution locks, or parse
- * System-1 option prefixes (`policy/cerebellum/executor.ts`).
+ * Non-responsibility: Does NOT import `action/arbiter.ts`, hold execution locks, or select targets on behalf of the decision policy.
  */
 
 import type { Bot } from "mineflayer";
@@ -39,34 +38,7 @@ import { navigateToGoal } from "./skills/navigation.js";
 
 const { goals } = pathfinderPkg;
 
-export type AtomicActionName =
-  | "interact"
-  | "dismount"
-  | "mine"
-  | "place"
-  | "craft"
-  | "smelt"
-  | "chest"
-  | "give"
-  | "drop"
-  | "equip"
-  | "use"
-  | "move_to"
-  | "window";
-
-export interface AtomicActionParams {
-  action: AtomicActionName;
-  target?: string;
-  pos?: { x: number; y: number; z: number };
-  entity_id?: number;
-  player?: string;
-  count?: number;
-  mode?: string;
-  slot?: string | number;
-  fuel?: string;
-  item?: string;
-  replant?: boolean;
-}
+import type { AtomicActionParams } from "../shared/actions.js";
 
 export interface AtomicActionContext {
   worldRecord: WorldRecord;
@@ -74,6 +46,7 @@ export interface AtomicActionContext {
   isCancelled: () => boolean;
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;
+  onSubmitted?: () => void;
 }
 
 export interface AtomicActionOutcome {
@@ -171,6 +144,7 @@ export async function executeAtomicAction(
     case "chest":
       return transferContainerItems(bot, {
         mode: params.mode,
+        onSubmitted: context.onSubmitted,
         target: params.target,
         count: params.count,
         pos: params.pos,
@@ -185,6 +159,7 @@ export async function executeAtomicAction(
         pos: params.pos,
         count: params.count,
         replant: params.replant,
+        onSubmitted: context.onSubmitted,
         unreachable,
         isCancelled,
       });
@@ -211,7 +186,13 @@ export async function executeAtomicAction(
           Math.round(params.pos.y),
           Math.round(params.pos.z),
         );
-        const placed = await placeBlockAtPosition(bot, targetPosition, itemName, isCancelled);
+        const placed = await placeBlockAtPosition(
+          bot,
+          targetPosition,
+          itemName,
+          isCancelled,
+          context.onSubmitted,
+        );
         if (!placed) {
           return {
             ok: false,
@@ -261,7 +242,13 @@ export async function executeAtomicAction(
         return { ok: false, summary: "craft requires 'target' (recipe output item name)." };
       }
       const batches = Math.max(1, Math.min(64, Math.round(params.count ?? 1)));
-      const result = await craftRecipeBatches(bot, itemName, batches, isCancelled);
+      const result = await craftRecipeBatches(
+        bot,
+        itemName,
+        batches,
+        isCancelled,
+        context.onSubmitted,
+      );
       context.onCue?.(`Crafted ${itemName} (+${result.delta}, total=${result.total})`);
       return {
         ok: true,
@@ -281,7 +268,15 @@ export async function executeAtomicAction(
         return { ok: false, summary: "smelt requires 'target' (smeltable input item name)." };
       }
       const count = Math.max(1, Math.min(8, Math.round(params.count ?? 2)));
-      const result = await smeltInFurnace(bot, inputName, count, isCancelled, params.fuel);
+      const result = await smeltInFurnace(
+        bot,
+        inputName,
+        count,
+        isCancelled,
+        params.fuel,
+        params.pos,
+        context.onSubmitted,
+      );
       context.onCue?.(`Smelted ${result.smelted}x ${inputName} -> ${result.output}`);
       return {
         ok: result.smelted > 0,
@@ -298,6 +293,7 @@ export async function executeAtomicAction(
         isCancelled,
         onCue: context.onCue,
         onGiftTossed: context.onGiftTossed,
+        onSubmitted: context.onSubmitted,
       });
 
     case "drop":

@@ -56,7 +56,7 @@ export class BodyArbiter {
     const now = unixNowMs();
     const id = action.actionId;
     const stationary =
-      id === "hold_position" || id.startsWith("follow:") || id.startsWith("look_with:");
+      id === "hold_position" || id.startsWith("follow:");
     return {
       action_id: id,
       elapsed_ms: now - action.startedAtMs,

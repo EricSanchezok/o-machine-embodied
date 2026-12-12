@@ -1,11 +1,9 @@
 /**
  * Action Skill (`action/skills/building.ts`) — Architectural blueprint builder (`BlueprintBuilder`)
  * supporting preset structures (`starter_house`, `watchtower`, `shelter_box`, `bridge`,
- * `fence_enclosure`, `crafting_station`) and custom Brain-supplied voxels, constructed in
- * interruptible incremental batches.
+ * `fence_enclosure`, `crafting_station`) and custom Brain-supplied voxels, with individual cell requirements.
  *
- * Responsibility: Generate voxel plans, select clear build origins, evaluate progress, and place
- * incremental construction batches via `action/skills/blocks.ts`.
+ * Responsibility: Generate voxel plans, select clear build origins, evaluate material and state matches.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or emit protocol frames.
  */
 
@@ -14,18 +12,9 @@ import { Vec3 } from "vec3";
 
 import { REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { countInventoryItem } from "../../observation/read/sensors.js";
-import type { BlueprintProgress } from "../../observation/read/snapshot.js";
-import { placeBlockAtPosition } from "./blocks.js";
-import { craftRecipeBatches } from "./items.js";
 
-export type BlueprintKind =
-  | "starter_house"
-  | "watchtower"
-  | "shelter_box"
-  | "bridge"
-  | "fence_enclosure"
-  | "crafting_station"
-  | "custom";
+import type { ObservationStore } from "../../observation/record/store.js";
+import type { BlueprintKind, BlueprintProgress } from "../../shared/actions.js";
 
 export interface VoxelSpec {
   dx: number;
@@ -33,26 +22,17 @@ export interface VoxelSpec {
   dz: number;
   /** Optional explicit Minecraft block name; omitted uses preferred/available building block. */
   block?: string;
+  properties?: Record<string, string | number | boolean>;
 }
 
 export interface BlueprintDefinition {
   name: string;
   kind: BlueprintKind;
   origin: Vec3;
-  preferredMaterial?: string;
+  material: string;
+  revision: number;
   voxels: VoxelSpec[];
 }
-
-const LOG_TO_PLANKS_MAP: Record<string, string> = {
-  oak_log: "oak_planks",
-  birch_log: "birch_planks",
-  spruce_log: "spruce_planks",
-  jungle_log: "jungle_planks",
-  acacia_log: "acacia_planks",
-  dark_oak_log: "dark_oak_planks",
-  mangrove_log: "mangrove_planks",
-  cherry_log: "cherry_planks",
-};
 
 const BUILDING_MATERIAL_PRIORITY = [
   "oak_planks",
@@ -265,6 +245,7 @@ export function generatePresetVoxels(kind: BlueprintKind, length = 6): VoxelSpec
 }
 
 export class BlueprintBuilder {
+  private revision = 0;
   private activeBlueprint: BlueprintDefinition | null = null;
 
   getActive(): BlueprintDefinition | null {
@@ -308,121 +289,85 @@ export class BlueprintBuilder {
       name: params.name.trim() || params.kind,
       kind: params.kind,
       origin,
-      preferredMaterial: params.material?.trim() || undefined,
+      revision: ++this.revision,
+      material:
+        params.material?.trim() ||
+        BUILDING_MATERIAL_PRIORITY.find((name) => countInventoryItem(bot, name) > 0) ||
+        "oak_planks",
       voxels: sortedVoxels,
     };
     return this.activeBlueprint;
   }
 
-  pickMaterial(bot: Bot, preferredMaterial?: string): string | null {
-    if (preferredMaterial && countInventoryItem(bot, preferredMaterial) > 0) {
-      return preferredMaterial;
-    }
-    for (const candidateName of BUILDING_MATERIAL_PRIORITY) {
-      if (countInventoryItem(bot, candidateName) > 0) return candidateName;
-    }
-    return null;
-  }
-
-  evaluateProgress(bot: Bot): BlueprintProgress | null {
-    if (!this.activeBlueprint) return null;
-    let placedCount = 0;
-    for (const voxel of this.activeBlueprint.voxels) {
-      const worldPosition = this.activeBlueprint.origin.offset(voxel.dx, voxel.dy, voxel.dz);
-      const existingBlock = bot.blockAt(worldPosition);
-      if (existingBlock && !REPLACEABLE_BLOCK_NAMES.has(existingBlock.name)) {
-        placedCount += 1;
-      }
-    }
-    const totalCount = this.activeBlueprint.voxels.length;
-    const remainingCount = Math.max(0, totalCount - placedCount);
-    const availableMaterial = this.pickMaterial(bot, this.activeBlueprint.preferredMaterial);
-    const hasConvertibleLogs = Object.keys(LOG_TO_PLANKS_MAP).some(
-      (logName) => countInventoryItem(bot, logName) > 0,
-    );
-
-    return {
-      name: this.activeBlueprint.name,
-      kind: this.activeBlueprint.kind,
-      origin: {
-        x: this.activeBlueprint.origin.x,
-        y: this.activeBlueprint.origin.y,
-        z: this.activeBlueprint.origin.z,
-      },
-      placed: placedCount,
-      total: totalCount,
-      remaining: remainingCount,
-      pctDone: totalCount > 0 ? Math.round((placedCount / totalCount) * 100) : 100,
-      readyToBuildNow: remainingCount > 0 && Boolean(availableMaterial || hasConvertibleLogs),
-      material: availableMaterial,
-      complete: remainingCount === 0,
-    };
-  }
-
-  /**
-   * Places a short interruptible burst of blocks (default 4) so TypeSafe Jev can preempt
-   * construction immediately if a threat or player request arises.
-   */
-  async placeNextBatch(
-    bot: Bot,
-    batchSize: number,
-    isCancelled: () => boolean,
-  ): Promise<{ placedInBurst: number; progress: BlueprintProgress }> {
-    if (!this.activeBlueprint) {
-      throw new Error("No active blueprint to build");
-    }
-
-    let availableMaterial = this.pickMaterial(bot, this.activeBlueprint.preferredMaterial);
-    if (!availableMaterial) {
-      for (const [logName, plankName] of Object.entries(LOG_TO_PLANKS_MAP)) {
-        const logCount = countInventoryItem(bot, logName);
-        if (logCount > 0) {
-          await craftRecipeBatches(bot, plankName, Math.min(logCount, 4), isCancelled).catch(
-            () => {},
-          );
-          availableMaterial = this.pickMaterial(bot, this.activeBlueprint.preferredMaterial);
-          if (availableMaterial) break;
-        }
-      }
-    }
-
-    let placedInBurst = 0;
-    const deadlineMs = Date.now() + 7_500;
-    for (const voxel of this.activeBlueprint.voxels) {
-      if (placedInBurst >= batchSize || isCancelled() || Date.now() > deadlineMs) break;
-      const worldPosition = this.activeBlueprint.origin.offset(voxel.dx, voxel.dy, voxel.dz);
-      const existingBlock = bot.blockAt(worldPosition);
-      if (!existingBlock || !REPLACEABLE_BLOCK_NAMES.has(existingBlock.name)) {
+  /** Re-evaluate the entire team result, including cells someone else changed. */
+  evaluateProgress(bot: Bot, store: ObservationStore): BlueprintProgress | null {
+    const plan = this.activeBlueprint;
+    if (!plan) return null;
+    const cells: BlueprintProgress["cells"] = [];
+    const missing: Record<string, number> = {};
+    let placed = 0,
+      unknown = 0,
+      conflicts = 0;
+    for (const voxel of plan.voxels) {
+      const pos = plan.origin.offset(voxel.dx, voxel.dy, voxel.dz);
+      const block = bot.blockAt(pos);
+      const expected = voxel.block || plan.material;
+      const properties = block?.getProperties?.() as Record<string, unknown> | undefined;
+      const matches =
+        block?.name === expected &&
+        Object.entries(voxel.properties ?? {}).every(([key, value]) => properties?.[key] === value);
+      if (matches) {
+        placed++;
         continue;
       }
-      const chosenMaterial = voxel.block
-        ? countInventoryItem(bot, voxel.block) > 0
-          ? voxel.block
-          : this.pickMaterial(bot, this.activeBlueprint.preferredMaterial)
-        : this.pickMaterial(bot, this.activeBlueprint.preferredMaterial);
-      if (!chosenMaterial) break;
-
-      const placed = await placeBlockAtPosition(bot, worldPosition, chosenMaterial, isCancelled);
-      if (placed) {
-        placedInBurst += 1;
-      }
+      const state = !block
+        ? "unknown"
+        : block.name === "air" || block.name === "cave_air"
+          ? "empty"
+          : "conflict";
+      if (state === "unknown") unknown++;
+      if (state === "conflict") conflicts++;
+      if (state === "empty") missing[expected] = (missing[expected] ?? 0) + 1;
+      const supported =
+        state === "empty" &&
+        [
+          [0, -1, 0],
+          [1, 0, 0],
+          [-1, 0, 0],
+          [0, 0, 1],
+          [0, 0, -1],
+          [0, 1, 0],
+        ].some(([x, y, z]) => bot.blockAt(pos.offset(x!, y!, z!))?.boundingBox === "block");
+      cells.push({
+        pos,
+        ref: store.blockRef(pos),
+        expected,
+        properties: voxel.properties,
+        actual: block?.name ?? null,
+        state,
+        supported,
+      });
     }
-
-    const progress = this.evaluateProgress(bot)!;
-    if (
-      progress.complete &&
-      (this.activeBlueprint.kind === "starter_house" ||
-        this.activeBlueprint.kind === "watchtower") &&
-      countInventoryItem(bot, "torch") > 0 &&
-      !isCancelled()
-    ) {
-      const centerFloor = this.activeBlueprint.origin.offset(0, 1, 0);
-      const centerBlock = bot.blockAt(centerFloor);
-      if (centerBlock && REPLACEABLE_BLOCK_NAMES.has(centerBlock.name)) {
-        await placeBlockAtPosition(bot, centerFloor, "torch", isCancelled).catch(() => {});
-      }
-    }
-    return { placedInBurst, progress };
+    const total = plan.voxels.length;
+    return {
+      name: plan.name,
+      kind: plan.kind,
+      revision: plan.revision,
+      origin: plan.origin.clone(),
+      material: plan.material,
+      placed,
+      total,
+      remaining: total - placed,
+      unknown,
+      conflicts,
+      missing,
+      cells,
+      pctDone: total ? Math.round((100 * placed) / total) : 0,
+      readyToBuildNow: cells.some(
+        (cell) => cell.supported && !cell.properties && countInventoryItem(bot, cell.expected) > 0,
+      ),
+      complete: placed === total && total > 0,
+    };
   }
 
   private resolveGroundOrigin(bot: Bot, x: number, y: number | undefined, z: number): Vec3 {

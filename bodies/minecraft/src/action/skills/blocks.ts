@@ -120,6 +120,7 @@ export async function placeBlockAtPosition(
   targetPosition: Vec3,
   itemName: string,
   isCancelled: () => boolean,
+  onSubmitted?: () => void,
 ): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
   const floored = targetPosition.floored();
@@ -199,14 +200,20 @@ export async function placeBlockAtPosition(
   const requiresSneak = classifyInteractableBlock(referenceBlock.name) !== null;
   if (requiresSneak) bot.setControlState("sneak", true);
   try {
+    if (
+      bot.blockAt(floored)?.name !== "air" &&
+      !["cave_air", "void_air", "water"].includes(bot.blockAt(floored)?.name ?? "")
+    )
+      return false;
+    onSubmitted?.();
     await bot.placeBlock(referenceBlock, placementFace);
     if (!isCancelled()) await syncInventoryWithServer(bot);
-    return true;
+    return bot.blockAt(floored)?.name === itemName;
   } catch {
     await delay(140);
     if (!isCancelled()) await syncInventoryWithServer(bot);
     const placedBlock = bot.blockAt(floored);
-    return Boolean(placedBlock && !REPLACEABLE_BLOCK_NAMES.has(placedBlock.name));
+    return placedBlock?.name === itemName;
   } finally {
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
@@ -476,6 +483,7 @@ export async function mineTargetBlocks(
     pos?: { x: number; y: number; z: number };
     count?: number;
     replant?: boolean;
+    onSubmitted?: () => void;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
@@ -494,7 +502,8 @@ export async function mineTargetBlocks(
     if (isCancelled() || !bot.entity) break;
 
     let targetPosition: Vec3 | null = null;
-    if (options.pos && iteration === 0) {
+    if (options.pos && iteration > 0) break;
+    if (options.pos) {
       targetPosition = new Vec3(
         Math.round(options.pos.x),
         Math.round(options.pos.y),
@@ -521,6 +530,7 @@ export async function mineTargetBlocks(
     if (!initialBlock || initialBlock.name === "air" || initialBlock.name === "cave_air") {
       break;
     }
+    if (targetName && initialBlock.name !== targetName) break;
     if (!canHarvestBlockDynamic(bot, initialBlock.name)) {
       return {
         ok: false,
@@ -548,12 +558,15 @@ export async function mineTargetBlocks(
     if (isCancelled() || !bot.entity) break;
 
     const freshBlock = bot.blockAt(targetPosition);
-    if (!freshBlock || freshBlock.name === "air") continue;
+    if (!freshBlock || freshBlock.name !== initialBlock.name) continue;
     lastBlockName = freshBlock.name;
 
     await toolPlugin?.equipForBlock(freshBlock).catch(() => {});
     if (isCancelled()) break;
+    options.onSubmitted?.();
     await bot.dig(freshBlock);
+    const after = bot.blockAt(targetPosition);
+    if (!after || after.name === freshBlock.name) break;
     minedCount += 1;
 
     // Step gently onto the drop to collect it.

@@ -95,6 +95,8 @@ export interface NearbyPlayerFact {
   pitch: number;
   rawYaw: number;
   rawPitch: number;
+  velocity?: Vec3;
+  is_sprinting?: boolean;
   is_sneaking: boolean;
   held_item: string | null;
   nearby_threats: string[];
@@ -117,6 +119,7 @@ export interface NearbyDropInfo {
   ref: string | null;
   id: number;
   distance_m: number;
+  pos: Vec3;
   item_name: string | null;
   count: number | null;
   custom_name?: string;
@@ -131,6 +134,7 @@ export interface NearbyAnimalInfo {
 export interface NearbyInteractable {
   ref: string | null;
   target: string;
+  entity_id?: number;
   kind: "block" | "entity";
   category: InteractableCategory | "vehicle" | "npc" | "animal";
   distance_m: number;
@@ -467,6 +471,8 @@ export function findNearbyPlayers(
       rawYaw: playerYaw,
       rawPitch: playerPitch,
       is_sneaking: isSneaking,
+      velocity: playerEntity.velocity?.clone(),
+      is_sprinting: typeof entityFlags === "number" ? (entityFlags & 8) !== 0 : undefined,
       held_item: heldItem,
       nearby_threats: nearbyThreats,
     });
@@ -511,6 +517,7 @@ export function findNearbyDrops(
       count,
       id: entity.id,
       distance_m: Number(distance.toFixed(1)),
+      pos: entity.position.clone(),
       item_name: itemName,
       ...(customName ? { custom_name: customName } : {}),
     });
@@ -544,22 +551,21 @@ export function findNearbyAnimals(bot: Bot, maxDistance = 20): NearbyAnimalInfo[
 /**
  * Pure factual scan of nearby interactable blocks (beds, containers, doors, switches, stations,
  * plugin blocks) and interactable entities (vehicles, mounts, villagers, breedable animals),
- * deduplicated by closest target without heuristic priority ranking (ranking happens in `projection/`).
+ * retaining instance identity without heuristic priority ranking (ranking happens in `projection/`).
  */
 export function scanNearbyInteractables(
   bot: Bot,
   store: ObservationStore,
-  inventoryCounts: Record<string, number>,
   maxDistance = 18,
 ): NearbyInteractable[] {
   if (!bot.entity) return [];
   const origin = bot.entity.position;
-  const closestByTarget = new Map<string, NearbyInteractable>();
+  const instances: NearbyInteractable[] = [];
 
   const blockPositions = bot.findBlocks({
     matching: (block) => Boolean(block?.name) && classifyInteractableBlock(block.name) !== null,
     maxDistance,
-    count: 64,
+    count: 384,
   });
 
   for (const position of blockPositions) {
@@ -568,8 +574,6 @@ export function scanNearbyInteractables(
     const category = classifyInteractableBlock(block.name);
     if (!category) continue;
     const distanceMeters = Number(position.distanceTo(origin).toFixed(1));
-    const existing = closestByTarget.get(block.name);
-    if (existing && existing.distance_m <= distanceMeters) continue;
 
     const properties = (
       block as unknown as { getProperties?: () => Record<string, unknown> }
@@ -594,7 +598,7 @@ export function scanNearbyInteractables(
         );
       }
     }
-    closestByTarget.set(block.name, record);
+    instances.push(record);
   }
 
   for (const entity of Object.values(bot.entities)) {
@@ -609,16 +613,15 @@ export function scanNearbyInteractables(
       category = "npc";
     } else {
       const breedingItems = getBreedingItemsForAnimal(entity.name);
-      if (breedingItems.some((itemName) => (inventoryCounts[itemName] ?? 0) > 0)) {
+      if (breedingItems.length > 0) {
         category = "animal";
       }
     }
     if (!category) continue;
 
-    const existing = closestByTarget.get(entity.name);
-    if (existing && existing.distance_m <= distanceMeters) continue;
     const displayName = extractEntityDisplayName(entity);
-    closestByTarget.set(entity.name, {
+    instances.push({
+      entity_id: entity.id,
       ref: store.entityRef(entity.id, entity.uuid),
       target: entity.name,
       kind: "entity",
@@ -633,7 +636,7 @@ export function scanNearbyInteractables(
     });
   }
 
-  return [...closestByTarget.values()];
+  return instances;
 }
 
 /**
@@ -766,7 +769,7 @@ export function computeEffectiveLightLevel(
 }
 
 /** Geometry samples only. Projection ranks these candidates against the current conversation. */
-export function readHarvestableBlocks(bot: Bot) {
+export function readHarvestableBlocks(bot: Bot, store: ObservationStore) {
   const origin = bot.entity.position;
 
   const positions = bot.findBlocks({
@@ -790,7 +793,11 @@ export function readHarvestableBlocks(bot: Bot) {
       ) {
         return false;
       }
-      if (classifyInteractableBlock(block.name) !== null || isBuiltBlockName(block.name)) {
+      if (
+        Object.hasOwn(MATURE_CROP_MAX_AGE, block.name) ||
+        classifyInteractableBlock(block.name) !== null ||
+        isBuiltBlockName(block.name)
+      ) {
         return false;
       }
       return canHarvestBlockDynamic(bot, block.name);
@@ -799,23 +806,32 @@ export function readHarvestableBlocks(bot: Bot) {
     count: 140,
   });
 
-  const closestByName = new Map<string, { name: string; distance_m: number; pos: Vec3 }>();
-  for (const position of positions) {
+  // A dense floor can fill the nearest-block scan before a single tree or ore appears.
+  const special = bot.findBlocks({
+    matching: (block) =>
+      !!block &&
+      (isLogBlock(block.name) || block.name.endsWith("_ore")) &&
+      canHarvestBlockDynamic(bot, block.name),
+    maxDistance: 24,
+    count: 96,
+  });
+  const resources = [];
+  const seen = new Set<string>();
+  for (const position of [...special, ...positions]) {
+    const key = position.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
     const block = bot.blockAt(position);
     if (!block) continue;
-    if (isLogBlock(block.name) && !isWildTreeLog(bot, position)) continue;
-    const distance = Math.round(position.distanceTo(origin));
-    const existing = closestByName.get(block.name);
-    if (!existing || distance < existing.distance_m) {
-      closestByName.set(block.name, {
-        name: block.name,
-        distance_m: distance,
-        pos: position.clone(),
-      });
-    }
+    resources.push({
+      name: block.name,
+      ref: store.blockRef(position),
+      distance_m: Number(position.distanceTo(origin).toFixed(1)),
+      pos: position.clone(),
+      near_build: isLogBlock(block.name) && !isWildTreeLog(bot, position),
+    });
   }
-
-  return [...closestByName.values()];
+  return resources;
 }
 
 export function readCompassBlocks(bot: Bot) {
@@ -834,4 +850,29 @@ export function readCompassBlocks(bot: Bot) {
     samples[name] = blocks;
   }
   return samples;
+}
+
+// Near-field samples describe the floor, obstacles and water depth in every direction.
+// A missing cell remains unknown even when its neighbors belong to a loaded section.
+export function readLocalTerrain(bot: Bot) {
+  const origin = bot.entity.position.floored();
+  return Object.fromEntries(
+    COMPASS_DIRECTIONS.map(({ name, dx, dz }) => [
+      name,
+      [1, 2, 4, 7].map((range) => {
+        const pos = origin.offset(Math.round(dx * range), 0, Math.round(dz * range));
+        const ground = bot.blockAt(pos.offset(0, -1, 0));
+        const feet = bot.blockAt(pos);
+        const head = bot.blockAt(pos.offset(0, 1, 0));
+        if (!ground || !feet || !head) return null;
+        const top = [head, feet, ground].find((b) => b.name !== "air" && b.name !== "cave_air");
+        if (!top) return "drop";
+        if (top.name === "water") {
+          const bottom = bot.blockAt(top.position.offset(0, -1, 0));
+          return bottom?.boundingBox === "block" ? "shallow water" : "water, depth unknown";
+        }
+        return top === ground ? top.name : "obstacle " + top.name;
+      }),
+    ]),
+  );
 }

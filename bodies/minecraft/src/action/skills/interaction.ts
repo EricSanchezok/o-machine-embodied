@@ -67,6 +67,11 @@ export async function interactWithWorldTarget(
             .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0]
         : undefined;
 
+  if (
+    options.entityId !== undefined &&
+    (!entityMatch || (targetName && entityMatch.name !== targetName))
+  )
+    return { ok: false, summary: "The selected entity is no longer present." };
   if (entityMatch && !options.pos) {
     // Only prefer entity over block when no closer matching block exists (or entityId was explicit).
     const matchingBlock =
@@ -92,7 +97,8 @@ export async function interactWithWorldTarget(
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
       if (options.item) {
         const heldItem = bot.inventory.items().find((entry) => entry.name === options.item);
-        if (heldItem) await bot.equip(heldItem, "hand").catch(() => {});
+        if (!heldItem) return { ok: false, summary: "The requested item is unavailable." };
+        await bot.equip(heldItem, "hand");
         if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       }
       if (isVehicleOrMount(bot, entityMatch.name ?? "")) {
@@ -182,7 +188,16 @@ export async function interactWithWorldTarget(
   if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
 
   const freshBlock = bot.blockAt(targetBlock.position);
-  if (!freshBlock) return { ok: false, summary: "Target block no longer loaded." };
+  if (
+    !freshBlock ||
+    freshBlock.name !== targetBlock.name ||
+    (options.pos &&
+      targetName &&
+      targetName !== freshBlock.name &&
+      !(targetName === "bed" && isBedBlock(freshBlock.name)) &&
+      !(targetName === "chest" && isContainerBlock(freshBlock.name)))
+  )
+    return { ok: false, summary: "Target block changed or is no longer loaded." };
 
   // 2a. Container (chest / barrel / trapped_chest / shulker_box) -> inspect contents & record.
   if (isContainerBlock(freshBlock.name) && freshBlock.name !== "ender_chest") {
@@ -204,7 +219,7 @@ export async function interactWithWorldTarget(
     const wrappedTick = (((bot.time?.timeOfDay ?? 0) % 24_000) + 24_000) % 24_000;
     const canSleepNow = wrappedTick >= 12_541 || bot.thunderState > 0;
     worldRecord.setLandmark("shelter", freshBlock.position, "shelter", "Bed / spawn point");
-    worldRecord.setLandmark("respawn", freshBlock.position, "shelter", "Bed respawn point");
+
     if (canSleepNow) {
       try {
         await bot.sleep(freshBlock);
@@ -227,8 +242,8 @@ export async function interactWithWorldTarget(
     await bot.activateBlock(freshBlock);
     return {
       ok: true,
-      summary: `Touched ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}) to set daytime respawn point.`,
-      data: { block: freshBlock.name, respawn_set: true, pos: freshBlock.position },
+      summary: `Touched ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}) to request a daytime respawn point. Await server confirmation.`,
+      data: { block: freshBlock.name, respawn_confirmed: false, pos: freshBlock.position },
     };
   }
 
@@ -262,6 +277,12 @@ export async function interactWithWorldTarget(
         updatedBlock as unknown as { getProperties?: () => Record<string, unknown> } | null
       )?.getProperties?.() ?? {};
     const nowOpen = Boolean(propertiesAfter["open"]);
+    if (
+      updatedBlock?.name !== freshBlock.name ||
+      typeof propertiesAfter.open !== "boolean" ||
+      wasOpen === nowOpen
+    )
+      return { ok: false, summary: "The door change was not confirmed." };
     return {
       ok: true,
       summary: `${nowOpen ? "Opened" : "Closed"} ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).`,
@@ -277,7 +298,8 @@ export async function interactWithWorldTarget(
   // 2d. Any other interactable block (lever, button, bell, note_block, waystone, anvil, etc.).
   if (options.item) {
     const heldItem = bot.inventory.items().find((entry) => entry.name === options.item);
-    if (heldItem) await bot.equip(heldItem, "hand").catch(() => {});
+    if (!heldItem) return { ok: false, summary: "The requested item is unavailable." };
+    await bot.equip(heldItem, "hand");
     if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   }
   await bot.activateBlock(freshBlock);

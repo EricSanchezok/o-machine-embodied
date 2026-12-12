@@ -432,10 +432,10 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(arbiter.isBrainActionActive()).toBe(true);
 
     // Concurrent Jev option must be cleanly deferred instead of killing Brain's active step.
-    const status = cerebellum.executeOption(bot, "explore:N", {}, 1, {
+    const status = cerebellum.executeOption(bot, {id:"hold_position",operation:{kind:"hold"},urgent:false}, {}, 1, {
       worldRecord: new WorldRecord(),
       unreachable: new UnreachableBlocks(),
-      blueprints: new BlueprintBuilder(),
+      matches:()=>true,
       onActionFinished: () => {},
       onCue: () => {},
     });
@@ -528,7 +528,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     }
   });
 
-  it("builds dynamic orthogonal v0.5 options (interact:*, place:*, take:*, give without whitelist) with zero legacy macros", () => {
+  it("binds distinct instances, movement controls and recipe choices beyond the old menu cap", () => {
     const ericPos = new Vec3(4, 64, 0);
     const zombiePos = new Vec3(6, 64, 0);
     const mcData = getMinecraftRegistry(null);
@@ -590,7 +590,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     store.columns.set("0,0", { revision: 1, blockLight: 512n, skyLight: 512n, biomes: true });
     store.eventLog.push("<Eric> give me acacia_log please!", true);
     store.setActionBar("10/20 HP | 22/22 Mana", Date.now());
+    fakeBot.__setBlock(4,64,3,"chest",15);
     const frame = projectPerceptionFrame({
+      assignment:{intent:"Explore",directive_revision:1,params:{},rules:[]},
       controlRevision: 0,
       snapshot: readWorldSnapshot({
         sequence: 7,
@@ -598,25 +600,25 @@ describe("@omachine/body-minecraft v0.5", () => {
         serverLabel: "127.0.0.1:25565",
         store,
       }),
-      blueprintProgress: blueprints.evaluateProgress(fakeBot),
+      blueprintProgress: blueprints.evaluateProgress(fakeBot,store),
       activeExecution: null,
       redactor: new SecretRedactor(),
     });
 
     const optionIds = frame.options.map((o) => o.id);
-    expect(frame.options.length).toBeLessThanOrEqual(40);
+    expect(frame.options.length).toBeGreaterThan(40);
     expect(optionIds).toContain("follow:Eric");
-    expect(optionIds).toContain("look_with:Eric");
-    expect(optionIds).toContain("protect:Eric");
+    expect(frame.projection?.decision_axes.find(axis=>axis.name==="gaze")?.choices).toHaveProperty("with_Eric");
+    expect(optionIds).toContain("defend:3");
     expect(optionIds).toContain("give:Eric:acacia_log");
-    expect(optionIds).toContain("interact:chest");
-    expect(optionIds).toContain("interact:acacia_door");
-    expect(optionIds).toContain("place:torch");
-    expect(optionIds).toContain("place:white_bed");
-    expect(optionIds).toContain("farm_crops");
-    expect(optionIds).toContain("take:iron_pickaxe");
-    expect(optionIds).toContain("dig_to_stone");
-    expect(optionIds).toContain("build_next:tower");
+    expect(optionIds).toContain("inspect:3,64,3");
+    expect(optionIds).toContain("inspect:4,64,3");
+    expect(optionIds).toContain("interact:acacia_door:2,64,0");
+    expect(optionIds).toContain("mine:wheat:-2,64,2");
+    expect(optionIds).toContain("take:3,64,3:iron_pickaxe");
+    expect(optionIds).not.toContain("take:4,64,3:iron_pickaxe");
+    expect(optionIds.some(id=>id.startsWith("craft:"))).toBe(true);
+    expect(optionIds).not.toContain("dig_to_stone");
     // Ensure ALL legacy bloated macro IDs are gone!
     expect(optionIds).not.toContain("place_torch");
     expect(optionIds).not.toContain("place_station:bed");
@@ -772,7 +774,7 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("scopes OptionHistory recent_outcomes to directive_revision + TTL and tracks unreachable blocks", () => {
     const history = new OptionHistory();
     const t0 = 1_000_000;
-    history.recordOutcome("interact:white_bed", true, "Set respawn", 3, t0);
+    history.recordOutcome("interact:white_bed:2,64,0", true, "Set respawn", 3, t0);
     history.recordOutcome("mine:stone", true, "Harvested", 4, t0 + 1_000);
 
     // Only rev 4 appears when filtering by rev 4, and expires cleanly after 35s TTL.
@@ -786,7 +788,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(history.isTabu("mine:diamond_ore", t0)).toBe(false);
     history.recordOutcome("mine:diamond_ore", false, "unreachable again", 4, t0 + 100);
     expect(history.isTabu("mine:diamond_ore", t0 + 200)).toBe(true);
-    history.clearTabu();
+    history.beginAssignment();
     expect(history.isTabu("mine:diamond_ore", t0 + 200)).toBe(false);
 
     const unreachable = new UnreachableBlocks();
@@ -971,7 +973,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       redactor: new SecretRedactor(),
     });
     const optIds = frame.options.map((o) => o.id);
-    expect(optIds).toContain("interact:white_bed");
+    expect(optIds).toContain("interact:white_bed:2,64,0");
 
     worldRecord.setLandmark("respawn", new Vec3(2, 64, 0), "shelter", "Confirmed respawn point");
     const afterRespawn = projectPerceptionFrame({
@@ -986,7 +988,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       activeExecution: null,
       redactor: new SecretRedactor(),
     });
-    expect(afterRespawn.options.map((o) => o.id)).not.toContain("interact:white_bed");
+    expect(afterRespawn.options.map((o) => o.id)).not.toContain("interact:white_bed:2,64,0");
 
     const spread = selectExploreDirections(
       {

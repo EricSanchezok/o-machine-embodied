@@ -3,7 +3,7 @@
  * `@omachine/body-minecraft`.
  *
  * Responsibility: Declare the `om-body/0-beta` body identity, 8 domain tools, 3 media streams,
- * 3 decision axes, escalation codes, and `minecraft-ops` skill loaded from `SKILL.md`.
+ * the activity agreement, and `minecraft-ops` skill loaded from `SKILL.md`.
  * Non-responsibility: Zero runtime side effects so `om-body-check --module ./src/interface/handshake.ts`
  * validates offline cleanly.
  */
@@ -29,6 +29,13 @@ function loadSkillContent(): string {
   }
   return "# Minecraft companion\nUse available actions to play alongside the player. Verify results before repeating an action.";
 }
+
+const coordinateSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["x", "y", "z"],
+  properties: { x: { type: "integer" }, y: { type: "integer" }, z: { type: "integer" } },
+};
 
 export function buildMinecraftDomainTools(): CapabilitySpec[] {
   return [
@@ -93,6 +100,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "server_status",
+      effect: { type: "read_only" },
       description:
         "Read-only compact snapshot of connection status, coordinates, vitals, inventory totals, online_players, recently advertised commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
       params_schema: {
@@ -123,6 +131,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "query",
+      effect: { type: "read_only" },
       description:
         "Inspect the world without interacting. Use players for the announced roster, entities for tracked locations, and changes for events since a revision. For incomplete areas, narrow the search. Continue long results with next_cursor.",
       params_schema: querySchema,
@@ -272,7 +281,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           material: {
             type: "string",
             minLength: 1,
-            description: "Optional preferred building block (e.g. 'birch_planks', 'cobblestone').",
+            description:
+              "Default building block for unspecified cells (e.g. 'birch_planks', 'cobblestone').",
           },
           origin_x: {
             type: "integer",
@@ -297,6 +307,11 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
                 dx: { type: "integer", description: "Relative X offset from origin." },
                 dy: { type: "integer", description: "Relative Y offset from origin." },
                 dz: { type: "integer", description: "Relative Z offset from origin." },
+                properties: {
+                  type: "object",
+                  additionalProperties: { type: ["string", "integer", "boolean"] },
+                  description: "Required block states such as facing or half.",
+                },
                 block: {
                   type: "string",
                   minLength: 1,
@@ -349,43 +364,88 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
         max_rate_hz: 1,
       },
     ],
-    decision_axes: [
-      {
-        name: "combat_stance",
-        instructions: "Choose how to handle nearby hostile mobs.",
-        choices: {
-          defensive: "Prioritize safety, evade creepers/skeletons, and shield/retreat when hurt",
-          balanced: "Defend teammates and fight manageable hostiles; flee overwhelming danger",
-          aggressive: "Actively engage nearby hostiles with best weapon and armor",
+    default_activity:
+      "Enjoy life here freely, alone or with friends. Explore, rest, take care of yourself or pursue something interesting. Be considerate and ask about unclear consequences.",
+    directive_params_schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        allowed: {
+          type: "array",
+          uniqueItems: true,
+          items: {
+            type: "string",
+            enum: [
+              "hold",
+              "follow",
+              "approach",
+              "away",
+              "travel",
+              "collect",
+              "nod",
+              "defend",
+              "interact",
+              "dismount",
+              "mine",
+              "place",
+              "craft",
+              "smelt",
+              "chest",
+              "give",
+              "drop",
+              "equip",
+              "use",
+              "window",
+            ],
+          },
+          description:
+            "Limit activities while this agreement holds. Rest and emergency exits remain possible.",
+        },
+        quiet: {
+          type: "boolean",
+          description: "Avoid casual conversation and unsolicited updates.",
+        },
+        once: {
+          type: "boolean",
+          description: "Do a single operation, then wait for another agreement.",
+        },
+        partner: {
+          type: "string",
+          description: "Companion or intended recipient by exact player name.",
+        },
+        material: { type: "string", description: "Requested item name." },
+        count: {
+          type: "integer",
+          minimum: 1,
+          maximum: 64,
+          description: "Exact quantity for a single transfer.",
+        },
+        strict_count: { type: "boolean", description: "Avoid surplus recipe output." },
+        target: {
+          ...coordinateSchema,
+          description: "Only change blocks or use a container at this position.",
+        },
+        protected: {
+          type: "array",
+          items: coordinateSchema,
+          description: "Leave these cells untouched.",
+        },
+        reserve: {
+          type: "object",
+          additionalProperties: { type: "integer", minimum: 0 },
+          description: "Minimum inventory to retain by item.",
+        },
+        replant: { type: "boolean" },
+        discard: { type: "boolean", description: "Allow discarding the specified item." },
+        window_slot: {
+          type: "integer",
+          minimum: 0,
+          description: "Specific slot agreed for the current open window.",
         },
       },
-      {
-        name: "movement_pace",
-        instructions: "Choose movement speed and caution level.",
-        choices: {
-          cautious: "Avoid risky drops and move carefully around structures and cliffs",
-          normal: "Standard survival pathfinding pace",
-          urgent: "Sprint to keep up with teammates, escape danger, or rescue players",
-        },
-      },
-      {
-        name: "social_focus",
-        instructions: "Balance staying close to human teammates vs executing independent tasks.",
-        choices: {
-          stay_close: "Prioritize following, protecting, and handing items to nearby teammates",
-          balanced: "Work on the active goal while staying aware of teammate threats and chat",
-          task_focused: "Focus on gathering, crafting, mining, or building the active blueprint",
-        },
-      },
-    ],
-    escalation_codes: [
-      "subtask_succeeded",
-      "low_health_danger",
-      "inventory_full",
-      "missing_material",
-      "player_request",
-      "stuck",
-    ],
+    },
+    decision_axes: [],
+    escalation_codes: [],
     domain_tools: buildMinecraftDomainTools(),
     skills: [
       {

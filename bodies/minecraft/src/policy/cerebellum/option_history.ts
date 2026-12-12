@@ -30,12 +30,33 @@ const FAILURE_TABU_DURATION_MS = 20_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
 export class OptionHistory {
+  private readonly completed = new Set<string>();
+  private readonly pending = new Map<string, string>();
   private readonly recentOutcomes: ActionOutcomeRecord[] = [];
   private readonly optionFailures = new Map<string, FailureTracker>();
 
   reset(): void {
     this.recentOutcomes.length = 0;
     this.optionFailures.clear();
+    this.completed.clear();
+    this.pending.clear();
+  }
+
+  markPending(key: string, detail: string) {
+    this.pending.set(key, detail);
+  }
+
+  resolve(key: string, once: boolean) {
+    this.pending.delete(key);
+    if (once) this.completed.add(key);
+  }
+
+  pendingEffects() {
+    return Array.from(this.pending.values());
+  }
+
+  blocks(key: string) {
+    return this.completed.has(key) || this.pending.has(key);
   }
 
   recordOutcome(
@@ -75,7 +96,8 @@ export class OptionHistory {
     return true;
   }
 
-  clearTabu(): void {
+  beginAssignment(): void {
+    this.completed.clear();
     this.optionFailures.clear();
   }
 

@@ -1,173 +1,209 @@
-/**
- * Action Skill (`action/skills/locomotion.ts`) — Multi-step locomotion skills: continuous player
- * following, chunk-safe relayed travel to coordinates, compass scouting, and nearest-drop pickup.
- *
- * Responsibility: Drive Mineflayer pathfinder goals for player follow, long-distance landmark
- * travel with detour recovery, compass exploration, and ground item collection.
- * Non-responsibility: Does NOT import `action/arbiter.ts`, interpret Cerebellum option prefixes,
- * or maintain policy tabu history.
- */
-
-import { unixNowMs } from "@omachine/body-sdk";
+/** One movement owner. Route planning never writes the keys or controls attention. */
 import type { Bot } from "mineflayer";
-import pathfinderPkg from "mineflayer-pathfinder";
-import type { Vec3 } from "vec3";
-
-import { syncInventoryWithServer } from "../inventory_resync.js";
+import pathfinder from "mineflayer-pathfinder";
+import { Vec3 } from "vec3";
 import { delay } from "../../shared/timing.js";
-import { computeChunkSafeTravelRelay, navigateToGoal } from "./navigation.js";
-import type { FollowGazeController } from "./social.js";
+import { buildDoorAwareMovements } from "./navigation.js";
 
-const { goals } = pathfinderPkg;
-
-const COMPASS_UNIT_VECTORS: Record<string, [number, number]> = {
-  N: [0, -1],
-  NE: [0.707, -0.707],
-  E: [1, 0],
-  SE: [0.707, 0.707],
-  S: [0, 1],
-  SW: [-0.707, 0.707],
-  W: [-1, 0],
-  NW: [-0.707, -0.707],
-};
-
-interface PathfinderHandle {
-  setGoal: (goal: unknown, dynamic?: boolean) => void;
+export interface MotionControls {
+  gait: string;
+  spacing: string;
+  look: "path" | "keep" | Vec3 | { yaw: number; pitch: number };
 }
 
-function getPathfinder(bot: Bot): PathfinderHandle | undefined {
-  return (bot as unknown as { pathfinder?: PathfinderHandle }).pathfinder;
+function angle(value: number) {
+  return Math.atan2(Math.sin(value), Math.cos(value));
+}
+function clamp(value: number, limit: number) {
+  return Math.max(-limit, Math.min(limit, value));
 }
 
-export function followPlayer(
-  bot: Bot,
-  username: string,
-  gaze: FollowGazeController,
-): { ok: boolean; detail: string } {
-  const playerEntity = bot.players[username]?.entity;
-  const pathfinder = getPathfinder(bot);
-  if (!playerEntity || !pathfinder) {
-    return { ok: false, detail: `Player '${username}' not currently visible` };
-  }
-  pathfinder.setGoal(new goals.GoalFollow(playerEntity, 2.8), true);
-  gaze.refresh(bot, username);
-  return { ok: true, detail: `Following ${username}` };
-}
-
-export async function travelToPosition(
-  bot: Bot,
-  targetPos: Vec3,
-  label: string,
-  isCancelled: () => boolean,
-): Promise<{ arrived: boolean; detail: string }> {
-  const pathfinder = getPathfinder(bot);
-  if (!pathfinder) {
-    return { arrived: false, detail: `Pathfinder unavailable for '${label}'` };
-  }
-
-  const detourAngles = [0, 0.61, -0.61, 1.13, -1.13];
-  let detourIndex = 0;
-  let lastCheckpointPos = bot.entity.position.clone();
-  let lastCheckpointMs = unixNowMs();
-
-  const applyRelayGoal = () => {
-    const relay = computeChunkSafeTravelRelay(
-      bot.entity.position,
-      targetPos,
-      38,
-      detourAngles[detourIndex % detourAngles.length] ?? 0,
-    );
-    if (relay.isFinal) {
-      pathfinder.setGoal(new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 2), true);
-    } else {
-      pathfinder.setGoal(new goals.GoalXZ(relay.x, relay.z), true);
-    }
-    return relay;
-  };
-
-  let activeRelay = applyRelayGoal();
-  while (!isCancelled()) {
-    const botPosition = bot.entity.position;
-    const distanceToFinal = Math.hypot(
-      botPosition.x - targetPos.x,
-      botPosition.z - targetPos.z,
-    );
-    if (distanceToFinal <= 3.2 && Math.abs(botPosition.y - targetPos.y) <= 5) {
-      pathfinder.setGoal(null);
-      return {
-        arrived: true,
-        detail: `Arrived at '${label}' (${targetPos.x},${targetPos.y},${targetPos.z})`,
-      };
-    }
-
-    if (!activeRelay.isFinal) {
-      const distanceToRelay = Math.hypot(
-        botPosition.x - activeRelay.x,
-        botPosition.z - activeRelay.z,
-      );
-      if (distanceToRelay <= 12) {
-        detourIndex = 0;
-        activeRelay = applyRelayGoal();
-        lastCheckpointPos = botPosition.clone();
-        lastCheckpointMs = unixNowMs();
-      }
-    }
-
-    const nowMs = unixNowMs();
-    if (nowMs - lastCheckpointMs >= 5_000) {
-      const movedHorizontal = Math.hypot(
-        botPosition.x - lastCheckpointPos.x,
-        botPosition.z - lastCheckpointPos.z,
-      );
-      lastCheckpointPos = botPosition.clone();
-      lastCheckpointMs = nowMs;
-      if (movedHorizontal < 2.0 && !activeRelay.isFinal) {
-        detourIndex = (detourIndex + 1) % detourAngles.length;
-        activeRelay = applyRelayGoal();
-      }
-    }
-
-    await delay(300);
-  }
-  return { arrived: false, detail: `Travel to '${label}' cancelled` };
-}
-
-export async function scoutDirection(
-  bot: Bot,
-  direction: string,
-  isCancelled: () => boolean,
-): Promise<string> {
-  const unitVector = COMPASS_UNIT_VECTORS[direction] ?? [1, 0];
-  const origin = bot.entity.position;
-  const targetX = Math.round(origin.x + unitVector[0] * 14);
-  const targetZ = Math.round(origin.z + unitVector[1] * 14);
-  await navigateToGoal(bot, new goals.GoalXZ(targetX, targetZ), {
-    timeoutMs: 7_000,
-    isCancelled,
-  });
-  return `Scouted ${direction} toward (${targetX},${targetZ})`;
-}
-
-export async function collectNearestDrop(
-  bot: Bot,
-  isCancelled: () => boolean,
-): Promise<string> {
-  const origin = bot.entity.position;
-  const closestDrop = Object.values(bot.entities)
-    .filter(
-      (entity) => entity && entity.name === "item" && entity.position.distanceTo(origin) <= 14,
-    )
-    .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0];
-  if (!closestDrop) {
-    return "No drops nearby";
-  }
-  await navigateToGoal(
-    bot,
-    new goals.GoalNear(closestDrop.position.x, closestDrop.position.y, closestDrop.position.z, 0.7),
-    { timeoutMs: 6_000, isCancelled },
+export function companionOffset(yaw: number, spacing: string) {
+  const lateral = spacing === "left" ? 2.6 : spacing === "right" ? -2.6 : 0;
+  const behind = spacing === "trail" ? 3.1 : 0.8;
+  return new Vec3(
+    lateral * Math.cos(yaw) + behind * Math.sin(yaw),
+    0,
+    -lateral * Math.sin(yaw) + behind * Math.cos(yaw),
   );
-  await delay(220);
-  if (isCancelled()) return "Pickup interrupted";
-  await syncInventoryWithServer(bot);
-  return "Collected nearby drop";
+}
+
+function steer(bot: Bot, step: Vec3 | null, controls: MotionControls, swim: boolean) {
+  const { yaw, pitch, position } = bot.entity;
+  const heading = step ? Math.atan2(-step.x, -step.z) : yaw;
+  const look = controls.look;
+  let desiredYaw = heading;
+  let desiredPitch = step ? 0 : pitch;
+  if (look instanceof Vec3) {
+    const delta = look.minus(position.offset(0, 1.62, 0));
+    desiredYaw = Math.atan2(-delta.x, -delta.z);
+    desiredPitch = Math.atan2(delta.y, Math.hypot(delta.x, delta.z));
+  } else if (typeof look === "object") {
+    desiredYaw = look.yaw;
+    desiredPitch = look.pitch;
+  } else if (look === "keep") {
+    desiredYaw = yaw;
+    desiredPitch = pitch;
+  }
+  const nextYaw = yaw + clamp(angle(desiredYaw - yaw), 0.19);
+  const nextPitch = pitch + clamp(desiredPitch - pitch, 0.12);
+  if (Math.abs(nextYaw - yaw) + Math.abs(nextPitch - pitch) > 0.001)
+    void bot.look(nextYaw, nextPitch, true).catch(() => {});
+  const relative = angle(heading - nextYaw);
+  const moving = !!step && (look !== "path" || Math.abs(relative) < 0.85);
+  bot.setControlState("forward", moving && Math.cos(relative) > 0.4);
+  bot.setControlState("back", moving && Math.cos(relative) < -0.4);
+  bot.setControlState("left", moving && Math.sin(relative) > 0.4);
+  bot.setControlState("right", moving && Math.sin(relative) < -0.4);
+  bot.setControlState("jump", swim || (moving && step!.y > 0.55));
+  bot.setControlState("sneak", controls.gait === "sneak" && !swim);
+  bot.setControlState(
+    "sprint",
+    moving && controls.gait === "run" && Math.abs(relative) < 0.4 && bot.food > 6,
+  );
+}
+
+const hazards = new Set([
+  "lava",
+  "fire",
+  "soul_fire",
+  "campfire",
+  "magma_block",
+  "farmland",
+  "cactus",
+  "sweet_berry_bush",
+  "powder_snow",
+]);
+function clearStep(bot: Bot, delta: Vec3) {
+  const feet = bot.entity.position;
+  const length = Math.hypot(delta.x, delta.z);
+  if (length < 0.05) return false;
+  for (const distance of [0.45, 1, 1.7]) {
+    const scale = Math.min(length, distance) / length;
+    const cell = feet.offset(delta.x * scale, 0, delta.z * scale).floored();
+    const floor = bot.blockAt(cell.offset(0, -1, 0));
+    const body = bot.blockAt(cell);
+    const head = bot.blockAt(cell.offset(0, 1, 0));
+    if (
+      !floor ||
+      !body ||
+      !head ||
+      hazards.has(floor.name) ||
+      hazards.has(body.name) ||
+      hazards.has(head.name)
+    )
+      return false;
+    if (
+      (floor.boundingBox !== "block" &&
+        !Boolean((bot.entity as { isInWater?: boolean }).isInWater)) ||
+      body.boundingBox !== "empty" ||
+      head.boundingBox !== "empty"
+    )
+      return false;
+  }
+  return true;
+}
+
+export async function moveContinuously(
+  bot: Bot,
+  mode: "hold" | "exit" | "follow" | "travel" | "approach" | "away" | "surface" | "collect",
+  locate: () => { pos: Vec3; yaw?: number } | null,
+  controls: () => MotionControls,
+  cancelled: () => boolean,
+) {
+  const started = Date.now();
+  let waypoint: Vec3 | null = null;
+  let replanAt = 0;
+  let stepping = false;
+  let lastProgress = started;
+  let previous = bot.entity.position.clone();
+  let movements: ReturnType<typeof buildDoorAwareMovements> | undefined;
+  try {
+    while (!cancelled()) {
+      const now = Date.now();
+      const here = bot.entity.position;
+      const inWater = Boolean((bot.entity as { isInWater?: boolean }).isInWater);
+      const settings = controls();
+      const destination = locate();
+      if (!destination) return { ok: false, detail: "The selected instance is no longer visible." };
+      let delta = destination.pos.minus(here);
+      const horizontal = Math.hypot(delta.x, delta.z);
+      if (mode === "surface" && !inWater) return { ok: true, detail: "Left water." };
+      if (mode === "surface" && now - started > 2400)
+        return { ok: false, detail: "Still in water. Check air and nearby exits." };
+      if (mode === "follow") {
+        if (settings.spacing === "loose") {
+          if (horizontal < 2) delta = delta.scaled(-1);
+          else if (horizontal < 4.8) delta = new Vec3(0, 0, 0);
+        } else {
+          delta = delta.plus(companionOffset(destination.yaw ?? 0, settings.spacing));
+        }
+      }
+      if (mode === "away") {
+        if (horizontal > 5) return { ok: true, detail: "Made space." };
+        delta = horizontal < 0.1 ? new Vec3(0, 0, 2) : delta.scaled(-2 / horizontal);
+      }
+      const distance = Math.hypot(delta.x, delta.z);
+      if (mode === "exit" && !inWater && here.y >= destination.pos.y - 0.15 && bot.entity.onGround)
+        return { ok: true, detail: "Standing on dry ground." };
+      const stop: number =
+        mode === "exit"
+          ? 0.15
+          : mode === "approach"
+            ? 2.5
+            : mode === "collect"
+              ? 0.45
+              : mode === "follow"
+                ? stepping
+                  ? 0.8
+                  : 1.55
+                : 1.05;
+      stepping =
+        mode === "exit" ||
+        (mode !== "hold" && mode !== "surface" && (distance > stop || Math.abs(delta.y) > 1.6));
+      if (!stepping && !["hold", "follow", "surface"].includes(mode))
+        return {
+          ok: true,
+          detail:
+            mode === "collect"
+              ? "Reached the drop. Check inventory for pickup."
+              : "Reached destination.",
+        };
+      let step: Vec3 | null = stepping ? delta : null;
+      if (!stepping || previous.distanceTo(here) > 0.45) {
+        previous = here.clone();
+        lastProgress = now;
+      }
+      if (now - lastProgress > 4500)
+        return { ok: false, detail: "Route blocked. Try another approach." };
+      if (
+        step &&
+        mode !== "exit" &&
+        !inWater &&
+        (!clearStep(bot, step) || now - lastProgress > 1000 || Math.abs(step.y) > 1.6)
+      ) {
+        if (now >= replanAt) {
+          const goal = here.plus(step).floored();
+          movements ??= buildDoorAwareMovements(bot, "cautious", {
+            allowOpenClosedDoors: false,
+            allowDig: false,
+          });
+          const route = bot.pathfinder.getPathTo(
+            movements as unknown as pathfinder.Movements,
+            new pathfinder.goals.GoalNear(goal.x, goal.y, goal.z, 1),
+            16,
+          );
+          const node = route.path.find((n) => Math.hypot(n.x - here.x, n.z - here.z) > 0.35);
+          waypoint = node ? new Vec3(node.x, node.y, node.z) : null;
+          replanAt = now + 250;
+        }
+        step = waypoint?.minus(here) ?? null;
+      } else if (step) step = new Vec3(step.x, 0, step.z);
+      steer(bot, step, settings, mode === "surface" || mode === "exit" || (!!step && inWater));
+      await delay(50);
+    }
+    return { ok: false, detail: "Interrupted." };
+  } finally {
+    if (!cancelled()) bot.clearControlStates();
+  }
 }

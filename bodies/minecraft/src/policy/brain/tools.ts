@@ -22,13 +22,10 @@ import { Vec3 } from "vec3";
 
 import type { BodyArbiter } from "../../action/arbiter.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
-import type { BlueprintBuilder, BlueprintKind, VoxelSpec } from "../../action/skills/building.js";
+import type { BlueprintBuilder, VoxelSpec } from "../../action/skills/building.js";
 import { sendChatMessage } from "../../action/skills/chat.js";
-import {
-  type AtomicActionName,
-  type AtomicActionParams,
-  executeAtomicAction,
-} from "../../action/space.js";
+import type { AtomicActionName, AtomicActionParams, BlueprintKind } from "../../shared/actions.js";
+import { executeAtomicAction } from "../../action/space.js";
 import { readServerOverview } from "../../observation/read/server.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
 import { captureHudSnapshot } from "../../observation/read/scans.js";
@@ -188,7 +185,7 @@ export async function dispatchMinecraftTool(
           });
         }
         const position = bot.entity.position;
-        const blueprintProgress = host.getBlueprints().evaluateProgress(bot);
+        const blueprintProgress = host.getBlueprints().evaluateProgress(bot,host.getObservationStore());
         const store = host.getObservationStore();
         const worldRecord = store.worldRecord;
         const landmarks = worldRecord.listLandmarks().map((landmark) => ({
@@ -334,11 +331,10 @@ export async function dispatchMinecraftTool(
           .worldRecord.setLandmark(name, new Vec3(x, y, z), "waypoint", note);
         return okToolResult(
           command.call_id,
-          `Pinned waypoint '${landmark.name}' at (${landmark.pos.x}, ${landmark.pos.y}, ${landmark.pos.z}). Cerebellum can now select travel_to:${landmark.name}.`,
+          `Pinned waypoint '${landmark.name}' at (${landmark.pos.x}, ${landmark.pos.y}, ${landmark.pos.z}).`,
           {
             name: landmark.name,
             pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
-            option_id: `travel_to:${landmark.name}`,
           },
         );
       }
@@ -371,6 +367,7 @@ export async function dispatchMinecraftTool(
                   dx: Math.round(dx),
                   dy: Math.round(dy),
                   dz: Math.round(dz),
+                  properties: record.properties as VoxelSpec["properties"],
                   block: typeof record["block"] === "string" ? record["block"].trim() : undefined,
                 });
               }
@@ -388,14 +385,13 @@ export async function dispatchMinecraftTool(
           length,
           voxels,
         });
-        const progress = host.getBlueprints().evaluateProgress(bot)!;
+        const progress = host.getBlueprints().evaluateProgress(bot,host.getObservationStore())!;
 
         return okToolResult(
           command.call_id,
           `Registered blueprint '${blueprint.name}' (${blueprint.kind}, ${progress.total} blocks) at (${progress.origin.x}, ${progress.origin.y}, ${progress.origin.z}). The plan is saved. Construction has not started.`,
           {
             ...progress,
-            option_id: `build_next:${blueprint.name}`,
           },
         );
       }

@@ -33,6 +33,8 @@ export interface NearbyPlayerInfo {
   height_diff: number;
   yaw: number;
   pitch: number;
+  velocity?: NearbyPlayerFact["velocity"];
+  is_sprinting?: boolean;
   is_sneaking: boolean;
   looking_at: string;
   held_item: string | null;
@@ -155,6 +157,8 @@ export function enrichPlayersWithGaze(
     height_diff: player.height_diff,
     yaw: player.yaw,
     pitch: player.pitch,
+    velocity: player.velocity,
+    is_sprinting: player.is_sprinting,
     is_sneaking: player.is_sneaking,
     looking_at: describePlayerGaze(
       player.gazeSamples,
@@ -169,8 +173,8 @@ export function enrichPlayersWithGaze(
   }));
 }
 
-export function rankHarvestables(
-  candidates: readonly { name: string; distance_m: number; pos: Vec3 }[],
+export function rankHarvestables<T extends { name: string; distance_m: number; pos: Vec3 }>(
+  candidates: readonly T[],
   recentKeywords: readonly string[],
   limit = 6,
 ) {

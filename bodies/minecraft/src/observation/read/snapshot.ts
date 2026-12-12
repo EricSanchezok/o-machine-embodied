@@ -10,13 +10,12 @@
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 
-import { isFurnaceBlock } from "../../knowledge/blocks.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
 import type { ObservedEvent } from "../record/event_log.js";
 import type { LandmarkRecord, ContainerRecord } from "../record/world_record.js";
-import { findBestSafeFood, isValidFuel } from "../../knowledge/items.js";
+import { findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
 import { extractComponentPlainText } from "../decode/text.js";
 import type { ItemRichInfo } from "../decode/items.js";
 import type { ObservationStore } from "../record/store.js";
@@ -28,6 +27,7 @@ import {
   computeEffectiveLightLevel,
   readLight,
   readCompassBlocks,
+  readLocalTerrain,
   readHarvestableBlocks,
   hasUnequippedBetterGear,
   detectBiomeName,
@@ -52,30 +52,6 @@ import {
   scanNearbyWorldLabels,
 } from "./sensors.js";
 
-/**
- * Pure read-only blueprint progress snapshot shared across observation/projection/action
- * without coupling `observation/` or `projection/` to `action/skills/building.ts`.
- */
-export interface BlueprintProgress {
-  name: string;
-  kind:
-    | "starter_house"
-    | "watchtower"
-    | "shelter_box"
-    | "bridge"
-    | "fence_enclosure"
-    | "crafting_station"
-    | "custom";
-  origin: { x: number; y: number; z: number };
-  placed: number;
-  total: number;
-  remaining: number;
-  pctDone: number;
-  readyToBuildNow: boolean;
-  material: string | null;
-  complete: boolean;
-}
-
 export interface WorldSnapshotInput {
   sequence: number;
   bot: Bot | null;
@@ -96,7 +72,11 @@ export interface ConnectedWorldSnapshot {
   landmarks: LandmarkRecord[];
   containers: ContainerRecord[];
   events: ObservedEvent[];
+  chatRevision: number;
   compassBlocks: ReturnType<typeof readCompassBlocks>;
+  terrain: ReturnType<typeof readLocalTerrain>;
+  controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
+  viewAngles: { yaw: number; pitch: number };
   harvestableBlocks: ReturnType<typeof readHarvestableBlocks>;
   craftableRecipes: RecipeSearchEntry[];
   nearbyCraftingTable: boolean;
@@ -109,6 +89,12 @@ export interface ConnectedWorldSnapshot {
   saturation: number | null;
   oxygen: number | null;
   isSubmerged: boolean | null;
+  breathing: ReturnType<typeof readBreathing>;
+  velocity: Vec3 | null;
+  placeable: string[];
+  airSpaces: Array<{ pos: Vec3; ref: string; ground: string }>;
+  matureCrops: Array<{ pos: Vec3; ref: string; name: string }>;
+  window: { id: number; slots: { slot: number; item: string; count: number }[] } | null;
   timeOfDay: number | null;
   timePhase: "unknown" | "dawn" | "day" | "dusk" | "night";
   isNightOrDusk: boolean;
@@ -119,6 +105,7 @@ export interface ConnectedWorldSnapshot {
   facing: string;
   onlinePlayers: string[];
   inventoryCounts: Record<string, number>;
+  stacks: Array<{ name: string; count: number; room: number | null; durability?: number }>;
   customItems: ItemRichInfo[];
   freeSlots: number;
   bestPickaxe: { name: string; durabilityPct: number | null } | null;
@@ -196,7 +183,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const health = bot.health ?? null;
   const food = bot.food ?? null;
   const saturation = bot.foodSaturation ?? null;
-  const { oxygen, isSubmerged } = readBreathing(bot, input.store);
+  const breathing = readBreathing(bot, input.store);
+  const { oxygen, isSubmerged } = breathing;
   const timeOfDay = bot.time?.timeOfDay ?? null;
   const timePhase: ConnectedWorldSnapshot["timePhase"] =
     timeOfDay === null
@@ -259,7 +247,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
   const drops = findNearbyDrops(bot, input.store, 14);
   const animals = findNearbyAnimals(bot, 20);
-  const interactables = scanNearbyInteractables(bot, input.store, inventoryCounts, 18);
+  const interactables = scanNearbyInteractables(bot, input.store, 18);
   const worldLabels = scanNearbyWorldLabels(bot, input.store, 18);
   const structures = scanNearbyStructuresSummary(bot);
   const biome = detectBiomeName(bot, position, input.store);
@@ -295,7 +283,11 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   );
 
   const hazards: string[] = [];
-  if ((bot.entity as unknown as { isInLava?: boolean }).isInLava || bot.blockAt(position.floored())?.name === "lava") hazards.push("in_lava");
+  if (
+    (bot.entity as unknown as { isInLava?: boolean }).isInLava ||
+    bot.blockAt(position.floored())?.name === "lava"
+  )
+    hazards.push("in_lava");
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
   if (isSubmerged && oxygen !== null && oxygen < 14) hazards.push("low_oxygen");
   if (lightLevel !== null && lightLevel <= 7) hazards.push("dark_area_needs_torch");
@@ -319,23 +311,30 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     containers: input.store.worldRecord
       .listKnownContainers()
       .map((row) => ({ ...row, pos: row.pos.clone(), items: { ...row.items } })),
+    chatRevision: input.store.eventLog.chatRevision,
     events: input.store.eventLog.list().map((event) => ({ ...event })),
     compassBlocks: readCompassBlocks(bot),
-    harvestableBlocks: readHarvestableBlocks(bot),
+    terrain: readLocalTerrain(bot),
+    controls: {
+      walk: !!bot.controlState?.forward,
+      sprint: !!bot.controlState?.sprint,
+      sneak: !!bot.controlState?.sneak,
+      jumping: !!bot.controlState?.jump,
+      grounded: bot.entity.onGround,
+    },
+    viewAngles: {
+      yaw: Number(bot.entity.yaw?.toFixed(2)),
+      pitch: Number(bot.entity.pitch?.toFixed(2)),
+    },
+    harvestableBlocks: readHarvestableBlocks(bot, input.store),
     craftableRecipes: searchAllRecipes(bot, input.store.serverRecipes.list(), {
       craftableOnly: true,
       limit: 150,
       inventoryCounts,
     }).results,
-    nearbyCraftingTable: Boolean(
-      bot.findBlock({ matching: (block) => block.name === "crafting_table", maxDistance: 20 }),
-    ),
+    nearbyCraftingTable: nearbyTableDistance !== null,
     hasFurnaceAndFuel:
-      carried.some((item) => isValidFuel(item.name)) &&
-      (carried.some((item) => isFurnaceBlock(item.name)) ||
-        Boolean(
-          bot.findBlock({ matching: (block) => isFurnaceBlock(block.name), maxDistance: 20 }),
-        )),
+      carried.some((item) => isValidFuel(item.name)) && nearbyFurnaceDistance !== null,
     serverLabel: input.serverLabel,
     position,
     roundedPos,
@@ -344,6 +343,23 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     saturation,
     oxygen,
     isSubmerged,
+    breathing,
+    velocity: bot.entity.velocity?.clone() ?? null,
+    placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),
+    airSpaces: readAirSpaces(bot, input.store),
+    matureCrops: matureCrops.map((pos) => ({
+      pos,
+      ref: input.store.blockRef(pos),
+      name: bot.blockAt(pos)!.name,
+    })),
+    window: bot.currentWindow
+      ? {
+          id: bot.currentWindow.id,
+          slots: (bot.currentWindow.slots ?? [])
+            .slice(0, bot.currentWindow.inventoryStart)
+            .flatMap((item, slot) => (item ? [{ slot, item: item.name, count: item.count }] : [])),
+        }
+      : null,
     timeOfDay,
     timePhase,
     isNightOrDusk,
@@ -354,6 +370,12 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     facing,
     onlinePlayers,
     inventoryCounts,
+    stacks: carried.map((item) => ({
+      name: item.name,
+      count: item.count,
+      room: item.max_stack !== undefined ? Math.max(0, item.max_stack - item.count) : null,
+      durability: item.durability_pct,
+    })),
     customItems,
     freeSlots,
     bestPickaxe,
@@ -384,4 +406,29 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     nearbyFurnaceDistance,
     hazards,
   };
+}
+
+// Adjacent two-block air columns. Do not infer passability in unloaded cells.
+function readAirSpaces(bot: Bot, store: ObservationStore) {
+  const result = [];
+  const feet = bot.entity.position.floored();
+  const wet = Boolean((bot.entity as { isInWater?: boolean }).isInWater);
+  const radius = wet ? 5 : 2;
+  for (let x = -radius; x <= radius; x++)
+    for (let z = -radius; z <= radius; z++) {
+      if (x === 0 && z === 0) continue;
+      for (const y of wet ? [0, 1, 2, 3, 4, -1] : [0, 1, -1]) {
+        const pos = feet.offset(x, y, z);
+        const ground = bot.blockAt(pos.offset(0, -1, 0));
+        if (
+          ground?.boundingBox !== "block" ||
+          bot.blockAt(pos)?.name !== "air" ||
+          bot.blockAt(pos.offset(0, 1, 0))?.name !== "air"
+        )
+          continue;
+        result.push({ pos, ref: store.blockRef(pos), ground: ground.name });
+        break;
+      }
+    }
+  return result;
 }

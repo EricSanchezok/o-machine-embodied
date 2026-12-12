@@ -50,6 +50,7 @@ export * from "./action/skills/locomotion.js";
 export * from "./action/skills/navigation.js";
 export * from "./action/skills/social.js";
 export * from "./action/space.js";
+export type * from "./shared/actions.js";
 
 export * from "./policy/brain/tools.js";
 export * from "./policy/cerebellum/executor.js";

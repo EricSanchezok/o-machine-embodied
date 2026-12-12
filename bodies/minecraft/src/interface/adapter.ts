@@ -14,6 +14,7 @@ import {
   type BinaryMediaAttachment,
   BodyAdapter,
   type BodyExecuteAck,
+  type ProjectionContext,
   type BodyExecuteCommand,
   type BodyHandshake,
   type BodyHandshakeAck,
@@ -54,9 +55,11 @@ import {
   type JoinServerParams,
   type MinecraftToolHost,
 } from "../policy/brain/tools.js";
+import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
 import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_history.js";
 import { BreathingReflex } from "../policy/reflex/reflex.js";
+import { readInventory } from "../observation/read/inventory.js";
 import { readWorldSnapshot } from "../observation/read/snapshot.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import { SecretRedactor } from "../shared/redaction.js";
@@ -82,6 +85,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly redactor = new SecretRedactor();
   private readonly observationStore: ObservationStore;
   private readonly arbiter = new BodyArbiter(this.control);
+  private assignment?: ProjectionContext;
+  private menus = new Map<number, DecisionMenu>();
   private readonly optionHistory = new OptionHistory();
   private readonly unreachableBlocks = new UnreachableBlocks();
   private readonly blueprints = new BlueprintBuilder();
@@ -160,6 +165,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       onSpawned: (bot) => {
         this.control.invalidate();
         this.arbiter.lastInterruption = null;
+        this.menus.clear();
         this.optionHistory.reset();
         this.unreachableBlocks.clear();
         this.blueprints.clear();
@@ -176,6 +182,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
       onAfterAuth: async (bot) => ({ viewerUrl: await this.ensureViewerStarted(bot) }),
       onWillDisconnect: (bot) => {
+        this.menus.clear();
         this.control.invalidate();
         this.cerebellum.stop(bot);
         this.reporter.clearPendingTimers();
@@ -281,6 +288,36 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.observationStore.eventLog.push(text, isPlayerChat);
   }
 
+  async onProjectionContext(context: ProjectionContext): Promise<void> {
+    const status = this.cerebellum.advanceDirectiveRevision(
+      context.directive_revision,
+      this.unreachableBlocks,
+    );
+    if (status === "stale") return;
+    if (status === "advanced") {
+      this.menus.clear();
+      if (!this.arbiter.isReflexActive() && !this.arbiter.isBrainActionActive())
+        this.cerebellum.stop(this.session.getBot());
+    }
+    this.assignment = context;
+    await this.emitPerceptionIfReady(true);
+  }
+
+  private matches(bot: Bot, target: Target): boolean {
+    if (target.block)
+      return (
+        bot.blockAt(target.pos)?.name === target.block &&
+        this.observationStore.blockRef(target.pos) === target.ref
+      );
+    if (target.player || target.entity !== undefined) {
+      const entity = target.player
+        ? bot.players[target.player]?.entity
+        : bot.entities[target.entity!];
+      return !!entity && this.observationStore.entityRef(entity.id, entity.uuid) === target.ref;
+    }
+    return true;
+  }
+
   async onExecute(command: BodyExecuteCommand): Promise<BodyExecuteAck> {
     if (
       command.control_revision !== this.control.revision ||
@@ -299,18 +336,23 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         reason: "Control is on hold.",
       };
     }
-    const revisionStatus = this.cerebellum.advanceDirectiveRevision(
-      command.directive_revision,
-      this.unreachableBlocks,
-    );
-    if (revisionStatus === "stale") {
+    const menu = this.menus.get(command.source_perception_sequence);
+    if (
+      !menu ||
+      menu.world !== this.observationStore.world ||
+      menu.connection !== this.observationStore.connection ||
+      menu.chatRevision !== this.observationStore.eventLog.chatRevision ||
+      unixNowMs() - menu.issuedAt > 4000 ||
+      command.directive_revision !== this.assignment?.directive_revision ||
+      command.valid_until_ms < unixNowMs() ||
+      (this.assignment.expires_at_ms ?? Infinity) <= unixNowMs()
+    ) {
       return {
         sequence: command.sequence,
         status: "stale_dropped",
-        reason: `stale directive_revision ${command.directive_revision} < ${this.cerebellum.getDirectiveRevision()}`,
+        reason: "This activity or observation expired.",
       };
     }
-    this.lastCommandAtMs = unixNowMs();
 
     const bot = this.session.getBot();
     if (!bot || !bot.entity) {
@@ -329,15 +371,56 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       };
     }
 
+    const choice = menu.actions.get(command.payload.option_id);
+    const axes = command.payload.axis_choices;
+    if (
+      !choice ||
+      (choice.target && !this.matches(bot, choice.target)) ||
+      (choice.window !== undefined && bot.currentWindow?.id !== choice.window) ||
+      Object.entries(axes).some(
+        ([name, value]) =>
+          !menu.axes.some((axis) => axis.name === name && Object.hasOwn(axis.choices, value)),
+      )
+    ) {
+      return {
+        sequence: command.sequence,
+        status: "stale_dropped",
+        reason: "The selected action or target is unavailable.",
+      };
+    }
+    const operation = choice.operation;
+    if (operation.kind === "act") {
+      const { params } = operation;
+      const inventory = readInventory(bot, this.observationStore.inventory).totals;
+      const insufficient = Object.entries(choice.required ?? {}).some(
+        ([item, count]) => (inventory[item] ?? 0) < count,
+      );
+      const changed = Object.entries(choice.inventory ?? {}).some(
+        ([item, count]) => inventory[item] !== count,
+      );
+      const changedSlot =
+        choice.slotItem && bot.currentWindow?.slots[Number(params.slot)]?.name !== choice.slotItem;
+      const changedPlan =
+        choice.blueprintRevision !== undefined &&
+        choice.blueprintRevision !== this.blueprints.getActive()?.revision;
+      if (insufficient || changed || changedSlot || changedPlan)
+        return {
+          sequence: command.sequence,
+          status: "stale_dropped",
+          reason: "Supplies, slot or building plan changed.",
+        };
+    }
+    this.menus.delete(command.source_perception_sequence);
+    this.lastCommandAtMs = unixNowMs();
     const disposition = this.cerebellum.executeOption(
       bot,
-      command.payload.option_id,
+      choice,
       command.payload.axis_choices,
       command.directive_revision,
       {
         worldRecord: this.observationStore.worldRecord,
         unreachable: this.unreachableBlocks,
-        blueprints: this.blueprints,
+        matches: (target) => this.matches(bot, target),
         onActionFinished: (optionId, ok, detail) => {
           this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
           void this.emitPerceptionIfReady();
@@ -353,6 +436,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           this.viewer?.notifyArrowShot(from, to);
         },
       },
+      menu.gaze.get(axes.gaze ?? ""),
     );
 
     return {
@@ -362,6 +446,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onControl(command: BodyControlCommand): Promise<void> {
+    this.menus.clear();
     this.cerebellum.updateDirectiveRevisionOnStop(command.directive_revision);
     this.cerebellum.stop(this.session.getBot());
     this.log(`Body control (${command.mode}): ${command.reason}`);
@@ -477,7 +562,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.activeSession = session;
     const rateHz = Math.min(Math.max(1, ack.negotiated_max_rate_hz), 5);
     this.minPerceptionIntervalMs = Math.max(200, Math.round(1000 / rateHz));
-    const connectedHeartbeatMs = 900;
+    const connectedHeartbeatMs = 500;
     const lobbyIntervalMs = 2_000;
 
     while (!stopSignal.aborted) {
@@ -500,7 +585,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       if (!emitted) break;
 
       const waitMs = bot && bot.entity ? connectedHeartbeatMs : lobbyIntervalMs;
-      await sleepAbortable(waitMs, stopSignal);
+      await sleepAbortable(Math.max(25, waitMs - (unixNowMs() - nowMs)), stopSignal);
     }
   }
 
@@ -553,13 +638,21 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private buildCurrentPerceptionFrame(sequence: number) {
     const bot = this.session.getBot();
-    const blueprintProgress = bot && bot.entity ? this.blueprints.evaluateProgress(bot) : null;
+    const blueprintProgress =
+      bot && bot.entity ? this.blueprints.evaluateProgress(bot, this.observationStore) : null;
     const recentOutcomes = this.optionHistory.getRecentOutcomes(
       6,
       this.cerebellum.getDirectiveRevision(),
       35_000,
     );
     return projectPerceptionFrame({
+      assignment: this.assignment,
+      movement: this.cerebellum.getMovement(),
+      pendingEffects: this.optionHistory.pendingEffects(),
+      onMenu: (menu) => {
+        this.menus.set(sequence, menu);
+        if (this.menus.size > 24) this.menus.delete(this.menus.keys().next().value!);
+      },
       controlRevision: this.control.revision,
       snapshot: readWorldSnapshot({
         sequence,
@@ -576,7 +669,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
       filterOptions: (candidates, nowMs) =>
-        filterTabuOptions(candidates, this.optionHistory, nowMs),
+        filterTabuOptions(candidates, this.optionHistory, nowMs).filter(
+          (option) =>
+            !this.optionHistory.blocks(option.id) || option.id === this.arbiter.getActiveOptionId(),
+        ),
     });
   }
 

@@ -48,3 +48,7 @@ o-machine-embodied/
 3. Record durable design choices in [docs/decisions/](../docs/decisions/) when genuine alternatives exist.
 4. Update this document and the owning module docs in the same change.
 5. Run the gates; add the smallest sufficient evidence for the behavior and risk, not tests for line count.
+
+## Minecraft decisions
+
+[Instance-bound decisions](decisions/0009-minecraft-instance-choices.md) use a synchronized agreement, a factual observation and a menu retained by the interface. Projection prepares labelled choices. Policy checks ownership and outcomes. Action owns motion and interaction. The shared action descriptions carry data only. See [Minecraft](../bodies/minecraft/README.md) for operating details.

@@ -1,34 +1,19 @@
-/**
- * Projection (`projection/cerebellum_menu.ts`) — System-1 Cerebellum dynamic affordance
- * candidate menu builder (<= 40 orthogonal discrete options).
- *
- * Responsibility: Project a salience-enriched connected world view into a crisp, orthogonal,
- * priority-ordered candidate option list for System-1 Cerebellum (Jev).
- * Non-responsibility: Does NOT apply Cerebellum failure tabu suppression (that policy concern
- * belongs in `policy/cerebellum/option_history.ts` via `filterTabuOptions`) and does NOT execute
- * any option (`policy/cerebellum/executor.ts`).
- */
-
-import type { DiscreteOption } from "@omachine/body-sdk";
-import type { Vec3 } from "vec3";
-
-import { isBedBlock, isFurnaceBlock, isLogBlock } from "../knowledge/blocks.js";
-import { getPickaxeTier, type NearbyInteractable } from "../observation/read/sensors.js";
-import type { BlueprintProgress, ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import {
-  type NearbyPlayerInfo,
-  pickDynamicShareableItems,
-  selectExploreDirections,
-} from "./salience.js";
-
-export const MAX_CEREBELLUM_OPTIONS = 40;
+/** Ground selectable operations in one observation. Only labels and ids cross the wire. */
+import type { DecisionAxisSpec, DiscreteOption, ProjectionContext } from "@omachine/body-sdk";
+import { Vec3 } from "vec3";
+import { COMPASS_DIRECTIONS, type NearbyInteractable } from "../observation/read/sensors.js";
+import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
+import type { AtomicActionParams, BlueprintProgress } from "../shared/actions.js";
+import { MATURE_CROP_MAX_AGE, CROP_REPLANT_SEED } from "../knowledge/blocks.js";
+import { isValidFuel } from "../knowledge/items.js";
+import type { NearbyPlayerInfo } from "./salience.js";
 
 export interface ProjectedWorldView
   extends Omit<ConnectedWorldSnapshot, "players" | "interactables"> {
   players: NearbyPlayerInfo[];
   interactables: NearbyInteractable[];
   recentKeywords: string[];
-  harvestableResources: Array<{ name: string; distance_m: number; pos: Vec3 }>;
+  harvestableResources: ConnectedWorldSnapshot["harvestableBlocks"];
   headings: Record<string, string>;
   craftableNow: Array<{ item: string; needsTable: boolean; haveCount: number }>;
   smeltableNow: Array<{ input: string; output: string; haveInput: number }>;
@@ -38,447 +23,488 @@ export interface ProjectedWorldView
   lastGiftTossAtMs?: number;
 }
 
-/**
- * Projects a live `ProjectedWorldView` into <= 40 crisp, orthogonal System-1 candidate affordances
- * (unfiltered by policy tabu history).
- */
-export function buildDynamicOptions(view: ProjectedWorldView): DiscreteOption[] {
+export type Target = {
+  ref: string | null;
+  pos: Vec3;
+  block?: string;
+  entity?: number;
+  player?: string;
+};
+export type Operation =
+  | {
+      kind: "move";
+      mode: "exit" | "follow" | "approach" | "away" | "collect" | "travel";
+      target: Target;
+    }
+  | { kind: "hold" | "surface" | "escape" | "nod" }
+  | { kind: "defend"; entity: number; name: string }
+  | { kind: "act"; params: AtomicActionParams };
+
+export interface ActionChoice {
+  id: string;
+  operation: Operation;
+  target?: Target;
+  urgent: boolean;
+  window?: number;
+  slotItem?: string;
+  blueprintRevision?: number;
+  once?: boolean;
+  inventory?: Record<string, number>;
+  required?: Record<string, number>;
+}
+export interface DecisionMenu {
+  actions: Map<string, ActionChoice>;
+  gaze: Map<string, Target>;
+  axes: DecisionAxisSpec[];
+  topics: Record<string, string>;
+  options: DiscreteOption[];
+  world: number;
+  connection: number;
+  chatRevision: number;
+  issuedAt: number;
+}
+
+function point({ x, y, z }: { x: number; y: number; z: number }) {
+  return new Vec3(x, y, z);
+}
+function coordinate(pos: Vec3) {
+  return pos.toArray().join(",");
+}
+
+export function buildDecisionMenu(
+  view: ProjectedWorldView,
+  assignment?: ProjectionContext,
+): DecisionMenu {
+  const actions = new Map<string, ActionChoice>();
   const options: DiscreteOption[] = [];
-  const seenOptionIds = new Set<string>();
-
-  const pushCandidate = (option: DiscreteOption) => {
-    if (options.length >= MAX_CEREBELLUM_OPTIONS) return;
-    if (seenOptionIds.has(option.id)) return;
-    seenOptionIds.add(option.id);
-    options.push(option);
-  };
-
-  // 1. Acute Survival & Combat (highest priority, never truncated)
-  if (view.hazards.includes("in_lava")) {
-    pushCandidate({
-      id: "escape_lava",
-      label: "Swim to an adjacent dry ledge without digging or opening doors",
-      tags: ["survival", "escape"],
-      interruptible: true,
-      preempt_hysteresis: true,
-    });
-  }
-  const activeHostiles = view.hostiles.filter(
-    (hostile) => !hostile.is_neutral || hostile.distance <= 5.0,
-  );
-  if (activeHostiles.length > 0) {
-    const closestHostile = activeHostiles[0]!;
-    const hasCloseCreeper = activeHostiles.some(
-      (hostile) => hostile.name === "creeper" && hostile.distance < 8,
-    );
-    pushCandidate({
-      id: "flee_danger",
-      label: `Sprint away from ${activeHostiles.length} hostile(s) (closest: ${closestHostile.display_name ?? closestHostile.name} ${closestHostile.distance.toFixed(1)}m ${closestHostile.relative_dir})`,
-      tags: ["survival", "escape"],
-      interruptible: true,
-      preempt_hysteresis:
-        hasCloseCreeper ||
-        (view.health !== null && view.health <= 10) ||
-        closestHostile.distance <= 5,
-    });
-
-    const rangedCreeper = view.hasRangedBow
-      ? activeHostiles.find((hostile) => hostile.name === "creeper" && hostile.distance >= 4.0)
-      : undefined;
-    if (rangedCreeper && view.health !== null && view.health >= 7) {
-      pushCandidate({
-        id: "attack:creeper",
-        label: `Shoot nearest creeper (${rangedCreeper.distance.toFixed(1)}m ${rangedCreeper.relative_dir}) with bow and arrows`,
-        tags: ["combat", "ranged"],
-        interruptible: true,
-        preempt_hysteresis: rangedCreeper.distance <= 12,
-      });
-    }
-
-    const meleeTarget = activeHostiles.find((hostile) => hostile.name !== "creeper");
-    if (meleeTarget && view.health !== null && view.health >= 7) {
-      pushCandidate({
-        id: `attack:${meleeTarget.name}`,
-        label: `Fight nearest ${meleeTarget.display_name ?? meleeTarget.name} (${meleeTarget.distance.toFixed(1)}m ${meleeTarget.relative_dir}) with best weapon & shield`,
-        tags: ["combat"],
-        interruptible: true,
-        preempt_hysteresis: meleeTarget.distance <= 4.5,
-      });
-    }
-  }
-
-  if (view.isSleeping && activeHostiles.length === 0) {
-    pushCandidate({
-      id: "hold_position",
-      label: "Stay peacefully asleep in bed until morning or woken by a new order",
-      tags: ["rest", "idle"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  if (view.mountedVehicle) {
-    pushCandidate({
-      id: "dismount",
-      label: `Dismount from ${view.mountedVehicle}`,
-      tags: ["movement", "vehicle"],
-      interruptible: true,
-      preempt_hysteresis: activeHostiles.length > 0,
-    });
-  }
-
-  if (
-    view.bestSafeFood &&
-    ((view.food !== null && view.food < 18) || (view.health !== null && view.health < 16))
-  ) {
-    pushCandidate({
-      id: `eat:${view.bestSafeFood}`,
-      label: `Eat ${view.bestSafeFood} (hp=${view.health}/20, food=${view.food}/20)`,
-      tags: ["survival", "heal"],
-      interruptible: false,
-      preempt_hysteresis:
-        (view.health !== null && view.health <= 12) || (view.food !== null && view.food <= 8),
-    });
-  }
-
-  if (view.betterGearAvailable) {
-    pushCandidate({
-      id: "equip_best_gear",
-      label: "Equip better armor, off-hand shield, and best weapon from inventory",
-      tags: ["combat", "gear"],
-      interruptible: true,
-      preempt_hysteresis: activeHostiles.length > 0,
-    });
-  }
-
-  // 2. Social & Co-op Player Options (Follow, Protect, Shared Gaze, Dynamic Give)
-  for (const player of view.players.slice(0, 2)) {
-    if (player.nearby_threats.length > 0) {
-      pushCandidate({
-        id: `protect:${player.username}`,
-        label: `Protect ${player.username} (${player.distance_m}m ${player.relative_dir}) from ${player.nearby_threats.join(", ")}`,
-        tags: ["coop", "combat"],
-        interruptible: true,
-        preempt_hysteresis: true,
-      });
-    }
-    pushCandidate({
-      id: `follow:${player.username}`,
-      label: `Follow ${player.username} smoothly at ~3m (currently ${player.distance_m}m ${player.relative_dir}, holding ${player.held_item ?? "nothing"})`,
-      tags: ["coop", "movement"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-    if (player.distance_m <= 16) {
-      pushCandidate({
-        id: `look_with:${player.username}`,
-        label: `Stand beside ${player.username} (${player.distance_m}m) and look the same way they are gazing (${player.looking_at})`,
-        tags: ["coop", "social"],
-        interruptible: true,
-        preempt_hysteresis: false,
-      });
-    }
-    if (player.distance_m <= 24) {
-      for (const shareable of pickDynamicShareableItems(
-        view.inventoryCounts,
-        view.recentKeywords,
-        3,
-      )) {
-        pushCandidate({
-          id: `give:${player.username}:${shareable.name}`,
-          label: `Walk to ${player.username} (${player.distance_m}m) and toss ${shareable.name} (have ${shareable.count})`,
-          tags: ["coop", "item"],
-          interruptible: true,
-          preempt_hysteresis: false,
-        });
-      }
-    }
-  }
-
-  // 3. Dynamic World Interactions (`interact:<target>`)
-  const respawnLandmark = view.landmarks.find((landmark) => landmark.name === "respawn");
-  let interactOptionCount = 0;
-  for (const interactable of view.interactables) {
-    if (interactOptionCount >= 6) break;
+  const topics: Record<string, string> = {};
+  const gaze = new Map<string, Target>();
+  const { params = {} } = assignment ?? {};
+  const item = typeof params.material === "string" ? params.material : null;
+  const count = typeof params.count === "number" ? params.count : 1;
+  const reserve = (params.reserve ?? {}) as Record<string, number>;
+  const available = (name: string) => (view.inventoryCounts[name] ?? 0) - (reserve[name] ?? 0);
+  const site = params.target as Vec3 | undefined;
+  const atSite = (pos: Vec3) => !site || pos.equals(site);
+  const protectedCells = (params.protected ?? []) as Vec3[];
+  const mutable = (pos: Vec3) => atSite(pos) && !protectedCells.some((cell) => pos.equals(cell));
+  const allowed = Array.isArray(params.allowed) ? new Set(params.allowed) : null;
+  const building = view.blueprintProgress;
+  const dense = view.interactables.length > 24;
+  const add = (
+    family: string,
+    id: string,
+    label: string,
+    operation: Operation,
+    target?: Target,
+    urgent = false,
+  ) => {
+    if (actions.has(id)) return;
+    const verb =
+      operation.kind === "act"
+        ? operation.params.action
+        : operation.kind === "move"
+          ? operation.mode
+          : operation.kind;
     if (
-      interactable.category === "bed" &&
-      !view.isNightOrDusk &&
-      view.weather !== "thunder" &&
-      respawnLandmark &&
-      respawnLandmark.pos.distanceTo(view.position) <= 12
-    ) {
-      continue;
+      allowed &&
+      !allowed.has(verb) &&
+      verb !== "hold" &&
+      !["escape", "surface", "exit"].includes(verb)
+    )
+      return;
+    const choice: ActionChoice = { id, operation, target, urgent };
+    if (operation.kind === "act") {
+      const action = operation.params;
+      if (action.action === "window") {
+        choice.window = view.window?.id;
+        choice.slotItem = view.window?.slots.find((slot) => slot.slot === action.slot)?.item;
+      }
+      choice.once =
+        params.once === true || ["give", "drop", "chest", "window"].includes(action.action);
+      if (
+        (action.target &&
+          ["give", "drop", "equip", "use", "place", "smelt"].includes(action.action)) ||
+        (action.action === "chest" && action.mode === "store")
+      ) {
+        const name = action.target!;
+        choice.required = { [name]: (action.count ?? 1) + (reserve[name] ?? 0) };
+      }
+      if (["craft", "smelt"].includes(action.action)) choice.inventory = view.inventoryCounts;
+      if (building && action.action === "place") choice.blueprintRevision = building.revision;
     }
-    if (interactable.target === "crafting_table" || isFurnaceBlock(interactable.target)) {
-      continue;
-    }
-
-    let label = `Interact with nearby ${interactable.target} (${interactable.distance_m}m away)`;
-    if (interactable.category === "bed") {
-      label =
-        view.isNightOrDusk || view.weather === "thunder"
-          ? `Sleep in nearby ${interactable.target} (${interactable.distance_m}m away) to pass night and set spawn`
-          : `Touch nearby ${interactable.target} (${interactable.distance_m}m away) to set daytime respawn point`;
-    } else if (interactable.category === "container") {
-      label =
-        interactable.known_items_count !== undefined
-          ? `Open nearby ${interactable.target} (${interactable.distance_m}m away, last saw ${interactable.known_items_count} item(s)) to inspect contents`
-          : `Open nearby ${interactable.target} (${interactable.distance_m}m away) to inspect what is inside`;
-    } else if (interactable.category === "door") {
-      label = `${interactable.open ? "Close" : "Open"} nearby ${interactable.target} (${interactable.distance_m}m away, currently ${interactable.open ? "open" : "closed"})`;
-    } else if (interactable.category === "vehicle") {
-      label = `Mount nearby ${interactable.target} (${interactable.distance_m}m away)`;
-    } else if (interactable.category === "npc") {
-      label = `Interact with ${interactable.display_name ?? interactable.target} (${interactable.distance_m}m away)`;
-    } else if (interactable.category === "animal") {
-      label = `Feed / interact with nearby ${interactable.target} (${interactable.distance_m}m away)`;
-    }
-
-    pushCandidate({
-      id: `interact:${interactable.target}`,
+    actions.set(id, choice);
+    options.push({
+      id,
       label,
-      tags: ["interact", interactable.category],
+      tags: [family],
+      target_ref: target?.ref ?? undefined,
       interruptible: true,
-      preempt_hysteresis: false,
+      preempt_hysteresis: urgent,
     });
-    interactOptionCount += 1;
-  }
+  };
+  const act = (
+    id: string,
+    label: string,
+    params: AtomicActionParams,
+    target?: Target,
+    urgent = false,
+  ) => add(params.action, id, label, { kind: "act", params }, target, urgent);
+  const move = (
+    mode: Extract<Operation, { kind: "move" }>["mode"],
+    id: string,
+    label: string,
+    target: Target,
+    urgent = false,
+  ) => add("movement", id, label, { kind: "move", mode, target }, target, urgent);
 
-  // 4. Unified Placement (`place:<item>`)
-  if (view.lightLevel !== null && view.lightLevel <= 7 && view.torchesCount > 0) {
-    pushCandidate({
-      id: "place:torch",
-      label: `Place a torch nearby (light=${view.lightLevel}, have ${view.torchesCount}) to illuminate area`,
-      tags: ["place", "lighting"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
+  add("rest", "hold_position", "Stay here and observe. Leave others room.", { kind: "hold" });
+  if (view.hazards.includes("in_lava"))
+    add("survival", "escape_lava", "Swim toward a dry ledge", { kind: "escape" }, undefined, true);
+  if (view.isSubmerged || view.breathing.feetInWater || view.hazards.includes("in_water")) {
+    if (view.isSubmerged !== false)
+      add("survival", "surface", "Swim up for air", { kind: "surface" }, undefined, true);
+    for (const { pos, ref, ground } of view.airSpaces.filter(
+      (cell) => !["magma_block", "cactus", "campfire"].includes(cell.ground),
+    ))
+      move(
+        "exit",
+        "exit:" + coordinate(pos),
+        `Swim out over ${ground} at ${coordinate(pos)}`,
+        { ref, pos, block: "air" },
+        true,
+      );
   }
-  const carriedBed = Object.keys(view.inventoryCounts).find(
-    (itemName) => isBedBlock(itemName) && (view.inventoryCounts[itemName] ?? 0) > 0,
-  );
-  if (carriedBed && (view.nearbyBedDistance === null || view.nearbyBedDistance > 14)) {
-    pushCandidate({
-      id: `place:${carriedBed}`,
-      label: `Place 2-block ${carriedBed} on clear flat ground nearby`,
-      tags: ["place", "rest"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
+  if (view.mountedVehicle) act("dismount", "Dismount", { action: "dismount" });
+  if (view.window) {
+    act("window:close", "Close the current window", { action: "window", mode: "close" });
+    for (const { slot, item, count } of view.window.slots)
+      if (params.window_slot === slot)
+        act("window:" + slot, `Click ${item} ×${count} in slot ${slot}`, {
+          action: "window",
+          mode: "click",
+          slot,
+        });
+    topics.window = `Check the meaning of ${view.openWindowTitle} and any cost before confirming a choice.`;
   }
-  for (const [stationName, nearbyDistance] of [
-    ["crafting_table", view.nearbyTableDistance],
-    ["furnace", view.nearbyFurnaceDistance],
-    ["chest", view.nearbyContainerDistance],
-  ] as const) {
+  const gazeChoices: Record<string, string> = {
+    path: "Look ahead along the route",
+    keep: "Keep the current view",
+  };
+  if (view.players.length) add("social", "nod", "Give a brief friendly nod", { kind: "nod" });
+  for (const player of view.players) {
+    const name = player.username;
+    const target = { player: name, ref: player.ref, pos: point(player.pos) };
+    gaze.set("at_" + name, target);
+    gaze.set("with_" + name, target);
+    gazeChoices["at_" + name] = "Glance at " + name;
+    gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
+    if (!params.partner || params.partner === name)
+      move(
+        "follow",
+        "follow:" + name,
+        `Walk with ${name}, continuously match their movement and leave personal space`,
+        target,
+      );
+    move("approach", "approach:" + name, "Get within talking distance of " + name, target);
+    move("away", "away:" + name, "Give " + name + " more space", target);
     if (
-      (view.inventoryCounts[stationName] ?? 0) > 0 &&
-      (nearbyDistance === null || nearbyDistance > 14)
+      (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 15_000) &&
+      (!params.partner || params.partner === name)
     ) {
-      pushCandidate({
-        id: `place:${stationName}`,
-        label: `Place carried ${stationName} on clear flat ground nearby`,
-        tags: ["place", "station"],
-        interruptible: true,
-        preempt_hysteresis: false,
-      });
-    }
-  }
-
-  // 5. Loot, Blueprint, Crops, Mining, Hunting, Crafting, Smelting, Container Logistics
-  if (
-    view.drops.length > 0 &&
-    (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 6_000)
-  ) {
-    const dropPreview = view.drops
-      .slice(0, 3)
-      .map((drop) => `${drop.item_name ?? "item"}@${drop.distance_m}m`)
-      .join(", ");
-    pushCandidate({
-      id: "gather_drops",
-      label: `Pick up ${view.drops.length} dropped item(s) nearby (${dropPreview})`,
-      tags: ["gather", "loot"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  if (view.blueprintProgress && view.blueprintProgress.readyToBuildNow) {
-    const progress = view.blueprintProgress;
-    pushCandidate({
-      id: `build_next:${progress.name}`,
-      label: `Place next 4 blocks of '${progress.name}' (${progress.placed}/${progress.total}, ${progress.pctDone}% done)`,
-      tags: ["build"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  if (view.matureCropsCount > 0) {
-    pushCandidate({
-      id: "farm_crops",
-      label: `Harvest ${view.matureCropsCount} mature crop(s) nearby and immediately replant seeds`,
-      tags: ["gather", "farming"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  for (const resource of view.harvestableResources.slice(0, 5)) {
-    pushCandidate({
-      id: `mine:${resource.name}`,
-      label: `Harvest nearby ${resource.name} (${resource.distance_m}m away) with best tool`,
-      tags: ["gather", isLogBlock(resource.name) ? "wood" : "mining"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  const hasVisibleStone = view.harvestableResources.some(
-    (resource) =>
-      resource.name === "stone" || resource.name === "deepslate" || resource.name.endsWith("_ore"),
-  );
-  if (
-    !hasVisibleStone &&
-    getPickaxeTier(view.inventoryCounts) >= 1 &&
-    view.depthBand === "surface"
-  ) {
-    pushCandidate({
-      id: "dig_to_stone",
-      label: "Safely dig a stepped shaft down to exposed stone/ores (checks lava/gravel safety)",
-      tags: ["gather", "mining"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  if (view.animals.length > 0 && ((view.food !== null && view.food < 16) || !view.bestSafeFood)) {
-    const closestAnimal = view.animals[0]!;
-    pushCandidate({
-      id: `hunt:${closestAnimal.name}`,
-      label: `Hunt nearby ${closestAnimal.name} (${closestAnimal.distance_m}m away) for food/wool`,
-      tags: ["gather", "food"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  for (const craftable of view.craftableNow.slice(0, 4)) {
-    pushCandidate({
-      id: `craft:${craftable.item}`,
-      label: `Craft ${craftable.item} NOW (have ${craftable.haveCount}${craftable.needsTable ? ", uses crafting_table" : ""})`,
-      tags: ["craft"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  for (const smeltable of view.smeltableNow.slice(0, 2)) {
-    pushCandidate({
-      id: `smelt:${smeltable.input}`,
-      label: `Smelt ${smeltable.input} into ${smeltable.output} in furnace (have ${smeltable.haveInput})`,
-      tags: ["smelt"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
-  }
-
-  // Dynamic container deposit/withdraw (zero hardcoded item whitelist).
-  if (view.nearbyContainerDistance !== null && view.freeSlots <= 8) {
-    const largestSurplus = Object.entries(view.inventoryCounts)
-      .filter(
-        ([itemName, count]) => count > 16 && itemName !== "torch" && itemName !== view.bestSafeFood,
-      )
-      .sort((a, b) => b[1] - a[1])[0];
-    if (largestSurplus) {
-      pushCandidate({
-        id: `store:${largestSurplus[0]}`,
-        label: `Store ${largestSurplus[0]} (${largestSurplus[1]}) into nearby container (${Math.round(view.nearbyContainerDistance)}m away, ${view.freeSlots} free slots)`,
-        tags: ["storage"],
-        interruptible: true,
-        preempt_hysteresis: false,
-      });
-    }
-  }
-
-  const nearbyContainers = view.containers.filter(
-    (container) => container.pos.distanceTo(view.position) <= 24,
-  );
-  if (nearbyContainers.length > 0) {
-    const withdrawCandidates: Array<{
-      item: string;
-      count: number;
-      distance: number;
-      score: number;
-    }> = [];
-    for (const container of nearbyContainers) {
-      const distance = Math.round(container.pos.distanceTo(view.position));
-      for (const [itemName, count] of Object.entries(container.items)) {
-        if (count <= 0) continue;
-        const ownedCount = view.inventoryCounts[itemName] ?? 0;
-        let score = ownedCount === 0 ? 40 : ownedCount < 4 ? 20 : 0;
-        for (const keyword of view.recentKeywords) {
-          if (keyword.length >= 3 && itemName.includes(keyword)) score += 100;
-        }
-        if (score > 0) withdrawCandidates.push({ item: itemName, count, distance, score });
+      for (const material of Object.keys(view.inventoryCounts)) {
+        if ((item && material !== item) || available(material) < count) continue;
+        act(
+          `give:${name}:${material}`,
+          `Offer ${count} ${material} to ${name} by tossing`,
+          { action: "give", player: name, target: material, count },
+          target,
+        );
       }
     }
-    withdrawCandidates.sort((a, b) => b.score - a.score || a.distance - b.distance);
-    const seenWithdrawItems = new Set<string>();
-    for (const candidate of withdrawCandidates) {
-      if (seenWithdrawItems.size >= 2) break;
-      if (seenWithdrawItems.has(candidate.item)) continue;
-      seenWithdrawItems.add(candidate.item);
-      pushCandidate({
-        id: `take:${candidate.item}`,
-        label: `Withdraw ${candidate.item} from remembered container (${candidate.distance}m away, chest had ${candidate.count})`,
-        tags: ["storage", "supply"],
-        interruptible: true,
-        preempt_hysteresis: false,
-      });
+  }
+  for (const threat of view.hostiles) {
+    if (threat.is_neutral) continue;
+    const target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
+    move(
+      "away",
+      "evade:" + threat.id,
+      `Move away from ${threat.name} ${threat.relative_dir}`,
+      target,
+      true,
+    );
+    add(
+      "defence",
+      "defend:" + threat.id,
+      `Defend against ${threat.name} ${threat.relative_dir} near ${threat.near_player ?? "you"}`,
+      { kind: "defend", entity: threat.id, name: threat.name },
+      target,
+      true,
+    );
+  }
+  for (const drop of view.drops) {
+    if (
+      view.freeSlots === 0 &&
+      !view.stacks.some((s) => s.name === drop.item_name && (s.room === null || s.room > 0))
+    )
+      continue;
+    move(
+      "collect",
+      "collect:" + drop.id,
+      `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())}`,
+      { entity: drop.id, ref: drop.ref, pos: drop.pos },
+    );
+  }
+  for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
+    const pos = view.position.offset(dx * 8, 0, dz * 8);
+    move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
+      ref: null,
+      pos,
+    });
+    const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
+    gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
+    gaze.set(name, { ref: null, pos: pos.offset(0, 1.62, 0) });
+  }
+  if (site)
+    move(
+      "travel",
+      "visit:" + coordinate(point(site)),
+      "Go to the agreed site " + coordinate(point(site)),
+      { pos: point(site), ref: null },
+    );
+  for (const landmark of view.landmarks)
+    move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
+      ref: null,
+      pos: landmark.pos,
+    });
+  for (const entry of view.interactables) {
+    const pos = point(entry.pos);
+    const target: Target = {
+      ref: entry.ref,
+      pos,
+      entity: entry.entity_id,
+      block: entry.kind === "block" ? entry.target : undefined,
+    };
+    const key = entry.entity_id !== undefined ? "e" + entry.entity_id : coordinate(pos);
+    const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
+    if (entry.distance_m > 3 && (!dense || (atSite(pos) && site) || entry.kind === "entity"))
+      move("approach", "approach:" + key, "Approach " + what, target);
+    if (entry.distance_m < (dense ? 4 : 8)) {
+      gaze.set("see:" + key, target);
+      gazeChoices["see:" + key] = "Look at " + what;
+    }
+    if (!mutable(pos)) continue;
+    const mode = entry.open === undefined ? undefined : entry.open ? "close" : "open";
+    if (entry.category === "container") {
+      act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
+      const remembered = view.containers.find((c) => pos.equals(c.pos));
+      for (const material of Object.keys(view.inventoryCounts)) {
+        if (dense && !site && entry.distance_m > 4 && !remembered && material !== item) continue;
+        if ((item && material !== item) || available(material) < count) continue;
+        act(
+          `store:${key}:${material}`,
+          `Put ${count} ${material} in ${what}`,
+          { action: "chest", mode: "store", pos, target: material, count },
+          target,
+        );
+      }
+      for (const [material, total] of Object.entries(remembered?.items ?? {})) {
+        if ((item && material !== item) || total < count) continue;
+        act(
+          `take:${key}:${material}`,
+          `Take ${count} ${material} from ${what} if still there`,
+          { action: "chest", mode: "take", pos, target: material, count },
+          target,
+        );
+      }
+    } else {
+      if (
+        entry.category === "bed" &&
+        !view.isNightOrDusk &&
+        view.landmarks.some((mark) => mark.name === "respawn" && mark.pos.equals(pos))
+      )
+        continue;
+      if (entry.category === "furnace") {
+        const fuel = Object.keys(view.inventoryCounts).find(
+          (name) => isValidFuel(name) && available(name) > 0,
+        );
+        for (const { input, output } of view.smeltableNow) {
+          if (!fuel || available(input) < (input === fuel ? 2 : 1)) continue;
+          act(
+            `smelt:${input}:${key}`,
+            `Smelt one ${input} into ${output} using ${fuel} at ${key}`,
+            { action: "smelt", target: input, count: 1, pos, fuel },
+            target,
+          );
+        }
+      }
+      const location = entry.kind === "entity" ? { entity_id: entry.entity_id } : { pos };
+      act(
+        `interact:${entry.target}:${key}`,
+        `${mode ?? "Interact with"} ${what}`,
+        { action: "interact", target: entry.target, ...location, mode },
+        target,
+      );
+      if (entry.target === "sheep" && available("shears") > 0)
+        act(
+          "shear:" + key,
+          "Shear " + what,
+          { action: "interact", target: "sheep", ...location, item: "shears" },
+          target,
+        );
     }
   }
-
-  // 6. Named Landmarks Travel
-  const visiblePlayerLandmarks = new Set(
-    view.players.map((player) => `player_${player.username.toLowerCase()}`),
-  );
-  for (const landmark of view.landmarks) {
-    if (visiblePlayerLandmarks.has(landmark.name)) continue;
-    const distance = Math.round(landmark.pos.distanceTo(view.position));
-    if (distance <= 4) continue;
-    pushCandidate({
-      id: `travel_to:${landmark.name}`,
-      label: `Travel safely to landmark '${landmark.name}' (${landmark.kind}, ${distance}m away${landmark.note ? `: ${landmark.note}` : ""})`,
-      tags: ["movement", "travel"],
-      interruptible: true,
-      preempt_hysteresis:
-        landmark.kind === "shelter" && view.isNightOrDusk && activeHostiles.length > 0,
-    });
-    if (options.length >= MAX_CEREBELLUM_OPTIONS - 5) break;
+  const perMaterial = new Map<string, number>();
+  for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
+    const { name, pos, ref } = resource;
+    if (
+      Object.hasOwn(MATURE_CROP_MAX_AGE, name) &&
+      params.replant === true &&
+      available(CROP_REPLANT_SEED[name] ?? "") < 1
+    )
+      continue;
+    if (
+      !mutable(pos) ||
+      building?.cells.some((c) => c.pos.equals(pos)) ||
+      ("near_build" in resource && resource.near_build) ||
+      pos.equals(view.position.floored().offset(0, -1, 0))
+    )
+      continue;
+    const seen = perMaterial.get(name) ?? 0;
+    if (seen >= 4 && name !== item && !site) continue;
+    perMaterial.set(name, seen + 1);
+    act(
+      `mine:${name}:${coordinate(pos)}`,
+      `Harvest ${name} @${coordinate(pos)}`,
+      { action: "mine", target: name, pos, count: 1, replant: params.replant === true },
+      { ref, pos, block: name },
+    );
   }
-
-  // 7. Spatially Spread Compass Scouting & Hold
-  const exploreDirections = selectExploreDirections(view.headings, 4);
-  for (const [direction, description] of exploreDirections) {
-    pushCandidate({
-      id: `explore:${direction}`,
-      label: `Scout ${direction} (~14m): ${description}`,
-      tags: ["explore"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
+  for (const name of Object.keys(view.inventoryCounts)) {
+    if (available(name) <= 0) continue;
+    if (view.heldItem !== name)
+      act("equip:" + name, "Hold " + name, { action: "equip", target: name });
+    if (name === view.bestSafeFood && (view.food ?? 20) < 20)
+      act(
+        "eat:" + name,
+        "Eat " + name,
+        { action: "use", target: name },
+        undefined,
+        (view.food ?? 20) < 7,
+      );
+    else if (view.heldItem === name)
+      act("use:" + name, "Use held " + name, { action: "use", target: name });
+    if (params.discard === true && item === name && available(name) >= count)
+      act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
+    if (building || !view.placeable.includes(name) || (item && name !== item)) continue;
+    for (const { pos, ref } of view.airSpaces) {
+      if (
+        !mutable(pos) ||
+        (!site && pos.distanceTo(view.position) > 1.9) ||
+        view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4)
+      )
+        continue;
+      act(
+        `place:${name}:${coordinate(pos)}`,
+        `Place ${name} @${coordinate(pos)}`,
+        { action: "place", target: name, pos },
+        { ref, pos, block: "air" },
+      );
+    }
   }
-
-  if (!options.some((option) => option.id === "hold_position")) {
-    pushCandidate({
-      id: "hold_position",
-      label: "Hold current position safely and stay alert",
-      tags: ["idle"],
-      interruptible: true,
-      preempt_hysteresis: false,
-    });
+  for (const recipe of view.craftableRecipes) {
+    if (
+      !recipe.craftable_now ||
+      recipe.unresolved ||
+      (recipe.needs_table && !view.nearbyCraftingTable)
+    )
+      continue;
+    if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
+    if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
+    act(
+      "craft:" + recipe.item,
+      `Craft ${recipe.result_count} ${recipe.item} using ${JSON.stringify(recipe.ingredients)}`,
+      { action: "craft", target: recipe.item, count: 1 },
+    );
   }
-
-  return options;
+  if (building) {
+    if (building.conflicts || building.unknown)
+      topics.plan = `${building.name} has ${building.conflicts} mismatched and ${building.unknown} unobserved cells. Inspect before changing the plan.`;
+    for (const cell of building.cells) {
+      const { pos, expected } = cell;
+      if (
+        cell.state !== "empty" ||
+        !cell.supported ||
+        !mutable(pos) ||
+        cell.properties ||
+        available(expected) < 1
+      )
+        continue;
+      if (
+        view.players.some((player) => point(player.pos).distanceTo(pos) < 1.4) ||
+        view.position.distanceTo(pos) < 1.25
+      )
+        continue;
+      const target = { pos, ref: cell.ref, block: cell.actual! };
+      act(
+        `place:${expected}:${coordinate(pos)}`,
+        `Build ${building.name}: ${expected} @${coordinate(pos)}`,
+        { action: "place", target: expected, pos },
+        target,
+      );
+    }
+  }
+  const attention = view.players.length
+    ? "Glance around as well as at companions. Walking does not require staring down the route."
+    : "Look around at points of interest.";
+  const axes: DecisionAxisSpec[] = [
+    {
+      name: "gait",
+      instructions: "How to move if travelling? Respect the company and the terrain.",
+      choices: {
+        walk: "Walk at a relaxed pace",
+        run: "Sprint when a safe straight route permits it",
+        sneak: "Crouch and move quietly",
+      },
+    },
+    {
+      name: "gaze",
+      instructions: `Choose a comfortable view now. ${attention} Use recent gaze duration to avoid fixation. When the view has barely changed for several seconds, consider something new.`,
+      choices: gazeChoices,
+    },
+  ];
+  if (view.players.length)
+    axes.push({
+      name: "spacing",
+      instructions: "Where to walk relative to a companion?",
+      choices: {
+        left: "Beside them on the left",
+        right: "Beside them on the right",
+        trail: "A few steps behind",
+        loose: "Give extra room and stay within sight",
+      },
+    });
+  if (view.hazards.length || view.hostiles.some((h) => !h.is_neutral))
+    topics.danger = `Check possible danger near ${coordinate(view.position.floored())}: ${[...view.hazards, ...view.hostiles.map((h) => h.name)].join(", ")}.`;
+  if (view.worldLabels.length)
+    topics.unknown =
+      "An unfamiliar sign or interaction may need interpretation: " + view.worldLabels[0]!.text;
+  if (item && available(item) < count)
+    topics.supplies = `Need ${count} ${item}, have ${available(item)} available after reservations.`;
+  if (!params.quiet && (view.players.length || view.landmarks.length))
+    topics.share = `Consider sharing a noteworthy discovery near ${coordinate(view.position.floored())}: ${view.biome}, ${view.skyMood}. Only when there is something new to share.`;
+  if (!params.quiet || view.hazards.length)
+    topics.consult = `Ask for help if unsure how to proceed near ${coordinate(view.position.floored())}. Report incomplete or conflicting evidence when it matters.`;
+  options.sort((a, b) => a.tags![0]!.localeCompare(b.tags![0]!));
+  return {
+    options,
+    actions,
+    axes,
+    gaze,
+    topics,
+    world: view.world,
+    connection: view.connection,
+    chatRevision: view.chatRevision,
+    issuedAt: view.nowMs,
+  };
 }

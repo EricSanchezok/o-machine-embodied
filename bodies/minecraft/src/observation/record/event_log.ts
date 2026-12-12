@@ -23,10 +23,12 @@ const TRIM_TARGET_ENTRIES = 12;
 
 export class EventLog {
   private entries: ObservedEvent[] = [];
+  chatRevision=0;
 
   constructor(private readonly redactor?: SecretRedactor) {}
 
   push(text: string, isPlayerChat = false, timestampMs = unixNowMs()): void {
+    if(isPlayerChat) this.chatRevision++;
     this.entries.push({
       text: this.redactor ? this.redactor.scrub(text) : text,
       timestampMs,

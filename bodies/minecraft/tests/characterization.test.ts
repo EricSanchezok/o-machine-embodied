@@ -340,7 +340,7 @@ async function captureBaselineBundle() {
       serverLabel: "play.example.test:25565",
       store,
     }),
-    blueprintProgress: blueprints.evaluateProgress(bot),
+    blueprintProgress: blueprints.evaluateProgress(bot,store),
     activeExecution: {
       action_id: "follow:Eric",
       elapsed_ms: 1_500,
