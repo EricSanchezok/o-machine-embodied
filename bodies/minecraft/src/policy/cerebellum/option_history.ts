@@ -10,7 +10,10 @@
  * menus (`projection/cerebellum_menu.ts`).
  */
 
-import { type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
+import { type DiscreteOption, type ProjectionContext, unixNowMs } from "@omachine/body-sdk";
+
+import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
+import type { BlueprintProgress } from "../../shared/actions.js";
 
 export interface ActionOutcomeRecord {
   optionId: string;
@@ -53,6 +56,40 @@ export class OptionHistory {
     if (finishAssignment) this.finished = true;
     this.pending.delete(key);
     if (once) this.completed.add(key);
+  }
+
+  finishIfObserved(
+    params: ProjectionContext["params"],
+    snapshot: ConnectedWorldSnapshot,
+    plan: BlueprintProgress | null,
+  ): string | undefined {
+    if (this.finished || !params.until) return;
+    const until = params.until as {
+      inventory?: Record<string, number>;
+      distance?: number;
+      built?: boolean;
+    };
+    const facts: string[] = [];
+    for (const [name, minimum] of Object.entries(until.inventory ?? {})) {
+      const count = snapshot.inventoryCounts[name] ?? 0;
+      if (count < minimum) return;
+      facts.push(name + " ×" + count);
+    }
+    if (until.distance !== undefined) {
+      const goal = params.destination as { x: number; y: number; z: number } | undefined;
+      if (!goal) return;
+      const here = snapshot.position;
+      const distance = Math.hypot(here.x - goal.x, here.y - goal.y, here.z - goal.z);
+      if (!(distance <= until.distance)) return;
+      facts.push(distance.toFixed(1) + " blocks from the destination");
+    }
+    if (until.built) {
+      if (!plan?.complete || plan.revision !== params.build_revision || plan.unknown > 0) return;
+      facts.push("revision " + plan.revision + " matches all " + plan.total + " cells");
+    }
+    if (!facts.length) return;
+    this.finished = true;
+    return facts.join(", ");
   }
 
   pendingEffects() {

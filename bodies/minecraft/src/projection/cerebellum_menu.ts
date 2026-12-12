@@ -199,7 +199,12 @@ export function buildDecisionMenu(
   offerHarvest();
   offerInventoryActions();
   offerConstruction();
-  if (!params.once && !params.strict_count) offerRuns();
+  if (
+    !params.once &&
+    !params.strict_count &&
+    !(params.until as { inventory?: unknown } | undefined)?.inventory
+  )
+    offerRuns();
 
   const axes: DecisionAxisSpec[] = [
     {

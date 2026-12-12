@@ -729,6 +729,36 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
     const blueprintProgress =
       bot && bot.entity ? this.blueprints.evaluateProgress(bot, this.observationStore) : null;
+    const snapshot = readWorldSnapshot({
+      sequence,
+      bot,
+      serverLabel: this.session.getServerLabel(),
+      store: this.observationStore,
+    });
+    // Do not stop an in-flight inventory change on a transient slot update.
+    const agreement = this.assignment;
+    if (
+      bot?.entity &&
+      snapshot.connected &&
+      agreement?.params?.until &&
+      agreement.directive_revision === this.cerebellum.getDirectiveRevision() &&
+      (agreement.expires_at_ms ?? Infinity) > unixNowMs() &&
+      !this.control.held &&
+      !this.arbiter.isBrainActionActive() &&
+      !this.arbiter.isReflexActive() &&
+      !this.cerebellum.isActing()
+    ) {
+      const evidence = this.optionHistory.finishIfObserved(
+        agreement.params,
+        snapshot,
+        blueprintProgress,
+      );
+      if (evidence) {
+        this.menus.clear();
+        this.cerebellum.stop(bot);
+        this.reporter.reportMilestone(evidence);
+      }
+    }
     const recentOutcomes = this.optionHistory.getRecentOutcomes(
       6,
       this.cerebellum.getDirectiveRevision(),
@@ -743,12 +773,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         if (this.menus.size > 24) this.menus.delete(this.menus.keys().next().value!);
       },
       controlRevision: this.control.revision,
-      snapshot: readWorldSnapshot({
-        sequence,
-        bot,
-        serverLabel: this.session.getServerLabel(),
-        store: this.observationStore,
-      }),
+      snapshot,
       blueprintProgress,
       activeExecution: this.arbiter.getActiveExecution(),
       interruption: this.arbiter.lastInterruption

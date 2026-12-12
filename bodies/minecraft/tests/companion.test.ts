@@ -45,7 +45,7 @@ function world(overrides: Parameters<typeof createFakeBot>[0] = {}) {
     });
   const menu = (params: Record<string, unknown> = {}) =>
     buildDecisionMenu(view(), { directive_revision: 1, intent: "Explore", rules: [], params });
-  return { bot, store, plan, menu, frame, view };
+  return { bot, store, plan, menu, frame, view, snapshot };
 }
 
 function command(
@@ -752,4 +752,44 @@ describe("Design geometry, limits and permission", () => {
     expect(rows({ build_revision: 1, once: true })).toHaveLength(0);
     expect(rows({ build_revision: 1, reserve: { birch_planks: 31 } })).toHaveLength(0);
   });
+});
+
+it("pauses once on simultaneous observations, then accepts a revised agreement", () => {
+  const history = new OptionHistory();
+  const s = world().snapshot();
+  const params = {
+    until: { distance: 2, inventory: { birch_planks: 4 } },
+    destination: { x: s.position.x, y: s.position.y + 2, z: s.position.z },
+  };
+  expect(
+    history.finishIfObserved(
+      { ...params, destination: { ...params.destination, y: s.position.y + 3 } },
+      s,
+      null,
+    ),
+  ).toBeUndefined();
+  expect(
+    history.finishIfObserved(params, { ...s, inventoryCounts: { birch_planks: 3 } }, null),
+  ).toBeUndefined();
+  expect(history.finishIfObserved(params, s, null)).toContain("birch_planks");
+  expect(history.blocks("collect:1")).toBe(true);
+  expect(history.blocks("surface")).toBe(false);
+  expect(history.finishIfObserved(params, s, null)).toBeUndefined();
+  history.beginAssignment();
+  expect(history.blocks("collect:1")).toBe(false);
+  expect(
+    history.finishIfObserved({ until: { built: true }, build_revision: 4 }, s, null),
+  ).toBeUndefined();
+  const plan = {
+    complete: true,
+    revision: 3,
+    unknown: 0,
+    total: 12,
+  } as import("../src/shared/actions.js").BlueprintProgress;
+  expect(
+    history.finishIfObserved({ until: { built: true }, build_revision: 4 }, s, plan),
+  ).toBeUndefined();
+  expect(
+    history.finishIfObserved({ until: { built: true }, build_revision: 3 }, s, plan),
+  ).toContain("12 cells");
 });

@@ -70,16 +70,14 @@ export class BodyReporter {
   }
 
   reportPrivateNotice(): void {
-    void this.host
-      .getActiveSession()
-      ?.emitEvent({
-        event_kind: "alert",
-        code: "private_notice",
-        urgency: "normal",
-        halt_cerebellum: false,
-        summary:
-          "A private message is waiting. There is no isolated reply channel. Leave it private.",
-      });
+    void this.host.getActiveSession()?.emitEvent({
+      event_kind: "alert",
+      code: "private_notice",
+      urgency: "normal",
+      halt_cerebellum: false,
+      summary:
+        "A private message is waiting. There is no isolated reply channel. Leave it private.",
+    });
   }
 
   queueSystemNotice(kind: SystemMessageKind, text: string): void {
@@ -96,6 +94,19 @@ export class BodyReporter {
         this.flushSystemNotices();
       }, 800);
     }
+  }
+
+  reportMilestone(evidence: string): void {
+    void this.host.getActiveSession()?.emitEvent({
+      event_kind: "alert",
+      code: "activity_threshold",
+      urgency: "normal",
+      halt_cerebellum: false,
+      summary:
+        "Paused at the requested stopping point. Observed " +
+        evidence +
+        ". Check the remaining agreement before continuing.",
+    });
   }
 
   reportLowHealth(health: number, threatNote: string): void {

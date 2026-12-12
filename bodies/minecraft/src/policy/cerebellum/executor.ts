@@ -82,6 +82,12 @@ export class CerebellumExecutor {
     }
   }
 
+  isActing(): boolean {
+    return (
+      this.active?.operation.kind === "act" && this.active.id === this.arbiter.getActiveOptionId()
+    );
+  }
+
   getMovement(now = Date.now()) {
     const active = this.active && this.active.id === this.arbiter.getActiveOptionId();
     return {

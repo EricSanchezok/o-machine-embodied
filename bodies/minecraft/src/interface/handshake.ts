@@ -441,6 +441,16 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
       "Enjoy life here freely, alone or with friends. Explore, rest, take care of yourself or pursue something interesting. Be considerate and ask about unclear consequences.",
     directive_params_schema: {
       type: "object",
+      allOf: [
+        {
+          if: { required: ["until"], properties: { until: { required: ["distance"] } } },
+          then: { required: ["destination"] },
+        },
+        {
+          if: { required: ["until"], properties: { until: { required: ["built"] } } },
+          then: { required: ["build_revision"] },
+        },
+      ],
       additionalProperties: false,
       properties: {
         allowed: {
@@ -498,6 +508,32 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
           ...coordinateSchema,
           description: "Travel destination. Does not restrict the locations of other actions.",
         },
+        until: {
+          type: "object",
+          additionalProperties: false,
+          minProperties: 1,
+          description:
+            "Pause the activity and report when all requested observations hold. A threshold describes what you see, not who caused it.",
+          properties: {
+            inventory: {
+              type: "object",
+              minProperties: 1,
+              propertyNames: { minLength: 1 },
+              additionalProperties: { type: "integer", minimum: 1 },
+              description: "Minimum carried counts by exact item name.",
+            },
+            distance: {
+              type: "number",
+              minimum: 0.5,
+              maximum: 128,
+              description: "Maximum 3D distance in blocks from destination. Supply destination.",
+            },
+            built: {
+              const: true,
+              description: "All cells of the assigned build_revision are observed and match.",
+            },
+          },
+        },
         build_revision: {
           type: "integer",
           minimum: 1,
@@ -546,7 +582,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
           { interface: "workspace@1.0", operations: ["exec", "push_blob"] },
         ],
         content:
-          "Write and run a local generator for a design you have chosen. Check bounds, access, clearance, symmetry and material counts. Export one JSON object with shapes and/or voxels matching the design fields. Upload the file and use its attachment ID in json_blob with the name and surveyed origin. Inspect the saved revision before starting work. Keep a copy of your source for revisions. Files contain data only.",
+          "Use the workspace to prepare and check files. Return to the conversation while ongoing activity runs. Avoid sleeping or polling in a command. Write and run a local generator for a design you have chosen. Check bounds, access, clearance, symmetry and material counts. Export one JSON object with shapes and/or voxels matching the design fields. Upload the file and use its attachment ID in json_blob with the name and surveyed origin. Inspect the saved revision before starting work. Keep a copy of your source for revisions. Files contain data only.",
       },
       {
         name: "minecraft-reference",
