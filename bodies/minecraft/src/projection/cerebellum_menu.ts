@@ -169,15 +169,22 @@ export function buildDecisionMenu(
   const facing = Number.isFinite(yaw)
     ? getCompassDirectionFromDelta(-Math.sin(yaw), -Math.cos(yaw))
     : null;
-  const motion =
+  const travelHeading =
     view.velocity && Math.hypot(view.velocity.x, view.velocity.z) > 0.025
-      ? `Moving ${getCompassDirectionFromDelta(view.velocity.x, view.velocity.z)}.`
+      ? getCompassDirectionFromDelta(view.velocity.x, view.velocity.z)
+      : null;
+  const motion = travelHeading
+    ? `Moving ${travelHeading}.`
+    : view.velocity
+      ? "Standing still."
       : "";
   const duration =
     view.steadyViewMs == null ? "" : ` for ${(view.steadyViewMs / 1000).toFixed(1)}s`;
   const orientation = facing ? `Facing ${facing}${duration}. ${motion}` : motion;
   const gazeChoices: Record<string, string> = {
-    path: "Look where you are going, turning with the route",
+    path: travelHeading
+      ? `Look ahead along the route toward ${travelHeading}`
+      : "Face the route when moving, hold the same view while stopped",
     keep: `Hold this exact angle${facing ? " toward " + facing : ""} to study something stationary`,
   };
   if (view.players.length) add("social", "nod", "Give a brief friendly nod", { kind: "nod" });
@@ -190,9 +197,10 @@ export function buildDecisionMenu(
   offerInventoryActions();
   offerConstruction();
 
-  const attention = view.players.length
-    ? "Take in the scenery and occasionally glance at companions while walking."
-    : "Look around at points of interest.";
+  const ahead = view.players.filter((player) => player.relative_dir === "ahead");
+  const attention = ahead.length
+    ? `${ahead.map((player) => player.username).join(", ")} in front of you. On a casual walk a brief glance is enough. Enjoy nearby scenery during pauses.`
+    : "Look around at points of interest. Glance at companions when interacting.";
   const axes: DecisionAxisSpec[] = [
     {
       name: "gait",
@@ -302,7 +310,10 @@ export function buildDecisionMenu(
       const target = { player: name, ref: player.ref, pos: point(player.pos) };
       gaze.set("at_" + name, target);
       gaze.set("with_" + name, target);
-      gazeChoices["at_" + name] = "Glance at " + name;
+      gazeChoices["at_" + name] =
+        player.relative_dir === "ahead"
+          ? `Focus directly on ${name}, already ahead of you`
+          : `Turn to glance at ${name} (${player.relative_dir})`;
       gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
       if (!params.partner || params.partner === name)
         move(
@@ -375,6 +386,18 @@ export function buildDecisionMenu(
       const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
       gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
       gaze.set(name, { ref: null, pos: pos.offset(0, 1.62, 0) });
+    }
+    const sights = new Set<string>();
+    for (const { name, pos, ref, distance_m } of view.harvestableResources) {
+      if (distance_m < 2 || sights.has(name) || sights.size >= 8) continue;
+      sights.add(name);
+      const bearing = getCompassDirectionFromDelta(
+        pos.x - view.position.x,
+        pos.z - view.position.z,
+      );
+      const id = "see:" + coordinate(pos);
+      gaze.set(id, { pos, ref, block: name });
+      gazeChoices[id] = `Look at the ${name} to the ${bearing}, ${distance_m}m away`;
     }
     if (site)
       move(

@@ -440,7 +440,10 @@ describe("Company, ownership and coordination", () => {
     expect(log.pendingEffects()).toMatchObject([{ detail: "Toss sent, receiver unknown" }]);
   });
   it("41 allows observation without offering unsolicited conversation", () => {
-    const m = villagers().menu({ quiet: true, allowed: ["hold"] });
+    const w = villagers();
+    w.bot.__setBlock(7, 64, 0, "oak_log");
+    const m = w.menu({ quiet: true, allowed: ["hold"], protected: [new Vec3(7, 64, 0)] });
+    expect(m.gaze.get("see:7,64,0")?.block).toBe("oak_log");
     expect([...m.actions.keys()]).toEqual(["hold_position"]);
     expect(m.topics.share).toBeUndefined();
     expect(m.axes.find((a) => a.name === "gaze")?.choices).toHaveProperty("N");
