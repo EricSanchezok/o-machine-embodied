@@ -16,8 +16,8 @@ import {
   isBedBlock,
   isContainerBlock,
   isDoorLikeBlock,
-  isVehicleOrMount,
-} from "../perception/catalog.js";
+} from "../knowledge/blocks.js";
+import { isVehicleOrMount } from "../knowledge/entities.js";
 import type { WorldMemory } from "../perception/memory.js";
 import { summarizeOpenWindow } from "../perception/sensors.js";
 import { syncInventoryWithServer } from "../protocol/inventory_sync.js";

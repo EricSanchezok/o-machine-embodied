@@ -15,8 +15,8 @@ import {
   isBedBlock,
   isContainerBlock,
   isFurnaceBlock,
-  isPlaceableItem,
-} from "../perception/catalog.js";
+} from "../knowledge/blocks.js";
+import { isPlaceableItem } from "../knowledge/items.js";
 import type { WorldMemory } from "../perception/memory.js";
 import { countInventoryItem } from "../perception/sensors.js";
 import { syncInventoryWithServer } from "../protocol/inventory_sync.js";

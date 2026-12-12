@@ -17,7 +17,7 @@ import {
   isLogBlock,
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
-} from "../perception/catalog.js";
+} from "../knowledge/blocks.js";
 import type { WorldMemory } from "../perception/memory.js";
 import { countInventoryItem, isWildTreeLog } from "../perception/sensors.js";
 import { syncInventoryWithServer } from "../protocol/inventory_sync.js";

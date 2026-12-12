@@ -11,12 +11,10 @@
 
 import type { Bot } from "mineflayer";
 
-import {
-  type DynamicRecipeRegistry,
-  extractItemRichInfo,
-  getMinecraftRegistry,
-  searchAllRecipes,
-} from "../perception/catalog.js";
+import { searchAllRecipes } from "../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
+import { extractItemRichInfo } from "../observation/decode/items.js";
+import type { DynamicRecipeRegistry } from "../perception/catalog.js";
 import type { WorldMemory } from "../perception/memory.js";
 import {
   captureHudSnapshot,
@@ -72,11 +70,15 @@ export async function executeWorldQuery(
   switch (params.kind) {
     case "recipes": {
       await syncInventoryWithServer(bot);
-      const { results, totalMatched, truncated } = searchAllRecipes(bot, context.serverRecipes, {
-        query: params.query,
-        craftableOnly: params.craftable_only,
-        limit,
-      });
+      const { results, totalMatched, truncated } = searchAllRecipes(
+        bot,
+        context.serverRecipes.list(),
+        {
+          query: params.query,
+          craftableOnly: params.craftable_only,
+          limit,
+        },
+      );
       const craftableCount = results.filter((entry) => entry.craftable_now).length;
       return {
         summary: `Found ${totalMatched} recipe(s)${params.query ? ` matching '${params.query}'` : ""}${params.craftable_only ? " (craftable now)" : ""}: returning ${results.length} (${craftableCount} craftable now${truncated ? ", truncated — refine 'query' or raise 'limit'" : ""}).`,

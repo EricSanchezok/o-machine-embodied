@@ -10,15 +10,14 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
+import { isContainerBlock, isFurnaceBlock } from "../knowledge/blocks.js";
 import {
-  extractItemRichInfo,
-  getMinecraftRegistry,
   getSmeltOutput,
-  isContainerBlock,
   isEdibleItem,
-  isFurnaceBlock,
   pickBestFuelInInventory,
-} from "../perception/catalog.js";
+} from "../knowledge/items.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
+import { extractItemRichInfo } from "../observation/decode/items.js";
 import type { WorldMemory } from "../perception/memory.js";
 import {
   countInventoryItem,

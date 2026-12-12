@@ -31,8 +31,9 @@ import type { BlueprintKind, BlueprintManager, VoxelSpec } from "../motor/bluepr
 import type { DynamicRecipeRegistry } from "../perception/catalog.js";
 import type { WorldMemory } from "../perception/memory.js";
 import { captureHudSnapshot, summarizeInventory } from "../perception/sensors.js";
-import type { AuthMode, ProfileStore, SecretRedactor } from "../protocol/auth.js";
+import type { AuthMode, ProfileStore } from "../protocol/auth.js";
 import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
+import type { SecretRedactor } from "../shared/redaction.js";
 import { executeWorldQuery, type QueryKind } from "./query.js";
 
 export interface JoinServerParams {

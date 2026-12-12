@@ -19,11 +19,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildPerceptionFrame } from "../src/control/options.js";
 import { executeWorldQuery, type QueryKind } from "../src/control/query.js";
+import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { BlueprintManager } from "../src/motor/blueprint.js";
-import { DynamicRecipeRegistry, getMinecraftRegistry } from "../src/perception/catalog.js";
+import { DynamicRecipeRegistry } from "../src/perception/catalog.js";
 import { WorldMemory } from "../src/perception/memory.js";
-import { SecretRedactor } from "../src/protocol/auth.js";
 import { buildHandshake } from "../src/runtime/handshake.js";
+import { SecretRedactor } from "../src/shared/redaction.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GOLDEN_PATH = path.resolve(__dirname, "fixtures/characterization.golden.json");

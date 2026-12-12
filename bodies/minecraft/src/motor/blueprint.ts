@@ -10,7 +10,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { REPLACEABLE_BLOCK_NAMES } from "../perception/catalog.js";
+import { REPLACEABLE_BLOCK_NAMES } from "../knowledge/blocks.js";
 import { countInventoryItem } from "../perception/sensors.js";
 import type { BlueprintProgress } from "../perception/snapshot.js";
 import { placeBlockAtPosition } from "./blocks.js";

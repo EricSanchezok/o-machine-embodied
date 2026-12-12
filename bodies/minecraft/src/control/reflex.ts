@@ -15,7 +15,7 @@ import pathfinderPkg from "mineflayer-pathfinder";
 
 import { equipBestArmorAndShield } from "../motor/items.js";
 import { buildDoorAwareMovements } from "../motor/navigation.js";
-import { isHostileMob, NEUTRAL_MOB_NAMES, RANGED_HOSTILE_NAMES } from "../perception/catalog.js";
+import { isHostileMob, NEUTRAL_MOB_NAMES, RANGED_HOSTILE_NAMES } from "../knowledge/entities.js";
 import { computeEffectiveOxygen, findBestWeaponName } from "../perception/sensors.js";
 
 const { goals } = pathfinderPkg;

@@ -19,13 +19,12 @@ import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-import type { SecretRedactor } from "../protocol/auth.js";
+import { findBestSafeFood } from "../knowledge/items.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
+import { extractItemRichInfo, type ItemRichInfo } from "../observation/decode/items.js";
+import type { SecretRedactor } from "../shared/redaction.js";
 import {
   type DynamicRecipeRegistry,
-  extractItemRichInfo,
-  findBestSafeFood,
-  getMinecraftRegistry,
-  type ItemRichInfo,
   scanDynamicSmeltables,
   scanSalientCraftables,
 } from "./catalog.js";

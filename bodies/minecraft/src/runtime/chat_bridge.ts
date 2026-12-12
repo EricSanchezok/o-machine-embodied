@@ -9,11 +9,14 @@
 import { type BodySessionHandle, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
+import {
+  classifySystemMessage,
+  type SystemMessageKind,
+} from "../observation/decode/commands.js";
+import { stripMinecraftFormatting } from "../observation/decode/text.js";
 import type { WorldMemory } from "../perception/memory.js";
 import { findNearestHostiles } from "../perception/sensors.js";
-import type { SecretRedactor } from "../protocol/auth.js";
-import { classifySystemMessage, type SystemMessageKind } from "../protocol/commands.js";
-import { stripMinecraftFormatting } from "../protocol/text.js";
+import type { SecretRedactor } from "../shared/redaction.js";
 
 const AUTHME_CHAT_NOISE_PATTERN =
   /please\s+(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;

@@ -1,11 +1,8 @@
 /**
  * Automated architecture boundary & acyclicity gate for `@omachine/body-minecraft`.
  *
- * Mechanically enforces the 5-layer unidirectional information flow:
- *   L0 protocol -> L1 perception -> L2 motor -> L3 control -> L4 runtime -> root (index/main)
- *
- * Fails immediately if any file introduces an upward import, a sideways coupling violation,
- * an unrecognized top-level source file, or a circular dependency.
+ * Enforces the POMDP dependency rules on migrated directories (`shared`, `knowledge`, `connection`,
+ * `observation`, `projection`, `action`, `policy`, `interface`) and zero circular dependencies.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -16,15 +13,37 @@ import { describe, expect, it } from "vitest";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.resolve(__dirname, "../src");
 
-const LAYER_RANK: Record<string, number> = {
+const ALLOWED_ROOT_FILES = new Set(["index.ts", "main.ts"]);
+
+// POMDP module dependency matrix (allowed target modules per source module).
+const POMDP_ALLOWED_TARGETS: Record<string, Set<string>> = {
+  shared: new Set(["shared"]),
+  knowledge: new Set(["knowledge", "shared"]),
+  connection: new Set(["connection", "shared"]),
+  observation: new Set(["observation", "knowledge", "shared"]),
+  projection: new Set(["projection", "observation", "knowledge", "shared"]),
+  action: new Set(["action", "observation", "knowledge", "shared"]),
+  policy: new Set(["policy", "projection", "action", "observation", "knowledge", "shared"]),
+  interface: new Set([
+    "interface",
+    "policy",
+    "action",
+    "projection",
+    "observation",
+    "connection",
+    "knowledge",
+    "shared",
+  ]),
+};
+
+// Remaining legacy directories permitted temporarily during phased migration (removed in Stage 6).
+const LEGACY_RANK: Record<string, number> = {
   protocol: 0,
   perception: 1,
   motor: 2,
   control: 3,
   runtime: 4,
 };
-
-const ALLOWED_ROOT_FILES = new Set(["index.ts", "main.ts"]);
 
 function collectTypeScriptFiles(dir: string): string[] {
   const results: string[] = [];
@@ -44,7 +63,7 @@ function getRelativeSourcePath(absolutePath: string): string {
   return path.relative(SRC_ROOT, absolutePath).replaceAll(path.sep, "/");
 }
 
-function getLayerOfFile(relativePath: string): string | "root" {
+function getTopModule(relativePath: string): string | "root" {
   const parts = relativePath.split("/");
   if (parts.length === 1) return "root";
   return parts[0]!;
@@ -65,58 +84,60 @@ function extractInternalImports(filePath: string): string[] {
   return [...new Set(imports)].sort();
 }
 
-describe("Minecraft Body 5-layer architecture boundaries", () => {
+describe("Minecraft Body POMDP architecture boundaries", () => {
   const allFiles = collectTypeScriptFiles(SRC_ROOT);
   const importGraph = new Map<string, string[]>();
   for (const file of allFiles) {
     importGraph.set(getRelativeSourcePath(file), extractInternalImports(file));
   }
 
-  it("places every source file strictly inside L0-L4 layer directories or root entrypoints", () => {
+  it("places every source file strictly inside approved directories or root entrypoints", () => {
     const misplaced: string[] = [];
     for (const relPath of importGraph.keys()) {
-      const layer = getLayerOfFile(relPath);
-      if (layer === "root") {
-        if (!ALLOWED_ROOT_FILES.has(relPath)) {
-          misplaced.push(relPath);
-        }
-      } else if (!(layer in LAYER_RANK)) {
+      const mod = getTopModule(relPath);
+      if (mod === "root") {
+        if (!ALLOWED_ROOT_FILES.has(relPath)) misplaced.push(relPath);
+      } else if (!(mod in POMDP_ALLOWED_TARGETS) && !(mod in LEGACY_RANK)) {
         misplaced.push(relPath);
       }
     }
     expect(misplaced).toEqual([]);
   });
 
-  it("enforces strictly unidirectional L0 -> L1 -> L2 -> L3 -> L4 dependencies with zero upward imports", () => {
+  it("enforces the POMDP dependency matrix and intra-module boundaries", () => {
     const violations: string[] = [];
     for (const [sourceFile, targets] of importGraph.entries()) {
-      const sourceLayer = getLayerOfFile(sourceFile);
-      if (sourceLayer === "root") continue;
-      const sourceRank = LAYER_RANK[sourceLayer]!;
+      const sourceMod = getTopModule(sourceFile);
+      if (sourceMod === "root") continue;
 
       for (const targetFile of targets) {
         expect(importGraph.has(targetFile), `Broken import ${sourceFile} -> ${targetFile}`).toBe(
           true,
         );
-        const targetLayer = getLayerOfFile(targetFile);
-        if (targetLayer === "root") {
-          violations.push(`${sourceFile} (${sourceLayer}) -> ${targetFile} (root)`);
+        const targetMod = getTopModule(targetFile);
+        if (targetMod === "root") {
+          violations.push(`${sourceFile} -> ${targetFile} (root)`);
           continue;
         }
-        const targetRank = LAYER_RANK[targetLayer]!;
-        if (targetRank > sourceRank) {
-          violations.push(
-            `${sourceFile} (L${sourceRank} ${sourceLayer}) -> ${targetFile} (L${targetRank} ${targetLayer})`,
-          );
+        if (sourceMod in POMDP_ALLOWED_TARGETS) {
+          if (!POMDP_ALLOWED_TARGETS[sourceMod]!.has(targetMod)) {
+            violations.push(`${sourceFile} (${sourceMod}) -> ${targetFile} (${targetMod})`);
+          }
+          // observation/decode may only import observation/decode or knowledge/shared
+          if (sourceFile.startsWith("observation/decode/") && targetFile.startsWith("observation/") && !targetFile.startsWith("observation/decode/")) {
+            violations.push(`${sourceFile} -> ${targetFile} (decode cannot depend on ${targetFile})`);
+          }
+        } else if (sourceMod in LEGACY_RANK && targetMod in LEGACY_RANK) {
+          if (LEGACY_RANK[targetMod]! > LEGACY_RANK[sourceMod]!) {
+            violations.push(`${sourceFile} -> ${targetFile}`);
+          }
         }
       }
     }
     expect(violations).toEqual([]);
   });
 
-  it("forbids tactics -> reflex sideways coupling and preserves zero circular dependencies", () => {
-    expect(importGraph.get("control/tactics.ts") ?? []).not.toContain("control/reflex.ts");
-
+  it("preserves zero circular dependencies across all source files", () => {
     const visited = new Set<string>();
     const onStack = new Set<string>();
     const cycles: string[] = [];

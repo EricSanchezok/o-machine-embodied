@@ -14,27 +14,28 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { extractComponentPlainText } from "../protocol/text.js";
 import {
   canHarvestBlockDynamic,
   classifyInteractableBlock,
-  extractEntityDisplayName,
-  extractItemRichInfo,
-  getBreedingItemsForAnimal,
-  getMinecraftRegistry,
   type InteractableCategory,
   isContainerBlock,
   isDoorLikeBlock,
   isFurnaceBlock,
-  isHostileMob,
   isLogBlock,
+  MATURE_CROP_MAX_AGE,
+} from "../knowledge/blocks.js";
+import {
+  getBreedingItemsForAnimal,
+  isHostileMob,
   isPassiveFoodAnimal,
   isVehicleOrMount,
-  type ItemRichInfo,
-  MATURE_CROP_MAX_AGE,
   NEUTRAL_MOB_NAMES,
   RANGED_HOSTILE_NAMES,
-} from "./catalog.js";
+} from "../knowledge/entities.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
+import { extractEntityDisplayName } from "../observation/decode/entities.js";
+import { extractItemRichInfo, type ItemRichInfo } from "../observation/decode/items.js";
+import { extractComponentPlainText } from "../observation/decode/text.js";
 import type { WorldMemory } from "./memory.js";
 
 const ARMOR_TIER_RANKS: Record<string, number> = {

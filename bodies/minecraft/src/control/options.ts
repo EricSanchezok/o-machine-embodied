@@ -13,13 +13,9 @@
 import type { ActiveExecution, BodyPerceptionFrame, DiscreteOption } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
+import { isBedBlock, isFurnaceBlock, isLogBlock } from "../knowledge/blocks.js";
 import type { BlueprintManager } from "../motor/blueprint.js";
-import {
-  type DynamicRecipeRegistry,
-  isBedBlock,
-  isFurnaceBlock,
-  isLogBlock,
-} from "../perception/catalog.js";
+import type { DynamicRecipeRegistry } from "../perception/catalog.js";
 import type { WorldMemory } from "../perception/memory.js";
 import {
   type ChatCueRecord,
@@ -33,7 +29,7 @@ import {
   formatWorldSnapshotToFrame,
   senseWorldSnapshot,
 } from "../perception/snapshot.js";
-import type { SecretRedactor } from "../protocol/auth.js";
+import type { SecretRedactor } from "../shared/redaction.js";
 
 const MAX_CEREBELLUM_OPTIONS = 40;
 

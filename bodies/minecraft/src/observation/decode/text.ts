@@ -1,9 +1,8 @@
 /**
- * Layer 0 (`protocol/text.ts`) — Minecraft rich-text, 1.21.4 NBT component, and disconnect-reason
- * plain-text decoders.
+ * `observation/decode/text.ts` — Pure Minecraft rich-text, 1.21.4 NBT chat component,
+ * and disconnect-reason plain-text decoders.
  *
- * Pure utility module with zero internal dependencies. All higher layers decode server chat,
- * item names, entity holograms, scoreboards, and kick reasons through this single source.
+ * Boundary: `observation/decode` only. Zero imports outside `observation/decode`.
  */
 
 const MINECRAFT_FORMATTING_CODE_PATTERN = /§[0-9a-fk-or]/gi;
@@ -84,8 +83,8 @@ function collectComponentPlainText(node: unknown, parts: string[], depth: number
 }
 
 /**
- * Extracts clean plain text from strings, JSON chat components, or deeply nested
- * Minecraft 1.21.4 NBT compound chat components. Returns `""` for whitespace-only
+ * Extracts clean plain text from strings, JSON chat components, prismarine-chat objects, or
+ * deeply nested Minecraft 1.21.4 NBT compound chat components. Returns `""` for whitespace-only
  * decorative components instead of leaking raw NBT JSON.
  */
 export function extractComponentPlainText(raw: unknown): string {

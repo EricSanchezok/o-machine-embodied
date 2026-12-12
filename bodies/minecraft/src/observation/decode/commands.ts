@@ -1,10 +1,8 @@
 /**
- * Layer 0 (`protocol/commands.ts`) — Protocol-native Minecraft Brigadier command discovery
- * (`declare_commands`) and server system-message classification.
+ * `observation/decode/commands.ts` — Pure Brigadier `declare_commands` tree decoder and
+ * server system-message classifier.
  *
- * Pure and server-agnostic: discovers whatever commands the connected server genuinely
- * exposes to the current player without hardcoding any plugin or command name.
- * Imports only `./text.js`.
+ * Boundary: `observation/decode` only. Imports ONLY `./text.js`.
  */
 
 import { stripMinecraftFormatting } from "./text.js";
@@ -147,9 +145,6 @@ function formatCommandSignature(
 /**
  * Extracts deduplicated, currently permitted commands from Minecraft's native
  * Brigadier `declare_commands` packet.
- *
- * Strips redundant `namespace:command` aliases whenever the bare `command` is
- * present so token budgets stay lean while preserving full server discoverability.
  */
 export function extractAvailableCommands(
   packet: DeclareCommandsPacket | null | undefined,
@@ -212,8 +207,7 @@ export function extractAvailableCommands(
 }
 
 /**
- * Classifies a server `messagestr` line while ignoring regular player chat/whispers
- * (which are handled separately by `bot.on("chat")` and `bot.on("whisper")`).
+ * Classifies a server `messagestr` line while ignoring regular player chat/whispers.
  */
 export function classifySystemMessage(
   rawMessage: string,

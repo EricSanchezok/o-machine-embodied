@@ -11,6 +11,8 @@ import path from "node:path";
 import type { Bot } from "mineflayer";
 import { z } from "zod";
 
+import type { SecretRedactor } from "../shared/redaction.js";
+
 export const AuthModeSchema = z.enum(["offline", "microsoft"]);
 export type AuthMode = z.infer<typeof AuthModeSchema>;
 
@@ -25,30 +27,6 @@ export const ServerProfileSchema = z.object({
 export type ServerProfile = z.infer<typeof ServerProfileSchema>;
 
 const ProfilesFileSchema = z.record(z.string(), ServerProfileSchema);
-
-/**
- * Scrubs any known secret (e.g., AuthMe password) from strings before they can
- * ever reach logs, `body.perception`, `body.tool_result`, or `body.event`.
- */
-export class SecretRedactor {
-  private readonly registeredSecrets = new Set<string>();
-
-  register(secret?: string): void {
-    if (secret && secret.trim().length >= 3) {
-      this.registeredSecrets.add(secret);
-    }
-  }
-
-  scrub(text: string): string {
-    let sanitized = text;
-    for (const secret of this.registeredSecrets) {
-      if (sanitized.includes(secret)) {
-        sanitized = sanitized.split(secret).join("[REDACTED]");
-      }
-    }
-    return sanitized;
-  }
-}
 
 export class ProfileStore {
   readonly filePath: string;

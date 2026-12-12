@@ -10,6 +10,11 @@ import { buildPerceptionFrame } from "../src/control/options.js";
 import { executeWorldQuery } from "../src/control/query.js";
 import { MinecraftTactics } from "../src/control/tactics.js";
 import { dispatchMinecraftTool } from "../src/control/tools.js";
+import { canHarvestBlockDynamic, classifyInteractableBlock } from "../src/knowledge/blocks.js";
+import { isHostileMob, isVehicleOrMount } from "../src/knowledge/entities.js";
+import { findBestSafeFood, getSmeltOutput } from "../src/knowledge/items.js";
+import { searchAllRecipes } from "../src/knowledge/recipes.js";
+import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { findReachableBlocks, isDigSafe } from "../src/motor/blocks.js";
 import { BlueprintManager, generatePresetVoxels } from "../src/motor/blueprint.js";
 import {
@@ -18,19 +23,11 @@ import {
   computeDoorClearCenter,
   normalizeDoorWaypoints,
 } from "../src/motor/navigation.js";
-import {
-  canHarvestBlockDynamic,
-  classifyInteractableBlock,
-  DynamicRecipeRegistry,
-  extractEntityDisplayName,
-  extractItemRichInfo,
-  findBestSafeFood,
-  getMinecraftRegistry,
-  getSmeltOutput,
-  isHostileMob,
-  isVehicleOrMount,
-  searchAllRecipes,
-} from "../src/perception/catalog.js";
+import { classifySystemMessage, extractAvailableCommands } from "../src/observation/decode/commands.js";
+import { extractEntityDisplayName } from "../src/observation/decode/entities.js";
+import { extractItemRichInfo } from "../src/observation/decode/items.js";
+import { extractComponentPlainText, extractDisconnectReason } from "../src/observation/decode/text.js";
+import { DynamicRecipeRegistry } from "../src/perception/catalog.js";
 import { WorldMemory } from "../src/perception/memory.js";
 import {
   computeEffectiveLightLevel,
@@ -38,9 +35,8 @@ import {
   isWildTreeLog,
   selectExploreDirections,
 } from "../src/perception/sensors.js";
-import { performAuthMeHandshake, ProfileStore, SecretRedactor } from "../src/protocol/auth.js";
-import { classifySystemMessage, extractAvailableCommands } from "../src/protocol/commands.js";
-import { extractComponentPlainText, extractDisconnectReason } from "../src/protocol/text.js";
+import { performAuthMeHandshake, ProfileStore } from "../src/protocol/auth.js";
+import { SecretRedactor } from "../src/shared/redaction.js";
 import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
 import { MinecraftChatBridge } from "../src/runtime/chat_bridge.js";
 import { buildHandshake } from "../src/runtime/handshake.js";
@@ -295,11 +291,11 @@ describe("@omachine/body-minecraft v0.5", () => {
       },
       mcData,
     );
-    const doorSearch = searchAllRecipes(bot, serverRecipes, { query: "acacia_door" });
+    const doorSearch = searchAllRecipes(bot, serverRecipes.list(), { query: "acacia_door" });
     expect(doorSearch.results.some((r) => r.item === "acacia_door")).toBe(true);
-    const ladderSearch = searchAllRecipes(bot, serverRecipes, { query: "ladder" });
+    const ladderSearch = searchAllRecipes(bot, serverRecipes.list(), { query: "ladder" });
     expect(ladderSearch.results.some((r) => r.item === "ladder")).toBe(true);
-    const serverSearch = searchAllRecipes(bot, serverRecipes, { query: "brewery" });
+    const serverSearch = searchAllRecipes(bot, serverRecipes.list(), { query: "brewery" });
     expect(serverSearch.results.some((r) => r.source === "server" && r.item === "potion")).toBe(true);
 
     // 1.21.4 item components: custom_name, lore, and custom/vanilla enchantments!

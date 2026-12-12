@@ -18,11 +18,11 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import {
-  getMinecraftRegistry,
   isDoorLikeBlock,
   isHandOpenableDoorLike,
   REPLACEABLE_BLOCK_NAMES,
-} from "../perception/catalog.js";
+} from "../knowledge/blocks.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
 
 const { Movements } = pathfinderPkg;
 

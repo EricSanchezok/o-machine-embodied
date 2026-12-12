@@ -37,9 +37,15 @@ import {
   type JoinServerParams,
   type MinecraftToolHost,
 } from "../control/tools.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
 import { BlueprintManager } from "../motor/blueprint.js";
 import { attachDoorNavigationHelper } from "../motor/navigation.js";
-import { DynamicRecipeRegistry, getMinecraftRegistry } from "../perception/catalog.js";
+import {
+  type DeclareCommandsPacket,
+  extractAvailableCommands,
+} from "../observation/decode/commands.js";
+import { extractComponentPlainText, extractDisconnectReason } from "../observation/decode/text.js";
+import { DynamicRecipeRegistry } from "../perception/catalog.js";
 import { WorldMemory } from "../perception/memory.js";
 import {
   type ChatCueRecord,
@@ -49,12 +55,10 @@ import {
 import {
   performAuthMeHandshake,
   ProfileStore,
-  SecretRedactor,
   type ServerProfile,
 } from "../protocol/auth.js";
-import { type DeclareCommandsPacket, extractAvailableCommands } from "../protocol/commands.js";
 import { attachInventorySyncGuard } from "../protocol/inventory_sync.js";
-import { extractComponentPlainText, extractDisconnectReason } from "../protocol/text.js";
+import { SecretRedactor } from "../shared/redaction.js";
 import { MinecraftChatBridge } from "./chat_bridge.js";
 import { buildHandshake } from "./handshake.js";
 import {
