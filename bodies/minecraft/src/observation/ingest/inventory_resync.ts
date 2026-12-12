@@ -1,16 +1,20 @@
 /**
- * Layer 0 (`protocol/inventory_sync.ts`) — PaperMC 1.21.4 authoritative inventory synchronization.
+ * Observation Ingest (`observation/ingest/inventory_resync.ts`) — Active sensing guard for
+ * PaperMC 1.21.4 authoritative inventory synchronization.
  *
- * Paper 1.21.2–1.21.4 can leave client inventory slots stale after ground pickups or closing
- * 3x3 crafting/furnace/chest windows when incremental `set_player_inventory` / trailing
- * `set_slot` packets are missed. Calling Mineflayer's `bot._syncWindow(bot.inventory)` sends a
- * no-op `window_click` (`stateId: -1, slot: -999`), prompting Paper to immediately push back a
- * fresh authoritative 46-slot `window_items` snapshot (~20 ms, zero disconnect).
+ * Active-sensing boundary note: Although `syncInventoryWithServer` transmits a single no-op
+ * `window_click` packet (`stateId: -1, slot: -999`), it does NOT mutate Minecraft world state or
+ * perform a gameplay action; it strictly prompts Paper 1.21.2–1.21.4 to resend the authoritative
+ * 46-slot `window_items` snapshot (~20 ms, zero disconnect) whenever incremental `set_player_inventory`
+ * / trailing `set_slot` updates are missed after ground pickups or window closes.
  *
- * Pure protocol helper with zero internal dependencies.
+ * Responsibility: Keep Mineflayer's local `bot.inventory` state synchronized with server truth.
+ * Non-responsibility: Does NOT drop, equip, move, craft, or consume items.
  */
 
 import type { Bot } from "mineflayer";
+
+import { delay } from "../../shared/timing.js";
 
 interface InternalSyncBot {
   _syncWindow?: (window: unknown) => Promise<void>;
@@ -129,8 +133,4 @@ export function attachInventorySyncGuard(
   };
   bot.once("end", detach);
   return detach;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

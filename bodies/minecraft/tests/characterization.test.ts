@@ -18,10 +18,11 @@ import { Vec3 } from "vec3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildPerceptionFrame } from "../src/control/options.js";
-import { executeWorldQuery, type QueryKind } from "../src/control/query.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { BlueprintManager } from "../src/motor/blueprint.js";
-import { DynamicRecipeRegistry } from "../src/perception/catalog.js";
+import { executeWorldQuery, type QueryKind } from "../src/observation/read/query.js";
+import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
+import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldMemory } from "../src/perception/memory.js";
 import { buildHandshake } from "../src/runtime/handshake.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
@@ -342,15 +343,19 @@ async function captureBaselineBundle() {
     redactor,
   });
 
+  const queryStore = new ObservationStore({
+    redactor,
+    worldRecord: memory,
+    serverRecipes,
+  });
+  queryStore.setAvailableCommands(
+    ["help", "sit", "skills", "tpa <player>", "tpahere <player>"],
+    5,
+  );
+  queryStore.setActionBar("20/20 HP  20/20 Mana", FIXED_TIME_MS - 1_200);
   const queryContext = {
     bot,
-    memory,
-    serverRecipes,
-    getAvailableCommands: () => ({
-      commands: ["help", "sit", "skills", "tpa <player>", "tpahere <player>"],
-      totalCount: 5,
-    }),
-    getLastActionBar: () => ({ text: "20/20 HP  20/20 Mana", timestampMs: FIXED_TIME_MS - 1_200 }),
+    store: queryStore,
   };
 
   const kinds: QueryKind[] = [

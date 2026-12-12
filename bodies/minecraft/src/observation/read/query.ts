@@ -1,29 +1,29 @@
 /**
- * Layer 3 (`control/query.ts`) — Lossless System-2 read-only world discovery (`query` tool).
+ * Observation Read (`observation/read/query.ts`) — Lossless on-demand world discovery interface
+ * consumed by System-2 Brain's `query` tool.
  *
- * Delegates ALL live scanning downward to Layer 1 (`perception/sensors.ts` and
- * `perception/catalog.ts`) so System-2 `query` and System-1 snapshots share one single source of
- * truth with zero duplicated block/entity/container/window loops.
- *
- * Imports ONLY Layer 0 (`protocol/inventory_sync.ts`) and Layer 1 (`perception/*`).
- * Never imports `motor/`, `runtime/`, or peer L3 modules.
+ * Responsibility: Answer structured read-only queries (`recipes`, `blocks`, `entities`,
+ * `containers`, `inventory`, `commands`, `hud`, `window`) directly from Mineflayer live state,
+ * `ObservationStore`, and `knowledge/recipes.ts` (triggering active inventory resync on
+ * `inventory`/`recipes` queries).
+ * Non-responsibility: Does NOT mutate Minecraft world state, emit protocol tool results, or
+ * append action guidance (see Spec 0001).
  */
 
 import type { Bot } from "mineflayer";
 
-import { searchAllRecipes } from "../knowledge/recipes.js";
-import { getMinecraftRegistry } from "../knowledge/registry.js";
-import { extractItemRichInfo } from "../observation/decode/items.js";
-import type { DynamicRecipeRegistry } from "../perception/catalog.js";
-import type { WorldMemory } from "../perception/memory.js";
+import { searchAllRecipes } from "../../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { extractItemRichInfo } from "../decode/items.js";
+import { syncInventoryWithServer } from "../ingest/inventory_resync.js";
+import type { ObservationStore } from "../record/store.js";
 import {
   captureHudSnapshot,
   scanBlocksInRadius,
   scanEntitiesInRadius,
   scanNearbyContainers,
   summarizeOpenWindow,
-} from "../perception/sensors.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
+} from "./scans.js";
 
 export type QueryKind =
   | "recipes"
@@ -46,10 +46,7 @@ export interface QueryParams {
 
 export interface QueryContext {
   bot: Bot;
-  memory: WorldMemory;
-  serverRecipes: DynamicRecipeRegistry;
-  getAvailableCommands: () => { commands: string[]; totalCount: number };
-  getLastActionBar: () => { text: string; timestampMs: number } | null;
+  store: ObservationStore;
 }
 
 export interface QueryResult {
@@ -61,7 +58,7 @@ export async function executeWorldQuery(
   params: QueryParams,
   context: QueryContext,
 ): Promise<QueryResult> {
-  const { bot } = context;
+  const { bot, store } = context;
   const normalizedQuery = params.query?.trim().toLowerCase() ?? "";
   const radius = Math.max(1, Math.min(32, Math.round(params.radius ?? 16)));
   const limit = Math.max(1, Math.min(150, Math.round(params.limit ?? 40)));
@@ -72,7 +69,7 @@ export async function executeWorldQuery(
       await syncInventoryWithServer(bot);
       const { results, totalMatched, truncated } = searchAllRecipes(
         bot,
-        context.serverRecipes.list(),
+        store.serverRecipes.list(),
         {
           query: params.query,
           craftableOnly: params.craftable_only,
@@ -86,7 +83,7 @@ export async function executeWorldQuery(
           kind: "recipes",
           query: params.query ?? null,
           craftable_only: Boolean(params.craftable_only),
-          server_recipe_count: context.serverRecipes.size(),
+          server_recipe_count: store.serverRecipes.size(),
           total_matched: totalMatched,
           truncated,
           results,
@@ -138,7 +135,7 @@ export async function executeWorldQuery(
     }
 
     case "containers": {
-      const containers = scanNearbyContainers(bot, context.memory, {
+      const containers = scanNearbyContainers(bot, store.worldRecord, {
         radius,
         query: params.query,
       });
@@ -199,7 +196,7 @@ export async function executeWorldQuery(
     }
 
     case "commands": {
-      const { commands, totalCount } = context.getAvailableCommands();
+      const { commands, totalCount } = store.getAvailableCommands();
       const filteredCommands = normalizedQuery
         ? commands.filter((signature) => signature.toLowerCase().includes(normalizedQuery))
         : commands;
@@ -216,7 +213,7 @@ export async function executeWorldQuery(
     }
 
     case "hud": {
-      const hud = captureHudSnapshot(bot, context.getLastActionBar(), Date.now());
+      const hud = captureHudSnapshot(bot, store.getLastActionBar(), Date.now());
       return {
         summary: `HUD snapshot: action_bar=${hud.action_bar ?? "none"} | boss_bars=${hud.boss_bars.length} | scoreboard=${hud.scoreboard ? `${hud.scoreboard.title} (${hud.scoreboard.lines.length} lines)` : "none"}.`,
         data: {

@@ -15,19 +15,18 @@ import type { Bot } from "mineflayer";
 
 import { isBedBlock, isFurnaceBlock, isLogBlock } from "../knowledge/blocks.js";
 import type { BlueprintManager } from "../motor/blueprint.js";
-import type { DynamicRecipeRegistry } from "../perception/catalog.js";
+import { getPickaxeTier, hasUnequippedBetterGear } from "../observation/read/sensors.js";
+import type { ObservedEvent } from "../observation/record/event_log.js";
+import type { DynamicRecipeRegistry } from "../observation/record/server_recipes.js";
 import type { WorldMemory } from "../perception/memory.js";
 import {
-  type ChatCueRecord,
-  getPickaxeTier,
-  hasUnequippedBetterGear,
   pickDynamicShareableItems,
   selectExploreDirections,
 } from "../perception/sensors.js";
 import {
-  type ConnectedWorldSnapshot,
   formatWorldSnapshotToFrame,
-  senseWorldSnapshot,
+  type ProjectedWorldSnapshot,
+  senseProjectedSnapshot,
 } from "../perception/snapshot.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 
@@ -42,7 +41,7 @@ export interface PerceptionContext {
   serverRecipes?: DynamicRecipeRegistry;
   activeExecution: ActiveExecution | null;
   currentDirectiveRevision?: number;
-  recentCues: readonly ChatCueRecord[];
+  recentCues: readonly ObservedEvent[];
   lastActionBar?: { text: string; timestampMs: number } | null;
   lastGiftTossAtMs?: number;
   redactor: SecretRedactor;
@@ -56,7 +55,7 @@ export function buildPerceptionFrame(context: PerceptionContext): BodyPerception
   const blueprintProgress =
     context.bot && context.bot.entity ? context.blueprints.evaluateProgress(context.bot) : null;
 
-  const snapshot = senseWorldSnapshot({
+  const snapshot = senseProjectedSnapshot({
     sequence: context.sequence,
     bot: context.bot,
     serverLabel: context.serverLabel,
@@ -78,7 +77,7 @@ export function buildPerceptionFrame(context: PerceptionContext): BodyPerception
 /**
  * Projects a live `ConnectedWorldSnapshot` into <= 40 crisp, orthogonal System-1 affordances.
  */
-export function buildDynamicOptions(snapshot: ConnectedWorldSnapshot): DiscreteOption[] {
+export function buildDynamicOptions(snapshot: ProjectedWorldSnapshot): DiscreteOption[] {
   const options: DiscreteOption[] = [];
   const seenOptionIds = new Set<string>();
 

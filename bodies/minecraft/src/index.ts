@@ -15,9 +15,22 @@ export * from "./observation/decode/commands.js";
 export * from "./observation/decode/entities.js";
 export * from "./observation/decode/items.js";
 export * from "./observation/decode/text.js";
+export * from "./observation/ingest/chat.js";
+export * from "./observation/ingest/inventory_resync.js";
+export * from "./observation/ingest/packets.js";
+export * from "./observation/ingest/world_events.js";
+export * from "./observation/read/query.js";
+export * from "./observation/read/scans.js";
+export * from "./observation/read/sensors.js";
+export * from "./observation/read/snapshot.js";
+export * from "./observation/record/event_log.js";
+export * from "./observation/record/server_recipes.js";
+export * from "./observation/record/store.js";
+export * from "./observation/record/world_record.js";
+export * from "./observation/view/viewer.js";
+export * from "./observation/view/vision.js";
 
 export * from "./protocol/auth.js";
-export * from "./protocol/inventory_sync.js";
 
 export * from "./perception/catalog.js";
 export * from "./perception/memory.js";
@@ -33,7 +46,6 @@ export * from "./motor/items.js";
 export * from "./motor/navigation.js";
 
 export * from "./control/options.js";
-export * from "./control/query.js";
 export * from "./control/reflex.js";
 export * from "./control/tactics.js";
 export * from "./control/tools.js";
@@ -41,5 +53,3 @@ export * from "./control/tools.js";
 export * from "./runtime/adapter.js";
 export * from "./runtime/chat_bridge.js";
 export * from "./runtime/handshake.js";
-export * from "./runtime/viewer.js";
-export * from "./runtime/vision.js";

@@ -37,36 +37,30 @@ import {
   type JoinServerParams,
   type MinecraftToolHost,
 } from "../control/tools.js";
-import { getMinecraftRegistry } from "../knowledge/registry.js";
 import { BlueprintManager } from "../motor/blueprint.js";
 import { attachDoorNavigationHelper } from "../motor/navigation.js";
+import { extractDisconnectReason } from "../observation/decode/text.js";
+import { attachInventorySyncGuard } from "../observation/ingest/inventory_resync.js";
+import { attachPacketIngest } from "../observation/ingest/packets.js";
+import { attachWorldEventIngest } from "../observation/ingest/world_events.js";
+import { detectBiomeName } from "../observation/read/sensors.js";
+import { ObservationStore } from "../observation/record/store.js";
 import {
-  type DeclareCommandsPacket,
-  extractAvailableCommands,
-} from "../observation/decode/commands.js";
-import { extractComponentPlainText, extractDisconnectReason } from "../observation/decode/text.js";
-import { DynamicRecipeRegistry } from "../perception/catalog.js";
+  startPrismarineViewer,
+  type ViewerCameraMode,
+  type ViewerHandle,
+} from "../observation/view/viewer.js";
+import { MinecraftVisionCapturer, resolveRequestedStreams } from "../observation/view/vision.js";
 import { WorldMemory } from "../perception/memory.js";
-import {
-  type ChatCueRecord,
-  detectBiomeName,
-  findNearestHostiles,
-} from "../perception/sensors.js";
 import {
   performAuthMeHandshake,
   ProfileStore,
   type ServerProfile,
 } from "../protocol/auth.js";
-import { attachInventorySyncGuard } from "../protocol/inventory_sync.js";
 import { SecretRedactor } from "../shared/redaction.js";
+import { sleepAbortable } from "../shared/timing.js";
 import { MinecraftChatBridge } from "./chat_bridge.js";
 import { buildHandshake } from "./handshake.js";
-import {
-  startPrismarineViewer,
-  type ViewerCameraMode,
-  type ViewerHandle,
-} from "./viewer.js";
-import { MinecraftVisionCapturer, resolveRequestedStreams } from "./vision.js";
 
 export interface MinecraftAdapterOptions {
   bodyId?: string;
@@ -86,8 +80,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly profiles: ProfileStore;
   private readonly redactor = new SecretRedactor();
   private readonly memory = new WorldMemory();
+  private readonly observationStore: ObservationStore;
   private readonly blueprints = new BlueprintManager();
-  private readonly serverRecipes = new DynamicRecipeRegistry();
   private readonly tactics = new MinecraftTactics();
   private readonly chatBridge: MinecraftChatBridge;
   private readonly viewerPort?: number;
@@ -103,22 +97,18 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private detachReflexes: (() => void) | null = null;
   private detachInventorySync: (() => void) | null = null;
   private detachDoorNavigation: (() => void) | null = null;
+  private detachPacketIngest: (() => void) | null = null;
+  private detachChatIngest: (() => void) | null = null;
+  private detachWorldEvents: (() => void) | null = null;
   private serverLabel: string | null = null;
-  private recentCues: ChatCueRecord[] = [];
-  private lastActionBar: { text: string; timestampMs: number } | null = null;
   private sequence = 0;
   private lastDirectiveRevision = 0;
   private lastCommandAtMs = 0;
-  private lastLowHealthAlertMs = 0;
-  private lastTeammateHurtCueMs = 0;
-  private lastScenicPhase: string | null = null;
   private lastGiftTossAtMs = 0;
   private lastPerceptionEmitMs = 0;
   private minPerceptionIntervalMs = 200;
   private activeSession: BodySessionHandle | null = null;
 
-  private availableCommands: string[] = [];
-  private totalCommandCount = 0;
   private lastKickReason: string | null = null;
   private lastDisconnectReason: string | null = null;
   private intentionalDisconnect = false;
@@ -128,6 +118,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     super();
     this.bodyId = options.bodyId ?? "minecraft";
     this.profiles = new ProfileStore(options.profilesFile);
+    this.observationStore = new ObservationStore({
+      redactor: this.redactor,
+      worldRecord: this.memory,
+    });
     this.viewerPort = options.viewerPort;
     this.defaultCamera =
       options.defaultCamera ?? (options.firstPerson ? "first_person" : "overview");
@@ -144,16 +138,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.chatBridge = new MinecraftChatBridge({
       getBot: () => this.bot,
       getActiveSession: () => this.activeSession,
-      getMemory: () => this.memory,
+      getObservationStore: () => this.observationStore,
       getRedactor: () => this.redactor,
       getActiveOptionId: () => this.tactics.getActiveExecution(this.bot)?.action_id ?? null,
       isAuthHandshakeInProgress: () => this.authHandshakeInProgress,
-      pushCue: (text, isPlayerChat) => this.pushCue(text, isPlayerChat),
       requestPerceptionEmit: () => {
         void this.emitPerceptionIfReady();
-      },
-      setLastActionBar: (entry) => {
-        this.lastActionBar = entry;
       },
       log: (message) => this.log(message),
     });
@@ -179,6 +169,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.memory;
   }
 
+  getObservationStore(): ObservationStore {
+    return this.observationStore;
+  }
+
   getBlueprints(): BlueprintManager {
     return this.blueprints;
   }
@@ -191,19 +185,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.redactor;
   }
 
-  getServerRecipes(): DynamicRecipeRegistry {
-    return this.serverRecipes;
-  }
-
-  getLastActionBar(): { text: string; timestampMs: number } | null {
-    return this.lastActionBar;
-  }
-
   getAvailableCommands(): { commands: string[]; totalCount: number } {
-    return {
-      commands: [...this.availableCommands],
-      totalCount: this.totalCommandCount,
-    };
+    return this.observationStore.getAvailableCommands();
   }
 
   getOnlinePlayers(): string[] {
@@ -226,7 +209,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   prunePlayerChatCues(): void {
-    this.recentCues = this.recentCues.filter((cue) => !cue.isPlayerChat);
+    this.observationStore.eventLog.prunePlayerChat();
   }
 
   async runBrainAction<T>(
@@ -255,14 +238,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   pushCue(text: string, isPlayerChat = false): void {
-    this.recentCues.push({
-      text: this.redactor.scrub(text),
-      timestampMs: unixNowMs(),
-      isPlayerChat,
-    });
-    if (this.recentCues.length > 24) {
-      this.recentCues = this.recentCues.slice(-12);
-    }
+    this.observationStore.eventLog.push(text, isPlayerChat);
   }
 
   async onExecute(command: BodyExecuteCommand): Promise<BodyExecuteAck> {
@@ -341,11 +317,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       serverLabel: this.serverLabel,
       memory: this.memory,
       blueprints: this.blueprints,
-      serverRecipes: this.serverRecipes,
+      serverRecipes: this.observationStore.serverRecipes,
       activeExecution: this.tactics.getActiveExecution(this.bot),
       currentDirectiveRevision: this.lastDirectiveRevision,
-      recentCues: this.recentCues,
-      lastActionBar: this.lastActionBar,
+      recentCues: this.observationStore.eventLog.list(),
+      lastActionBar: this.observationStore.getLastActionBar(),
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
     });
@@ -471,11 +447,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       serverLabel: this.serverLabel,
       memory: this.memory,
       blueprints: this.blueprints,
-      serverRecipes: this.serverRecipes,
+      serverRecipes: this.observationStore.serverRecipes,
       activeExecution: this.tactics.getActiveExecution(this.bot),
       currentDirectiveRevision: this.lastDirectiveRevision,
-      recentCues: this.recentCues,
-      lastActionBar: this.lastActionBar,
+      recentCues: this.observationStore.eventLog.list(),
+      lastActionBar: this.observationStore.getLastActionBar(),
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
     });
@@ -549,41 +525,13 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     bot.loadPlugin(pvpPkg.plugin);
     bot.loadPlugin(toolPkg.plugin);
 
-    this.availableCommands = [];
-    this.totalCommandCount = 0;
-    this.serverRecipes.clear();
-    this.lastActionBar = null;
+    this.observationStore.clearConnectionState();
     this.lastKickReason = null;
     this.lastDisconnectReason = null;
     this.intentionalDisconnect = false;
 
-    const rawClient = (
-      bot as unknown as {
-        _client?: { on?: (event: string, listener: (packet: unknown) => void) => void };
-      }
-    )._client;
-    rawClient?.on?.("declare_commands", (packet) => {
-      const extracted = extractAvailableCommands(packet as DeclareCommandsPacket, 250);
-      this.availableCommands = extracted.commands;
-      this.totalCommandCount = extracted.totalCount;
-    });
-    rawClient?.on?.("declare_recipes", (packet) => {
-      this.serverRecipes.ingestPacket("declare_recipes", packet, getMinecraftRegistry(bot));
-    });
-    rawClient?.on?.("recipe_book_add", (packet) => {
-      this.serverRecipes.ingestPacket("recipe_book_add", packet, getMinecraftRegistry(bot));
-    });
-    rawClient?.on?.("action_bar", (packet) => {
-      if (packet && typeof packet === "object") {
-        const plainText = extractComponentPlainText((packet as { text?: unknown }).text ?? packet);
-        if (plainText) {
-          this.lastActionBar = {
-            text: this.redactor.scrub(plainText).slice(0, 140),
-            timestampMs: unixNowMs(),
-          };
-        }
-      }
-    });
+    this.detachPacketIngest?.();
+    this.detachPacketIngest = attachPacketIngest(bot, this.observationStore, this.redactor);
 
     const earlyMessages: string[] = [];
     const onEarlyMessage = (message: string) => {
@@ -631,7 +579,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
     this.bot = bot;
     this.serverLabel = `${host}:${port}`;
-    this.recentCues = [];
+    this.observationStore.eventLog.clear();
     this.memory.reset();
     this.blueprints.clear();
     this.memory.setLandmark("spawn", bot.entity.position, "spawn", "Initial spawn point");
@@ -692,6 +640,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
 
     const position = bot.entity.position;
+    const { commands: availableCommands, totalCount: totalCommands } =
+      this.observationStore.getAvailableCommands();
     return {
       connected: true,
       server: this.serverLabel,
@@ -704,9 +654,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       health: Math.round(bot.health ?? 20),
       food: Math.round(bot.food ?? 20),
       online_players: this.getOnlinePlayers(),
-      available_commands: [...this.availableCommands],
-      total_commands: this.totalCommandCount,
-      server_recipe_count: this.serverRecipes.size(),
+      available_commands: availableCommands,
+      total_commands: totalCommands,
+      server_recipe_count: this.observationStore.serverRecipes.size(),
       vision_ready: this.isVisionReady(),
       viewer_url: viewerUrl,
     };
@@ -716,10 +666,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.intentionalDisconnect = true;
     this.tactics.stopAll(this.bot);
     this.chatBridge.clearPendingTimers();
-    this.availableCommands = [];
-    this.totalCommandCount = 0;
-    this.serverRecipes.clear();
-    this.lastActionBar = null;
+    this.observationStore.clearConnectionState();
     this.detachAllBotHooks();
     this.visionCapturer.close();
     if (this.viewer) {
@@ -742,7 +689,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       : "Already in Lobby.";
   }
 
-  private detachAllBotHooks(): void {
+  private detachAllBotHooks(includePacketIngest = true): void {
     if (this.detachReflexes) {
       this.detachReflexes();
       this.detachReflexes = null;
@@ -755,10 +702,22 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.detachDoorNavigation();
       this.detachDoorNavigation = null;
     }
+    if (this.detachChatIngest) {
+      this.detachChatIngest();
+      this.detachChatIngest = null;
+    }
+    if (this.detachWorldEvents) {
+      this.detachWorldEvents();
+      this.detachWorldEvents = null;
+    }
+    if (includePacketIngest && this.detachPacketIngest) {
+      this.detachPacketIngest();
+      this.detachPacketIngest = null;
+    }
   }
 
   private wireBotEvents(bot: Bot): void {
-    this.detachAllBotHooks();
+    this.detachAllBotHooks(false);
 
     this.detachInventorySync = attachInventorySyncGuard(bot, () => {
       void this.emitPerceptionIfReady();
@@ -779,117 +738,36 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
     });
 
-    bot.on("chat", (username, message) => {
-      if (username === bot.username) return;
-      this.chatBridge.handleIncomingPlayerChat(username, message, "chat");
-    });
+    this.detachChatIngest = this.chatBridge.attach(bot);
 
-    bot.on("whisper", (username, message) => {
-      if (username === bot.username) return;
-      this.chatBridge.handleIncomingPlayerChat(username, message, "whisper");
-    });
-
-    bot.on("messagestr", (message, messagePosition) => {
-      this.chatBridge.handleIncomingSystemMessage(message, messagePosition);
+    this.detachWorldEvents = attachWorldEventIngest(bot, this.observationStore, {
+      onObservedChange: () => {
+        void this.emitPerceptionIfReady();
+      },
+      onLowHealth: ({ health, threatNote }) => {
+        void this.activeSession?.emitEvent({
+          event_kind: "alert",
+          code: "low_health_danger",
+          urgency: health <= 4 ? "urgent" : "high",
+          halt_cerebellum: false,
+          summary: `Low health warning (${Math.round(health)}/20 HP, ${threatNote}).`,
+        });
+      },
+      onDeath: () => {
+        this.tactics.stopAll(bot);
+        void this.activeSession?.emitEvent({
+          event_kind: "alert",
+          code: "low_health_danger",
+          urgency: "high",
+          halt_cerebellum: true,
+          summary: "Minecraft avatar died and respawned (death coordinates saved as 'last_death').",
+        });
+      },
     });
 
     bot.on("kicked", (reason) => {
       this.lastKickReason = this.redactor.scrub(extractDisconnectReason(reason));
       this.log(`Kicked by server: ${this.lastKickReason}`);
-    });
-
-    bot.on("entityHurt", (entity) => {
-      if (!bot.entity || !entity || entity === bot.entity || entity.type !== "player") return;
-      const username = (entity as unknown as { username?: string }).username;
-      if (!username || username === bot.username) return;
-      const distanceMeters = entity.position.distanceTo(bot.entity.position);
-      const nowMs = unixNowMs();
-      if (distanceMeters <= 24 && nowMs - this.lastTeammateHurtCueMs > 4_000) {
-        this.lastTeammateHurtCueMs = nowMs;
-        this.pushCue(
-          `Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`,
-        );
-        void this.emitPerceptionIfReady();
-      }
-    });
-
-    bot.on("playerCollect", (collector, collected) => {
-      if (!bot.entity || collector.id !== bot.entity.id) return;
-      const droppedItem = (
-        collected as unknown as { getDroppedItem?: () => { name?: string } | null }
-      ).getDroppedItem?.();
-      if (!droppedItem?.name) return;
-      for (const [username, player] of Object.entries(bot.players)) {
-        if (username === bot.username || !player.entity) continue;
-        if (player.entity.position.distanceTo(bot.entity.position) <= 8) {
-          this.pushCue(`Picked up ${droppedItem.name} near ${username}`);
-          void this.emitPerceptionIfReady();
-          break;
-        }
-      }
-    });
-
-    bot.on("time", () => {
-      if (!bot.entity) return;
-      const wrappedTick = (((bot.time?.timeOfDay ?? 0) % 24_000) + 24_000) % 24_000;
-      const scenicPhase =
-        wrappedTick >= 11_800 && wrappedTick < 13_400
-          ? "sunset"
-          : wrappedTick >= 23_000 || wrappedTick < 900
-            ? "dawn"
-            : "other";
-      if (scenicPhase !== "other" && scenicPhase !== this.lastScenicPhase) {
-        this.lastScenicPhase = scenicPhase;
-        const biome = detectBiomeName(bot, bot.entity.position);
-        this.pushCue(
-          scenicPhase === "sunset"
-            ? `Golden sunset starting over ${biome}`
-            : `Sunrise breaking over ${biome}`,
-        );
-      } else if (scenicPhase === "other") {
-        this.lastScenicPhase = "other";
-      }
-    });
-
-    bot.on("health", () => {
-      const currentHealth = bot.health ?? 20;
-      const nowMs = unixNowMs();
-      if (currentHealth <= 8 && nowMs - this.lastLowHealthAlertMs > 8_000) {
-        this.lastLowHealthAlertMs = nowMs;
-        const hostiles = findNearestHostiles(bot, 14);
-        const threatNote = hostiles[0]
-          ? `nearest hostile: ${hostiles[0].display_name ?? hostiles[0].name} at ${hostiles[0].distance.toFixed(1)}m`
-          : "environmental/fall damage";
-        this.pushCue(`Low health (${Math.round(currentHealth)}/20 HP, ${threatNote})`);
-        void this.emitPerceptionIfReady();
-        void this.activeSession?.emitEvent({
-          event_kind: "alert",
-          code: "low_health_danger",
-          urgency: currentHealth <= 4 ? "urgent" : "high",
-          halt_cerebellum: false,
-          summary: `Low health warning (${Math.round(currentHealth)}/20 HP, ${threatNote}).`,
-        });
-      }
-    });
-
-    bot.on("death", () => {
-      if (bot.entity) {
-        this.memory.setLandmark(
-          "last_death",
-          bot.entity.position,
-          "death",
-          "Dropped gear location",
-        );
-      }
-      this.tactics.stopAll(bot);
-      this.pushCue("Avatar died and respawned; gear location saved as landmark 'last_death'.");
-      void this.activeSession?.emitEvent({
-        event_kind: "alert",
-        code: "low_health_danger",
-        urgency: "high",
-        halt_cerebellum: true,
-        summary: "Minecraft avatar died and respawned (death coordinates saved as 'last_death').",
-      });
     });
 
     bot.on("end", (endReason) => {
@@ -899,10 +777,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.lastKickReason ?? this.redactor.scrub(extractDisconnectReason(endReason));
       this.tactics.stopAll(bot);
       this.chatBridge.clearPendingTimers();
-      this.availableCommands = [];
-      this.totalCommandCount = 0;
-      this.serverRecipes.clear();
-      this.lastActionBar = null;
+      this.observationStore.clearConnectionState();
       this.detachAllBotHooks();
       this.visionCapturer.close();
       if (this.viewer) {
@@ -929,22 +804,4 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.log(`Mineflayer error: ${error.message}`);
     });
   }
-}
-
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve();
-      return;
-    }
-    const timeoutHandle = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timeoutHandle);
-      resolve();
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

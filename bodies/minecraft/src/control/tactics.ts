@@ -30,13 +30,13 @@ import {
   navigateToGoal,
   tryEscapePitOrWater,
 } from "../motor/navigation.js";
-import type { WorldMemory } from "../perception/memory.js";
+import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
 import {
   countInventoryItem,
   findBestWeaponName,
   findNearestHostiles,
-} from "../perception/sensors.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
+} from "../observation/read/sensors.js";
+import type { WorldMemory } from "../perception/memory.js";
 
 const { goals } = pathfinderPkg;
 

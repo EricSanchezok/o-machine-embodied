@@ -16,7 +16,7 @@ import {
   findBestWeaponName,
   findNearestHostiles,
   type HostileInfo,
-} from "../perception/sensors.js";
+} from "../observation/read/sensors.js";
 import { equipBestArmorAndShield } from "./items.js";
 import { buildDoorAwareMovements } from "./navigation.js";
 

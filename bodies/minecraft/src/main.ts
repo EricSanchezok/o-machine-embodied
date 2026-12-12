@@ -22,8 +22,8 @@ import {
   StdioTransport,
 } from "@omachine/body-sdk";
 
+import type { ViewerCameraMode } from "./observation/view/viewer.js";
 import { MinecraftBodyAdapter } from "./runtime/adapter.js";
-import type { ViewerCameraMode } from "./runtime/viewer.js";
 
 function parseCliArgs(argv: string[]): {
   transport: "reverse-ws" | "stdio";

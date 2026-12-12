@@ -1,9 +1,12 @@
 /**
- * Zero-native-canvas live 3D WebGL `prismarine-viewer` HTTP + Socket.IO + SSE server
- * featuring a 60 FPS browser-side cinema camera gimbal (eliminating prismarine-viewer's
- * overlapping TWEEN jitter and third-person head-whip), instant zero-lag virtual camera
- * overrides for on-demand multi-angle VLM vision, and dynamic Minecraft sky/weather
- * WebGL atmosphere without patching `node_modules`.
+ * Observation View (`observation/view/viewer.ts`) — Optional zero-native-canvas live 3D WebGL
+ * `prismarine-viewer` HTTP + Socket.IO + SSE server featuring a 60 FPS browser-side cinema camera
+ * gimbal, instant virtual camera overrides for on-demand multi-angle VLM vision, and dynamic
+ * Minecraft sky/weather WebGL atmosphere without patching `node_modules`.
+ *
+ * Responsibility: Render live 3D visual streams of the observed Mineflayer world.
+ * Non-responsibility: Does NOT control avatar gameplay actions, modify world records, or own
+ * session transport lifecycle.
  */
 
 import http from "node:http";

@@ -28,13 +28,14 @@ import {
   executeAtomicAction,
 } from "../motor/actions.js";
 import type { BlueprintKind, BlueprintManager, VoxelSpec } from "../motor/blueprint.js";
-import type { DynamicRecipeRegistry } from "../perception/catalog.js";
+import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
+import { executeWorldQuery, type QueryKind } from "../observation/read/query.js";
+import { captureHudSnapshot } from "../observation/read/scans.js";
+import { summarizeInventory } from "../observation/read/sensors.js";
+import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldMemory } from "../perception/memory.js";
-import { captureHudSnapshot, summarizeInventory } from "../perception/sensors.js";
 import type { AuthMode, ProfileStore } from "../protocol/auth.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
 import type { SecretRedactor } from "../shared/redaction.js";
-import { executeWorldQuery, type QueryKind } from "./query.js";
 
 export interface JoinServerParams {
   host?: string;
@@ -51,13 +52,11 @@ export interface MinecraftToolHost {
   getBot(): Bot | null;
   getServerLabel(): string | null;
   getMemory(): WorldMemory;
+  getObservationStore(): ObservationStore;
   getBlueprints(): BlueprintManager;
   getProfiles(): ProfileStore;
   getRedactor(): SecretRedactor;
-  getServerRecipes(): DynamicRecipeRegistry;
-  getAvailableCommands(): { commands: string[]; totalCount: number };
   getOnlinePlayers(): string[];
-  getLastActionBar(): { text: string; timestampMs: number } | null;
   isVisionReady(): boolean;
   getLastDisconnectReason(): string | null;
   sendCommandAndCapture(command: string, maxWaitMs?: number): Promise<string[]>;
@@ -222,9 +221,13 @@ export async function dispatchMinecraftTool(
         }));
         const respawnLandmark = host.getMemory().getLandmark("respawn");
         const { commands: availableCommands, totalCount: totalCommands } =
-          host.getAvailableCommands();
+          host.getObservationStore().getAvailableCommands();
         const onlinePlayers = host.getOnlinePlayers();
-        const hud = captureHudSnapshot(bot, host.getLastActionBar(), Date.now());
+        const hud = captureHudSnapshot(
+          bot,
+          host.getObservationStore().getLastActionBar(),
+          Date.now(),
+        );
         return okToolResult(
           command.call_id,
           `Connected to ${host.getServerLabel()} as ${bot.username} at (${Math.round(position.x)}, ${Math.round(position.y)}, ${Math.round(position.z)}) hp=${Math.round(bot.health)}/20 food=${Math.round(bot.food)}/20 | online_players=${onlinePlayers.length} | commands=${availableCommands.length}/${totalCommands}.`,
@@ -312,10 +315,7 @@ export async function dispatchMinecraftTool(
           },
           {
             bot,
-            memory: host.getMemory(),
-            serverRecipes: host.getServerRecipes(),
-            getAvailableCommands: () => host.getAvailableCommands(),
-            getLastActionBar: () => host.getLastActionBar(),
+            store: host.getObservationStore(),
           },
         );
         return okToolResult(command.call_id, redactor.scrub(result.summary), result.data);

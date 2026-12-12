@@ -1,13 +1,10 @@
 /**
- * Built-in zero-idle-CPU multi-angle headless WebGL vision capturer for `@omachine/body-minecraft`.
+ * Observation View (`observation/view/vision.ts`) — Optional zero-idle-CPU multi-angle headless
+ * WebGL vision capturer for `@omachine/body-minecraft`.
  *
- * Lazily spawns a local headless Chrome/Chromium CDP tab against the in-process `prismarine-viewer`
- * server ONLY when `observe(include_media=true)` or `body.sense(include_media=true)` is requested,
- * auto-closes after an idle timeout to reclaim resources, and supports 3 standard streams:
- * - `pov_first_person`: Avatar eye-level POV (`yaw`, `pitch`).
- * - `pov_overview`: Elevated diagonal third-person drone view (auto-shortened indoors).
- * - `pov_surround`: 1-image 360° 2×2 labeled mosaic (`FRONT`, `RIGHT`, `BACK`, `LEFT`) composited
- *   inside the same Chrome page via an offscreen `<canvas>` (zero native C++ deps).
+ * Responsibility: Lazily capture `pov_first_person`, `pov_overview`, and `pov_surround` JPEGs
+ * against the local `prismarine-viewer` server when requested by `body.sense(include_media=true)`.
+ * Non-responsibility: Does NOT run background gameplay loops or emit protocol messages.
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -18,6 +15,7 @@ import path from "node:path";
 import type { Bot } from "mineflayer";
 import WebSocket from "ws";
 
+import { delay } from "../../shared/timing.js";
 import {
   computeThirdPersonPose,
   type ViewerHandle,
@@ -414,9 +412,9 @@ export class MinecraftVisionCapturer {
     // Wait for Socket.IO connection + initial Three.js world chunks to upload and render.
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline && !viewer.hasClient(this.clientId)) {
-      await sleep(100);
+      await delay(100);
     }
-    await sleep(1_400);
+    await delay(1_400);
   }
 
   private async captureSingleStream(
@@ -434,14 +432,14 @@ export class MinecraftVisionCapturer {
         pitch: bot.entity.pitch,
         showSelf: false,
       });
-      await sleep(140);
+      await delay(140);
       return this.snapJpeg(84);
     }
 
     if (streamId === "pov_overview") {
       const pose = computeThirdPersonPose(bot, "overview");
       viewer.setClientCamera(this.clientId, pose);
-      await sleep(160);
+      await delay(160);
       return this.snapJpeg(84);
     }
 
@@ -465,7 +463,7 @@ export class MinecraftVisionCapturer {
         showSelf: false,
       };
       viewer.setClientCamera(this.clientId, pose);
-      await sleep(120);
+      await delay(120);
       const b64 = await this.snapBase64(76);
       if (b64) {
         panelsB64.push({ label: q.label, b64 });
@@ -558,11 +556,7 @@ async function waitForHttpJson(url: string, timeoutMs: number): Promise<boolean>
     } catch {
       // retry
     }
-    await sleep(200);
+    await delay(200);
   }
   return false;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

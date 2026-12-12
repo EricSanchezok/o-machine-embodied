@@ -7,7 +7,6 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildPerceptionFrame } from "../src/control/options.js";
-import { executeWorldQuery } from "../src/control/query.js";
 import { MinecraftTactics } from "../src/control/tactics.js";
 import { dispatchMinecraftTool } from "../src/control/tools.js";
 import { canHarvestBlockDynamic, classifyInteractableBlock } from "../src/knowledge/blocks.js";
@@ -27,19 +26,14 @@ import { classifySystemMessage, extractAvailableCommands } from "../src/observat
 import { extractEntityDisplayName } from "../src/observation/decode/entities.js";
 import { extractItemRichInfo } from "../src/observation/decode/items.js";
 import { extractComponentPlainText, extractDisconnectReason } from "../src/observation/decode/text.js";
-import { DynamicRecipeRegistry } from "../src/perception/catalog.js";
-import { WorldMemory } from "../src/perception/memory.js";
+import { executeWorldQuery } from "../src/observation/read/query.js";
 import {
   computeEffectiveLightLevel,
   computeEffectiveOxygen,
   isWildTreeLog,
-  selectExploreDirections,
-} from "../src/perception/sensors.js";
-import { performAuthMeHandshake, ProfileStore } from "../src/protocol/auth.js";
-import { SecretRedactor } from "../src/shared/redaction.js";
-import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
-import { MinecraftChatBridge } from "../src/runtime/chat_bridge.js";
-import { buildHandshake } from "../src/runtime/handshake.js";
+} from "../src/observation/read/sensors.js";
+import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
+import { ObservationStore } from "../src/observation/record/store.js";
 import {
   computeAtmosphereState,
   computeLookAngles,
@@ -48,8 +42,15 @@ import {
   dampCameraPose,
   expDampAlpha,
   updateFollowCameraState,
-} from "../src/runtime/viewer.js";
-import { resolveRequestedStreams } from "../src/runtime/vision.js";
+} from "../src/observation/view/viewer.js";
+import { resolveRequestedStreams } from "../src/observation/view/vision.js";
+import { WorldMemory } from "../src/perception/memory.js";
+import { selectExploreDirections } from "../src/perception/sensors.js";
+import { performAuthMeHandshake, ProfileStore } from "../src/protocol/auth.js";
+import { MinecraftBodyAdapter } from "../src/runtime/adapter.js";
+import { MinecraftChatBridge } from "../src/runtime/chat_bridge.js";
+import { buildHandshake } from "../src/runtime/handshake.js";
+import { SecretRedactor } from "../src/shared/redaction.js";
 
 function createFakeBot(overrides: Partial<Record<string, unknown>> = {}): Bot {
   const blocks = new Map<
@@ -628,12 +629,12 @@ describe("@omachine/body-minecraft v0.5", () => {
     const memory = new WorldMemory();
     memory.recordContainerContents(new Vec3(3, 64, 1), { cobblestone: 64, acacia_log: 16 });
 
+    const queryStore = new ObservationStore({ worldRecord: memory });
+    queryStore.setAvailableCommands(["help", "sit", "tpa <player>", "tpahere <player>"], 4);
+    queryStore.setActionBar("Mana 22/22", Date.now());
     const qCtx = {
       bot: fakeBot,
-      memory,
-      serverRecipes: new DynamicRecipeRegistry(),
-      getAvailableCommands: () => ({ commands: ["help", "sit", "tpa <player>", "tpahere <player>"], totalCount: 4 }),
-      getLastActionBar: () => ({ text: "Mana 22/22", timestampMs: Date.now() }),
+      store: queryStore,
     };
 
     const blocksRes = await executeWorldQuery({ kind: "blocks", interactable_only: true }, qCtx);
@@ -827,16 +828,15 @@ describe("@omachine/body-minecraft v0.5", () => {
   it("keeps private chat and server notices separate without prescribing follow-up actions", async () => {
     vi.useFakeTimers();
     const emitEvent = vi.fn();
+    const bridgeStore = new ObservationStore();
     const bridge = new MinecraftChatBridge({
       getBot: () => null,
       getActiveSession: () => ({ emitEvent }),
-      getMemory: () => new WorldMemory(),
+      getObservationStore: () => bridgeStore,
       getRedactor: () => new SecretRedactor(),
       getActiveOptionId: () => null,
       isAuthHandshakeInProgress: () => false,
-      pushCue: vi.fn(),
       requestPerceptionEmit: vi.fn(),
-      setLastActionBar: vi.fn(),
       log: vi.fn(),
     });
     try {
@@ -983,7 +983,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     };
 
     adapter.handleIncomingSystemMessage("§c10/20 ♥  §b22/22 Mana", "game_info");
-    expect(adapter.getLastActionBar()?.text).toBe("10/20 ♥ 22/22 Mana");
+    expect(adapter.getObservationStore().getLastActionBar()?.text).toBe("10/20 ♥ 22/22 Mana");
 
     adapter.handleIncomingSystemMessage("Respawn point set", "system");
     expect(adapter.getMemory().getLandmark("respawn")?.pos).toEqual(new Vec3(-616, 153, -1645));

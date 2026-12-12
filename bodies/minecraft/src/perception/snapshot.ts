@@ -1,12 +1,9 @@
 /**
- * Layer 1 (`perception/snapshot.ts`) — Pure read-only Minecraft world snapshot assembly.
+ * Transitional Stage-2 remainder of `perception/snapshot.ts`.
  *
- * Collects a single structured `WorldSnapshot` from `sensors.ts`, `catalog.ts`, and `memory.ts`,
- * and formats it into the `om-body/0-alpha` `BodyPerceptionFrame` once Layer 3 (`control/options.ts`)
- * supplies System-1 dynamic options.
- *
- * Imports ONLY Layer 0 (`protocol/auth.ts`) and Layer 1 (`catalog.ts`, `memory.ts`, `sensors.ts`).
- * Never imports `motor/`, `control/`, or `runtime/`.
+ * Bridges pure factual `observation/read/snapshot.ts` (`senseWorldSnapshot`) with salience
+ * enrichment and `formatWorldSnapshotToFrame`, moving cleanly into `projection/perception_frame.ts`
+ * in Stage 3 (after which this file is deleted).
  */
 
 import type {
@@ -15,75 +12,32 @@ import type {
   DiscreteOption,
   SensoryCue,
 } from "@omachine/body-sdk";
-import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-import { findBestSafeFood } from "../knowledge/items.js";
-import { getMinecraftRegistry } from "../knowledge/registry.js";
-import { extractItemRichInfo, type ItemRichInfo } from "../observation/decode/items.js";
-import type { SecretRedactor } from "../shared/redaction.js";
+import type { NearbyInteractable } from "../observation/read/sensors.js";
 import {
-  type DynamicRecipeRegistry,
-  scanDynamicSmeltables,
-  scanSalientCraftables,
-} from "./catalog.js";
+  type BlueprintProgress,
+  type ConnectedWorldSnapshot as FactualConnectedWorldSnapshot,
+  type DisconnectedWorldSnapshot,
+  senseWorldSnapshot as senseFactualWorldSnapshot,
+} from "../observation/read/snapshot.js";
+import type { ObservedEvent } from "../observation/record/event_log.js";
+import type { DynamicRecipeRegistry } from "../observation/record/server_recipes.js";
+import { ObservationStore } from "../observation/record/store.js";
+import type { SecretRedactor } from "../shared/redaction.js";
+import { scanDynamicSmeltables, scanSalientCraftables } from "./catalog.js";
 import type { WorldMemory } from "./memory.js";
 import {
-  captureHudSnapshot,
-  type ChatCueRecord,
-  computeEffectiveLightLevel,
-  computeEffectiveOxygen,
-  detectBiomeName,
+  enrichPlayersWithGaze,
   extractRecentKeywords,
-  findBestPickaxeInfo,
-  findBestWeaponName,
-  findMatureCrops,
-  findNearbyAnimals,
-  findNearbyDrops,
-  findNearbyPlayers,
-  findNearestHostiles,
-  FLOWER_BLOCK_NAMES,
-  getCompassDirectionFromDelta,
-  type HostileInfo,
-  type HudSnapshot,
-  type NearbyInteractable,
   type NearbyPlayerInfo,
-  type NearbyStructuresSummary,
-  type NearbyWorldLabel,
   probeCompassHeadings,
+  rankNearbyInteractables,
   scanDynamicHarvestables,
-  scanNearbyInteractables,
-  scanNearbyStructuresSummary,
-  scanNearbyWorldLabels,
-  summarizeInventory,
 } from "./sensors.js";
 
-/**
- * Pure read-only blueprint progress snapshot shared downward from `perception/snapshot.ts`
- * so L1 perception never depends on L2 `motor/blueprint.ts`.
- */
-export interface BlueprintProgress {
-  name: string;
-  kind:
-    | "starter_house"
-    | "watchtower"
-    | "shelter_box"
-    | "bridge"
-    | "fence_enclosure"
-    | "crafting_station"
-    | "custom";
-  origin: { x: number; y: number; z: number };
-  placed: number;
-  total: number;
-  remaining: number;
-  pctDone: number;
-  readyToBuildNow: boolean;
-  material: string | null;
-  complete: boolean;
-}
-
-export interface WorldSnapshotInput {
+export interface EnrichedWorldSnapshotInput {
   sequence: number;
   bot: Bot | null;
   serverLabel: string | null;
@@ -92,299 +46,108 @@ export interface WorldSnapshotInput {
   serverRecipes?: DynamicRecipeRegistry;
   activeExecution: ActiveExecution | null;
   currentDirectiveRevision?: number;
-  recentCues: readonly ChatCueRecord[];
+  recentCues: readonly ObservedEvent[];
   lastActionBar?: { text: string; timestampMs: number } | null;
   lastGiftTossAtMs?: number;
   redactor: SecretRedactor;
 }
 
-export interface ConnectedWorldSnapshot {
-  connected: true;
-  sequence: number;
-  nowMs: number;
-  bot: Bot;
-  serverLabel: string | null;
-  position: Vec3;
-  roundedPos: { x: number; y: number; z: number };
-  health: number;
-  food: number;
-  saturation: number;
-  oxygen: number;
-  isSubmerged: boolean;
-  timeOfDay: number;
-  timePhase: "dawn" | "day" | "dusk" | "night";
-  isNightOrDusk: boolean;
-  weather: "clear" | "rain" | "thunder";
-  dimension: string;
-  lightLevel: number;
-  depthBand: "deep_slate" | "shallow_cave" | "surface";
-  facing: string;
-  onlinePlayers: string[];
-  inventoryCounts: Record<string, number>;
-  customItems: ItemRichInfo[];
-  freeSlots: number;
-  bestPickaxe: { name: string; durabilityPct: number | null } | null;
-  bestWeapon: string | null;
-  bestSafeFood: string | null;
-  torchesCount: number;
-  armorEquipped: string[];
-  offhandItem: string | null;
-  heldItem: string | null;
-  mountedVehicle: string | null;
-  recentKeywords: string[];
-  hostiles: HostileInfo[];
+export interface ProjectedWorldSnapshot
+  extends Omit<FactualConnectedWorldSnapshot, "players" | "interactables" | "store"> {
   players: NearbyPlayerInfo[];
-  drops: Array<{ id: number; distance_m: number; item_name: string | null; custom_name?: string }>;
-  animals: Array<{ name: string; id: number; distance_m: number }>;
   interactables: NearbyInteractable[];
-  worldLabels: NearbyWorldLabel[];
+  recentKeywords: string[];
   harvestableResources: Array<{ name: string; distance_m: number; pos: Vec3 }>;
-  structures: NearbyStructuresSummary;
   headings: Record<string, string>;
   craftableNow: Array<{ item: string; needsTable: boolean; haveCount: number }>;
   smeltableNow: Array<{ input: string; output: string; haveInput: number }>;
   blueprintProgress: BlueprintProgress | null;
-  biome: string;
-  matureCropsCount: number;
-  hud: HudSnapshot;
-  openWindowTitle: string | null;
-  hasRangedBow: boolean;
-  waterNearby: boolean;
-  flowersNearby: boolean;
   skyMood: string;
   vantage: string;
-  nearbyBedDistance: number | null;
-  nearbyContainerDistance: number | null;
-  nearbyTableDistance: number | null;
-  nearbyFurnaceDistance: number | null;
-  hazards: string[];
   memory: WorldMemory;
-  recentCues: readonly ChatCueRecord[];
+  recentCues: readonly ObservedEvent[];
   activeExecution: ActiveExecution | null;
   currentDirectiveRevision?: number;
   lastGiftTossAtMs?: number;
   redactor: SecretRedactor;
 }
 
-export interface DisconnectedWorldSnapshot {
-  connected: false;
-  sequence: number;
-  nowMs: number;
-}
+export type TransitionalWorldSnapshot = ProjectedWorldSnapshot | DisconnectedWorldSnapshot;
 
-export type WorldSnapshot = ConnectedWorldSnapshot | DisconnectedWorldSnapshot;
-
-/**
- * Senses the complete read-only live Minecraft world state once per tick.
- */
-export function senseWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
-  const nowMs = unixNowMs();
-  if (!input.bot || !input.bot.entity) {
-    return {
-      connected: false,
-      sequence: input.sequence,
-      nowMs,
-    };
+export function senseProjectedSnapshot(input: EnrichedWorldSnapshotInput): TransitionalWorldSnapshot {
+  const store = new ObservationStore({
+    redactor: input.redactor,
+    worldRecord: input.memory,
+    serverRecipes: input.serverRecipes,
+  });
+  if (input.lastActionBar) {
+    store.setActionBar(input.lastActionBar.text, input.lastActionBar.timestampMs);
+  }
+  const factual = senseFactualWorldSnapshot({
+    sequence: input.sequence,
+    bot: input.bot,
+    serverLabel: input.serverLabel,
+    store,
+  });
+  if (!factual.connected) {
+    return factual;
   }
 
-  const bot = input.bot;
-  const registry = getMinecraftRegistry(bot);
-  const position = bot.entity.position;
-  const roundedPos = {
-    x: Math.round(position.x),
-    y: Math.round(position.y),
-    z: Math.round(position.z),
-  };
-
-  const health = Math.round(bot.health ?? 20);
-  const food = Math.round(bot.food ?? 20);
-  const saturation = Math.round(bot.foodSaturation ?? 0);
-  const { oxygen, isSubmerged } = computeEffectiveOxygen(bot, position);
-  const timeOfDay = bot.time?.timeOfDay ?? 0;
-  const timePhase: ConnectedWorldSnapshot["timePhase"] =
-    timeOfDay < 1_000
-      ? "dawn"
-      : timeOfDay < 12_000
-        ? "day"
-        : timeOfDay < 13_500
-          ? "dusk"
-          : "night";
-  const isNightOrDusk = timePhase === "dusk" || timePhase === "night";
-  const weather: ConnectedWorldSnapshot["weather"] =
-    bot.thunderState > 0 ? "thunder" : bot.isRaining ? "rain" : "clear";
-  const dimension = String(bot.game?.dimension ?? "overworld");
-  const feetBlock = bot.blockAt(position.floored());
-  const lightLevel = computeEffectiveLightLevel(feetBlock, timeOfDay, weather, dimension);
-  const depthBand: ConnectedWorldSnapshot["depthBand"] =
-    roundedPos.y <= 0 ? "deep_slate" : roundedPos.y <= 52 ? "shallow_cave" : "surface";
-  const facing = getCompassDirectionFromDelta(
-    -Math.sin(bot.entity.yaw),
-    -Math.cos(bot.entity.yaw),
+  const recentKeywords = extractRecentKeywords(input.recentCues, factual.nowMs);
+  const players = enrichPlayersWithGaze(
+    factual.bot,
+    factual.players,
+    factual.position,
+    factual.timePhase,
   );
-  const onlinePlayers = Object.keys(bot.players ?? {})
-    .filter((name) => Boolean(name && name.trim()))
-    .sort((a, b) => a.localeCompare(b))
-    .slice(0, 24);
-
-  const inventoryCounts = summarizeInventory(bot);
-  const customItems = bot.inventory
-    .items()
-    .map((item) => extractItemRichInfo(item, registry, 2))
-    .filter(
-      (rich): rich is NonNullable<typeof rich> =>
-        Boolean(rich && (rich.is_custom || (rich.enchants && rich.enchants.length > 0))),
-    )
-    .slice(0, 8);
-  const freeSlots = Math.max(0, 36 - bot.inventory.items().length);
-  const bestPickaxe = findBestPickaxeInfo(bot);
-  const bestWeapon = findBestWeaponName(bot);
-  const bestSafeFood = findBestSafeFood(bot);
-  const torchesCount = inventoryCounts["torch"] ?? 0;
-  const armorEquipped = bot.inventory.slots
-    .slice(5, 9)
-    .filter((slot): slot is NonNullable<typeof slot> => Boolean(slot))
-    .map((slot) => slot.name);
-  const offhandItem = bot.inventory.slots[45]?.name ?? null;
-  const heldItem = bot.heldItem?.name ?? null;
-  const rawVehicle = (bot as unknown as { vehicle?: { name?: string } | null }).vehicle;
-  const mountedVehicle = rawVehicle ? (rawVehicle.name ?? "mount") : null;
-
-  const recentKeywords = extractRecentKeywords(input.recentCues, nowMs);
-  const hostiles = findNearestHostiles(bot, 24);
-  const players = findNearbyPlayers(bot, hostiles, input.memory, timePhase, 64);
-  const drops = findNearbyDrops(bot, 14);
-  const animals = findNearbyAnimals(bot, 20);
-  const interactables = scanNearbyInteractables(bot, input.memory, inventoryCounts, 18);
-  const worldLabels = scanNearbyWorldLabels(bot, 18);
-  const harvestableResources = scanDynamicHarvestables(bot, recentKeywords, 6);
-  const structures = scanNearbyStructuresSummary(bot);
-  const headings = probeCompassHeadings(bot, players);
+  const interactables = rankNearbyInteractables(factual.interactables);
+  const harvestableResources = scanDynamicHarvestables(factual.bot, recentKeywords, 6);
+  const headings = probeCompassHeadings(factual.bot, players);
   const craftableNow = scanSalientCraftables(
-    bot,
+    factual.bot,
     input.serverRecipes ?? null,
     recentKeywords,
     6,
   );
-  const smeltableNow = scanDynamicSmeltables(bot, 3);
-  const biome = detectBiomeName(bot, position);
-  const matureCrops = findMatureCrops(bot, 18);
-  const hud = captureHudSnapshot(bot, input.lastActionBar ?? null, nowMs);
-  const openWindowTitle = bot.currentWindow
-    ? String(
-        (bot.currentWindow as unknown as { title?: unknown }).title ??
-          bot.currentWindow.type ??
-          "window",
-      )
-    : null;
+  const smeltableNow = scanDynamicSmeltables(factual.bot, 3);
 
-  const hasRangedBow = (inventoryCounts["bow"] ?? 0) > 0 && (inventoryCounts["arrow"] ?? 0) > 0;
-  const waterNearby = Boolean(
-    bot.findBlock({ matching: (block) => block.name === "water", maxDistance: 16 }),
-  );
-  const flowersNearby = Boolean(
-    bot.findBlock({ matching: (block) => FLOWER_BLOCK_NAMES.has(block.name), maxDistance: 14 }),
-  );
   const skyMood =
-    weather === "thunder"
+    factual.weather === "thunder"
       ? "stormy_thunder"
-      : weather === "rain"
+      : factual.weather === "rain"
         ? "rainy_overcast"
-        : timePhase === "dusk"
+        : factual.timePhase === "dusk"
           ? "golden_sunset"
-          : timePhase === "dawn"
+          : factual.timePhase === "dawn"
             ? "soft_dawn"
-            : timePhase === "night"
+            : factual.timePhase === "night"
               ? "starry_night"
               : "clear_day";
   const vantage =
-    depthBand !== "surface"
+    factual.depthBand !== "surface"
       ? "underground"
-      : roundedPos.y >= 82
+      : factual.roundedPos.y >= 82
         ? "hilltop_vista"
-        : waterNearby
+        : factual.waterNearby
           ? "waterside"
-          : biome.includes("forest") || biome.includes("taiga") || biome.includes("jungle")
+          : factual.biome.includes("forest") ||
+              factual.biome.includes("taiga") ||
+              factual.biome.includes("jungle")
             ? "forest"
             : "open_terrain";
 
-  const nearbyBedDistance =
-    interactables.find((entry) => entry.category === "bed")?.distance_m ?? null;
-  const nearbyContainerDistance =
-    interactables.find((entry) => entry.category === "container")?.distance_m ?? null;
-  const nearbyTableDistance =
-    interactables.find((entry) => entry.target === "crafting_table")?.distance_m ?? null;
-  const nearbyFurnaceDistance =
-    interactables.find((entry) => entry.category === "furnace")?.distance_m ?? null;
-
-  const hazards: string[] = [];
-  if ((bot.entity as unknown as { isInLava?: boolean }).isInLava) hazards.push("in_lava");
-  if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
-  if (isSubmerged && oxygen < 14) hazards.push("low_oxygen");
-  if (lightLevel <= 7) hazards.push("dark_area_needs_torch");
-  if (bot.findBlock({ matching: (block) => block.name === "lava", maxDistance: 8 })) {
-    hazards.push("lava_nearby");
-  }
-
   return {
-    connected: true,
-    sequence: input.sequence,
-    nowMs,
-    bot,
-    serverLabel: input.serverLabel,
-    position,
-    roundedPos,
-    health,
-    food,
-    saturation,
-    oxygen,
-    isSubmerged,
-    timeOfDay,
-    timePhase,
-    isNightOrDusk,
-    weather,
-    dimension,
-    lightLevel,
-    depthBand,
-    facing,
-    onlinePlayers,
-    inventoryCounts,
-    customItems,
-    freeSlots,
-    bestPickaxe,
-    bestWeapon,
-    bestSafeFood,
-    torchesCount,
-    armorEquipped,
-    offhandItem,
-    heldItem,
-    mountedVehicle,
-    recentKeywords,
-    hostiles,
+    ...factual,
     players,
-    drops,
-    animals,
     interactables,
-    worldLabels,
+    recentKeywords,
     harvestableResources,
-    structures,
     headings,
     craftableNow,
     smeltableNow,
     blueprintProgress: input.blueprintProgress,
-    biome,
-    matureCropsCount: matureCrops.length,
-    hud,
-    openWindowTitle,
-    hasRangedBow,
-    waterNearby,
-    flowersNearby,
     skyMood,
     vantage,
-    nearbyBedDistance,
-    nearbyContainerDistance,
-    nearbyTableDistance,
-    nearbyFurnaceDistance,
-    hazards,
     memory: input.memory,
     recentCues: input.recentCues,
     activeExecution: input.activeExecution,
@@ -394,12 +157,8 @@ export function senseWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   };
 }
 
-/**
- * Formats a sensed `WorldSnapshot` + Layer 3 `DiscreteOption[]` into an `om-body/0-alpha`
- * `BodyPerceptionFrame`.
- */
 export function formatWorldSnapshotToFrame(
-  snapshot: WorldSnapshot,
+  snapshot: TransitionalWorldSnapshot,
   options: DiscreteOption[],
 ): BodyPerceptionFrame {
   if (!snapshot.connected) {

@@ -17,9 +17,9 @@ import {
   isFurnaceBlock,
 } from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
+import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
+import { countInventoryItem } from "../observation/read/sensors.js";
 import type { WorldMemory } from "../perception/memory.js";
-import { countInventoryItem } from "../perception/sensors.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
 import {
   mineTargetBlocks,
   placeBlockAtPosition,

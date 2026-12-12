@@ -18,9 +18,9 @@ import {
   isDoorLikeBlock,
 } from "../knowledge/blocks.js";
 import { isVehicleOrMount } from "../knowledge/entities.js";
+import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
+import { summarizeOpenWindow } from "../observation/read/scans.js";
 import type { WorldMemory } from "../perception/memory.js";
-import { summarizeOpenWindow } from "../perception/sensors.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
 import { type BlockActionOutcome, findReachableBlocks } from "./blocks.js";
 import { transferContainerItems } from "./items.js";
 import { navigateToGoal } from "./navigation.js";

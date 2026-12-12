@@ -18,13 +18,10 @@ import {
 } from "../knowledge/items.js";
 import { getMinecraftRegistry } from "../knowledge/registry.js";
 import { extractItemRichInfo } from "../observation/decode/items.js";
+import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
+import { summarizeOpenWindow } from "../observation/read/scans.js";
+import { countInventoryItem, getArmorTierRank } from "../observation/read/sensors.js";
 import type { WorldMemory } from "../perception/memory.js";
-import {
-  countInventoryItem,
-  getArmorTierRank,
-  summarizeOpenWindow,
-} from "../perception/sensors.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
 import { type BlockActionOutcome, findReachableBlocks, placeItemOnNearbyGround } from "./blocks.js";
 import { navigateToGoal } from "./navigation.js";
 

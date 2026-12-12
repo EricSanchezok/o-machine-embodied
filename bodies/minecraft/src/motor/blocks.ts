@@ -18,9 +18,9 @@ import {
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
 } from "../knowledge/blocks.js";
+import { syncInventoryWithServer } from "../observation/ingest/inventory_resync.js";
+import { countInventoryItem, isWildTreeLog } from "../observation/read/sensors.js";
 import type { WorldMemory } from "../perception/memory.js";
-import { countInventoryItem, isWildTreeLog } from "../perception/sensors.js";
-import { syncInventoryWithServer } from "../protocol/inventory_sync.js";
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;

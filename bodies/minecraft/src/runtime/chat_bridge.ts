@@ -1,40 +1,32 @@
 /**
- * Layer 4 (`runtime/chat_bridge.ts`) — Bidirectional player chat & server system-notice bridge
- * with debounced Brain wakeups, AuthMe handshake suppression, and slash-command output capture.
- *
- * Extracted out of `adapter.ts` so session assembly and chat/notice coalescing each stay focused.
- * Imports ONLY Layer 0 (`protocol/*`) and Layer 1 (`perception/*`).
+ * Transitional Stage-2 `runtime/chat_bridge.ts` — Delegates incoming message ingestion to
+ * `observation/ingest/chat.ts` (`ChatIngest`) while retaining debounced Brain wakeups/system
+ * notices (moving to `interface/reporting.ts` in Stage 6) and `sendCommandAndCapture` (moving
+ * to `action/skills/chat.ts` in Stage 4).
  */
 
 import { type BodySessionHandle, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
-import {
-  classifySystemMessage,
-  type SystemMessageKind,
-} from "../observation/decode/commands.js";
-import { stripMinecraftFormatting } from "../observation/decode/text.js";
-import type { WorldMemory } from "../perception/memory.js";
-import { findNearestHostiles } from "../perception/sensors.js";
+import type { SystemMessageKind } from "../observation/decode/commands.js";
+import { ChatIngest } from "../observation/ingest/chat.js";
+import { findNearestHostiles } from "../observation/read/sensors.js";
+import type { ObservationStore } from "../observation/record/store.js";
 import type { SecretRedactor } from "../shared/redaction.js";
-
-const AUTHME_CHAT_NOISE_PATTERN =
-  /please\s+(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
 
 export interface ChatBridgeHost {
   getBot(): Bot | null;
   getActiveSession(): Pick<BodySessionHandle, "emitEvent"> | null;
-  getMemory(): WorldMemory;
+  getObservationStore(): ObservationStore;
   getRedactor(): SecretRedactor;
   getActiveOptionId(): string | null;
   isAuthHandshakeInProgress(): boolean;
-  pushCue(text: string, isPlayerChat?: boolean): void;
   requestPerceptionEmit(): void;
-  setLastActionBar(entry: { text: string; timestampMs: number }): void;
   log(message: string): void;
 }
 
 export class MinecraftChatBridge {
+  private readonly ingest: ChatIngest;
   private pendingPlayerLines: string[] = [];
   private playerFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private playerWakeSequence = 0;
@@ -45,9 +37,33 @@ export class MinecraftChatBridge {
   private systemNoticeSequence = 0;
   private lastAuthBlockedAlertMs = 0;
 
-  private activeCommandCapture: ((line: string) => void) | null = null;
+  constructor(private readonly host: ChatBridgeHost) {
+    this.ingest = new ChatIngest(host.getObservationStore(), host.getRedactor(), {
+      isAuthHandshakeInProgress: () => this.host.isAuthHandshakeInProgress(),
+      onPlayerMessage: ({ formattedLine }) => {
+        this.pendingPlayerLines.push(formattedLine);
+        this.host.requestPerceptionEmit();
+        if (!this.playerFlushTimer) {
+          const elapsedSinceLastWake = unixNowMs() - this.lastPlayerWakeMs;
+          const delayMs = Math.max(1_200, 2_500 - elapsedSinceLastWake);
+          this.playerFlushTimer = setTimeout(() => {
+            this.playerFlushTimer = null;
+            this.flushPendingPlayerChat();
+          }, delayMs);
+        }
+      },
+      onSystemNotice: ({ kind, text }) => {
+        this.queueSystemNoticeAlert(kind, text);
+      },
+      onObservedChange: () => {
+        this.host.requestPerceptionEmit();
+      },
+    });
+  }
 
-  constructor(private readonly host: ChatBridgeHost) {}
+  attach(bot: Bot): () => void {
+    return this.ingest.attach(bot);
+  }
 
   clearPendingTimers(): void {
     this.clearPlayerChatTimer();
@@ -86,16 +102,14 @@ export class MinecraftChatBridge {
     return new Promise<string[]>((resolve) => {
       let settled = false;
       let quietTimer: ReturnType<typeof setTimeout> | null = null;
-      const previousCapture = this.activeCommandCapture;
+      let releaseCapture = () => {};
 
       const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(hardTimeout);
         if (quietTimer) clearTimeout(quietTimer);
-        if (this.activeCommandCapture === onCapturedLine) {
-          this.activeCommandCapture = previousCapture;
-        }
+        releaseCapture();
         resolve(capturedLines);
       };
 
@@ -110,7 +124,7 @@ export class MinecraftChatBridge {
       };
 
       const hardTimeout = setTimeout(finish, Math.max(150, maxWaitMs));
-      this.activeCommandCapture = onCapturedLine;
+      releaseCapture = this.ingest.captureCommandResponse(onCapturedLine);
       try {
         bot.chat(command);
       } catch {
@@ -120,83 +134,11 @@ export class MinecraftChatBridge {
   }
 
   handleIncomingPlayerChat(username: string, message: string, channel: "chat" | "whisper"): void {
-    const scrubbedMessage = this.host.getRedactor().scrub(message).trim();
-    if (!scrubbedMessage || AUTHME_CHAT_NOISE_PATTERN.test(scrubbedMessage)) return;
-
-    const bot = this.host.getBot();
-    let distanceLabel = "";
-    if (bot?.entity && bot.players[username]?.entity) {
-      const playerEntity = bot.players[username]!.entity!;
-      const distanceMeters = playerEntity.position.distanceTo(bot.entity.position).toFixed(1);
-      const heldItem = (playerEntity as unknown as { heldItem?: { name?: string } | null }).heldItem
-        ?.name;
-      distanceLabel = heldItem
-        ? ` (${distanceMeters}m away, holding ${heldItem})`
-        : ` (${distanceMeters}m away)`;
-    }
-
-    const speakerPrefix =
-      channel === "whisper"
-        ? `[whisper from ${username}${distanceLabel}]`
-        : `<${username}${distanceLabel}>`;
-    const formattedLine = `${speakerPrefix} ${scrubbedMessage}`;
-    this.host.pushCue(formattedLine, true);
-    this.pendingPlayerLines.push(formattedLine);
-    this.host.requestPerceptionEmit();
-
-    if (!this.playerFlushTimer) {
-      const elapsedSinceLastWake = unixNowMs() - this.lastPlayerWakeMs;
-      const delayMs = Math.max(1_200, 2_500 - elapsedSinceLastWake);
-      this.playerFlushTimer = setTimeout(() => {
-        this.playerFlushTimer = null;
-        this.flushPendingPlayerChat();
-      }, delayMs);
-    }
+    this.ingest.handleIncomingPlayerChat(this.host.getBot(), username, message, channel);
   }
 
   handleIncomingSystemMessage(rawMessage: string, messagePosition?: string): void {
-    const redactor = this.host.getRedactor();
-    if (messagePosition === "game_info") {
-      const cleanedActionBar = stripMinecraftFormatting(redactor.scrub(rawMessage));
-      if (cleanedActionBar) {
-        this.host.setLastActionBar({
-          text: cleanedActionBar.slice(0, 140),
-          timestampMs: unixNowMs(),
-        });
-      }
-      return;
-    }
-
-    const bot = this.host.getBot();
-    const scrubbed = redactor.scrub(rawMessage);
-    const classified = classifySystemMessage(scrubbed, bot?.username);
-    if (!classified) return;
-
-    if (classified.kind === "respawn_set" && bot?.entity) {
-      this.host
-        .getMemory()
-        .setLandmark("respawn", bot.entity.position, "shelter", "Confirmed respawn point");
-    }
-
-    if (this.activeCommandCapture) {
-      this.activeCommandCapture(classified.text);
-      return;
-    }
-
-    if (classified.kind === "respawn_set") {
-      this.host.pushCue(`[server] ${classified.text}`);
-      this.host.requestPerceptionEmit();
-      return;
-    }
-
-    if (classified.kind === "auth_or_blocked" || classified.kind === "action_request") {
-      if (classified.kind === "auth_or_blocked" && this.host.isAuthHandshakeInProgress()) {
-        return;
-      }
-      this.host.pushCue(`[server] ${classified.text}`);
-      this.host.requestPerceptionEmit();
-      this.queueSystemNoticeAlert(classified.kind, classified.text);
-    }
+    this.ingest.handleIncomingSystemMessage(this.host.getBot(), rawMessage, messagePosition);
   }
 
   private buildCompactLiveSnapshot(): string {
