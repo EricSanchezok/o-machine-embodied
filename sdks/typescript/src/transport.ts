@@ -91,12 +91,6 @@ class SessionController implements BodySessionHandle {
   private lastCommandSequence = -1;
   private readonly sentPerceptions = new Map<number, number>();
 
-  private recordPerception(frame: BodyPerceptionFrame): void {
-    this.sentPerceptions.set(frame.sequence, frame.control_revision);
-    if (this.sentPerceptions.size > 256) {
-      this.sentPerceptions.delete(this.sentPerceptions.keys().next().value!);
-    }
-  }
   private directiveRevision = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly activeTools = new Map<string, (reason: string) => void>();
@@ -109,6 +103,13 @@ class SessionController implements BodySessionHandle {
     adapter.control.connect(adapter.buildHandshake());
     this.negotiatedRateHz = ack.negotiated_max_rate_hz;
     this.negotiatedStreams = ack.negotiated_media_streams;
+  }
+
+  private recordPerception(frame: BodyPerceptionFrame): void {
+    this.sentPerceptions.set(frame.sequence, frame.control_revision);
+    if (this.sentPerceptions.size > 256) {
+      this.sentPerceptions.delete(this.sentPerceptions.keys().next().value!);
+    }
   }
 
   private enqueueWrite(fn: () => Promise<void>): Promise<void> {
@@ -626,7 +627,13 @@ export class StdioTransport {
         if (!trimmed) continue;
         try {
           const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-          await session.handleOutboundMessage(parsed);
+          // A slow camera read must leave the control channel responsive.
+          const pending = session.handleOutboundMessage(parsed);
+          if (parsed["type"] === "body.sense") {
+            void pending.catch((error) => this.log(`sense error: ${String(error)}`));
+          } else {
+            await pending;
+          }
         } catch (err) {
           this.log(`stdio dispatch error: ${err instanceof Error ? err.message : String(err)}`);
         }

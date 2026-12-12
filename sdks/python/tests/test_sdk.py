@@ -230,6 +230,9 @@ async def test_reverse_ws_client_full_loopback() -> None:
         )
 
         await ws.send(json.dumps({"type": "body.sense", "request_id": "s1", "include_media": True}))
+        received_binary.append(await asyncio.wait_for(ws.recv(), timeout=5.0))
+        received_json.append(json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0)))
+        assert received_json[-1]["type"] == "body.sense_result"
         # A valid command and an expired one reference the same frame.
         await ws.send(
             json.dumps(
@@ -454,3 +457,47 @@ async def test_control_interrupts_chunk_before_next_step_and_rejects_old_observa
     }
     assert progress == [1]
     await session.close()
+
+
+@pytest.mark.asyncio
+async def test_control_preempts_a_chunk_even_while_a_camera_read_is_waiting():
+    from om_body_sdk.body_runtime import BodySessionHandle, _dispatch_outbound_message
+
+    waiting = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class BusyCamera(_DummyBody):
+        async def on_sense(self, req):
+            waiting.set()
+            await stopped.wait()
+            return await super().on_sense(req)
+
+    body = BusyCamera()
+    session = BodySessionHandle(supports_binary=False)
+    await asyncio.wait_for(
+        _dispatch_outbound_message(
+            body, session, dict(type="body.sense", request_id="camera", include_media=True)
+        ),
+        timeout=1,
+    )
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.control", directive_revision=4, mode="manual", reason="operator"),
+    )
+    ack = json.loads(await session.next_outbound())
+    assert ack["type"] == "body.control_ack" and ack["held"]
+    stopped.set()
+    frame = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1))
+    assert frame["perception"]["control_revision"] == ack["control_revision"]
+    await session.close()
+
+
+def test_local_interlock_invalidates_both_ends_of_an_override():
+    body = _DummyBody()
+    body.set_local_interlock(True)
+    assert body.held
+    body.set_local_interlock(True)
+    body.set_local_interlock(False)
+    assert not body.held and body.control_revision == 2

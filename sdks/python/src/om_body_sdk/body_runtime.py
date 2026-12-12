@@ -90,7 +90,9 @@ class BodySessionHandle:
         self._sent_perceptions: dict[int, int] = {}
         self.directive_revision = 0
         self.execution: asyncio.Task[None] | None = None
-        self.tools: set[asyncio.Task[None]] = set()
+        self.tools: dict[str, asyncio.Task[None]] = {}
+        self.reads: set[asyncio.Task[None]] = set()
+        self._closed = False
 
     def record_perception(self, frame: BodyPerceptionFrame) -> None:
         self._sent_perceptions[frame.sequence] = frame.control_revision
@@ -100,17 +102,22 @@ class BodySessionHandle:
     def cancel_work(self) -> None:
         if self.execution:
             self.execution.cancel()
-        for task in self.tools:
+        for task in self.tools.values():
             task.cancel()
 
     async def close(self) -> None:
+        self._closed = True
         self.cancel_work()
-        pending = list(self.tools)
+        for task in self.reads:
+            task.cancel()
+        pending = [*self.tools.values(), *self.reads]
         if self.execution:
             pending.append(self.execution)
         await asyncio.gather(*pending, return_exceptions=True)
 
     async def send_json(self, envelope: dict[str, Any]) -> None:
+        if self._closed:
+            return
         text = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False)
         await self._queue.put(text)
 
@@ -158,11 +165,16 @@ class BodyAdapter(abc.ABC):
     def __init__(self) -> None:
         self.control_revision = 0
         self.remote_hold = False
-        self.local_interlock = False
+        self._local_interlock = False
 
     @property
     def held(self) -> bool:
-        return self.remote_hold or self.local_interlock
+        return self.remote_hold or self._local_interlock
+
+    def set_local_interlock(self, locked: bool) -> None:
+        if self._local_interlock != locked:
+            self._local_interlock = locked
+            self.invalidate_control()
 
     def invalidate_control(self) -> None:
         self.control_revision += 1
@@ -305,19 +317,30 @@ async def _dispatch_outbound_message(
         )
     elif msg_type == "body.sense":
         req = BodySenseRequest.model_validate(raw)
-        frame, attachments = await adapter.on_sense(req)
-        refs = list(frame.frames)
-        for att in attachments:
-            refs.append(await session.send_media(att))
-        perception = frame.model_copy(update={"frames": refs})
-        await session.send_json(
-            {
-                "type": "body.sense_result",
-                "request_id": req.request_id,
-                "perception": perception.model_dump(mode="json", exclude_none=True),
-            }
-        )
-        session.record_perception(perception)
+
+        async def capture() -> None:
+            # The world lock can belong to a running action chunk. A pending
+            # camera request must never hold up the next takeover command.
+            try:
+                frame, attachments = await adapter.on_sense(req)
+                refs = list(frame.frames)
+                for att in attachments:
+                    refs.append(await session.send_media(att))
+                perception = frame.model_copy(update={"frames": refs})
+                await session.send_json(
+                    {
+                        "type": "body.sense_result",
+                        "request_id": req.request_id,
+                        "perception": perception.model_dump(mode="json", exclude_none=True),
+                    }
+                )
+                session.record_perception(perception)
+            except Exception:
+                logger.exception("Observation failed")
+
+        task = asyncio.create_task(capture())
+        session.reads.add(task)
+        task.add_done_callback(session.reads.discard)
     elif msg_type == "body.invoke_tool":
         tool = BodyInvokeToolCommand.model_validate(raw)
 
@@ -361,11 +384,14 @@ async def _dispatch_outbound_message(
             await session.send_json(result.to_wire_dict())
 
         task = asyncio.create_task(invoke())
-        session.tools.add(task)
-        task.add_done_callback(session.tools.discard)
+        session.tools[tool.call_id] = task
+        task.add_done_callback(lambda _: session.tools.pop(tool.call_id, None))
         await asyncio.sleep(0)
     elif msg_type == "body.tool_cancel":
         cmd = BodyToolCancelCommand.model_validate(raw)
+        task = session.tools.get(cmd.call_id)
+        if task:
+            task.cancel()
         await adapter.on_tool_cancel(cmd)
     else:
         logger.debug("ignoring unknown outbound message type: %s", msg_type)

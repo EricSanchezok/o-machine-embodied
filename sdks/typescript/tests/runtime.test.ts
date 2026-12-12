@@ -345,7 +345,20 @@ describe("ReverseWsClient & StdioTransport", () => {
       }
     });
 
-    const body = new DummyBody();
+    let releaseCamera!: () => void;
+    const camera = new Promise<void>((resolve) => { releaseCamera = resolve; });
+    class BusyCamera extends DummyBody {
+      override async onSense(req: BodySenseRequest) {
+        await camera;
+        return super.onSense(req);
+      }
+
+      override async onControl(cmd: BodyControlCommand) {
+        await super.onControl(cmd);
+        releaseCamera();
+      }
+    }
+    const body = new BusyCamera();
     const transport = new StdioTransport(body, {
       input,
       output,
@@ -353,7 +366,7 @@ describe("ReverseWsClient & StdioTransport", () => {
     });
     const runPromise = transport.run();
 
-    // Feed handshake_ack + sense + EOF
+    // Only a subsequent manual control message can unblock this camera.
     input.write(
       `${JSON.stringify({
         type: "body.handshake_ack",
@@ -367,9 +380,12 @@ describe("ReverseWsClient & StdioTransport", () => {
     input.write(
       `${JSON.stringify({ type: "body.sense", request_id: "stdio_s1", include_media: true })}\n`,
     );
+    input.write(JSON.stringify({ type: "body.control", directive_revision: 1, mode: "manual", reason: "operator" }) + "\n");
     input.end();
 
     await runPromise;
+    expect(body.stopped).toHaveLength(1);
+    expect(lines).toContainEqual(expect.objectContaining({ type:"body.control_ack", held:true }));
 
     expect(lines[0]?.["type"]).toBe("body.handshake");
     const senseRes = lines.find((l) => l["type"] === "body.sense_result") as

@@ -103,6 +103,9 @@ class TemplateBodyAdapter(BodyAdapter):
             reason="template_body only supports discrete mode",
         )
 
+    async def on_disconnected(self, reason: str) -> None:
+        self.world.emergency_stop(reason)
+
     async def on_control(self, cmd: BodyControlCommand) -> None:
         if cmd.mode.value != "release":
             self.world.emergency_stop(cmd.reason)
