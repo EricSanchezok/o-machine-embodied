@@ -145,7 +145,8 @@ export class CerebellumExecutor {
       execution &&
       this.active?.operation.kind === "act" &&
       !choice.urgent &&
-      execution.elapsed_ms < 2200
+      !execution.stalled &&
+      (this.active.continuation?.length || execution.elapsed_ms < 2200)
     )
       return "deferred";
     if (

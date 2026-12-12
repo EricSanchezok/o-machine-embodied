@@ -418,7 +418,7 @@ export async function dispatchMinecraftTool(
         const progress = builder.evaluateProgress(bot, host.getObservationStore())!;
         return okToolResult(
           command.call_id,
-          `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells. No blocks changed. Assign build_revision when ready.`,
+          `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells. No blocks changed. To build, set params.build_revision to ${plan.revision} and include place in params.allowed. Use travel for movement. Inspect before clearing.`,
           { ...progress, cells: progress.cells.slice(0, 12) },
         );
       }

@@ -12,6 +12,7 @@ export const queryParams = z.strictObject({
     .enum([
       "self",
       "world",
+      "terrain",
       "players",
       "entities",
       "blocks",
@@ -25,7 +26,7 @@ export const queryParams = z.strictObject({
       "changes",
     ])
     .describe(
-      "Inspect yourself, the world, listed players, tracked objects, possessions, displays, server features or recent changes.",
+      "Use terrain to survey the highest non-air cells in a square band. Inspect yourself, the world, listed players, tracked objects, possessions, displays, server features or recent changes.",
     ),
   query: z
     .string()
@@ -84,21 +85,21 @@ export const queryParams = z.strictObject({
   end: point
     .optional()
     .describe(
-      "Exclusive upper corner for box, end of ray or path, or point facing forward for sector and frustum.",
+      "For a box, upper corner [x,y,z] strictly greater on all three axes, excluded. Otherwise end of ray or path, or point facing forward for sector and frustum.",
     ),
   radius: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Radius in blocks, default 16. Use a focused area for more complete results. World slices allow up to 255.",
+      "Radius in blocks, default 16. Use a focused area for more complete results. World slices allow up to 255. Terrain uses a horizontal half-width of 1 to 64.",
     ),
   height: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Height of the moving body for path, or vertical reach above and below a cylinder, ring or sector.",
+      "Height of the moving body for path, or vertical reach above and below a cylinder, ring or sector. For terrain use 1 to 32 above and below the center, default 8. Omit for box and column.",
     ),
   width: z.number().positive().optional().describe("Body width for a path in blocks, default 0.6."),
   inner_radius: z
@@ -167,23 +168,34 @@ export function parseQuery(input: unknown): QueryParams {
       "hud",
       "server",
     ].includes(params.kind),
-    query: !["self", "hud", "world"].includes(params.kind),
+    query: !["self", "hud", "world", "terrain"].includes(params.kind),
     shape:
       ["blocks", "containers", "entities", "changes"].includes(params.kind) ||
       (params.kind === "world" && params.shape === "slice"),
     center: true,
     radius: !["point", "column", "box", "ray", "path"].includes(shape),
     end: ["box", "ray", "path", "sector", "frustum"].includes(shape),
-    height: ["cylinder", "ring", "sector", "path"].includes(shape),
+    height: params.kind === "terrain" || ["cylinder", "ring", "sector", "path"].includes(shape),
     width: shape === "path",
     angle: shape === "frustum" || shape === "sector",
     inner_radius: ["ring", "sector", "cylinder"].includes(shape),
     path: shape === "path",
   };
   for (const field of Object.keys(params)) {
-    if (allowed[field] === false || (["center", "radius"].includes(field) && !allowed.shape))
+    if (
+      allowed[field] === false ||
+      (["center", "radius"].includes(field) && !allowed.shape && params.kind !== "terrain")
+    )
       throw new Error("Omit " + field + " for this search or choose a matching kind and shape.");
   }
+  if (
+    params.kind === "terrain" &&
+    ((params.radius ?? 16) > 64 ||
+      (params.height ?? 8) > 32 ||
+      !Number.isInteger(params.radius ?? 16) ||
+      !Number.isInteger(params.height ?? 8))
+  )
+    throw new Error("Survey terrain with a whole radius of 1 to 64 and height of 1 to 32.");
   if (["entities", "changes"].includes(params.kind) && ["surface", "connected"].includes(shape))
     throw new Error("Use blocks or containers for surface and connected searches.");
   if (

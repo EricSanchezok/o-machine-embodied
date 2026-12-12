@@ -213,7 +213,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "object",
             required: ["x", "y", "z"],
             description:
-              "Optional exact block coordinate for place, mine, interact, chest, use, or move_to.",
+              "Optional exact block coordinate for place, mine, interact, chest, use, or move_to. Placing at your feet jumps onto the block if there is headroom.",
             properties: {
               x: { type: "number", description: "World X coordinate." },
               y: { type: "number", description: "World Y coordinate." },
@@ -230,7 +230,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             minimum: 1,
             maximum: 64,
             description:
-              "Quantity or recipe batches. Mining changes one block. Use ongoing activity for gathering. Collect takes a full output stack.",
+              "From 1 to 64 items per transfer or recipe batches. Mining changes one block. Use ongoing activity for gathering. Collect takes a full output stack.",
           },
           mode: {
             type: "string",

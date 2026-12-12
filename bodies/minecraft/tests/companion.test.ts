@@ -711,6 +711,25 @@ describe("Design geometry, limits and permission", () => {
     expect(revised.voxels[0]?.block).toBe("air");
     expect(() => w.plan.registerBlueprint(w.bot, { ...input, editRevision: 1 })).toThrow();
   });
+  it("invalidates construction progress when blocks change or the world reloads", () => {
+    const w = world();
+    w.plan.registerBlueprint(w.bot, {
+      name: "wall",
+      originX: 0,
+      originY: 64,
+      originZ: 0,
+      voxels: [{ dx: 2, dy: 0, dz: 0, block: "birch_planks" }],
+    });
+    w.store.record("map_chunk", { x: 0, z: 0 });
+    const done = () => w.plan.evaluateProgress(w.bot, w.store)!.placed;
+    expect(done()).toBe(0);
+    w.bot.__setBlock(2, 64, 0, "birch_planks");
+    w.store.record("block_update", { pos: new Vec3(2, 64, 0) });
+    expect(done()).toBe(1);
+    w.bot.__setBlock(2, 64, 0, "air");
+    w.store.record("unload_chunk", { x: 0, z: 0 });
+    expect(done()).toBe(0);
+  });
   it("exposes a variable run only under the corresponding revision and splits at protections", () => {
     const w = world();
     w.plan.registerBlueprint(w.bot, {

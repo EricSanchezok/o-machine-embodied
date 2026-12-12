@@ -2,6 +2,7 @@ import { decodeBiomeColumn } from "../src/observation/decode/biomes.js";
 import { expect, it } from "vitest";
 import { Vec3 } from "vec3";
 import { searchRegion, segmentEntry } from "../src/observation/read/spatial.js";
+import { executeWorldQuery } from "../src/observation/read/query.js";
 import { scanRegion } from "../src/observation/read/blocks.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import type { Bot } from "mineflayer";
@@ -152,4 +153,25 @@ it("separates field of view from collision and missing sight evidence", () => {
   expect(read()).toMatchObject({ in_square_90deg_view: false, collision_blocked: false });
   wall = null;
   expect(read()).toMatchObject({ collision_blocked: null });
+});
+
+it("surveys terrain in inclusive spans and distinguishes air, upper limits and unobserved columns", () => {
+  const bot = {
+    game: { minY: -64, height: 384 },
+    entity: { position: origin },
+    blockAt: (p: Vec3) =>
+      p.z < 0
+        ? null
+        : { name: p.z > 0 ? "air" : p.x === 1 ? "water" : p.y === 63 ? "grass_block" : "air" },
+  } as unknown as Bot;
+  const context = { bot, store: new ObservationStore() };
+  const q = { kind: "terrain", radius: 1, height: 2 };
+  const result = executeWorldQuery(q, context);
+  expect(result.data.spans).toMatchObject([
+    { z: -1, from_x: -1, to_x: 1, status: "unknown" },
+    { z: 0, from_x: -1, to_x: 0, status: "observed", top_y: 63, block: "grass_block" },
+    { z: 0, from_x: 1, to_x: 1, status: "at_upper_limit", top_y: 66, block: "water" },
+    { z: 1, status: "empty" },
+  ]);
+  expect(() => executeWorldQuery({ ...q, height: 33 }, context)).toThrow(/height/);
 });

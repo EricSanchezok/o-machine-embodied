@@ -554,7 +554,7 @@ export function buildDecisionMenu(
       if (params.discard === true && item === name && available(name) >= count)
         act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
       if (
-        (building && (!site || building.footprint?.has(coordinate(point(site))))) ||
+        (building && (!site || params.build_revision !== undefined)) ||
         !view.placeable.includes(name) ||
         (item && name !== item)
       )
@@ -562,13 +562,16 @@ export function buildDecisionMenu(
       for (const { pos, ref } of view.airSpaces) {
         if (
           !mutable(pos) ||
+          building?.footprint?.has(coordinate(pos)) ||
           (!site && pos.distanceTo(view.position) > 1.9) ||
           view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4)
         )
           continue;
         act(
           `place:${name}:${coordinate(pos)}`,
-          `Place ${name} @${coordinate(pos)}`,
+          pos.equals(view.position.floored())
+            ? `Jump and place ${name} underfoot @${coordinate(pos)}`
+            : `Place ${name} @${coordinate(pos)}`,
           { action: "place", target: name, pos },
           { ref, pos, block: "air" },
         );
@@ -651,7 +654,12 @@ export function buildDecisionMenu(
     for (const choice of actions.values()) {
       if (choice.operation.kind !== "act" || !choice.target) continue;
       const a = choice.operation.params;
-      if (!["mine", "place"].includes(a.action) || a.replant) continue;
+      if (
+        !["mine", "place"].includes(a.action) ||
+        a.replant ||
+        (a.action === "place" && choice.target.pos.equals(view.position.floored()))
+      )
+        continue;
       const p = choice.target.pos;
       for (const axis of ["x", "z"] as const) {
         const key = [

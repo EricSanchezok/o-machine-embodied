@@ -29,7 +29,8 @@ For ongoing work, put the goal and stopping point in the agreement. Use `params`
 - `partner` is an exact player name. Use `quiet` for uninterrupted time. For a walk, `allowed: ["follow","approach","away","nod"]` leaves room for pauses. For observation from one spot, use `allowed: ["hold"]`. Honor an explicit stop until a new request.
 - `target` is a block position with integer `x`, `y` and `z`. `protected` lists positions to leave alone. `reserve` sets minimum quantities to retain by item name. `material` names the requested item. `count` sets a transfer amount. Use `strict_count` when surplus recipe output would be unwelcome.
 - `allowed` can also include `travel`, `collect`, `defend`, `interact`, `dismount`, `mine`, `place`, `craft`, `smelt`, `chest`, `give`, `drop`, `equip`, `use` and `window`. Use `once` for a single operation. Agree on `discard`, `replant` or a specific `window_slot` only when needed.
-- A plan describes expected blocks. Check missing supplies, mismatches and unexplored cells before promising completion. Verify who picked up a gift before saying it was received. Recheck an interrupted action before repeating it.
+- Survey a site with a terrain query using a center and a horizontal radius. Use block queries for volume and interiors.
+- A plan describes expected blocks. To work on it, set `params.build_revision` to the saved revision and include `place` in `allowed`. Include `mine` for planned clearing and `travel` with a `destination` for transit. Describing the design in words alone leaves it inactive. Check missing supplies, mismatches and unexplored cells before promising completion. Verify who picked up a gift before saying it was received. Recheck an interrupted action before repeating it.
 
 ## Materials and production
 

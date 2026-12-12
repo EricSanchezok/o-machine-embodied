@@ -420,8 +420,13 @@ function readAirSpaces(bot: Bot, store: ObservationStore) {
   const radius = wet ? 5 : 2;
   for (let x = -radius; x <= radius; x++)
     for (let z = -radius; z <= radius; z++) {
-      if (x === 0 && z === 0) continue;
-      for (const y of wet ? [0, 1, 2, 3, 4, -1] : [0, 1, -1]) {
+      const underfoot = x === 0 && z === 0;
+      if (
+        underfoot &&
+        (wet || !bot.entity.onGround || bot.blockAt(feet.offset(0, 2, 0))?.name !== "air")
+      )
+        continue;
+      for (const y of underfoot ? [0] : wet ? [0, 1, 2, 3, 4, -1] : [0, 1, -1]) {
         const pos = feet.offset(x, y, z);
         const ground = bot.blockAt(pos.offset(0, -1, 0));
         if (

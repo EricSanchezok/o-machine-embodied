@@ -22,6 +22,7 @@ export function projectBrainView(
         weather: s.weather,
         biome: s.biome,
         activity: assignment?.intent,
+        settings: assignment?.params,
         constraints: assignment?.rules,
         interrupted: context.interruption,
         pending: context.pendingEffects?.slice(-4),
@@ -29,7 +30,8 @@ export function projectBrainView(
         last_death: death,
         construction: plan && {
           name: plan.name,
-          version: plan.revision,
+          revision: plan.revision,
+          assigned: assignment?.params?.build_revision === plan.revision,
           origin: plan.origin,
           matched: plan.placed,
           total: plan.total,
@@ -69,7 +71,11 @@ export function projectBrainView(
     timestamp_ms: s.nowMs,
     control_revision: context.controlRevision,
     summary_text: summary,
-    state: JSON.parse(JSON.stringify(state, (_key, value) => typeof value === "string" ? context.redactor.scrub(value) : value)),
+    state: JSON.parse(
+      JSON.stringify(state, (_key, value) =>
+        typeof value === "string" ? context.redactor.scrub(value) : value,
+      ),
+    ),
     options: [],
     cues: [],
     tensors: [],

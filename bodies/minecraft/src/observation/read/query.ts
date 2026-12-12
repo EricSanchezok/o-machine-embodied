@@ -101,6 +101,62 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
   switch (kind) {
     case "self":
       return fields(readSelf(bot, store), "self");
+    case "terrain": {
+      const center = (params.center ? new Vec3(...params.center) : bot.entity.position).floored();
+      const radius = params.radius ?? 16;
+      const height = params.height ?? 8;
+      const dimension = bot.game as { minY?: number; height?: number };
+      const bottom = dimension.minY ?? -64;
+      const minY = Math.max(bottom, center.y - height);
+      const maxY = Math.min(bottom + (dimension.height ?? 384) - 1, center.y + height);
+      if (maxY < minY) throw new Error("Choose a vertical band inside this dimension.");
+      const spans: Array<{
+        z: number;
+        from_x: number;
+        to_x: number;
+        top_y: number | null;
+        block: string | null;
+        status: string;
+      }> = [];
+      const pos = center.clone();
+      for (pos.z = center.z - radius; pos.z <= center.z + radius; pos.z++) {
+        for (pos.x = center.x - radius; pos.x <= center.x + radius; pos.x++) {
+          let top: number | null = null,
+            name: string | null = null,
+            status = "empty";
+          for (pos.y = maxY; pos.y >= minY; pos.y--) {
+            const block = bot.blockAt(pos, false);
+            if (!block) {
+              status = "unknown";
+              break;
+            }
+            if (["air", "cave_air", "void_air"].includes(block.name)) continue;
+            name = block.name;
+            top = pos.y;
+            status = top === maxY ? "at_upper_limit" : "observed";
+            break;
+          }
+          const last = spans.at(-1);
+          if (
+            last &&
+            last.z === pos.z &&
+            last.top_y === top &&
+            last.block === name &&
+            last.status === status
+          )
+            last.to_x = pos.x;
+          else
+            spans.push({ z: pos.z, from_x: pos.x, to_x: pos.x, top_y: top, block: name, status });
+        }
+      }
+      return page("spans", spans, {
+        min_y: minY,
+        max_y: maxY,
+        bounds: "inclusive",
+        meaning:
+          "Highest non-air block in this band only. Empty means air throughout the band. Unknown columns were not fully observed.",
+      });
+    }
     case "world": {
       if (params.shape === "slice") {
         const radius = Math.ceil(params.radius ?? 16);

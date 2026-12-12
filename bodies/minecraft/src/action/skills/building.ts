@@ -168,11 +168,18 @@ function compile(bot: Bot, input: Design, base?: BlueprintDefinition) {
 export class BlueprintBuilder {
   private revision = 0;
   private active: BlueprintDefinition | null = null;
+  private lastSurvey?: {
+    plan: BlueprintDefinition;
+    store: ObservationStore;
+    key: string;
+    progress: BlueprintProgress;
+  };
   getActive() {
     return this.active;
   }
   clear() {
     this.active = null;
+    this.lastSurvey = undefined;
   }
   restore(bot: Bot, saved: BlueprintDefinition) {
     const { origin, voxels, name, revision, material } = saved;
@@ -204,6 +211,30 @@ export class BlueprintBuilder {
   ): BlueprintProgress | null {
     const plan = this.active;
     if (!plan) return null;
+    // Only reuse the local menu projection while every input is unchanged.
+    // Explicit inspections always sample the world again.
+    const here = bot.entity.position;
+    const key =
+      !page && store.channels.has("map_chunk")
+        ? JSON.stringify([
+            store.connection,
+            store.world,
+            ...["block_update", "map_chunk", "unload_chunk"].map(
+              (kind) => store.channels.get(kind)?.revision,
+            ),
+            here.x,
+            here.y,
+            here.z,
+            bot.inventory.items().map(({ name, count }) => [name, count]),
+          ])
+        : undefined;
+    if (
+      key &&
+      this.lastSurvey?.plan === plan &&
+      this.lastSurvey.store === store &&
+      this.lastSurvey.key === key
+    )
+      return this.lastSurvey.progress;
     const footprint = new Set<string>();
     const cells: BlueprintProgress["cells"] = [];
     const missing: Record<string, number> = {};
@@ -211,7 +242,6 @@ export class BlueprintBuilder {
       unknown = 0,
       conflicts = 0,
       clear = 0;
-    const here = bot.entity.position;
     const local: Array<{ index: number; distance: number }> = [];
     const total = plan.voxels.length;
     for (let index = 0; index < total; index++) {
@@ -303,6 +333,7 @@ export class BlueprintBuilder {
       complete: placed === total,
     };
     Object.defineProperty(progress, "footprint", { value: footprint, enumerable: false });
+    this.lastSurvey = key ? { plan, store, key, progress } : undefined;
     return progress;
   }
 }

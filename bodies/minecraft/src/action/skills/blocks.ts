@@ -170,7 +170,10 @@ export async function placeBlockAtPosition(
     botPosition.y >= floored.y - 1.8 &&
     botPosition.y <= floored.y + 1.0;
 
-  if (overlapsSelf) {
+  const underfoot = botPosition.floored().equals(floored) && placementFace.y === 1;
+  if (underfoot) {
+    if (!bot.entity.onGround || bot.blockAt(floored.offset(0, 2, 0))?.name !== "air") return false;
+  } else if (overlapsSelf) {
     // Step cleanly off the exact target block so Minecraft allows placing into it.
     const stepOffsets = [
       [1.8, 0],
@@ -206,6 +209,24 @@ export async function placeBlockAtPosition(
 
   await bot.equip(item, "hand");
   if (isCancelled()) return false;
+  if (underfoot) {
+    if (!bot.entity.onGround || !bot.entity.position.floored().equals(floored)) return false;
+    // Face the support while grounded. Turning after jumping can consume the
+    // short window in which the target is no longer inside the player.
+    await bot.look(bot.entity.yaw, -Math.PI / 2, true);
+    if (isCancelled() || !bot.entity.onGround || !bot.entity.position.floored().equals(floored))
+      return false;
+    bot.setControlState("jump", true);
+    try {
+      for (let i = 0; i < 12 && bot.entity.position.y < floored.y + 1.01; i++) {
+        if (isCancelled()) return false;
+        await delay(25);
+      }
+      if (isCancelled() || bot.entity.position.y < floored.y + 1.01) return false;
+    } finally {
+      bot.setControlState("jump", false);
+    }
+  }
   const requiresSneak = classifyInteractableBlock(referenceBlock.name) !== null;
   if (requiresSneak) bot.setControlState("sneak", true);
   try {
@@ -223,7 +244,7 @@ export async function placeBlockAtPosition(
     )
       return false;
     onSubmitted?.();
-    if (yaw === undefined && half !== "top" && half !== "bottom")
+    if (!underfoot && yaw === undefined && half !== "top" && half !== "bottom")
       await bot.placeBlock(referenceBlock, placementFace);
     else {
       // Mineflayer's regular placeBlock turns to the support before placing.
@@ -234,7 +255,7 @@ export async function placeBlockAtPosition(
       };
       await oriented._placeBlockWithOptions(referenceBlock, placementFace, {
         half: half === "top" || half === "bottom" ? half : undefined,
-        forceLook: yaw === undefined ? undefined : "ignore",
+        forceLook: underfoot || yaw !== undefined ? "ignore" : undefined,
       });
     }
     return matches();
