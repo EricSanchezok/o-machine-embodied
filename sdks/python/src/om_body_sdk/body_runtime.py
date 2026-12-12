@@ -87,9 +87,15 @@ class BodySessionHandle:
         self.supports_binary = supports_binary
         self._queue: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=256)
         self.last_command_sequence = -1
+        self._sent_perceptions: dict[int, int] = {}
         self.directive_revision = 0
         self.execution: asyncio.Task[None] | None = None
         self.tools: set[asyncio.Task[None]] = set()
+
+    def record_perception(self, frame: BodyPerceptionFrame) -> None:
+        self._sent_perceptions[frame.sequence] = frame.control_revision
+        if len(self._sent_perceptions) > 256:
+            del self._sent_perceptions[next(iter(self._sent_perceptions))]
 
     def cancel_work(self) -> None:
         if self.execution:
@@ -124,6 +130,7 @@ class BodySessionHandle:
             refs.append(await self.send_media(att))
         outbound = frame.model_copy(update={"frames": refs})
         await self.send_json(outbound.to_wire_dict())
+        self.record_perception(outbound)
 
     async def emit_event(
         self,
@@ -236,6 +243,7 @@ async def _dispatch_outbound_message(
             cmd.sequence <= session.last_command_sequence
             or cmd.directive_revision < session.directive_revision
             or cmd.control_revision != adapter.control_revision
+            or session._sent_perceptions.get(cmd.source_perception_sequence) != cmd.control_revision
             or (cmd.valid_until_ms > 0 and unix_now_ms() > cmd.valid_until_ms)
         )
         session.last_command_sequence = max(cmd.sequence, session.last_command_sequence)
@@ -309,6 +317,7 @@ async def _dispatch_outbound_message(
                 "perception": perception.model_dump(mode="json", exclude_none=True),
             }
         )
+        session.record_perception(perception)
     elif msg_type == "body.invoke_tool":
         tool = BodyInvokeToolCommand.model_validate(raw)
 

@@ -89,6 +89,14 @@ class SessionController implements BodySessionHandle {
   readonly negotiatedRateHz: number;
   readonly negotiatedStreams: readonly string[];
   private lastCommandSequence = -1;
+  private readonly sentPerceptions = new Map<number, number>();
+
+  private recordPerception(frame: BodyPerceptionFrame): void {
+    this.sentPerceptions.set(frame.sequence, frame.control_revision);
+    if (this.sentPerceptions.size > 256) {
+      this.sentPerceptions.delete(this.sentPerceptions.keys().next().value!);
+    }
+  }
   private directiveRevision = 0;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly activeTools = new Map<string, (reason: string) => void>();
@@ -141,6 +149,7 @@ class SessionController implements BodySessionHandle {
     return this.enqueueWrite(async () => {
       await this.writeAttachments(attachments);
       await this.sender.sendJson(wire);
+      this.recordPerception(prepared);
     });
   }
 
@@ -187,6 +196,7 @@ class SessionController implements BodySessionHandle {
           cmd.sequence <= this.lastCommandSequence ||
           cmd.directive_revision < this.directiveRevision ||
           cmd.control_revision !== this.adapter.control.revision ||
+          this.sentPerceptions.get(cmd.source_perception_sequence) !== cmd.control_revision ||
           (cmd.valid_until_ms > 0 && unixNowMs() > cmd.valid_until_ms);
         this.lastCommandSequence = Math.max(cmd.sequence, this.lastCommandSequence);
         if (stale || this.adapter.control.held) {
@@ -239,6 +249,7 @@ class SessionController implements BodySessionHandle {
             request_id: req.request_id,
             perception: prepared,
           });
+          this.recordPerception(prepared);
         });
         return;
       }

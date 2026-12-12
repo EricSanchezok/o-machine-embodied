@@ -180,7 +180,18 @@ describe("ReverseWsClient & StdioTransport", () => {
               }),
             );
 
-            // Valid execute + expired execute + sense + echo_tool + slow_tool + ping + stop
+            ws.send(
+              JSON.stringify({
+                type: "body.sense",
+                request_id: "s1",
+                include_media: true,
+              }),
+            );
+            return;
+          }
+
+          receivedJson.push(msg);
+          if (msg["type"] === "body.sense_result") {
             ws.send(
               JSON.stringify({
                 type: "body.execute",
@@ -205,9 +216,13 @@ describe("ReverseWsClient & StdioTransport", () => {
             );
             ws.send(
               JSON.stringify({
-                type: "body.sense",
-                request_id: "s1",
-                include_media: true,
+                type: "body.execute",
+                control_revision: 0,
+                source_perception_sequence: 55,
+                directive_revision: 1,
+                sequence: 3,
+                valid_until_ms: 0,
+                payload: { mode: "discrete", option_id: "unknown_frame" },
               }),
             );
             ws.send(
@@ -242,8 +257,6 @@ describe("ReverseWsClient & StdioTransport", () => {
             return;
           }
 
-          receivedJson.push(msg);
-
           if (!sentCancel && msg["type"] === "body.tool_progress" && msg["call_id"] === "t_slow") {
             sentCancel = true;
             ws.send(
@@ -269,7 +282,7 @@ describe("ReverseWsClient & StdioTransport", () => {
             hasEchoResult &&
             hasSense &&
             hasPong &&
-            acks.length >= 2 &&
+            acks.length >= 3 &&
             receivedBinary.length >= 1
           ) {
             resolve();
@@ -309,6 +322,9 @@ describe("ReverseWsClient & StdioTransport", () => {
       (m) => m["type"] === "body.execute_ack" && m["sequence"] === 2,
     );
     expect(staleAck?.["status"]).toBe("stale_dropped");
+    expect(receivedJson).toContainEqual(
+      expect.objectContaining({ type: "body.execute_ack", sequence: 3, status: "stale_dropped" }),
+    );
   });
 
   it("supports StdioTransport with inline base64 media fallback", async () => {

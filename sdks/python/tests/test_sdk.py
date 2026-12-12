@@ -229,7 +229,8 @@ async def test_reverse_ws_client_full_loopback() -> None:
             )
         )
 
-        # 1. Valid execute + expired execute
+        await ws.send(json.dumps({"type": "body.sense", "request_id": "s1", "include_media": True}))
+        # A valid command and an expired one reference the same frame.
         await ws.send(
             json.dumps(
                 {
@@ -256,8 +257,7 @@ async def test_reverse_ws_client_full_loopback() -> None:
                 }
             )
         )
-        # 2. Sense with binary OMBF frame + tool call + ping + stop
-        await ws.send(json.dumps({"type": "body.sense", "request_id": "s1", "include_media": True}))
+        # Tool call, ping and pause.
         await ws.send(
             json.dumps(
                 {
@@ -426,6 +426,11 @@ async def test_control_interrupts_chunk_before_next_step_and_rejects_old_observa
             steps=[[0.1], [0.2]],
         ),
     )
+    frame = BodyPerceptionFrame(
+        sequence=7, control_revision=0, timestamp_ms=unix_now_ms(), summary_text="ready"
+    )
+    await session.emit_perception(frame)
+    await session.next_outbound()
     await _dispatch_outbound_message(body, session, move)
     await asyncio.wait_for(started.wait(), timeout=1)
     for mode in ("manual", "release"):
@@ -434,13 +439,18 @@ async def test_control_interrupts_chunk_before_next_step_and_rejects_old_observa
         )
     await asyncio.sleep(0)
     await _dispatch_outbound_message(body, session, {**move, "sequence": 2})
+    # Rebinding an old frame to the latest revision must also fail.
+    await _dispatch_outbound_message(
+        body, session, {**move, "sequence": 3, "control_revision": body.control_revision}
+    )
     replies = [
-        json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1)) for _ in range(4)
+        json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1)) for _ in range(5)
     ]
     assert [r["held"] for r in replies if r["type"] == "body.control_ack"] == [True, False]
     assert {r["sequence"]: r["status"] for r in replies if r["type"] == "body.execute_ack"} == {
         1: "stale_dropped",
         2: "stale_dropped",
+        3: "stale_dropped",
     }
     assert progress == [1]
     await session.close()
