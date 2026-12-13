@@ -4,11 +4,11 @@ This file tracks wire compatibility between `o-machine`'s `om-ext-embodied` exte
 
 | Component | Version / Tag | Wire Protocol | Binary Media | Max Media Frame | Cerebellum Protocols Supported |
 | --- | --- | --- | --- | --- | --- |
-| `o-machine` (`om-ext-embodied`) | Coordinated control revision update (`embodied@1.0`) | `om-body/0-beta` | `OMBF v1` | `16 MiB` | `djev_evaluate` (TypeSafe SystemOne / OpenRouter Decisions / Local), `open_ai_chat`, `action_chunk`, `http_custom` |
+| `o-machine` (`om-ext-embodied`) | Coordinated control revision update (`embodied@1.0`) | `om-body/0-beta` | `OMBF v1` | `16 MiB` | `openrouter_decisions`, `typesafe_systemone`, `gemini_decisions`, `open_ai_decisions`, `decision_evaluate`, `open_ai_chat`, `action_chunk`, `http_custom` |
 | `sdks/python` (`om-body-sdk`) | `0.1.0` | `om-body/0-beta` | `OMBF v1` | `16 MiB` | `action_chunk` FastAPI shell (`[cerebellum]`) |
 | `sdks/typescript` (`@omachine/body-sdk`) | `0.1.0` | `om-body/0-beta` | `OMBF v1` | `16 MiB` | Body client SDK (`ReverseWsClient`, `StdioTransport`) |
 | `bodies/libero-kitchen` | `0.1.0` | `om-body/0-beta` | `OMBF v1` | `16 MiB` | Pairs with `action_chunk` (e.g., `cerebellums/smolvla`) |
-| `bodies/minecraft` (`@omachine/body-minecraft`) | `0.1.0` | `om-body/0-beta` | `OMBF v1` | `16 MiB` | Pairs with `djev_evaluate` (TypeSafe `jev-latest`) or `open_ai_chat` |
+| `bodies/minecraft` (`@omachine/body-minecraft`) | `0.1.0` | `om-body/0-beta` | `OMBF v1` | `16 MiB` | Pairs with any parallel decision protocol (`openrouter_decisions`, `typesafe_systemone`, `gemini_decisions`, `open_ai_decisions`, `decision_evaluate`) or `open_ai_chat` |
 
 ## Versioning Guarantees
 

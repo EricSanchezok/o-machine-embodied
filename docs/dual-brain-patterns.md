@@ -9,7 +9,7 @@ O-Machine's embodied runtime separates cognition, reactive visuomotor/tactical c
 | Tier | Component | Cadence | Primary Responsibility |
 | --- | --- | --- | --- |
 | **System 2 (Brain)** | O-Machine Specialist Bot LLM (`oms`) | 0.1–1 Hz (event-driven) | Understands user intent, plans multi-step subgoals, inspects visual frames, calls coarse environment tools (`body.invoke_tool`), updates the active directive, and handles recovery or escalation. |
-| **System 1 (Cerebellum)** | Remote HTTP policy (`djev_evaluate`, `open_ai_chat`, or `action_chunk`) | 1–20 Hz (continuous ticks) | Translates the current Brain directive + live sensor frames + state into discrete tactical choices or multi-step `ActionChunk` trajectories. |
+| **System 1 (Cerebellum)** | Remote HTTP policy (`openrouter_decisions`, `typesafe_systemone`, `gemini_decisions`, `open_ai_decisions`, `decision_evaluate`, `open_ai_chat`, or `action_chunk`) | 1–20 Hz (continuous ticks) | Translates the current Brain directive + live sensor frames + state into discrete tactical choices or multi-step `ActionChunk` trajectories. |
 | **System 0 (Body)** | External Body Adapter (`bodies/*`) | 20–200 Hz (local loop) | Steps physics, pathfinding, or hardware actuators, streams `OMBF` camera frames, enforces safety limits and stale-command watchdogs, and raises `body.event` alerts. |
 
 ## Pattern 1: Vision-Language-Action (VLA) `action_chunk` manipulation
@@ -22,16 +22,23 @@ Best suited for continuous robotic arms, mobile manipulators, and 3D physics ben
 4. The Body interpolates and executes each 7-DoF step locally in MuJoCo while discarding stale chunks whenever `directive_revision` changes.
 5. As soon as the Body detects `subtask_succeeded` (or a safety/stall alert), it pushes a high-urgency `body.event` alert that wakes the Brain immediately to verify visually and transition to the next subgoal.
 
-## Pattern 2: Parallel Discrete Decision (`djev_evaluate` / TypeSafe `Jev`) for real-time games
+## Pattern 2: Parallel Discrete Decision (`openrouter_decisions` / `typesafe_systemone` / `gemini_decisions` / `open_ai_decisions` / `decision_evaluate`) for real-time games
 
 Best suited for sandbox and action games (Minecraft, Terraria, Factorio, mobile rovers) where System 0 exposes rich local skills (`pathfinder`, `collectblock`, `pvp`) as physically valid `options[]` each tick:
 
-1. Register TypeSafe AI's official SystemOne endpoint (or a self-hosted `NanoJev` / `DJev-serve` server):
+1. Register any supported parallel decision endpoint (inspect built-in defaults via `om embodied cerebellum catalog`, or browse live OpenRouter decision models via `om embodied cerebellum models`):
    ```sh
+   # OpenRouter multi-model Decisions gateway (48+ models, default endpoint built-in)
+   om embodied cerebellum add openrouter_d13 \
+     --protocol openrouter-decisions \
+     --model liquid/d1.3-ultra \
+     --api-key-env OPENROUTER_API_KEY \
+     --vision \
+     --timeout-ms 5000
+
+   # Or TypeSafe AI SystemOne direct (endpoint & jev-latest model default automatically)
    om embodied cerebellum add typesafe_jev \
-     --protocol djev-evaluate \
-     --url https://api.typesafe.ai/v1/systemone \
-     --model jev-latest \
+     --protocol typesafe-systemone \
      --api-key-env TYPESAFE_API_KEY \
      --timeout-ms 5000
    ```
@@ -42,7 +49,7 @@ Best suited for sandbox and action games (Minecraft, Terraria, Factorio, mobile 
 
 ## Pattern 3: Fast OpenAI-compatible structured JSON (`open_ai_chat`)
 
-When an environment needs free-form JSON `params` alongside discrete choices (`structured_command`), or when operating in regions/deployments without a `djev_evaluate` endpoint:
+When an environment needs free-form JSON `params` alongside discrete choices (`structured_command`), or when operating in regions/deployments without a parallel decision endpoint:
 
 1. Register a fast OpenAI-compatible chat endpoint (`--protocol openai-chat`, e.g., DeepSeek, Groq, Cerebras, vLLM, or Gemini Flash-Lite) with `--reasoning-effort off`.
 2. Declare `supported_action_modes: ["structured_command", "discrete_choice"]` in `body.handshake`.

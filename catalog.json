@@ -220,7 +220,7 @@
         "env_hint": "TYPESAFE_API_KEY"
       },
       "upsert_template": {
-        "protocol": "djev_evaluate",
+        "protocol": "typesafe_systemone",
         "endpoint": "https://api.typesafe.ai/v1/systemone",
         "model": "jev-latest",
         "supported_action_modes": [
@@ -228,37 +228,83 @@
         ],
         "supports_vision": false,
         "stateful_session": false,
-        "timeout_ms": 5000,
-        "extra": {
-          "dialect": "typesafe_systemone"
-        }
+        "timeout_ms": 5000
       }
     },
     {
       "id": "openrouter_decisions",
-      "display_name": "OpenRouter Decisions (Jev)",
+      "display_name": "OpenRouter Decisions (Multi-Model Gateway)",
       "tier": "flagship",
       "hosting": "cloud_api",
-      "summary": "Hosted Jev discrete decision endpoint routed through OpenRouter Decisions (`/api/alpha/decisions`).",
+      "summary": "Unified multi-model parallel decision gateway hosting 48+ decision models (`liquid/d1.3-ultra`, `google/gemini-decision-1`, `openai/gpt-6-luna`, etc.) via OpenRouter Decisions (`/api/alpha/decisions`).",
       "docs_path": "protocol/cerebellum-http-v1.md",
       "auth": {
         "required": true,
         "kind": "api_key",
         "env_hint": "OPENROUTER_API_KEY"
       },
+      "configurable_fields": [
+        "model",
+        "supports_vision"
+      ],
       "upsert_template": {
-        "protocol": "djev_evaluate",
+        "protocol": "openrouter_decisions",
         "endpoint": "https://openrouter.ai/api/alpha/decisions",
-        "model": "~typesafe/jev-latest",
+        "model": "liquid/d1.3-ultra",
         "supported_action_modes": [
           "discrete_choice"
         ],
-        "supports_vision": false,
+        "supports_vision": true,
         "stateful_session": false,
-        "timeout_ms": 5000,
-        "extra": {
-          "dialect": "openrouter_decisions"
-        }
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "id": "gemini_decisions",
+      "display_name": "Google Gemini Decisions",
+      "tier": "flagship",
+      "hosting": "cloud_api",
+      "summary": "Direct Google Gemini Decisions API (`gemini-decision-1`, `x-goog-api-key`) with native vision support.",
+      "docs_path": "protocol/cerebellum-http-v1.md",
+      "auth": {
+        "required": true,
+        "kind": "api_key",
+        "env_hint": "GEMINI_API_KEY"
+      },
+      "upsert_template": {
+        "protocol": "gemini_decisions",
+        "endpoint": "https://generativelanguage.googleapis.com/v1beta/decisions",
+        "model": "gemini-decision-1",
+        "supported_action_modes": [
+          "discrete_choice"
+        ],
+        "supports_vision": true,
+        "stateful_session": false,
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "id": "openai_decisions",
+      "display_name": "OpenAI Decisions",
+      "tier": "flagship",
+      "hosting": "cloud_api",
+      "summary": "Direct OpenAI Decisions API (`gpt-6-luna`) with native multimodal `input_image` support.",
+      "docs_path": "protocol/cerebellum-http-v1.md",
+      "auth": {
+        "required": true,
+        "kind": "api_key",
+        "env_hint": "OPENAI_API_KEY"
+      },
+      "upsert_template": {
+        "protocol": "open_ai_decisions",
+        "endpoint": "https://api.openai.com/v1/decisions",
+        "model": "gpt-6-luna",
+        "supported_action_modes": [
+          "discrete_choice"
+        ],
+        "supports_vision": true,
+        "stateful_session": false,
+        "timeout_ms": 5000
       }
     },
     {

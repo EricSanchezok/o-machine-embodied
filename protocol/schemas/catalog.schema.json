@@ -178,7 +178,18 @@
             "required": ["protocol", "endpoint", "supported_action_modes"],
             "additionalProperties": false,
             "properties": {
-              "protocol": { "enum": ["djev_evaluate", "open_ai_chat", "action_chunk", "http_custom"] },
+              "protocol": {
+                "enum": [
+                  "openrouter_decisions",
+                  "typesafe_systemone",
+                  "gemini_decisions",
+                  "open_ai_decisions",
+                  "decision_evaluate",
+                  "open_ai_chat",
+                  "action_chunk",
+                  "http_custom"
+                ]
+              },
               "endpoint": { "type": "string", "minLength": 1 },
               "model": { "type": "string", "minLength": 1 },
               "supported_action_modes": {

@@ -69,12 +69,10 @@ Because `@omachine/body-minecraft` is a pure network client, `oms-ext-embodied` 
 # 1. (Optional) Start local PaperMC 1.21.4 + AuthMeReloaded survival server
 docker compose -f bodies/minecraft/docker/docker-compose.yml up -d
 
-# 2. Register TypeSafe AI SystemOne (`jev-latest`) as System-1 Cerebellum
+# 2. Register a parallel decision System-1 Cerebellum (e.g. TypeSafe SystemOne or OpenRouter Decisions)
 export TYPESAFE_API_KEY="<your-typesafe-api-key>"
 om embodied cerebellum add typesafe_jev \
-  --protocol djev-evaluate \
-  --url https://api.typesafe.ai/v1/systemone \
-  --model jev-latest \
+  --protocol typesafe-systemone \
   --api-key-env TYPESAFE_API_KEY \
   --timeout-ms 5000 \
   --default-for-mode discrete-choice

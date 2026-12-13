@@ -33,7 +33,7 @@ Update `bodies/my-robot/pyproject.toml` with your package name, CLI script name 
 
 Isolate all simulator, hardware, or game APIs inside `world.py` so the protocol layer never imports heavy libraries directly:
 
-- Expose a deterministic state snapshot returning structured JSON plus numeric proprioception tensors (`NamedTensor`) if your body pairs with a continuous `action_chunk` VLA cerebellum, or discrete `options[]` (`DiscreteOption`) if your body pairs with `djev_evaluate` / `open_ai_chat`.
+- Expose a deterministic state snapshot returning structured JSON plus numeric proprioception tensors (`NamedTensor`) if your body pairs with a continuous `action_chunk` VLA cerebellum, or discrete `options[]` (`DiscreteOption`) if your body pairs with a parallel decision protocol (`openrouter_decisions`, `typesafe_systemone`, `gemini_decisions`, `open_ai_decisions`, `decision_evaluate`) or `open_ai_chat`.
 - Render camera frames as upright RGB/JPEG bytes whenever the body exposes vision streams.
 - Implement a System-0 safe-stop hook (`safe_stop()`) that immediately halts actuators, cancels active navigation/pathfinding, and drops queued chunks when invoked by `body.control` or a network disconnect.
 - Detect high-signal events (task completion, low health/battery, collision, stall) and return them as `BodyEvent` alerts so `adapter.py` can emit `body.event` frames.

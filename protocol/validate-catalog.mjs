@@ -11,9 +11,17 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ACTION_MODES = new Set(['discrete_choice', 'structured_command', 'action_chunk']);
-const PROTOCOLS = new Set(['djev_evaluate', 'open_ai_chat', 'action_chunk', 'http_custom']);
+const PROTOCOLS = new Set([
+  'openrouter_decisions',
+  'typesafe_systemone',
+  'gemini_decisions',
+  'open_ai_decisions',
+  'decision_evaluate',
+  'open_ai_chat',
+  'action_chunk',
+  'http_custom',
+]);
 const TRANSPORTS = new Set(['stdio', 'reverse_ws', 'forward_ws']);
-const DJEV_DIALECTS = new Set(['typesafe_systemone', 'openrouter_decisions', 'local_evaluate']);
 const REASONING_EFFORTS = new Set(['off', 'low', 'medium', 'high', 'max']);
 const CATEGORIES = new Set(['game', 'robotics', 'simulation', 'template']);
 const TIERS = new Set(['flagship', 'starter', 'community']);
@@ -74,9 +82,7 @@ async function main() {
     }
     check(!('api_key' in tmpl), `${ctx}: upsert_template must never include api_key`);
     check(!('observation_space_id' in tmpl), `${ctx}: observation_space_id is removed`);
-    if (tmpl.protocol === 'djev_evaluate' && tmpl.extra?.dialect !== undefined) {
-      check(DJEV_DIALECTS.has(tmpl.extra.dialect), `${ctx}: invalid djev_evaluate dialect '${tmpl.extra.dialect}'`);
-    }
+    check(tmpl.extra?.dialect === undefined, `${ctx}: legacy extra.dialect is removed; use a first-class protocol`);
     if (tmpl.reasoning_effort !== undefined) {
       check(REASONING_EFFORTS.has(tmpl.reasoning_effort), `${ctx}: invalid reasoning_effort '${tmpl.reasoning_effort}'`);
     }

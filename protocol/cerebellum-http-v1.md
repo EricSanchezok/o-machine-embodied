@@ -1,21 +1,29 @@
 # Remote Cerebellum HTTP Interface Reference (`v1`)
 
-`oms-ext-embodied` never embeds local ML weights or GPU engines. All System-1 Cerebellums are invoked over HTTP(S) using one of four drivers:
+`oms-ext-embodied` never embeds local ML weights or GPU engines. All System-1 Cerebellums are invoked over HTTP(S) using eight first-class protocols:
 
-| Driver | Wire `protocol` (CLI flag) | Primary Use Case | Endpoints |
+| Driver | Wire `protocol` (CLI flag) | Primary Use Case | Default Endpoint & Auth |
 | --- | --- | --- | --- |
-| `DjevDriver` | `djev_evaluate` (`--protocol djev-evaluate`) | Single-forward parallel choice evaluation (TypeSafe AI `Jev`, OpenRouter Decisions, self-hosted `DJev-serve`/`NanoJev`) | `POST /v1/systemone`, `POST /api/alpha/decisions`, or `POST /api/evaluate` |
-| `OpenAiChatDriver` | `open_ai_chat` (`--protocol openai-chat`) | Fast OpenAI-compatible structured JSON LLMs (DeepSeek, Groq, Cerebras, vLLM, Gemini Flash-Lite) | `POST /chat/completions` |
+| `DecisionDriver<OpenRouterDecisionsWire>` | `openrouter_decisions` (`--protocol openrouter-decisions`) | Multi-model parallel decision gateway (48+ models via `om embodied cerebellum models`) | `POST https://openrouter.ai/api/alpha/decisions` (`Authorization: Bearer`) |
+| `DecisionDriver<TypeSafeSystemOneWire>` | `typesafe_systemone` (`--protocol typesafe-systemone`) | Direct TypeSafe AI `SystemOne` (`jev-latest`) | `POST https://api.typesafe.ai/v1/systemone` (`Authorization: Bearer`) |
+| `DecisionDriver<GeminiDecisionsWire>` | `gemini_decisions` (`--protocol gemini-decisions`) | Direct Google Gemini Decisions (`gemini-decision-1`) | `POST https://generativelanguage.googleapis.com/v1beta/decisions` (`x-goog-api-key`) |
+| `DecisionDriver<OpenAiDecisionsWire>` | `open_ai_decisions` (`--protocol openai-decisions`) | Direct OpenAI Decisions (`gpt-6-luna`) | `POST https://api.openai.com/v1/decisions` (`Authorization: Bearer`) |
+| `DecisionDriver<DecisionEvaluateWire>` | `decision_evaluate` (`--protocol decision-evaluate`) | Self-hosted `DJev-serve` / `NanoJev` parallel evaluator | `POST <base>/api/evaluate` (optional `Authorization: Bearer`) |
+| `OpenAiChatDriver` | `open_ai_chat` (`--protocol openai-chat`) | Fast OpenAI-compatible structured JSON LLMs (DeepSeek, Groq, Cerebras, vLLM, Gemini Flash-Lite) | `POST <base>/chat/completions` |
 | `ActionChunkDriver` | `action_chunk` (`--protocol action-chunk`) | Continuous VLA policies (SmolVLA, π0.5, GR00T, GameDojo, NitroGen) | `POST /step`, `POST /reset`, `GET /health` |
-| `CustomHttpDriver` | `http_custom` (`--protocol http-custom`) | Canonical `CerebellumStepRequest` / `CerebellumStepResponse` pass-through | `POST <endpoint>`, `POST <base>/reset`, `GET <base>/health` |
+| `HttpCustomDriver` | `http_custom` (`--protocol http-custom`) | Canonical `CerebellumStepRequest` / `CerebellumStepResponse` pass-through | `POST <endpoint>`, `POST <base>/reset`, `GET <base>/health` |
 
-## 1. `djev_evaluate` Contract (Discrete Choice)
+## 1. Parallel Decision Protocols (`DecisionDriver<W: DecisionWire>`)
 
-`DjevDriver` dynamically converts the Body's `options[]`, `decision_axes[]`, and `escalation_codes[]` into parallel single-forward choice questions with zero hardcoded domain enums. It automatically detects three wire dialects from the endpoint URL (or explicit `extra.dialect`):
+All five parallel decision protocols share unified prompt framing, stable tag-family hierarchical grouping, exact chain-rule joint probability/entropy math, dynamic Body-declared `decision_axes[]`, and `escalation_codes[]` evaluation with zero hardcoded domain enums:
 
-### Dialect A: Official TypeSafe AI SystemOne (`POST https://api.typesafe.ai/v1/systemone`)
-- Auth: `Authorization: Bearer <TYPESAFE_API_KEY>`
-- Default model: `jev-latest` (e.g., resolved server-side to `jev-1.14.0`).
+### 1a. `openrouter_decisions` (`POST https://openrouter.ai/api/alpha/decisions`)
+- Auth: `Authorization: Bearer <OPENROUTER_API_KEY>`; `model` is required (browse live models via `om embodied cerebellum models`).
+- Text-only requests pass `"state": "<prompt>"`; multimodal requests (`supports_vision = true` with frames) pass `"state": ["<prompt>", { "type": "image_url", "image_url": { "url": "data:<mime>;base64,..." } }]`.
+- Questions map uses strict `{ "type": "choice", "instructions": "...", "criteria": { ... } }` (no redundant `options` key); responses return answers under `"choices"` (or `"answers"`). Top-level `extra` keys (e.g. `provider`) pass through while protecting `model`, `state`, `questions`, and `assets`.
+
+### 1b. `typesafe_systemone` (`POST https://api.typesafe.ai/v1/systemone`)
+- Auth: `Authorization: Bearer <TYPESAFE_API_KEY>`; default model: `jev-latest`.
 - Request:
   ```json
   {
@@ -49,31 +57,19 @@
     }
   }
   ```
-- Response:
-  ```json
-  {
-    "model": "jev-1.14.0",
-    "answers": {
-      "action": {
-        "type": "choice",
-        "choice": "chop_nearest_tree",
-        "confidence": 0.99,
-        "probabilities": { "chop_nearest_tree": 0.99, "flee_danger": 0.01 }
-      },
-      "axis:combat_stance": { "type": "choice", "choice": "defensive", "confidence": 0.94 },
-      "escalation": { "type": "choice", "choice": "none", "confidence": 0.99 }
-    }
-  }
-  ```
+- Response returns `{ "model": "...", "answers": { ... } }`.
 - Optional vision images (when `supports_vision = true`): sent as data-URI array in `"images"` with HTTP header `TypeSafe-Danger-Zone-Images: true`.
 
-### Dialect B: OpenRouter Decisions (`POST https://openrouter.ai/api/alpha/decisions`)
-- Default model: `~typesafe/jev-latest`.
-- Request mirrors TypeSafe SystemOne with `options` + `criteria` per question; responses may return answers under `"choices"` or `"answers"`.
+### 1c. `gemini_decisions` (`POST https://generativelanguage.googleapis.com/v1beta/decisions`)
+- Auth: `x-goog-api-key: <GEMINI_API_KEY>` by default; default model: `gemini-decision-1`.
+- Request sends `"input": [{ "type": "text", "text": "..." }, { "type": "image", "data": "<raw_b64>", "mime_type": "image/jpeg" }]` + `"questions"` map; decodes both wrapped `"answers"` and flat top-level answer objects alongside `usage.total_input_tokens`.
 
-### Dialect C: Self-Hosted `DJev-serve` / `NanoJev` (`POST /api/evaluate`)
-- Request splits `"prefix"` (stable across constant `directive_revision` for KV-prefix caching) and `"suffix"` (atomic perception) with `"questions"` as an array of `{ name, type, instructions, choices }`.
-- Response returns `{ "answers": { ... } }` (or `"results"`).
+### 1d. `open_ai_decisions` (`POST https://api.openai.com/v1/decisions`)
+- Auth: `Authorization: Bearer <OPENAI_API_KEY>`; default model: `gpt-6-luna`.
+- Request sends `"input"` (plain string when text-only, or `[{ "role": "user", "content": [{ "type": "input_text", "text": "..." }, { "type": "input_image", "image_url": "data:..." }] }]` when frames are present) + array `"questions": [{ "type": "choice", "name": "...", "instructions": "...", "choices": [{ "value": "...", "description": "..." }] }]`; decodes array `"answers"` with array or map `"probabilities"`.
+
+### 1e. `decision_evaluate` (`POST <base>/api/evaluate`)
+- Self-hosted `DJev-serve` / `NanoJev` evaluator splitting `"prefix"` (stable across constant `directive_revision` for KV-prefix caching) and `"suffix"` (atomic perception) with array `"questions"` and `{ "answers": { ... } }` (or `"results"`).
 
 ## 2. `open_ai_chat` Contract (`POST /chat/completions`)
 

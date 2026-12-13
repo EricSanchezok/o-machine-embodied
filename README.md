@@ -11,7 +11,7 @@ Official embodied ecosystem companion repository for [O-Machine](https://github.
 | **Python SDK** | [sdks/python/](sdks/python/README.md) (`om-body-sdk`) | Python 3.10+ | Core `pydantic` + `websockets`; optional `[cerebellum]` & `[media]` extras | Active |
 | **TypeScript SDK** | [sdks/typescript/](sdks/typescript/README.md) (`@omachine/body-sdk`) | TypeScript / Node 20+ | Core `ws` + `zod`; `ReverseWsClient`, `StdioTransport`, `OMBF v1`, `om-body-check` | Active |
 | **Body — Robotics (3D)** | [bodies/libero-kitchen/](bodies/libero-kitchen/README.md) | Python (`MuJoCo` / `LIBERO`) | `action_chunk` + dual `OMBF` cameras (`cerebellums/smolvla`) | Flagship |
-| **Body — Games (Sandbox)** | [bodies/minecraft/](bodies/minecraft/README.md) (`@omachine/body-minecraft`) | TypeScript (`Mineflayer`) | `discrete_choice` + TypeSafe `Jev` (`djev-evaluate`) + AuthMe / Offline / MSA login | Flagship |
+| **Body — Games (Sandbox)** | [bodies/minecraft/](bodies/minecraft/README.md) (`@omachine/body-minecraft`) | TypeScript (`Mineflayer`) | `discrete_choice` + parallel decision protocols (`openrouter-decisions` / `typesafe-systemone` / `gemini-decisions` / `openai-decisions`) + AuthMe / Offline / MSA login | Flagship |
 | **Body — Template** | [bodies/template-python/](bodies/template-python/README.md) | Python | Canonical 5-file blank starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`) | Starter |
 | **Cerebellum — VLA** | [cerebellums/smolvla/](cerebellums/smolvla/README.md) | Python (`450M SmolVLA`) | Remote `action_chunk` HTTP server (Apple Silicon MPS / CUDA / CPU) | Flagship |
 | **Cerebellum — Template** | [cerebellums/template-python/](cerebellums/template-python/README.md) | Python | Canonical 3-file blank `action_chunk` HTTP policy starter | Starter |
@@ -49,12 +49,10 @@ om ask "Inspect the kitchen robot's cameras, pick up the black bowl between the 
 For pure-software game bodies, `oms-ext-embodied` auto-manages the Body subprocess over `stdio` just like an MCP server — no manual daemon or token required:
 
 ```sh
-# 1. Register TypeSafe AI SystemOne (`jev-latest`) as a discrete_choice Cerebellum
+# 1. Register TypeSafe AI SystemOne (`jev-latest`, endpoint & model default automatically)
 export TYPESAFE_API_KEY="<your-typesafe-api-key>"
 om embodied cerebellum add typesafe_jev \
-  --protocol djev-evaluate \
-  --url https://api.typesafe.ai/v1/systemone \
-  --model jev-latest \
+  --protocol typesafe-systemone \
   --api-key-env TYPESAFE_API_KEY \
   --timeout-ms 5000 \
   --default-for-mode discrete-choice
