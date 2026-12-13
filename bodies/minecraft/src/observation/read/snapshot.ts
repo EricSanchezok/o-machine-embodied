@@ -16,7 +16,11 @@ import { ALWAYS_CONSUMABLE_ITEMS, NEGATIVE_STATUS_EFFECTS } from "../../knowledg
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
 import type { ObservedEvent } from "../record/event_log.js";
-import type { LandmarkRecord, ContainerRecord } from "../record/world_record.js";
+import type {
+  ContainerRecord,
+  LandmarkRecord,
+  PortalLinkRecord,
+} from "../record/world_record.js";
 import { ARROW_ITEM_NAMES, findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
 import type { ItemRichInfo } from "../decode/items.js";
 import type {
@@ -29,8 +33,11 @@ import { listedPlayerNames } from "./entities.js";
 import {
   readBreathing,
   readSelfCombatVitals,
+  readSelfMobilityState,
   type DecodedStatusEffect,
+  type SelfMobilityState,
 } from "./self.js";
+import { findNearbyPortals, type NearbyPortalInfo } from "./terrain_graph.js";
 import { readInventory } from "./inventory.js";
 import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
 import {
@@ -146,6 +153,9 @@ export interface ConnectedWorldSnapshot {
   hasTotemInInventory: boolean;
   hasWaterBucket: boolean;
   mountedVehicle: string | null;
+  mobility: SelfMobilityState;
+  nearbyPortals: NearbyPortalInfo[];
+  portalLinks: PortalLinkRecord[];
   hostiles: HostileInfo[];
   incomingProjectiles: IncomingProjectileInfo[];
   companionUnderAttack: { player: string; attackerId: number | null; attackerName: string | null } | null;
@@ -311,8 +321,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const hasTotemInInventory =
     (inventoryCounts["totem_of_undying"] ?? 0) > 0 || offhandItem === "totem_of_undying";
   const hasWaterBucket = (inventoryCounts["water_bucket"] ?? 0) > 0 || offhandItem === "water_bucket";
-  const rawVehicle = (bot as unknown as { vehicle?: { name?: string } | null }).vehicle;
-  const mountedVehicle = rawVehicle ? (rawVehicle.name ?? "mount") : null;
+  const mobility = readSelfMobilityState(bot, input.store);
+  const mountedVehicle = mobility.mounted?.name ?? null;
+  const nearbyPortals = findNearbyPortals(bot, 22);
 
   const hostiles = findNearestHostiles(bot, 24, input.store);
   for (const hostile of hostiles) {
@@ -523,6 +534,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hasTotemInInventory,
     hasWaterBucket,
     mountedVehicle,
+    mobility,
+    nearbyPortals,
+    portalLinks: input.store.worldRecord.listPortalLinks(),
     hostiles,
     incomingProjectiles,
     companionUnderAttack,

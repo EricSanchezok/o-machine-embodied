@@ -114,6 +114,10 @@ const VALID_ACTION_NAMES = new Set<AtomicActionName>([
   "equip_gear",
   "recover_corpse",
   "aid_heal",
+  "mount",
+  "pearl",
+  "glide",
+  "portal",
 ]);
 
 /**
@@ -603,6 +607,7 @@ export async function dispatchMinecraftTool(
           fuel: typeof args["fuel"] === "string" ? args["fuel"] : undefined,
           replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
           recursive: typeof args["recursive"] === "boolean" ? args["recursive"] : undefined,
+          reclaim_boat: typeof args["reclaim_boat"] === "boolean" ? args["reclaim_boat"] : undefined,
           held_item: typeof args.held_item === "string" ? args.held_item : undefined,
           ingredients: parseIngredientsArgument(args.ingredients),
           properties: parsePropertiesArgument(args.properties),
@@ -621,7 +626,7 @@ export async function dispatchMinecraftTool(
         let receipt: ReturnType<MinecraftToolHost["project"]["submit"]> | undefined;
         let receiptSettled = false;
         let outcome: Awaited<ReturnType<typeof executeAtomicAction>>;
-        // Combat & self-preservation actions MUST NOT self-cancel when taking 1 tick of combat damage!
+        // Combat, self-preservation, and mobility actions MUST NOT self-cancel on 1 tick of scratch damage!
         const cancelOnDamage = ![
           "defend",
           "extinguish",
@@ -630,7 +635,12 @@ export async function dispatchMinecraftTool(
           "recover_corpse",
           "aid_heal",
           "use",
+          "move_to",
           "dismount",
+          "mount",
+          "pearl",
+          "glide",
+          "portal",
         ].includes(action);
         try {
           outcome = await host.getArbiter().runBrainAction(
@@ -658,8 +668,10 @@ export async function dispatchMinecraftTool(
               }),
             () =>
               cancelToken.isCancelled ||
-              (cancelOnDamage && bot.health < health) ||
-              observed.world !== world,
+              (cancelOnDamage &&
+                !(action === "move_to" && bot.inventory?.slots?.[6]?.name === "elytra") &&
+                bot.health < health) ||
+              (action !== "portal" && observed.world !== world),
           );
         } catch (error) {
           if (receipt && !receiptSettled) {

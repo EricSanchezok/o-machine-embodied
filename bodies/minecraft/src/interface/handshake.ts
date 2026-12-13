@@ -188,7 +188,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "act",
       description:
-        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?), mine(target?, pos?, mode='clear'?, replant?), craft(target, count?, ingredients?, recursive?), smelt(pos, mode='start'|'check'|'collect', target?, fuel?), chest(pos, mode='inspect'|'take'|'store', target?, count?), interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?), move_to(pos|player), look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?), defend(entity_id|target), window(mode, slot?), dismount(). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
+        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?), mine(target?, pos?, mode='clear'?, replant?), craft(target, count?, ingredients?, recursive?), smelt(pos, mode='start'|'check'|'collect', target?, fuel?), chest(pos, mode='inspect'|'take'|'store', target?, count?), interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?), move_to(pos|player), look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?), defend(entity_id|target), window(mode, slot?), mount(entity_id|target|pos?), dismount(reclaim_boat?), pearl(pos), glide(pos), portal(pos?). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -197,6 +197,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "string",
             enum: [
               "interact",
+              "mount",
               "dismount",
               "mine",
               "place",
@@ -208,6 +209,9 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
               "equip",
               "use",
               "move_to",
+              "pearl",
+              "glide",
+              "portal",
               "window",
               "look",
               "defend",
@@ -218,7 +222,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
               "aid_heal",
             ],
             description:
-              "Atomic physical action to execute. Includes combat/survival actions: 'defend' (melee/ranged burst against hostile), 'extinguish' (put out fire or step off hazard), 'consume' (eat golden_apple / drink potion or milk_bucket even at full hunger), 'equip_gear' (equip best armor & totem/shield), 'recover_corpse' (travel to last death site, sweep drops, and re-equip), and 'aid_heal' (splash healing potion or toss food to an injured teammate).",
+              "Atomic physical action to execute. Includes combat/survival actions ('defend', 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal') and 3D mobility/vehicle/dimension actions: 'mount' (board a nearby boat/raft, minecart, or tamed saddled mount), 'dismount' (clean 1.21.4 sneak dismount, optional reclaim_boat=true), 'pearl' (ballistic Ender Pearl throw onto exact pos), 'glide' (Elytra + safe non-explosive firework flight to pos with chestplate restore), and 'portal' (ignite obsidian frame if unlit and traverse Overworld/Nether/End portal).",
           },
           target: {
             type: "string",
@@ -270,6 +274,11 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "boolean",
             description:
               "For mature crops, request replanting when a seed is available. Defaults to false.",
+          },
+          reclaim_boat: {
+            type: "boolean",
+            description:
+              "For action='dismount': break and collect the boat/raft back into inventory immediately after stepping ashore.",
           },
           recursive: {
             type: "boolean",
@@ -650,7 +659,11 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
               "nod",
               "defend",
               "interact",
+              "mount",
               "dismount",
+              "pearl",
+              "glide",
+              "portal",
               "mine",
               "place",
               "craft",

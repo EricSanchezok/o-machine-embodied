@@ -287,6 +287,14 @@ function formatWorldSnapshotToFrame(
       window: view.window,
       is_sleeping: Boolean(view.isSleeping),
       mounted_vehicle: view.mountedVehicle,
+      ...(view.mobility.mounted ||
+      view.mobility.elytra.equipped ||
+      view.mobility.elytra.in_inventory ||
+      view.mobility.ender_pearls_count > 0 ||
+      view.mobility.carried_boats.length > 0 ||
+      view.mobility.suffocating_or_trapped.blocked
+        ? { mobility: view.mobility }
+        : {}),
       open_window: view.openWindowTitle,
       held_item: view.heldItem,
       offhand_item: view.offhandItem,
@@ -374,6 +382,7 @@ function formatWorldSnapshotToFrame(
             })),
           }
         : {}),
+      ...(view.nearbyPortals.length > 0 ? { nearby_portals: view.nearbyPortals } : {}),
       terrain_at_1_2_4_7_blocks: view.terrain,
       headings: view.headings,
     },
@@ -382,6 +391,7 @@ function formatWorldSnapshotToFrame(
     smeltable_now: view.smeltableNow.map((entry) => `${entry.input}->${entry.output}`),
     active_blueprint: serializedBlueprint,
     landmarks,
+    ...(view.portalLinks.length > 0 ? { portal_links: view.portalLinks } : {}),
     recent_outcomes: recentOutcomes,
     unconfirmed: metadata.pendingEffects?.map((effect) => effect.detail) ?? [],
     active_option: metadata.activeExecution?.action_id ?? null,

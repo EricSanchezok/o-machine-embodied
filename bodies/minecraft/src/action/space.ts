@@ -9,12 +9,13 @@
  */
 
 import type { Bot } from "mineflayer";
-import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { isBedBlock, isContainerBlock, isFurnaceBlock } from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
+import { isBoatItemName } from "../knowledge/mobility.js";
 import { getMinecraftRegistry } from "../knowledge/registry.js";
+import { readCarriedItems } from "../observation/read/inventory.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
@@ -25,6 +26,11 @@ import { findNearbyPlacement, mineTargetBlock, placeBlockAtPosition } from "./sk
 import { engageHostileBurst } from "./skills/combat.js";
 import { interactWithOpenWindow, transferContainerItems } from "./skills/containers.js";
 import { craftRecipeBatches } from "./skills/crafting.js";
+import {
+  elytraTravelToTarget,
+  throwEnderPearlToTarget,
+  traversePortal,
+} from "./skills/flight.js";
 import { operateFurnace } from "./skills/furnace.js";
 import { interactWithWorldTarget } from "./skills/interaction.js";
 import {
@@ -34,15 +40,14 @@ import {
   useEquippedItem,
 } from "./skills/inventory_ops.js";
 import { syncCombatEquipment } from "./skills/loadout.js";
-import { navigateToGoal } from "./skills/navigation.js";
 import {
   aidTeammate,
   consumeSurvivalItem,
   extinguishSelf,
   recoverCorpse,
 } from "./skills/survival.js";
-
-const { goals } = pathfinderPkg;
+import { escapeSuffocation, travelToTarget } from "./skills/traversal.js";
+import { deployBoatOnWater, dismountVehicle, mountVehicle } from "./skills/vehicles.js";
 
 export interface AtomicActionContext {
   worldRecord: WorldRecord;
@@ -114,12 +119,69 @@ export async function executeAtomicAction(
 
   switch (params.action) {
     case "dismount": {
-      const mountedVehicle = (bot as unknown as { vehicle?: unknown }).vehicle;
-      if (!mountedVehicle) {
-        return { ok: true, summary: "Not currently mounted on any vehicle or animal." };
+      return dismountVehicle(bot, {
+        reclaimBoat: params.reclaim_boat ?? params.mode === "reclaim_boat",
+        store,
+        isCancelled,
+        markProgress,
+      });
+    }
+
+    case "mount": {
+      // If `target` is a carried boat item or `mode === "deploy_boat"`, deploy onto water and board!
+      const wantDeployBoat =
+        params.mode === "deploy_boat" ||
+        (params.target &&
+          isBoatItemName(params.target) &&
+          readCarriedItems(bot).some((i) => i.name === params.target) &&
+          params.entity_id === undefined);
+      if (wantDeployBoat) {
+        return deployBoatOnWater(bot, {
+          waterPos: params.pos ? floorPos(params.pos) : undefined,
+          boatItem: params.target,
+          isCancelled,
+          markProgress,
+        });
       }
-      await bot.dismount();
-      return { ok: true, summary: "Dismounted cleanly." };
+      return mountVehicle(bot, {
+        entityId: params.entity_id,
+        target: params.target,
+        isCancelled,
+        onSubmitted: context.onSubmitted,
+        markProgress,
+      });
+    }
+
+    case "pearl": {
+      if (!params.pos) {
+        return { ok: false, summary: "pearl requires target landing coordinate 'pos' ({ x, y, z })." };
+      }
+      return throwEnderPearlToTarget(bot, floorPos(params.pos), {
+        store,
+        isCancelled,
+        onSubmitted: context.onSubmitted,
+        markProgress,
+      });
+    }
+
+    case "glide": {
+      if (!params.pos) {
+        return { ok: false, summary: "glide requires target landing coordinate 'pos' ({ x, y, z })." };
+      }
+      return elytraTravelToTarget(bot, floorPos(params.pos), {
+        store,
+        isCancelled,
+        markProgress,
+      });
+    }
+
+    case "portal": {
+      return traversePortal(bot, {
+        pos: params.pos,
+        store,
+        isCancelled,
+        markProgress,
+      });
     }
 
     case "look": {
@@ -263,6 +325,9 @@ export async function executeAtomicAction(
     }
 
     case "move_to": {
+      if (params.mode === "escape_entrapment") {
+        return escapeSuffocation(bot, { isCancelled, markProgress });
+      }
       let destination: Vec3 | null = null;
       let targetLabel = "";
       if (params.player) {
@@ -298,11 +363,21 @@ export async function executeAtomicAction(
         cellBlock?.boundingBox === "empty" &&
         headBlock?.boundingBox === "empty" &&
         supportBlock?.boundingBox === "block";
-      const goal = standHere
-        ? new goals.GoalBlock(cell.x, cell.y, cell.z)
-        : new goals.GoalNear(destination.x, destination.y, destination.z, arrivalRange);
 
-      await navigateToGoal(bot, goal, { timeoutMs: 10_000, isCancelled });
+      const initialDist = bot.entity.position.distanceTo(destination);
+      const travelTimeoutMs = Math.min(90_000, Math.max(35_000, Math.round(initialDist * 650)));
+      const res = await travelToTarget(bot, destination, {
+        arrivalRange,
+        standExactCell: standHere,
+        allowTerrainBlocks: params.mode !== "no_blocks",
+        allowAutoBoat: true,
+        allowAutoElytra: !params.player,
+        store,
+        timeoutMs: travelTimeoutMs,
+        isCancelled,
+        markProgress,
+      });
+
       const currentPosition = bot.entity.position;
       if (params.player) {
         const player = bot.players[params.player]?.entity;
@@ -323,13 +398,16 @@ export async function executeAtomicAction(
           feetCell.x === cell.x &&
           feetCell.z === cell.z &&
           Math.abs(currentPosition.y - destination.y) <= 0.65);
-      const arrived = !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
+      const arrived =
+        !isCancelled() && (standHere ? targetCellReached : res.ok || distance <= arrivalRange);
       return {
         ok: arrived,
         summary: arrived
           ? `Moved to ${targetLabel} (now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distanceMeters}m).`
-          : `Could not fully reach ${targetLabel} (stopped ${distanceMeters}m away at (${feetCell.x}, ${feetCell.y}, ${feetCell.z})).`,
+          : res.summary ||
+            `Could not fully reach ${targetLabel} (stopped ${distanceMeters}m away at (${feetCell.x}, ${feetCell.y}, ${feetCell.z})).`,
         data: {
+          ...(res.data ?? {}),
           pos: { x: currentPosition.x, y: currentPosition.y, z: currentPosition.z },
           feet_cell: feetCell,
           distance_m: distanceMeters,

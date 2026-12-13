@@ -17,7 +17,9 @@ import {
   isAirBlock,
   isDoorLikeBlock,
   isHandOpenableDoorLike,
+  isHandOpenableTrapdoor,
 } from "../../knowledge/blocks.js";
+import { CLIMBABLE_BLOCK_NAMES } from "../../knowledge/mobility.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { delay } from "../../shared/timing.js";
 
@@ -30,13 +32,6 @@ export interface MovementBuildOptions {
   allowDig?: boolean;
   /** Optional vertical drop ceiling (blocks); defaults to 2 (cautious) or 3 (normal/urgent). */
   maxDropDown?: number;
-}
-
-export interface TravelRelayTarget {
-  isFinal: boolean;
-  x: number;
-  y: number;
-  z: number;
 }
 
 type PathNodeLike = {
@@ -118,11 +113,17 @@ export function buildDoorAwareMovements(
 
     if (
       movements.allowOpenClosedDoors &&
-      isHandOpenableDoorLike(block.name) &&
-      !block.name.endsWith("_trapdoor")
+      isHandOpenableDoorLike(block.name)
     ) {
-      block.safe = true;
-      block.physical = false;
+      // Allow wooden doors/gates AND wooden trapdoors capping ladder/vine/scaffolding shafts!
+      const isShaftTrapdoor =
+        isHandOpenableTrapdoor(block.name) &&
+        (CLIMBABLE_BLOCK_NAMES.has(originalGetBlock(pos, dx, dy - 1, dz)?.name ?? "") ||
+          CLIMBABLE_BLOCK_NAMES.has(originalGetBlock(pos, dx, dy + 1, dz)?.name ?? ""));
+      if (!block.name.endsWith("_trapdoor") || isShaftTrapdoor) {
+        block.safe = true;
+        block.physical = false;
+      }
     }
     return block;
   };
@@ -236,8 +237,18 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
       if (botPosition.distanceTo(cell.offset(0.5, 0.5, 0.5)) > 2.6) continue;
 
       const block = bot.blockAt(cell);
-      if (!block || !isHandOpenableDoorLike(block.name) || block.name.endsWith("_trapdoor")) {
+      if (!block || !isHandOpenableDoorLike(block.name)) {
         continue;
+      }
+      if (block.name.endsWith("_trapdoor")) {
+        const below = bot.blockAt(cell.offset(0, -1, 0));
+        const above = bot.blockAt(cell.offset(0, 1, 0));
+        if (
+          !CLIMBABLE_BLOCK_NAMES.has(below?.name ?? "") &&
+          !CLIMBABLE_BLOCK_NAMES.has(above?.name ?? "")
+        ) {
+          continue;
+        }
       }
       const properties =
         (block as unknown as { getProperties?: () => Record<string, unknown> }).getProperties?.() ??
@@ -405,39 +416,4 @@ export async function approachBlockWithinReach(
   }
   if (!bot.entity || options.isCancelled?.()) return false;
   return bot.entity.position.distanceTo(center) <= maxReach;
-}
-
-/**
- * Computes a chunk-safe local relay waypoint for long-distance travel so pathfinder A*
- * always solves inside loaded chunks instead of stalling against unloaded chunk borders.
- */
-export function computeChunkSafeTravelRelay(
-  currentPosition: Vec3,
-  targetPosition: Vec3,
-  relayDistance = 38,
-  angleOffsetRadians = 0,
-): TravelRelayTarget {
-  const deltaX = targetPosition.x - currentPosition.x;
-  const deltaZ = targetPosition.z - currentPosition.z;
-  const horizontalDistance = Math.hypot(deltaX, deltaZ);
-  if (horizontalDistance <= 48) {
-    return {
-      isFinal: true,
-      x: Math.floor(targetPosition.x),
-      y: Math.floor(targetPosition.y),
-      z: Math.floor(targetPosition.z),
-    };
-  }
-  const unitX = deltaX / horizontalDistance;
-  const unitZ = deltaZ / horizontalDistance;
-  const cosAngle = Math.cos(angleOffsetRadians);
-  const sinAngle = Math.sin(angleOffsetRadians);
-  const rotatedX = unitX * cosAngle - unitZ * sinAngle;
-  const rotatedZ = unitX * sinAngle + unitZ * cosAngle;
-  return {
-    isFinal: false,
-    x: Math.round(currentPosition.x + rotatedX * relayDistance),
-    y: Math.round(currentPosition.y),
-    z: Math.round(currentPosition.z + rotatedZ * relayDistance),
-  };
 }

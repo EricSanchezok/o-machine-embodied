@@ -1,5 +1,14 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import {
+  decodeMountMetadataFlags,
+  getElytraRemainingDurability,
+  getVehicleControlProfile,
+  isBoatItemName,
+  isSafeElytraFirework,
+  isSoftEntrapmentBlock,
+  type VehicleControlKind,
+} from "../../knowledge/mobility.js";
 import type { ObservationStore } from "../record/store.js";
 import { readInventory } from "./inventory.js";
 import { publicEvidence } from "../decode/evidence.js";
@@ -222,5 +231,123 @@ export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
     ticks_frozen: ticksFrozen,
     using_item: Boolean(bot.usingHeldItem),
     active_effects,
+  };
+}
+
+export interface SelfMobilityState {
+  mounted: {
+    entity_id: number;
+    name: string;
+    kind: VehicleControlKind;
+    tamed: boolean;
+    saddled: boolean;
+    can_jump: boolean;
+  } | null;
+  elytra: {
+    equipped: boolean;
+    in_inventory: boolean;
+    remaining_durability: number;
+    flying: boolean;
+  };
+  safe_fireworks_count: number;
+  ender_pearls_count: number;
+  ender_pearl_cooldown_ms: number;
+  carried_boats: string[];
+  suffocating_or_trapped: {
+    blocked: boolean;
+    block_name: string | null;
+    pos: Vec3 | null;
+  };
+}
+
+/**
+ * Reads complete Substrate B mobility state from live Mineflayer entity metadata, decoded 1.21.4
+ * item components, and surrounding hitbox blocks with zero extra network calls.
+ */
+export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMobilityState {
+  const inv = readInventory(bot, store.inventory, store.getServerItemRegistries());
+  const rawVehicle = (bot as unknown as {
+    vehicle?: { id?: number; name?: string; metadata?: unknown[] } | null;
+  }).vehicle;
+
+  let mounted: SelfMobilityState["mounted"] = null;
+  if (rawVehicle && typeof rawVehicle.id === "number") {
+    const vName = rawVehicle.name ?? "mount";
+    const profile = getVehicleControlProfile(vName);
+    const metaKeys = (
+      bot.registry?.entitiesByName as Record<string, { metadataKeys?: string[] } | undefined>
+    )?.[vName]?.metadataKeys;
+    const flags = decodeMountMetadataFlags(vName, rawVehicle.metadata, metaKeys);
+    mounted = {
+      entity_id: rawVehicle.id,
+      name: vName,
+      kind: profile.kind,
+      tamed: flags.tamed,
+      saddled: flags.saddled,
+      can_jump: profile.canJump,
+    };
+  }
+
+  const torsoItem = inv.slots[6] ?? null;
+  const carriedElytra = inv.carried.find((i) => i.name === "elytra") ?? null;
+  const bestElytra = torsoItem?.name === "elytra" ? torsoItem : carriedElytra;
+  const rawEntity = bot.entity as (Bot["entity"] & { elytraFlying?: boolean }) | null;
+  const elytra = {
+    equipped: torsoItem?.name === "elytra",
+    in_inventory: torsoItem?.name === "elytra" || carriedElytra !== null,
+    remaining_durability: getElytraRemainingDurability(bestElytra),
+    flying: Boolean(rawEntity?.elytraFlying),
+  };
+
+  let safeFireworksCount = 0;
+  let enderPearlsCount = 0;
+  const carriedBoatsSet = new Set<string>();
+  for (const stack of inv.carried) {
+    if (stack.name === "firework_rocket" && isSafeElytraFirework(stack)) {
+      safeFireworksCount += stack.count;
+    } else if (stack.name === "ender_pearl") {
+      enderPearlsCount += stack.count;
+    } else if (isBoatItemName(stack.name)) {
+      carriedBoatsSet.add(stack.name);
+    }
+  }
+  if (inv.offhand?.name === "firework_rocket" && isSafeElytraFirework(inv.offhand)) {
+    safeFireworksCount += inv.offhand.count;
+  } else if (inv.offhand?.name === "ender_pearl") {
+    enderPearlsCount += inv.offhand.count;
+  }
+
+  // L2 Suffocation / Entanglement check on own head and feet cells.
+  let blocked = false;
+  let blockName: string | null = null;
+  let blockPos: Vec3 | null = null;
+  if (bot.entity) {
+    const feetPos = bot.entity.position.floored();
+    const headPos = bot.entity.position.offset(0, eyeHeight(bot), 0).floored();
+    const headBlk = bot.blockAt(headPos);
+    const feetBlk = bot.blockAt(feetPos);
+    if (headBlk && (isSoftEntrapmentBlock(headBlk.name) || headBlk.boundingBox === "block")) {
+      blocked = true;
+      blockName = headBlk.name;
+      blockPos = headPos;
+    } else if (feetBlk && isSoftEntrapmentBlock(feetBlk.name)) {
+      blocked = true;
+      blockName = feetBlk.name;
+      blockPos = feetPos;
+    }
+  }
+
+  return {
+    mounted,
+    elytra,
+    safe_fireworks_count: safeFireworksCount,
+    ender_pearls_count: enderPearlsCount,
+    ender_pearl_cooldown_ms: store.getItemCooldownRemainingMs("ender_pearl"),
+    carried_boats: [...carriedBoatsSet],
+    suffocating_or_trapped: {
+      blocked,
+      block_name: blockName,
+      pos: blockPos,
+    },
   };
 }

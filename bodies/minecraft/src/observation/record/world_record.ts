@@ -17,8 +17,17 @@ const MAX_PLAYER_LANDMARKS = 64;
 export interface LandmarkRecord {
   name: string;
   pos: Vec3;
-  kind: "spawn" | "shelter" | "waypoint" | "player_last_seen" | "death" | "station";
+  kind: "spawn" | "shelter" | "waypoint" | "player_last_seen" | "death" | "station" | "portal";
   note?: string;
+  updatedAtMs: number;
+}
+
+export interface PortalLinkRecord {
+  id: string;
+  kind: "nether" | "end";
+  overworldPos: Vec3 | null;
+  netherPos: Vec3 | null;
+  endPos: Vec3 | null;
   updatedAtMs: number;
 }
 
@@ -37,10 +46,14 @@ function formatBlockKey(position: Vec3): string {
 export class WorldRecord {
   private readonly landmarks = new Map<string, LandmarkRecord>();
   private readonly containers = new Map<string, ContainerRecord>();
+  private readonly portalLinks = new Map<string, PortalLinkRecord>();
 
-  reset(): void {
+  reset(preservePortalLinks = false): void {
     this.landmarks.clear();
     this.containers.clear();
+    if (!preservePortalLinks) {
+      this.portalLinks.clear();
+    }
   }
 
   setLandmark(
@@ -132,6 +145,62 @@ export class WorldRecord {
       )
       .sort((a, b) => a.pos.distanceTo(origin) - b.pos.distanceTo(origin));
     return matchingContainers[0] ?? null;
+  }
+
+  /**
+   * Records a paired cross-dimension portal link (Overworld <-> Nether 8:1 or End) so Brain and
+   * macro navigation remember linked fast-travel corridors across dimensions.
+   */
+  recordPortalCrossing(
+    fromDimension: string,
+    fromPos: Vec3,
+    toDimension: string,
+    toPos: Vec3,
+  ): PortalLinkRecord {
+    const norm = (d: string) =>
+      d.toLowerCase().includes("nether")
+        ? "nether"
+        : d.toLowerCase().includes("end")
+          ? "end"
+          : "overworld";
+    const fromDim = norm(fromDimension);
+    const toDim = norm(toDimension);
+    const kind: "nether" | "end" = fromDim === "end" || toDim === "end" ? "end" : "nether";
+    const ow = fromDim === "overworld" ? fromPos.floored() : toDim === "overworld" ? toPos.floored() : null;
+    const ne = fromDim === "nether" ? fromPos.floored() : toDim === "nether" ? toPos.floored() : null;
+    const en = fromDim === "end" ? fromPos.floored() : toDim === "end" ? toPos.floored() : null;
+
+    // Update existing link if within 16m on either side.
+    for (const link of this.portalLinks.values()) {
+      if (link.kind !== kind) continue;
+      const owMatch = ow && link.overworldPos && link.overworldPos.distanceTo(ow) <= 16;
+      const neMatch = ne && link.netherPos && link.netherPos.distanceTo(ne) <= 16;
+      const enMatch = en && link.endPos && link.endPos.distanceTo(en) <= 16;
+      if (owMatch || neMatch || enMatch) {
+        if (ow) link.overworldPos = ow;
+        if (ne) link.netherPos = ne;
+        if (en) link.endPos = en;
+        link.updatedAtMs = unixNowMs();
+        return link;
+      }
+    }
+
+    const anchor = ow ?? ne ?? en ?? toPos.floored();
+    const id = `${kind}_${anchor.x}_${anchor.y}_${anchor.z}`;
+    const record: PortalLinkRecord = {
+      id,
+      kind,
+      overworldPos: ow,
+      netherPos: ne,
+      endPos: en,
+      updatedAtMs: unixNowMs(),
+    };
+    this.portalLinks.set(id, record);
+    return record;
+  }
+
+  listPortalLinks(): PortalLinkRecord[] {
+    return [...this.portalLinks.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 }
 

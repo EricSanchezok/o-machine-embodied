@@ -538,6 +538,17 @@ export function buildDecisionMenu(
         );
       }
     }
+    // L2 Suffocation / Entanglement urgent self-rescue (gravel cave-in, cobweb, powder snow, leaves).
+    if (view.mobility?.suffocating_or_trapped?.blocked) {
+      act(
+        "escape_entrapment",
+        `URGENT: Break entrapping ${view.mobility.suffocating_or_trapped.block_name ?? "block"} to avoid suffocation`,
+        { action: "move_to", mode: "escape_entrapment" },
+        undefined,
+        true,
+        "survival",
+      );
+    }
     // Always-edible combat consumables (work even at 20/20 full hunger!).
     const hp = view.health ?? 20;
     if (hp <= 12) {
@@ -801,13 +812,41 @@ export function buildDecisionMenu(
         gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
       }
     }
-    if (destination)
-      move(
-        "travel",
-        "visit:" + coordinate(point(destination)),
-        "Go to " + coordinate(point(destination)),
-        { pos: point(destination), ref: null },
+    if (destination) {
+      if (view.mobility?.mounted) {
+        act(
+          "drive:" + coordinate(point(destination)),
+          `Drive ${view.mobility.mounted.name} toward ${coordinate(point(destination))}`,
+          { action: "move_to", pos: destination },
+          { pos: point(destination), ref: null },
+        );
+      } else {
+        move(
+          "travel",
+          "visit:" + coordinate(point(destination)),
+          "Go to " + coordinate(point(destination)),
+          { pos: point(destination), ref: null },
+        );
+      }
+    }
+    if (view.mobility?.mounted?.kind === "boat") {
+      act(
+        "dismount:reclaim",
+        `Exit ${view.mobility.mounted.name} and reclaim boat into inventory`,
+        { action: "dismount", reclaim_boat: true },
       );
+    }
+    for (const portal of view.nearbyPortals ?? []) {
+      const pCoord = coordinate(portal.pos);
+      act(
+        `portal:${pCoord}`,
+        portal.kind === "unlit_nether_frame"
+          ? `Ignite and enter obsidian portal frame @${pCoord} (${portal.distance_m}m)`
+          : `Traverse ${portal.kind} @${pCoord} (${portal.distance_m}m)`,
+        { action: "portal", pos: { x: portal.pos.x, y: portal.pos.y, z: portal.pos.z } },
+        { ref: null, pos: portal.pos },
+      );
+    }
     for (const landmark of view.landmarks) {
       if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
       move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {

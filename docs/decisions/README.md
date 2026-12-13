@@ -83,3 +83,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0013 — Structured Minecraft whisper channel and single-point pre-commit `checkAction` guard](0013-minecraft-whisper-channel-and-check-action-guard.md)
 - [0014 — Architectural primitive compiler, zero-dependency 4-panel PNG preview, and persistent scaffolding for `@omachine/body-minecraft`](0014-minecraft-architectural-compiler-preview-and-scaffolding.md)
 - [0015 — Dual-Posture Protocol-Native Precision, Tier-0 traversal/loadout primitives, and Substrate A combat/survival for `@omachine/body-minecraft`](0015-minecraft-combat-substrate-and-tier0-traversal-loadout.md)
+- [0016 — Zero-heuristic 4-layer entrapment escape, client-chunk macro routing, and native Java 1.21.4 vehicle/flight protocol for `@omachine/body-minecraft`](0016-minecraft-3d-mobility-entrapment-and-1214-vehicle-protocol.md)

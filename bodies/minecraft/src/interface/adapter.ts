@@ -976,7 +976,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     bot.on("physicsTick", onPhysicsTick);
     const onRespawn = () => {
       this.control.invalidate();
-      this.cerebellum.stop(bot);
+      const isPortalTransit = this.arbiter.getActiveOptionId()?.startsWith("brain:portal") ?? false;
+      if (!isPortalTransit) {
+        this.cerebellum.stop(bot);
+      }
       this.arbiter.lastInterruption = null;
       // Run world-transition side effects right on respawn (outside frame projection).
       queueMicrotask(() => {

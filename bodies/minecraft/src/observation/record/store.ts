@@ -161,6 +161,16 @@ export class ObservationStore {
     return best;
   }
 
+  /** Pending cross-dimension portal departure recorded immediately before dimension respawn. */
+  pendingPortalDeparture: {
+    dimension: string;
+    pos: Vec3;
+    atMs: number;
+    arrivedDimension?: string;
+  } | null = null;
+  /** Disposable temporary blocks placed by Substrate B traversal (`pillarUp`/`bridgeGap`) for clean reclaim. */
+  readonly temporaryTraversalCells = new Set<string>();
+
   air: AirReading | null = null;
   previousAir: AirReading | null = null;
   lastMotion: { y: number; observedAtMs: number; rising: boolean } | null = null;
@@ -494,6 +504,7 @@ export class ObservationStore {
   resetWorld(
     options: {
       preserveWorldRecord?: boolean;
+      preservePortalLinks?: boolean;
       preserveInventory?: boolean;
       preserveWorldIdentity?: boolean;
     } = {},
@@ -501,11 +512,12 @@ export class ObservationStore {
     this.resetBody();
     this.pages.clear();
     this.world++;
+    this.temporaryTraversalCells.clear();
     if (!options.preserveWorldIdentity) {
       this.worldIdentity = null;
     }
     if (!options.preserveWorldRecord) {
-      this.worldRecord.reset();
+      this.worldRecord.reset(Boolean(options.preservePortalLinks));
     }
     this.columns.clear();
     this.replacements.clear();
@@ -597,7 +609,8 @@ export class ObservationStore {
       this.lastDeathCause = null;
     }
     this.lastDimension = null;
-    this.resetWorld();
+    this.resetWorld({ preservePortalLinks: false });
+    this.pendingPortalDeparture = null;
     this.channels.clear();
     this.objectives.clear();
     this.sidebar = null;

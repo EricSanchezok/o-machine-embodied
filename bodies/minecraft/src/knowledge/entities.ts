@@ -100,6 +100,7 @@ const RIDEABLE_ANIMAL_NAMES = new Set([
   "llama",
   "trader_llama",
   "strider",
+  "pig",
   "happy_ghast",
 ]);
 
@@ -162,7 +163,17 @@ export function isHostileMob(bot: Bot | null | undefined, entityName: string): b
 
 export function isVehicleOrMount(bot: Bot | null | undefined, entityName: string): boolean {
   if (!entityName) return false;
-  if (RIDEABLE_ANIMAL_NAMES.has(entityName)) return true;
+  if (
+    RIDEABLE_ANIMAL_NAMES.has(entityName) ||
+    entityName.endsWith("_boat") ||
+    entityName.endsWith("_raft") ||
+    entityName === "boat" ||
+    entityName === "chest_boat" ||
+    entityName === "minecart" ||
+    entityName.endsWith("_minecart")
+  ) {
+    return true;
+  }
   const registry = getMinecraftRegistry(bot);
   const definition = (
     registry.entitiesByName as Record<string, { category?: string } | undefined>

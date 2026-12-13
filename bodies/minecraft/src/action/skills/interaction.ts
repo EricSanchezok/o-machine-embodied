@@ -30,6 +30,7 @@ import type { UnreachableBlocks } from "../reachability.js";
 import { type BlockActionOutcome, findReachableBlocks } from "./blocks.js";
 import { transferContainerItems } from "./containers.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
+import { mountVehicle } from "./vehicles.js";
 
 const { goals } = pathfinderPkg;
 
@@ -108,30 +109,13 @@ export async function interactWithWorldTarget(
         if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       }
       if (isVehicleOrMount(bot, entityMatch.name ?? "")) {
-        options.onSubmitted?.();
-        await bot.mount(entityMatch);
-        // Verify server actually attached the bot to the vehicle.
-        const mountDeadline = Date.now() + 400;
-        while (
-          !isCancelled() &&
-          !(bot as unknown as { vehicle?: unknown }).vehicle &&
-          Date.now() < mountDeadline
-        ) {
-          await delay(40);
-        }
-        const attached = Boolean((bot as unknown as { vehicle?: unknown }).vehicle);
-        options.markProgress?.();
-        return attached
-          ? {
-              ok: true,
-              summary: `Mounted ${entityMatch.name} (id=${entityMatch.id}). Use dismount to exit.`,
-              data: { entity_id: entityMatch.id, target: entityMatch.name, mounted: true },
-            }
-          : {
-              ok: false,
-              summary: `Attempted to mount ${entityMatch.name} (id=${entityMatch.id}), but server did not confirm attachment.`,
-              data: { entity_id: entityMatch.id, target: entityMatch.name, mounted: false },
-            };
+        return mountVehicle(bot, {
+          entityId: entityMatch.id,
+          target: entityMatch.name ?? undefined,
+          isCancelled,
+          onSubmitted: options.onSubmitted,
+          markProgress: options.markProgress,
+        });
       }
       options.onSubmitted?.();
       await bot.activateEntity(entityMatch);

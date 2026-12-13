@@ -24,10 +24,9 @@ import { giveItemToPlayer } from "./inventory_ops.js";
 import { equipFallCushionItem, syncCombatEquipment } from "./loadout.js";
 import {
   buildDoorAwareMovements,
-  computeChunkSafeTravelRelay,
   navigateToGoal,
 } from "./navigation.js";
-import { hostilesToRetreatThreats, planRetreatWaypoint, safeDescend } from "./traversal.js";
+import { hostilesToRetreatThreats, planRetreatWaypoint, safeDescend, travelToTarget } from "./traversal.js";
 
 const { goals } = pathfinderPkg;
 
@@ -594,14 +593,16 @@ export async function recoverCorpse(
 
   const dist = bot.entity.position.distanceTo(dest);
   if (dist > 4.5) {
-    const relay = computeChunkSafeTravelRelay(bot.entity.position, dest, 48);
-    await navigateToGoal(
-      bot,
-      relay.isFinal
-        ? new goals.GoalNear(dest.x, dest.y, dest.z, 2.5)
-        : new goals.GoalNear(relay.x, relay.y, relay.z, 3.0),
-      { pace: "urgent", timeoutMs: 7_000, isCancelled: options.isCancelled },
-    );
+    await travelToTarget(bot, dest, {
+      arrivalRange: 3.0,
+      allowTerrainBlocks: true,
+      allowAutoBoat: true,
+      allowAutoElytra: true,
+      store: options.store,
+      timeoutMs: 12_000,
+      isCancelled: options.isCancelled,
+      markProgress: options.markProgress,
+    });
     options.markProgress?.();
     if (options.isCancelled() || !bot.entity) {
       return { ok: false, summary: "Corpse recovery interrupted en route." };

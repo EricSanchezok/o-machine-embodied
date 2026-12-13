@@ -283,6 +283,14 @@ export function isHandOpenableDoorLike(blockName: string): boolean {
   return isDoorLikeBlock(blockName) && blockName !== "iron_door" && blockName !== "iron_trapdoor";
 }
 
+export function isTrapdoorBlock(blockName: string): boolean {
+  return blockName.endsWith("_trapdoor");
+}
+
+export function isHandOpenableTrapdoor(blockName: string): boolean {
+  return isTrapdoorBlock(blockName) && blockName !== "iron_trapdoor";
+}
+
 export function isLogBlock(blockName: string): boolean {
   return blockName.endsWith("_log") || blockName.endsWith("_stem") || blockName === "bamboo_block";
 }

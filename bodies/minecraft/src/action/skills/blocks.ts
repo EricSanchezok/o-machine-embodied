@@ -532,6 +532,25 @@ async function digBlockWithTimeout(
   });
 }
 
+/** Equips the fastest carried harvest tool for `block` using mineflayer-tool or pathfinder fallback. */
+export async function equipBestToolForBlock(
+  bot: Bot,
+  block: NonNullable<ReturnType<Bot["blockAt"]>>,
+): Promise<void> {
+  const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } })
+    .tool;
+  if (toolPlugin) {
+    await toolPlugin.equipForBlock(block).catch(() => {});
+    return;
+  }
+  const best = (
+    bot.pathfinder as unknown as { bestHarvestTool?: (b: unknown) => unknown } | undefined
+  )?.bestHarvestTool?.(block);
+  if (best) {
+    await bot.equip(best as Parameters<Bot["equip"]>[0], "hand").catch(() => {});
+  }
+}
+
 export async function mineTargetBlock(
   bot: Bot,
   options: {

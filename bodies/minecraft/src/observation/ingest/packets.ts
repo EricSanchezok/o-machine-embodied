@@ -158,6 +158,36 @@ export function attachPacketIngest(
         store.positionCorrection++;
         store.previousAir = null;
         store.lastMotion = null;
+        if (
+          store.pendingPortalDeparture?.arrivedDimension &&
+          Date.now() - store.pendingPortalDeparture.atMs <= 18_000 &&
+          typeof packet.x === "number" &&
+          typeof packet.y === "number" &&
+          typeof packet.z === "number"
+        ) {
+          const dep = store.pendingPortalDeparture;
+          store.pendingPortalDeparture = null;
+          const arrivalPos = new Vec3(
+            Math.floor(packet.x),
+            Math.floor(packet.y),
+            Math.floor(packet.z),
+          );
+          const arrivedDim = dep.arrivedDimension;
+          if (arrivedDim) {
+            const link = store.worldRecord.recordPortalCrossing(
+              dep.dimension,
+              dep.pos,
+              arrivedDim,
+              arrivalPos,
+            );
+            store.worldRecord.setLandmark(
+              `portal_${arrivedDim.replace(/^minecraft:/, "")}`,
+              arrivalPos,
+              "portal",
+              `Linked ${link.kind} portal from ${dep.dimension} (${dep.pos.x},${dep.pos.y},${dep.pos.z})`,
+            );
+          }
+        }
         onSelfUpdate?.();
       }
       if (kind === "entity_metadata" && typeof packet.entityId === "number" && Array.isArray(packet.metadata)) {
@@ -223,6 +253,38 @@ export function attachPacketIngest(
           if (stimulus) onSalientStimulus?.(stimulus);
         }
       }
+      if (kind === "set_passengers" && bot.entity) {
+        // Mineflayer 4.39.0 bug fix: on dismount, Java 1.9-1.21.4 sends
+        // `set_passengers { entityId: vehicle.id, passengers: [] }`. Mineflayer only checks
+        // `passengers.includes(bot.entity.id)`, so `bot.vehicle` stays stuck non-null forever!
+        const curVehicle = (bot as unknown as {
+          vehicle?: { id: number; passengers?: unknown[] } | null;
+        }).vehicle;
+        const passengers = Array.isArray(packet.passengers)
+          ? (packet.passengers as number[])
+          : [];
+        if (
+          curVehicle &&
+          Number(packet.entityId) === curVehicle.id &&
+          !passengers.includes(bot.entity.id)
+        ) {
+          (bot as unknown as { vehicle: unknown }).vehicle = null;
+          if (Array.isArray(curVehicle.passengers)) {
+            const idx = curVehicle.passengers.indexOf(bot.entity);
+            if (idx >= 0) curVehicle.passengers.splice(idx, 1);
+          }
+          bot.emit("dismount" as never, curVehicle as never);
+          onSelfUpdate?.();
+        }
+      }
+      if (kind === "entity_destroy" && Array.isArray(packet.entityIds)) {
+        const curVehicle = (bot as unknown as { vehicle?: { id: number } | null }).vehicle;
+        if (curVehicle && (packet.entityIds as number[]).includes(curVehicle.id)) {
+          (bot as unknown as { vehicle: unknown }).vehicle = null;
+          bot.emit("dismount" as never, curVehicle as never);
+          onSelfUpdate?.();
+        }
+      }
       if (kind === "death_combat_event") {
         const msg = extractComponentPlainText(packet.message);
         if (msg) {
@@ -255,16 +317,41 @@ export function attachPacketIngest(
               nextDim === store.lastDimension));
         const copyMeta = Number(packet.copyMetadata ?? 0);
         const preserveInventory = sameWorldRespawn && (copyMeta & 0x01) !== 0;
+        const prevDimension =
+          store.lastDimension ??
+          (typeof bot.game?.dimension === "string" ? bot.game.dimension : null);
+        const isDimensionChange =
+          kind === "respawn" && nextDim !== null && prevDimension !== null && nextDim !== prevDimension;
+        const priorPortalDep =
+          store.pendingPortalDeparture && Date.now() - store.pendingPortalDeparture.atMs <= 18_000
+            ? store.pendingPortalDeparture
+            : isDimensionChange && bot.entity
+              ? {
+                  dimension: prevDimension!,
+                  pos: bot.entity.position.floored(),
+                  atMs: Date.now(),
+                }
+              : null;
 
         store.resetWorld({
           preserveWorldRecord: sameWorldRespawn,
+          preservePortalLinks: isDimensionChange,
           preserveInventory,
           preserveWorldIdentity: sameWorldRespawn && nextIdentity === null,
         });
         if (nextIdentity !== null) store.worldIdentity = nextIdentity;
         if (nextDim !== null) store.lastDimension = nextDim;
         if (kind === "respawn" && bot.entity) {
+          (bot as unknown as { vehicle: unknown }).vehicle = null;
           store.trackedEntities.set(bot.entity.id, store.revision + 1);
+          if (isDimensionChange && priorPortalDep && nextDim) {
+            // Defer recording arrival coords until the server's post-respawn `position` packet
+            // delivers the exact new-dimension portal coordinates!
+            store.pendingPortalDeparture = {
+              ...priorPortalDep,
+              arrivedDimension: nextDim,
+            };
+          }
         }
       }
       if (kind === "start_configuration" || kind === "transfer") {

@@ -17,6 +17,7 @@ import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { planMacroTerrainRoute } from "../../observation/read/terrain_graph.js";
 import { delay } from "../../shared/timing.js";
 import type { AmbientPresenceController } from "../ambient.js";
 import { AttentionController } from "../attention.js";
@@ -30,10 +31,9 @@ import {
 import { normalizeAngle } from "../kinematics.js";
 import {
   buildDoorAwareMovements,
-  computeChunkSafeTravelRelay,
   normalizeDoorWaypoints,
 } from "./navigation.js";
-import { planRetreatWaypoint } from "./traversal.js";
+import { escapeSuffocation, planRetreatWaypoint } from "./traversal.js";
 
 export interface MotionControls {
   gait: string;
@@ -232,8 +232,7 @@ function applyMovementControls(
 
   const shouldSprint =
     canStep &&
-    controls.gait === "run" &&
-    !swim &&
+    ((!swim && controls.gait === "run") || (swim && mode !== "surface" && mode !== "exit")) &&
     Math.abs(relative) < 0.38 &&
     (bot.food ?? 20) > 6;
   bot.setControlState("sprint", shouldSprint);
@@ -533,6 +532,13 @@ export async function moveContinuously(
         previous = here.clone();
         lastProgress = now;
       }
+      if (now - lastProgress > 2_000) {
+        const freed = await escapeSuffocation(bot, { isCancelled: cancelled });
+        if (freed.ok) {
+          lastProgress = Date.now();
+          continue;
+        }
+      }
       if (now - lastProgress > 4_500)
         return { ok: false, detail: "Route blocked. Try another approach." };
 
@@ -575,7 +581,10 @@ export async function moveContinuously(
             const end = here.plus(step).floored();
             const goal =
               mode === "travel"
-                ? computeChunkSafeTravelRelay(here, end, 32, now - lastProgress > 2_500 ? 0.55 : 0)
+                ? planMacroTerrainRoute(bot, here, end, {
+                    hasBoat: false,
+                    allowBridge: false,
+                  }).nextRelay
                 : end;
             const route = bot.pathfinder.getPathTo(
               movements as unknown as pathfinder.Movements,

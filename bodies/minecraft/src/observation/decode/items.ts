@@ -18,6 +18,7 @@ export interface ItemRichInfo {
   enchants?: Array<{ name: string; level: number }>;
   durability_pct?: number;
   potion?: string;
+  firework?: { flight_duration: number; has_explosions: boolean };
   is_custom: boolean;
   item_id?: number;
   max_stack?: number;
@@ -101,11 +102,20 @@ export function extractItemRichInfo(
     maxDurability?: number;
     durabilityUsed?: number;
     componentMap?: Map<string, { type?: string; data?: unknown }>;
+    components?: Array<{ type?: string; data?: unknown }>;
   };
   if (!item.name) return null;
 
   let customName: string | undefined;
-  const components = item.componentMap;
+  const components =
+    item.componentMap ??
+    (Array.isArray(item.components)
+      ? new Map(
+          item.components
+            .filter((c): c is { type: string; data?: unknown } => Boolean(c?.type))
+            .map((c) => [c.type, c]),
+        )
+      : undefined);
   const rawNameComponent =
     components?.get("custom_name")?.data ?? components?.get("item_name")?.data;
   if (rawNameComponent !== undefined && rawNameComponent !== null) {
@@ -162,6 +172,33 @@ export function extractItemRichInfo(
     }
   }
 
+  let firework: { flight_duration: number; has_explosions: boolean } | undefined;
+  if (item.name === "firework_rocket") {
+    const fwComponent = components?.get("fireworks")?.data as
+      | { flight_duration?: unknown; flightDuration?: unknown; explosions?: unknown }
+      | undefined;
+    const legacyFw = (
+      item as { nbt?: { value?: { Fireworks?: { value?: Record<string, { value?: unknown }> } } } }
+    ).nbt?.value?.Fireworks?.value;
+    if (fwComponent && typeof fwComponent === "object") {
+      const durRaw = fwComponent.flight_duration ?? fwComponent.flightDuration ?? 1;
+      const expl = fwComponent.explosions;
+      firework = {
+        flight_duration: Number.isFinite(Number(durRaw)) ? Number(durRaw) : 1,
+        has_explosions: Array.isArray(expl) && expl.length > 0,
+      };
+    } else if (legacyFw && typeof legacyFw === "object") {
+      const durRaw = legacyFw["Flight"]?.value ?? 1;
+      const explVal = (legacyFw["Explosions"]?.value as { value?: unknown[] } | undefined)?.value;
+      firework = {
+        flight_duration: Number.isFinite(Number(durRaw)) ? Number(durRaw) : 1,
+        has_explosions: Array.isArray(explVal) && explVal.length > 0,
+      };
+    } else {
+      firework = { flight_duration: 1, has_explosions: false };
+    }
+  }
+
   const hasCustomData = Boolean(components?.has("custom_data"));
   const isCustom = Boolean(customName || (lore && lore.length > 0) || hasCustomData);
 
@@ -176,6 +213,7 @@ export function extractItemRichInfo(
   if (enchantments.length > 0) info.enchants = enchantments;
   if (durabilityPct !== undefined) info.durability_pct = durabilityPct;
   if (potion) info.potion = potion;
+  if (firework) info.firework = firework;
   return info;
 }
 

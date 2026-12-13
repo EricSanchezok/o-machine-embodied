@@ -12,10 +12,10 @@ import { findReachableBlocks, isDigSafe } from "../src/action/skills/blocks.js";
 import { BlueprintBuilder } from "../src/action/skills/building.js";
 import {
   buildDoorAwareMovements,
-  computeChunkSafeTravelRelay,
   computeDoorClearCenter,
   normalizeDoorWaypoints,
 } from "../src/action/skills/navigation.js";
+import { planMacroTerrainRoute } from "../src/observation/read/terrain_graph.js";
 import { performAuthMeHandshake } from "../src/connection/authme.js";
 import { ProfileStore } from "../src/connection/profiles.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
@@ -979,14 +979,15 @@ describe("@omachine/body-minecraft v0.5", () => {
     const a2 = expDampAlpha(0.1, 0.2);
     expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
 
-    const relay = computeChunkSafeTravelRelay(
+    const route = planMacroTerrainRoute(
+      createFakeBot({ pos: new Vec3(64, 90, -446) }),
       new Vec3(64, 90, -446),
       new Vec3(-616, 153, -1644),
-      38,
-      0,
+      { hasBoat: false, stepSize: 4 },
     );
-    expect(relay.isFinal).toBe(false);
-    expect(Math.hypot(relay.x - 64, relay.z - -446)).toBeCloseTo(38, 0);
+    expect(route.waypoints.length).toBeGreaterThan(0);
+    expect(route.isFinal).toBe(false);
+    expect(route.reachableInLoadedChunks).toBe(false);
   });
 
   it("loads design_blueprint geometry from command.blobs without mutating args and rejects conflicts or extra keys", async () => {

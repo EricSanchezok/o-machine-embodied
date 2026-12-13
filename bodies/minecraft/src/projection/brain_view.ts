@@ -35,6 +35,14 @@ export function projectBrainView(
         ...(s.freezing ? { freezing: true } : {}),
         ...(s.activeEffects.length > 0 ? { active_effects: s.activeEffects } : {}),
         ...(s.shieldCooldownMs > 0 ? { shield_cooldown_ms: s.shieldCooldownMs } : {}),
+        ...(s.mobility.mounted ||
+        s.mobility.elytra.equipped ||
+        s.mobility.elytra.in_inventory ||
+        s.mobility.ender_pearls_count > 0 ||
+        s.mobility.carried_boats.length > 0 ||
+        s.mobility.suffocating_or_trapped.blocked
+          ? { mobility: s.mobility }
+          : {}),
         breathing: s.breathing,
         hazards: s.hazards,
         ...(s.recentStimuli.length > 0
@@ -79,6 +87,8 @@ export function projectBrainView(
         free_slots: s.freeSlots,
         open_window: s.openWindowTitle,
         interactables: rankNearbyInteractables(s.interactables).slice(0, 8),
+        ...(s.nearbyPortals.length > 0 ? { nearby_portals: s.nearbyPortals } : {}),
+        ...(s.portalLinks.length > 0 ? { portal_links: s.portalLinks } : {}),
         landmarks: s.landmarks.slice(0, 8).map((landmark) => ({
           name: landmark.name,
           kind: landmark.kind,

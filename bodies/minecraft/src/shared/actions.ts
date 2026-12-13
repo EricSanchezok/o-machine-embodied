@@ -20,7 +20,11 @@ export type AtomicActionName =
   | "consume"
   | "equip_gear"
   | "recover_corpse"
-  | "aid_heal";
+  | "aid_heal"
+  | "mount"
+  | "pearl"
+  | "glide"
+  | "portal";
 
 /** Priority tiers enforced by `projection/cerebellum_menu.ts` (Survival > Aid > Assignment > Ambient). */
 export type OptionPriorityTier =
@@ -39,6 +43,7 @@ export function isSurvivalOptionId(id: string): boolean {
   return (
     id === "hold_position" ||
     id === "escape_lava" ||
+    id === "escape_entrapment" ||
     id === "extinguish_self" ||
     id === "surface" ||
     id === "evade" ||
@@ -78,6 +83,7 @@ export interface AtomicActionParams {
   properties?: Record<string, string | number | boolean>;
   replant?: boolean;
   recursive?: boolean;
+  reclaim_boat?: boolean;
   yaw?: number;
   pitch?: number;
 }

@@ -117,13 +117,19 @@ export function projectFallCushionInput(
     isInWater?: boolean;
     isInLava?: boolean;
     vehicle?: unknown;
+    elytraFlying?: boolean;
   }) | null;
+  const wearingElytra = bot.inventory?.slots?.[6]?.name === "elytra";
+  const intentionalMlg = Boolean((bot as unknown as { __intentionalMlgDrop?: boolean }).__intentionalMlgDrop);
   if (
     !entity ||
     entity.onGround ||
     entity.isInWater ||
     entity.isInLava ||
     entity.vehicle ||
+    entity.elytraFlying ||
+    wearingElytra ||
+    intentionalMlg ||
     bot.isSleeping
   ) {
     return { triggered: false };
@@ -203,8 +209,10 @@ export function projectImminentImpactBraceInput(
   store: ObservationStore,
   nowMs = Date.now(),
 ): ImminentImpactBraceInput {
-  const entity = bot.entity;
-  if (!entity || bot.isSleeping || bot.usingHeldItem) return { triggered: false };
+  const entity = bot.entity as (Bot["entity"] & { elytraFlying?: boolean }) | null;
+  if (!entity || bot.isSleeping || bot.usingHeldItem || entity.elytraFlying) {
+    return { triggered: false };
+  }
   const offhand = bot.inventory?.slots?.[45];
   if (!offhand || offhand.name !== "shield") return { triggered: false };
   if (store.getItemCooldownRemainingMs("shield", nowMs) > 0) return { triggered: false };
