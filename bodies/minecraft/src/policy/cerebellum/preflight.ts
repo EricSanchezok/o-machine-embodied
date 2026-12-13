@@ -1,0 +1,115 @@
+/**
+ * Policy — System-1 Cerebellum (`policy/cerebellum/preflight.ts`) — Pre-execution and
+ * multi-step continuation checks for Cerebellum actions.
+ *
+ * Responsibility: Verify supplies, open window slot identity, active blueprint revision, and
+ * physical continuation safety WITHOUT aborting ongoing work on unrelated public chat.
+ * Non-responsibility: Does NOT mutate `ObservationStore`, touch `WorldProject`, or send commands.
+ */
+
+import type { BodyProjectionContext } from "@omachine/body-sdk";
+import type { Bot } from "mineflayer";
+import type { BlueprintBuilder } from "../../action/skills/building.js";
+import { readInventory } from "../../observation/read/inventory.js";
+import type { ObservationStore } from "../../observation/record/store.js";
+import type { ActionChoice } from "../../projection/cerebellum_menu.js";
+
+/**
+ * Checks whether an `act` choice's concrete preconditions still hold immediately before execution.
+ * Only checks the exact supplies required by this option (never locking on unrelated inventory changes).
+ */
+export function verifyActionPreflight(
+  bot: Bot,
+  choice: ActionChoice,
+  store: ObservationStore,
+  blueprints: BlueprintBuilder,
+): { ok: true } | { ok: false; reason: string } {
+  if (choice.operation.kind !== "act") return { ok: true };
+
+  const { params } = choice.operation;
+  const inventory = readInventory(bot, store.inventory, store.getServerItemRegistries()).totals;
+  const insufficient = Object.entries(choice.required ?? {}).some(
+    ([item, count]) => (inventory[item] ?? 0) < count,
+  );
+  const changedSlot =
+    choice.slotItem !== undefined &&
+    bot.currentWindow?.slots[Number(params.slot)]?.name !== choice.slotItem;
+  const changedPlan =
+    choice.blueprintRevision !== undefined &&
+    choice.blueprintRevision !== blueprints.getActive()?.revision;
+
+  if (insufficient || changedSlot || changedPlan) {
+    return { ok: false, reason: "Supplies, slot or building plan changed." };
+  }
+  return { ok: true };
+}
+
+/**
+ * Checks whether a multi-step continuation run (`row:*`) may safely proceed to the next step.
+ * Deliberately ignores unrelated public chat revisions so walking/building runs finish smoothly.
+ */
+export function canContinueActionStep(options: {
+  bot: Bot;
+  choice: ActionChoice;
+  step: ActionChoice;
+  commandDirectiveRevision: number;
+  assignment: BodyProjectionContext | undefined;
+  blueprints: BlueprintBuilder;
+  menuHealth: number;
+  nowMs: number;
+}): boolean {
+  const {
+    bot,
+    choice,
+    step,
+    commandDirectiveRevision,
+    assignment,
+    blueprints,
+    menuHealth,
+    nowMs,
+  } = options;
+
+  if (
+    !assignment ||
+    commandDirectiveRevision !== assignment.directive_revision ||
+    (assignment.expires_at_ms ?? Infinity) <= nowMs
+  ) {
+    return false;
+  }
+  if (
+    step.blueprintRevision !== undefined &&
+    step.blueprintRevision !== blueprints.getActive()?.revision
+  ) {
+    return false;
+  }
+  if (!choice.continuation) return true;
+
+  const pos = step.target?.pos;
+  if (!pos) return false;
+  const blockCenter = pos.offset(0.5, 0.5, 0.5);
+  if (
+    bot.health < menuHealth ||
+    (bot.entity as { isInWater?: boolean }).isInWater ||
+    Object.values(bot.players).some(
+      (p) =>
+        p.entity &&
+        p.entity !== bot.entity &&
+        p.entity.position.distanceTo(blockCenter) < 1.25,
+    )
+  ) {
+    return false;
+  }
+  if (
+    step.operation.kind === "act" &&
+    step.operation.params.action === "mine" &&
+    bot.entity.position.floored().offset(0, -1, 0).equals(pos)
+  ) {
+    return false;
+  }
+  return Object.entries(step.required ?? {}).every(
+    ([name, count]) =>
+      bot.inventory
+        .items()
+        .reduce((total, item) => total + (item.name === name ? item.count : 0), 0) >= count,
+  );
+}

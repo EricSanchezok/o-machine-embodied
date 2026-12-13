@@ -15,8 +15,8 @@ from om_body_sdk import (
     ActiveExecution,
     BinaryMediaAttachment,
     BodyAdapter,
+    BodyAlertEvent,
     BodyControlCommand,
-    BodyEvent,
     BodyExecuteAck,
     BodyExecuteActionChunkPayload,
     BodyExecuteCommand,
@@ -281,8 +281,7 @@ class LiberoKitchenAdapter(BodyAdapter):
                 self._notified_success = True
                 self._active_chunk_id = None
                 await session.emit_event(
-                    BodyEvent(
-                        event_kind="alert",
+                    BodyAlertEvent(
                         code="subtask_succeeded",
                         urgency="high",
                         halt_cerebellum=True,
@@ -298,8 +297,7 @@ class LiberoKitchenAdapter(BodyAdapter):
                 self._notified_stuck = True
                 self._active_chunk_id = None
                 await session.emit_event(
-                    BodyEvent(
-                        event_kind="alert",
+                    BodyAlertEvent(
                         code="execution_stuck",
                         urgency="high",
                         halt_cerebellum=True,

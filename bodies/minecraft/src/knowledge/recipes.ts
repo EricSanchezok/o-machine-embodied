@@ -1,9 +1,9 @@
 /**
- * `knowledge/recipes.ts` — Unbounded recipe search merging vanilla `minecraft-data` recipes
- * (803+ outputs) with caller-supplied server-pushed recipe records.
+ * `knowledge/recipes.ts` — Unbounded, cached recipe search merging vanilla `minecraft-data`
+ * recipes (803+ outputs) with caller-supplied server-pushed recipe records and `#tag` expansion.
  *
- * Boundary: static game knowledge only (`knowledge/registry.ts`). Receives observed server
- * recipes as a plain data array so `knowledge/` never imports `observation/`.
+ * Boundary: pure static game knowledge (`knowledge/registry.ts`). NEVER queries live world
+ * blocks (`bot.findBlock`); callers pass `hasNearbyCraftingTable` and optional `itemTags`.
  */
 
 import type { Bot } from "mineflayer";
@@ -85,6 +85,31 @@ function recipeRequiresCraftingTable(recipeRecord: Record<string, unknown>): boo
   return false;
 }
 
+/** Expand `#tag` ingredient entries against server-provided `itemTags` when available. */
+function expandTagSlots(
+  slots: string[][],
+  itemTags?: ReadonlyMap<string, readonly string[]>,
+): string[][] {
+  if (!itemTags || itemTags.size === 0) return slots;
+  return slots.map((choices) => {
+    const expanded: string[] = [];
+    for (const name of choices) {
+      if (name.startsWith("#")) {
+        const tagKey = name.slice(1).replace(/^minecraft:/, "");
+        const members = itemTags.get(tagKey) ?? itemTags.get(`minecraft:${tagKey}`);
+        if (members && members.length > 0) {
+          for (const member of members) {
+            if (!expanded.includes(member)) expanded.push(member);
+          }
+          continue;
+        }
+      }
+      if (!expanded.includes(name)) expanded.push(name);
+    }
+    return expanded;
+  });
+}
+
 /** Match one unit to each ingredient slot, moving an earlier choice if a later slot needs it. */
 function matchIngredients(slots: string[][], inventory: Record<string, number>) {
   const assigned = new Map<string, number[]>();
@@ -114,13 +139,28 @@ function matchIngredients(slots: string[][], inventory: Record<string, number>) 
     missing[name] = (missing[name] ?? 0) + 1;
     ingredients[name] = missing[name]!;
   }
-  for (const [name, slots] of assigned) ingredients[name] = (ingredients[name] ?? 0) + slots.length;
+  for (const [name, assignedSlots] of assigned) {
+    ingredients[name] = (ingredients[name] ?? 0) + assignedSlots.length;
+  }
   return { ingredients, missing };
+}
+
+interface RecipeSearchCacheEntry {
+  key: string;
+  value: { results: RecipeSearchEntry[]; totalMatched: number; truncated: boolean };
+}
+
+const RECIPE_CACHE_MAX = 16;
+const recipeSearchCache: RecipeSearchCacheEntry[] = [];
+
+function fingerprintCounts(counts: Record<string, number>): string {
+  const keys = Object.keys(counts).sort();
+  return keys.map((k) => `${k}=${counts[k]}`).join(",");
 }
 
 /**
  * Searches across ALL vanilla `minecraft-data` recipes (803+ outputs) plus any server-pushed
- * custom/datapack/plugin recipe records with zero artificial whitelist.
+ * custom/datapack/plugin recipe records with zero artificial whitelist and bounded memoization.
  */
 export function searchAllRecipes(
   bot: Bot,
@@ -131,6 +171,9 @@ export function searchAllRecipes(
     limit?: number;
     detail?: boolean;
     inventoryCounts?: Record<string, number>;
+    hasNearbyCraftingTable?: boolean;
+    serverRecipesVersion?: number;
+    itemTags?: ReadonlyMap<string, readonly string[]>;
   } = {},
 ): { results: RecipeSearchEntry[]; totalMatched: number; truncated: boolean } {
   const registry = getMinecraftRegistry(bot);
@@ -138,21 +181,39 @@ export function searchAllRecipes(
   const craftableOnly = Boolean(options.craftableOnly);
   const limit = Math.max(1, options.limit ?? 40);
 
-  const inventoryCounts = options.inventoryCounts ?? {};
-  if (!options.inventoryCounts)
+  const inventoryCounts: Record<string, number> = options.inventoryCounts
+    ? { ...options.inventoryCounts }
+    : {};
+  if (!options.inventoryCounts) {
     for (const item of bot.inventory.items()) {
       inventoryCounts[item.name] = (inventoryCounts[item.name] ?? 0) + item.count;
     }
+  }
 
-  const nearbyCraftingTable = bot.findBlock({
-    matching: (block) => block.name === "crafting_table",
-    maxDistance: 24,
-  });
   const canUseCraftingTable = Boolean(
-    nearbyCraftingTable || (inventoryCounts["crafting_table"] ?? 0) > 0,
+    options.hasNearbyCraftingTable || (inventoryCounts["crafting_table"] ?? 0) > 0,
   );
-  const matchedRecipes: RecipeSearchEntry[] = [];
 
+  const cacheKey = [
+    bot?.version || "1.21.4",
+    normalizedQuery,
+    craftableOnly ? "1" : "0",
+    options.detail ? "1" : "0",
+    limit,
+    canUseCraftingTable ? "1" : "0",
+    options.serverRecipesVersion ?? serverRecipes.length,
+    options.itemTags?.size ?? 0,
+    fingerprintCounts(inventoryCounts),
+  ].join("|");
+
+  const cachedIdx = recipeSearchCache.findIndex((entry) => entry.key === cacheKey);
+  if (cachedIdx >= 0) {
+    const [hit] = recipeSearchCache.splice(cachedIdx, 1);
+    recipeSearchCache.push(hit!);
+    return hit!.value;
+  }
+
+  const matchedRecipes: RecipeSearchEntry[] = [];
   const itemsById = registry.items as Record<number, { id: number; name: string } | undefined>;
   const rawRecipes = registry.recipes as unknown as Record<
     string,
@@ -167,8 +228,6 @@ export function searchAllRecipes(
     const itemName = itemDefinition.name;
     if (normalizedQuery && !itemName.toLowerCase().includes(normalizedQuery)) continue;
 
-    // Compare every variant with the very same accepted slots used by inventory and self.
-    // Grouped results show one feasible variant first. A detailed search lists each layout.
     let representative: RecipeSearchEntry | undefined;
     for (const [index, recipe] of recipeVariants.entries()) {
       const ingredients = summarizeRecipeIngredients(recipe, registry);
@@ -195,10 +254,11 @@ export function searchAllRecipes(
       };
       if (options.detail) {
         entry.variant = index;
-        if (Array.isArray(recipe.inShape))
+        if (Array.isArray(recipe.inShape)) {
           entry.shape = recipe.inShape.map((row: (number | null)[]) =>
             row.map((id) => (id == null ? null : (itemsById[id]?.name ?? "unknown_item_" + id))),
           );
+        }
         matchedRecipes.push(entry);
       } else {
         if (!representative || craftable) representative = entry;
@@ -208,7 +268,6 @@ export function searchAllRecipes(
     if (representative) matchedRecipes.push(representative);
   }
 
-  // Same-output variants retain their server display id.
   for (const serverRecipe of serverRecipes) {
     if (
       normalizedQuery &&
@@ -217,7 +276,8 @@ export function searchAllRecipes(
     ) {
       continue;
     }
-    const slots = serverRecipe.alternatives ?? serverRecipe.ingredients.map((name) => [name]);
+    const rawSlots = serverRecipe.alternatives ?? serverRecipe.ingredients.map((name) => [name]);
+    const slots = expandTagSlots(rawSlots, options.itemTags);
     const { ingredients, missing } = matchIngredients(slots, inventoryCounts);
     const crafting = serverRecipe.category.startsWith("crafting");
     const needsTable =
@@ -246,11 +306,10 @@ export function searchAllRecipes(
       missing,
       source: "server",
       recipe_id: serverRecipe.id,
-      alternatives: serverRecipe.alternatives,
+      alternatives: slots,
     });
   }
 
-  // Rank craftable items first, then exact/prefix matches, then alphabetical.
   matchedRecipes.sort((entryA, entryB) => {
     if (entryA.craftable_now !== entryB.craftable_now) return entryA.craftable_now ? -1 : 1;
     if (normalizedQuery) {
@@ -264,9 +323,14 @@ export function searchAllRecipes(
     return entryA.item.localeCompare(entryB.item);
   });
 
-  return {
+  const result = {
     results: matchedRecipes.slice(0, limit),
     totalMatched: matchedRecipes.length,
     truncated: matchedRecipes.length > limit,
   };
+  recipeSearchCache.push({ key: cacheKey, value: result });
+  if (recipeSearchCache.length > RECIPE_CACHE_MAX) {
+    recipeSearchCache.shift();
+  }
+  return result;
 }

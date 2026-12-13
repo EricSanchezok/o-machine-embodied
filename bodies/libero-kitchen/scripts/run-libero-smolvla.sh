@@ -5,11 +5,11 @@ set -euo pipefail
 # Household Kitchen Body Adapter against a running O-Machine (`oms`) instance.
 #
 # Required environment variable:
-#   OM_BODY_TOKEN  - Scoped Bearer token minted by `om embodied body token-create libero_kitchen --json`
+#   OMACHINE_BODY_TOKEN  - Scoped Bearer token minted by `om embodied body token-create libero_kitchen --json`
 #
 # Optional environment variables:
-#   OM_WS_URL          - Reverse-WS endpoint (default: ws://127.0.0.1:9470/v1/body)
-#   OM_BODY_ID         - Registered body id (default: libero_kitchen)
+#   OMACHINE_BODY_WS_URL  - Reverse-WS endpoint (default: ws://127.0.0.1:9470/v1/body)
+#   OMACHINE_BODY_ID      - Registered body id (default: libero_kitchen)
 #   SMOLVLA_HOST       - Cerebellum bind host (default: 127.0.0.1)
 #   SMOLVLA_PORT       - Cerebellum bind port (default: 8765)
 #   SMOLVLA_DEVICE     - auto | mps | cuda | cpu (default: auto)
@@ -20,13 +20,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 export UV_LINK_MODE="${UV_LINK_MODE:-copy}"
 
-if [[ -z "${OM_BODY_TOKEN:-}" ]]; then
-  echo "error: OM_BODY_TOKEN must be set (run: export OM_BODY_TOKEN=\"\$(om embodied body token-create libero_kitchen --json)\")" >&2
+if [[ -z "${OMACHINE_BODY_TOKEN:-}" ]]; then
+  echo "error: OMACHINE_BODY_TOKEN must be set (run: export OMACHINE_BODY_TOKEN=\"\$(om embodied body token-create libero_kitchen --json)\")" >&2
   exit 1
 fi
 
-OM_WS_URL="${OM_WS_URL:-ws://127.0.0.1:9470/v1/body}"
-OM_BODY_ID="${OM_BODY_ID:-libero_kitchen}"
+OMACHINE_BODY_WS_URL="${OMACHINE_BODY_WS_URL:-ws://127.0.0.1:9470/v1/body}"
+OMACHINE_BODY_ID="${OMACHINE_BODY_ID:-libero_kitchen}"
 SMOLVLA_HOST="${SMOLVLA_HOST:-127.0.0.1}"
 SMOLVLA_PORT="${SMOLVLA_PORT:-8765}"
 SMOLVLA_DEVICE="${SMOLVLA_DEVICE:-auto}"
@@ -69,9 +69,9 @@ fi
 
 BODY_ARGS=(
   --transport reverse-ws
-  --ws-url "${OM_WS_URL}"
-  --body-id "${OM_BODY_ID}"
-  --token-env OM_BODY_TOKEN
+  --ws-url "${OMACHINE_BODY_WS_URL}"
+  --body-id "${OMACHINE_BODY_ID}"
+  --token-env OMACHINE_BODY_TOKEN
   --suite "${LIBERO_SUITE}"
   --task-id "${LIBERO_TASK_ID}"
 )
@@ -79,5 +79,5 @@ if [[ -n "${LIBERO_RECORD_DIR:-}" ]]; then
   BODY_ARGS+=(--record-dir "${LIBERO_RECORD_DIR}")
 fi
 
-echo "[run-libero-smolvla] Connecting LIBERO Kitchen Body (${OM_BODY_ID}) to ${OM_WS_URL}..."
+echo "[run-libero-smolvla] Connecting LIBERO Kitchen Body (${OMACHINE_BODY_ID}) to ${OMACHINE_BODY_WS_URL}..."
 uv run --directory "${ROOT_DIR}/bodies/libero-kitchen" om-body-libero-kitchen "${BODY_ARGS[@]}"

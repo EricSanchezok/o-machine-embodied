@@ -82,12 +82,12 @@ Choose the transport matching where your Body runs:
 
   ```sh
   om embodied body add my_robot --cerebellum my_cerebellum --max-rate-hz 10
-  export OM_BODY_TOKEN="$(om embodied body token-create my_robot --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
+  export OMACHINE_BODY_TOKEN="$(om embodied body token-create my_robot --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
   UV_LINK_MODE=copy uv run --directory bodies/my-robot om-body-my-robot \
     --transport reverse-ws \
     --ws-url ws://127.0.0.1:9470/v1/body \
     --body-id my_robot \
-    --token-env OM_BODY_TOKEN
+    --token-env OMACHINE_BODY_TOKEN
   ```
 
 For non-Python adapters (such as TypeScript/Mineflayer for Minecraft, C# for Terraria/Unity, or Rust for native hardware), implement the exact wire contract documented in [protocol/om-body-0-beta.md](../protocol/om-body-0-beta.md) and verify against [protocol/vectors/ombf_sample.json](../protocol/vectors/ombf_sample.json), [protocol/vectors/handshake_sample.json](../protocol/vectors/handshake_sample.json), and [protocol/vectors/perception_sample.json](../protocol/vectors/perception_sample.json).

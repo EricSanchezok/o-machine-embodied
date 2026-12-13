@@ -1,10 +1,10 @@
 /**
  * Observation Read (`observation/read/sensors.ts`) — Pure read-only factual sensors over
- * Mineflayer's live world state.
+ * Mineflayer's live world state with numeric-ID block pre-filters and spatial scan caching.
  *
  * Responsibility: Read inventory, gear, oxygen, light, biome, compass/relative bearings,
  * nearby hostiles, players (raw pose/yaw/pitch only), drops, animals, unranked interactables,
- * world text labels, structures, and mature crops.
+ * world text labels, structures, harvestable blocks, and mature crops.
  * Non-responsibility: Zero write side effects (never mutates `WorldRecord`) and zero interpretive
  * scoring/ranking/gaze narration (those belong in `projection/salience.ts`).
  */
@@ -14,13 +14,17 @@ import { Vec3 } from "vec3";
 
 import {
   canHarvestBlockDynamic,
-  isLogBlock,
   classifyInteractableBlock,
-  type InteractableCategory,
+  FLOWER_BLOCK_NAMES,
+  isAirBlock,
+  isBuiltBlockName,
+  isBuiltNeighborBlockName,
   isContainerBlock,
+  isCropBlockMature,
   isDoorLikeBlock,
-  isFurnaceBlock,
+  isLogBlock,
   MATURE_CROP_MAX_AGE,
+  type InteractableCategory,
 } from "../../knowledge/blocks.js";
 import {
   getBreedingItemsForAnimal,
@@ -30,12 +34,14 @@ import {
   NEUTRAL_MOB_NAMES,
   RANGED_HOSTILE_NAMES,
 } from "../../knowledge/entities.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { getMinecraftRegistry, type MinecraftRegistry } from "../../knowledge/registry.js";
 import { extractEntityDisplayName } from "../decode/entities.js";
 import { extractItemRichInfo } from "../decode/items.js";
 import { readCarriedItems } from "./inventory.js";
 import type { ObservationStore } from "../record/store.js";
 import type { ItemRichInfo } from "../decode/items.js";
+
+export { FLOWER_BLOCK_NAMES, isBuiltBlockName };
 
 const ARMOR_TIER_RANKS: Record<string, number> = {
   leather: 1,
@@ -57,29 +63,6 @@ export const COMPASS_DIRECTIONS: ReadonlyArray<{ name: string; dx: number; dz: n
   { name: "NW", dx: -0.707, dz: -0.707 },
 ];
 
-export const FLOWER_BLOCK_NAMES = new Set([
-  "dandelion",
-  "poppy",
-  "blue_orchid",
-  "allium",
-  "azure_bluet",
-  "red_tulip",
-  "orange_tulip",
-  "white_tulip",
-  "pink_tulip",
-  "oxeye_daisy",
-  "cornflower",
-  "lily_of_the_valley",
-  "sunflower",
-  "lilac",
-  "rose_bush",
-  "peony",
-  "pink_petals",
-]);
-
-/**
- * Pure factual observation of a nearby player (raw yaw/pitch/position; no interpretive narration).
- */
 export interface NearbyPlayerFact {
   ref: string | null;
   username: string;
@@ -158,6 +141,105 @@ export interface NearbyStructuresSummary {
   highlights: string[];
 }
 
+export interface HarvestableBlockFact {
+  name: string;
+  ref: string | null;
+  distance_m: number;
+  pos: Vec3;
+  near_build: boolean;
+}
+
+export interface CachedNeighborhoodScan {
+  blockInteractables: NearbyInteractable[];
+  structures: NearbyStructuresSummary;
+  matureCrops: Array<{ pos: Vec3; ref: string | null; name: string }>;
+  harvestableBlocks: HarvestableBlockFact[];
+  waterNearby: boolean;
+  flowersNearby: boolean;
+  lavaNearby: boolean;
+}
+
+interface RegistryBlockIdTables {
+  interactableIds: number[];
+  builtIds: number[];
+  cropIds: number[];
+  flowerIds: number[];
+  waterIds: number[];
+  lavaIds: number[];
+  allSpecialHarvestMeta: Array<{ id: number; name: string }>;
+  allGeneralHarvestMeta: Array<{ id: number; name: string }>;
+}
+
+const registryBlockTablesCache = new WeakMap<MinecraftRegistry, RegistryBlockIdTables>();
+
+function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdTables {
+  let cached = registryBlockTablesCache.get(registry);
+  if (cached) return cached;
+
+  const interactableIds: number[] = [];
+  const builtIds: number[] = [];
+  const cropIds: number[] = [];
+  const flowerIds: number[] = [];
+  const waterIds: number[] = [];
+  const lavaIds: number[] = [];
+  const allSpecialHarvestMeta: Array<{ id: number; name: string }> = [];
+  const allGeneralHarvestMeta: Array<{ id: number; name: string }> = [];
+
+  for (const def of Object.values(
+    registry.blocksByName as Record<
+      string,
+      { id: number; name: string; diggable?: boolean; hardness?: number | null }
+    >,
+  )) {
+    if (!def || typeof def.id !== "number" || !def.name) continue;
+    const { id, name } = def;
+    if (classifyInteractableBlock(name) !== null) interactableIds.push(id);
+    if (isBuiltBlockName(name)) builtIds.push(id);
+    if (Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, name)) cropIds.push(id);
+    if (FLOWER_BLOCK_NAMES.has(name)) flowerIds.push(id);
+    if (name === "water") waterIds.push(id);
+    if (name === "lava") lavaIds.push(id);
+
+    if (
+      def.diggable &&
+      def.hardness !== null &&
+      !(typeof def.hardness === "number" && def.hardness < 0) &&
+      !isAirBlock(name) &&
+      name !== "water" &&
+      name !== "lava" &&
+      name !== "bedrock"
+    ) {
+      if (isLogBlock(name) || name.endsWith("_ore")) {
+        allSpecialHarvestMeta.push({ id, name });
+      }
+      if (
+        !name.endsWith("_leaves") &&
+        name !== "short_grass" &&
+        name !== "tall_grass" &&
+        name !== "fern" &&
+        !Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, name) &&
+        classifyInteractableBlock(name) === null &&
+        !isBuiltBlockName(name)
+      ) {
+        allGeneralHarvestMeta.push({ id, name });
+      }
+    }
+  }
+
+  cached = {
+    interactableIds,
+    builtIds,
+    cropIds,
+    flowerIds,
+    waterIds,
+    lavaIds,
+    allSpecialHarvestMeta,
+    allGeneralHarvestMeta,
+  };
+  registryBlockTablesCache.set(registry, cached);
+  return cached;
+}
+
 export function summarizeInventory(bot: Bot): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const item of readCarriedItems(bot)) {
@@ -220,35 +302,6 @@ export function getArmorTierRank(itemName: string): number {
   return ARMOR_TIER_RANKS[materialPrefix] ?? 0;
 }
 
-export function hasUnequippedBetterGear(
-  slots: readonly (ItemRichInfo | null)[],
-  carried: readonly ItemRichInfo[],
-): boolean {
-  const offhandItem = slots[45];
-  if (
-    (!offhandItem || offhandItem.name !== "shield") &&
-    carried.some((item) => item.name === "shield")
-  ) {
-    return true;
-  }
-  const armorChecks: Array<{ slotIndex: number; suffix: string }> = [
-    { slotIndex: 5, suffix: "_helmet" },
-    { slotIndex: 6, suffix: "_chestplate" },
-    { slotIndex: 7, suffix: "_leggings" },
-    { slotIndex: 8, suffix: "_boots" },
-  ];
-  for (const { slotIndex, suffix } of armorChecks) {
-    const equippedItem = slots[slotIndex];
-    const equippedRank = equippedItem ? getArmorTierRank(equippedItem.name) : 0;
-    for (const item of carried) {
-      if (item.name.endsWith(suffix) && getArmorTierRank(item.name) > equippedRank) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 export function getCompassDirectionFromDelta(deltaX: number, deltaZ: number): string {
   const angleRadians = Math.atan2(deltaX, -deltaZ);
   const degrees = ((angleRadians * 180) / Math.PI + 360) % 360;
@@ -276,31 +329,9 @@ export function getRelativeDirection(bot: Bot, targetPosition: Vec3): string {
   return "behind-left";
 }
 
-export function isBuiltBlockName(blockName: string): boolean {
-  return (
-    blockName.endsWith("_planks") ||
-    blockName.endsWith("_door") ||
-    blockName.endsWith("_glass") ||
-    blockName.endsWith("_glass_pane") ||
-    blockName.endsWith("_stairs") ||
-    blockName.endsWith("_slab") ||
-    blockName.endsWith("_fence") ||
-    blockName.endsWith("_bed") ||
-    blockName === "glass" ||
-    isContainerBlock(blockName) ||
-    isFurnaceBlock(blockName) ||
-    blockName === "crafting_table" ||
-    blockName === "torch" ||
-    blockName === "wall_torch" ||
-    blockName === "lantern" ||
-    blockName.includes("bricks")
-  );
-}
-
 /**
  * Checks whether a natural tree log is standalone (not directly adjacent to constructed planks,
- * doors, glass, beds, or chests) when autonomously selecting a tree candidate by block name
- * (never restricts an explicit coordinate).
+ * doors, glass, beds, or chests) when autonomously selecting a tree candidate by block name.
  */
 export function isWildTreeLog(bot: Bot, position: Vec3 | null | undefined): boolean {
   if (!position) return true;
@@ -309,15 +340,7 @@ export function isWildTreeLog(bot: Bot, position: Vec3 | null | undefined): bool
       for (let dz = -1; dz <= 1; dz++) {
         if (dx === 0 && dy === 0 && dz === 0) continue;
         const neighbor = bot.blockAt(position.offset(dx, dy, dz));
-        if (
-          neighbor &&
-          (neighbor.name.endsWith("_planks") ||
-            neighbor.name.endsWith("_door") ||
-            neighbor.name.endsWith("_glass") ||
-            neighbor.name === "glass" ||
-            neighbor.name === "chest" ||
-            neighbor.name.endsWith("_bed"))
-        ) {
+        if (neighbor && isBuiltNeighborBlockName(neighbor.name)) {
           return false;
         }
       }
@@ -390,17 +413,18 @@ export function detectBiomeName(bot: Bot, position: Vec3, store?: ObservationSto
 export function findMatureCrops(bot: Bot, maxDistance = 18): Vec3[] {
   if (!bot.entity) return [];
   try {
+    const registry = getMinecraftRegistry(bot);
+    const tables = getRegistryBlockIdTables(registry);
     const candidatePositions = bot.findBlocks({
-      matching: (block) => Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, block.name),
+      matching: tables.cropIds,
       maxDistance,
-      count: 16,
+      count: 24,
     });
     const maturePositions: Vec3[] = [];
     for (const position of candidatePositions) {
       const block = bot.blockAt(position);
       if (!block) continue;
-      const maxAge = MATURE_CROP_MAX_AGE[block.name];
-      if (maxAge !== undefined && (block.metadata ?? 0) >= maxAge) {
+      if (isCropBlockMature(registry, block)) {
         maturePositions.push(position.clone());
       }
     }
@@ -456,14 +480,14 @@ export function findNearbyPlayers(
         z: Math.round(playerPosition.z),
       },
       rawPosition: playerPosition.clone(),
-      gazeSamples: [3, 6, 9, 13].map((distance) => {
-        const horizontal = distance * Math.cos(playerPitch);
+      gazeSamples: [3, 6, 9, 13].map((sampleDist) => {
+        const horizontal = sampleDist * Math.cos(playerPitch);
         const point = playerPosition.offset(
           -Math.sin(playerYaw) * horizontal,
-          1.62 + Math.sin(playerPitch) * distance,
+          1.62 + Math.sin(playerPitch) * sampleDist,
           -Math.cos(playerYaw) * horizontal,
         );
-        return { distance, name: bot.blockAt(point.floored())?.name ?? null };
+        return { distance: sampleDist, name: bot.blockAt(point.floored())?.name ?? null };
       }),
       height_diff: Math.round(playerPosition.y - origin.y),
       yaw: Number(playerYaw.toFixed(2)),
@@ -490,6 +514,7 @@ export function findNearbyDrops(
   if (!bot.entity) return [];
   const origin = bot.entity.position;
   const registry = getMinecraftRegistry(bot);
+  const serverRegistries = store.getServerItemRegistries();
   const drops: NearbyDropInfo[] = [];
 
   for (const entity of Object.values(bot.entities)) {
@@ -503,7 +528,7 @@ export function findNearbyDrops(
       const droppedItem = (
         entity as unknown as { getDroppedItem?: () => unknown }
       ).getDroppedItem?.();
-      const richInfo = extractItemRichInfo(droppedItem, registry, 1);
+      const richInfo = extractItemRichInfo(droppedItem, registry, 1, serverRegistries);
       if (richInfo) {
         itemName = richInfo.name;
         count = richInfo.count;
@@ -548,22 +573,16 @@ export function findNearbyAnimals(bot: Bot, maxDistance = 20): NearbyAnimalInfo[
   return animals;
 }
 
-/**
- * Pure factual scan of nearby interactable blocks (beds, containers, doors, switches, stations,
- * plugin blocks) and interactable entities (vehicles, mounts, villagers, breedable animals),
- * retaining instance identity without heuristic priority ranking (ranking happens in `projection/`).
- */
-export function scanNearbyInteractables(
+function scanInteractableBlocks(
   bot: Bot,
   store: ObservationStore,
+  tables: RegistryBlockIdTables,
   maxDistance = 18,
 ): NearbyInteractable[] {
-  if (!bot.entity) return [];
   const origin = bot.entity.position;
   const instances: NearbyInteractable[] = [];
-
   const blockPositions = bot.findBlocks({
-    matching: (block) => Boolean(block?.name) && classifyInteractableBlock(block.name) !== null,
+    matching: tables.interactableIds,
     maxDistance,
     count: 384,
   });
@@ -573,7 +592,7 @@ export function scanNearbyInteractables(
     if (!block) continue;
     const category = classifyInteractableBlock(block.name);
     if (!category) continue;
-    const distanceMeters = Number(position.distanceTo(origin).toFixed(1));
+    const distanceMeters = Number(position.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1));
 
     const properties = (
       block as unknown as { getProperties?: () => Record<string, unknown> }
@@ -600,22 +619,29 @@ export function scanNearbyInteractables(
     }
     instances.push(record);
   }
+  return instances;
+}
 
+export function scanInteractableEntities(
+  bot: Bot,
+  store: ObservationStore,
+  maxDistance = 14,
+): NearbyInteractable[] {
+  if (!bot.entity) return [];
+  const origin = bot.entity.position;
+  const instances: NearbyInteractable[] = [];
   for (const entity of Object.values(bot.entities)) {
     if (!entity || entity === bot.entity || !entity.name) continue;
     const distanceMeters = Number(entity.position.distanceTo(origin).toFixed(1));
-    if (distanceMeters > 14) continue;
+    if (distanceMeters > maxDistance) continue;
 
     let category: NearbyInteractable["category"] | null = null;
     if (isVehicleOrMount(bot, entity.name)) {
       category = "vehicle";
     } else if (entity.name === "villager" || entity.name === "wandering_trader") {
       category = "npc";
-    } else {
-      const breedingItems = getBreedingItemsForAnimal(entity.name);
-      if (breedingItems.length > 0) {
-        category = "animal";
-      }
+    } else if (getBreedingItemsForAnimal(entity.name).length > 0) {
+      category = "animal";
     }
     if (!category) continue;
 
@@ -635,13 +661,25 @@ export function scanNearbyInteractables(
       ...(displayName ? { display_name: displayName } : {}),
     });
   }
-
   return instances;
+}
+
+export function scanNearbyInteractables(
+  bot: Bot,
+  store: ObservationStore,
+  maxDistance = 18,
+): NearbyInteractable[] {
+  if (!bot.entity) return [];
+  const tables = getRegistryBlockIdTables(getMinecraftRegistry(bot));
+  return [
+    ...scanInteractableBlocks(bot, store, tables, maxDistance),
+    ...scanInteractableEntities(bot, store, 14),
+  ];
 }
 
 /**
  * Scans nearby world text labels/holograms (named `armor_stand`, `text_display`, named NPCs/mobs)
- * so plugin markers (Waystones, AxGraves, Brewery, LevelledMobs) are perceived uniformly.
+ * so plugin markers are perceived uniformly.
  */
 export function scanNearbyWorldLabels(
   bot: Bot,
@@ -680,8 +718,9 @@ export function scanNearbyWorldLabels(
 
 export function scanNearbyStructuresSummary(bot: Bot): NearbyStructuresSummary {
   if (!bot.entity) return { built_block_count: 0, center: null, highlights: [] };
+  const tables = getRegistryBlockIdTables(getMinecraftRegistry(bot));
   const positions = bot.findBlocks({
-    matching: (block) => isBuiltBlockName(block.name),
+    matching: tables.builtIds,
     maxDistance: 22,
     count: 64,
   });
@@ -713,6 +752,124 @@ export function scanNearbyStructuresSummary(bot: Bot): NearbyStructuresSummary {
     },
     highlights,
   };
+}
+
+export function readHarvestableBlocks(
+  bot: Bot,
+  store: ObservationStore,
+  carriedItems?: readonly { type?: number; name?: string }[],
+): HarvestableBlockFact[] {
+  const origin = bot.entity.position;
+  const registry = getMinecraftRegistry(bot);
+  const tables = getRegistryBlockIdTables(registry);
+
+  const specialIds = tables.allSpecialHarvestMeta
+    .filter(({ name }) => canHarvestBlockDynamic(bot, name, carriedItems))
+    .map(({ id }) => id);
+  const generalIds = tables.allGeneralHarvestMeta
+    .filter(({ name }) => canHarvestBlockDynamic(bot, name, carriedItems))
+    .map(({ id }) => id);
+
+  const special =
+    specialIds.length > 0
+      ? bot.findBlocks({ matching: specialIds, maxDistance: 24, count: 96 })
+      : [];
+  const positions =
+    generalIds.length > 0
+      ? bot.findBlocks({ matching: generalIds, maxDistance: 24, count: 140 })
+      : [];
+
+  const resources: HarvestableBlockFact[] = [];
+  const seen = new Set<string>();
+  for (const position of [...special, ...positions]) {
+    const key = position.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const block = bot.blockAt(position);
+    if (!block) continue;
+    resources.push({
+      name: block.name,
+      ref: store.blockRef(position),
+      distance_m: Number(position.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1)),
+      pos: position.clone(),
+      near_build: isLogBlock(block.name) && !isWildTreeLog(bot, position),
+    });
+  }
+  return resources;
+}
+
+/**
+ * Unified cached spatial block scan keyed by `(feetCell, blockVersion, harvestToolSignature)`.
+ * Uses numeric block ID arrays for O(1) chunk-section palette skipping and reuses results
+ * across ticks whenever the bot has not moved >=1 block and no chunk/block/tool changed.
+ */
+export function scanNeighborhoodCached(
+  bot: Bot,
+  store: ObservationStore,
+  carriedItems: readonly ItemRichInfo[],
+): CachedNeighborhoodScan {
+  const feet = bot.entity.position.floored();
+  const toolSig = carriedItems
+    .filter(
+      (i) =>
+        i.name.endsWith("_pickaxe") ||
+        i.name.endsWith("_axe") ||
+        i.name.endsWith("_shovel") ||
+        i.name.endsWith("_hoe") ||
+        i.name === "shears" ||
+        i.name.endsWith("_sword"),
+    )
+    .map((i) => i.name)
+    .sort()
+    .join(",");
+  const cacheKey = `${store.connection}:${store.world}:${feet.x},${feet.y},${feet.z}:${store.blockVersion}:${toolSig}`;
+  const nowMs = Date.now();
+  const useCache = store.connection > 0;
+  if (
+    useCache &&
+    store.neighborhoodCache &&
+    store.neighborhoodCache.key === cacheKey &&
+    nowMs - store.neighborhoodCache.atMs <= 1_000
+  ) {
+    return store.neighborhoodCache.data as CachedNeighborhoodScan;
+  }
+
+  const registry = getMinecraftRegistry(bot);
+  const tables = getRegistryBlockIdTables(registry);
+  const blockInteractables = scanInteractableBlocks(bot, store, tables, 18);
+  const structures = scanNearbyStructuresSummary(bot);
+  const cropPositions = findMatureCrops(bot, 18);
+  const matureCrops = cropPositions
+    .map((pos) => {
+      const blk = bot.blockAt(pos);
+      if (!blk) return null;
+      return { pos, ref: store.blockRef(pos), name: blk.name };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const harvestableBlocks = readHarvestableBlocks(bot, store, carriedItems);
+  const waterNearby =
+    tables.waterIds.length > 0 &&
+    Boolean(bot.findBlock({ matching: tables.waterIds, maxDistance: 16 }));
+  const flowersNearby =
+    tables.flowerIds.length > 0 &&
+    Boolean(bot.findBlock({ matching: tables.flowerIds, maxDistance: 14 }));
+  const lavaNearby =
+    tables.lavaIds.length > 0 &&
+    Boolean(bot.findBlock({ matching: tables.lavaIds, maxDistance: 8 }));
+
+  const data: CachedNeighborhoodScan = {
+    blockInteractables,
+    structures,
+    matureCrops,
+    harvestableBlocks,
+    waterNearby,
+    flowersNearby,
+    lavaNearby,
+  };
+  if (useCache) {
+    store.neighborhoodCache = { key: cacheKey, atMs: nowMs, data };
+  }
+  return data;
 }
 
 export function readLight(
@@ -768,72 +925,6 @@ export function computeEffectiveLightLevel(
   return Math.max(blockLight, effectiveSkyLight);
 }
 
-/** Geometry samples only. Projection ranks these candidates against the current conversation. */
-export function readHarvestableBlocks(bot: Bot, store: ObservationStore) {
-  const origin = bot.entity.position;
-
-  const positions = bot.findBlocks({
-    matching: (block) => {
-      if (!block?.name) return false;
-      if (
-        block.name === "air" ||
-        block.name === "cave_air" ||
-        block.name === "void_air" ||
-        block.name === "water" ||
-        block.name === "lava" ||
-        block.name === "bedrock"
-      ) {
-        return false;
-      }
-      if (
-        block.name.endsWith("_leaves") ||
-        block.name === "short_grass" ||
-        block.name === "tall_grass" ||
-        block.name === "fern"
-      ) {
-        return false;
-      }
-      if (
-        Object.hasOwn(MATURE_CROP_MAX_AGE, block.name) ||
-        classifyInteractableBlock(block.name) !== null ||
-        isBuiltBlockName(block.name)
-      ) {
-        return false;
-      }
-      return canHarvestBlockDynamic(bot, block.name);
-    },
-    maxDistance: 24,
-    count: 140,
-  });
-
-  // A dense floor can fill the nearest-block scan before a single tree or ore appears.
-  const special = bot.findBlocks({
-    matching: (block) =>
-      !!block &&
-      (isLogBlock(block.name) || block.name.endsWith("_ore")) &&
-      canHarvestBlockDynamic(bot, block.name),
-    maxDistance: 24,
-    count: 96,
-  });
-  const resources = [];
-  const seen = new Set<string>();
-  for (const position of [...special, ...positions]) {
-    const key = position.toString();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const block = bot.blockAt(position);
-    if (!block) continue;
-    resources.push({
-      name: block.name,
-      ref: store.blockRef(position),
-      distance_m: Number(position.distanceTo(origin).toFixed(1)),
-      pos: position.clone(),
-      near_build: isLogBlock(block.name) && !isWildTreeLog(bot, position),
-    });
-  }
-  return resources;
-}
-
 export function readCompassBlocks(bot: Bot) {
   const { x, y, z } = bot.entity.position.floored();
   const samples: Record<string, (string | null)[]> = {};
@@ -852,8 +943,6 @@ export function readCompassBlocks(bot: Bot) {
   return samples;
 }
 
-// Near-field samples describe the floor, obstacles and water depth in every direction.
-// A missing cell remains unknown even when its neighbors belong to a loaded section.
 export function readLocalTerrain(bot: Bot) {
   const origin = bot.entity.position.floored();
   return Object.fromEntries(
@@ -865,7 +954,7 @@ export function readLocalTerrain(bot: Bot) {
         const feet = bot.blockAt(pos);
         const head = bot.blockAt(pos.offset(0, 1, 0));
         if (!ground || !feet || !head) return null;
-        const top = [head, feet, ground].find((b) => b.name !== "air" && b.name !== "cave_air");
+        const top = [head, feet, ground].find((b) => !isAirBlock(b.name));
         if (!top) return "drop";
         if (top.name === "water") {
           const bottom = bot.blockAt(top.position.offset(0, -1, 0));

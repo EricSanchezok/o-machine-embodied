@@ -1,10 +1,10 @@
 /**
  * Observation Ingest (`observation/ingest/chat.ts`) — Incoming chat, whisper, and server system
- * message ingestion into `ObservationStore`, plus slash-command response capture hook.
+ * message ingestion into `ObservationStore`, plus token-isolated slash-command response capture.
  *
- * Responsibility: Scrub, format, and classify incoming player/system messages; write observed
- * chat events, action bars, and confirmed respawn landmarks into `ObservationStore`; route lines
- * to an active command-response capture listener; invoke observation callbacks.
+ * Responsibility: Scrub, format, and classify incoming player/system messages; support Paper /
+ * plugin prefixed chat formats; keep plugin private messages out of public channels & command
+ * capture; route lines to active command-capture listeners safely.
  * Non-responsibility: Does NOT send chat messages (`action/skills/chat.ts`), debounce Brain
  * wakeups, or emit `om-body` `body.event` alerts (`interface/reporting.ts`).
  */
@@ -17,8 +17,16 @@ import { classifySystemMessage, type SystemMessageKind } from "../decode/command
 import { stripMinecraftFormatting } from "../decode/text.js";
 import type { ObservationStore } from "../record/store.js";
 
-const AUTHME_CHAT_NOISE_PATTERN =
-  /please\s+(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
+const AUTHME_SYSTEM_NOISE_PATTERN =
+  /please,?\s*(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
+
+/** Matches common Paper/Essentials/CMI private whisper lines so private text never leaks into public chat or command capture. */
+const PLUGIN_PRIVATE_MESSAGE_PATTERN =
+  /^(?:\[(?:msg|pm|whisper|tell|私聊|密语)\]|\[[^\]]+\s*->\s*(?:me|you|我)\]|[A-Za-z0-9_]{1,32}\s*(?:->|»|悄悄对你说|whispers to you))/i;
+
+/** Matches common Paper/Vault/LuckPerms prefixed public chat lines like `[VIP] Eric: hello` or `[World] <Eric> hi`. */
+const PLUGIN_PUBLIC_CHAT_PATTERN =
+  /^(?:\[[^\]\n]{1,32}\]\s+){1,3}(?:<([A-Za-z0-9_]{1,32})>|([A-Za-z0-9_]{1,32}))\s*[:»>]\s+(.+)$/;
 
 export interface ChatIngestCallbacks {
   isAuthHandshakeInProgress?: () => boolean;
@@ -30,7 +38,8 @@ export interface ChatIngestCallbacks {
 
 export class ChatIngest {
   private sequence = 0;
-  private activeCommandCapture: ((line: string) => void) | null = null;
+  private readonly commandCaptures = new Map<number, (line: string) => void>();
+  private nextCaptureId = 1;
 
   constructor(
     private readonly store: ObservationStore,
@@ -39,16 +48,14 @@ export class ChatIngest {
   ) {}
 
   /**
-   * Registers a temporary listener capturing classified server response lines immediately
-   * following a slash command. Returns a restore function that cleanly unregisters it.
+   * Registers a token-isolated temporary listener capturing classified server response lines
+   * immediately following a slash command. Concurrent captures never clobber one another.
    */
   captureCommandResponse(onLine: (line: string) => void): () => void {
-    const previousCapture = this.activeCommandCapture;
-    this.activeCommandCapture = onLine;
+    const captureId = this.nextCaptureId++;
+    this.commandCaptures.set(captureId, onLine);
     return () => {
-      if (this.activeCommandCapture === onLine) {
-        this.activeCommandCapture = previousCapture;
-      }
+      this.commandCaptures.delete(captureId);
     };
   }
 
@@ -85,7 +92,11 @@ export class ChatIngest {
     channel: "chat" | "whisper",
   ): void {
     const scrubbedMessage = this.redactor.scrub(message).trim();
-    if (!scrubbedMessage || AUTHME_CHAT_NOISE_PATTERN.test(scrubbedMessage)) return;
+    if (!scrubbedMessage) return;
+    // Never suppress genuine player conversation unless an AuthMe handshake is actively running and echoes auth prompts.
+    if (this.callbacks.isAuthHandshakeInProgress?.() && AUTHME_SYSTEM_NOISE_PATTERN.test(scrubbedMessage)) {
+      return;
+    }
 
     // Public and private replies share the same Bot history. Withhold private content.
     if (channel === "whisper") {
@@ -124,6 +135,26 @@ export class ChatIngest {
     }
 
     const scrubbed = this.redactor.scrub(rawMessage);
+    const cleaned = stripMinecraftFormatting(scrubbed);
+    if (!cleaned) return;
+
+    // Withhold plugin private whispers from both command capture and public system notices.
+    if (PLUGIN_PRIVATE_MESSAGE_PATTERN.test(cleaned)) {
+      this.callbacks.onPrivateNotice?.();
+      return;
+    }
+
+    // Route Paper/plugin-formatted public chat (when Mineflayer's vanilla chat regex didn't match) to player chat.
+    const pluginChatMatch = PLUGIN_PUBLIC_CHAT_PATTERN.exec(cleaned);
+    if (pluginChatMatch) {
+      const speaker = pluginChatMatch[1] ?? pluginChatMatch[2];
+      const body = pluginChatMatch[3];
+      if (speaker && body && speaker !== bot?.username && bot?.players?.[speaker]) {
+        this.handleIncomingPlayerChat(bot, speaker, body, "chat");
+        return;
+      }
+    }
+
     const classified = classifySystemMessage(scrubbed, bot?.username);
     if (!classified) return;
 
@@ -136,8 +167,10 @@ export class ChatIngest {
       );
     }
 
-    if (this.activeCommandCapture) {
-      this.activeCommandCapture(classified.text);
+    if (this.commandCaptures.size > 0) {
+      for (const listener of [...this.commandCaptures.values()]) {
+        listener(classified.text);
+      }
       return;
     }
 

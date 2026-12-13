@@ -224,13 +224,22 @@ function createDeterministicFakeBot(): Bot {
       getBiome: () => 1,
     },
     blockAt: (pos: Vec3) => blocks.get(keyOf(pos)) ?? null,
-    findBlock: (opts: { matching: (b: { name: string }) => boolean; maxDistance?: number }) => {
+    findBlock: (opts: {
+      matching: number | number[] | ((b: { name: string }) => boolean);
+      maxDistance?: number;
+    }) => {
+      const matches = (blk: { name: string }) => {
+        if (typeof opts.matching === "function") return opts.matching(blk);
+        const id = registry.blocksByName[blk.name]?.id;
+        if (id === undefined) return false;
+        return Array.isArray(opts.matching) ? opts.matching.includes(id) : opts.matching === id;
+      };
       const maxDist = opts.maxDistance ?? 16;
       let best: ReturnType<typeof blocks.get> | null = null;
       let bestDist = Number.POSITIVE_INFINITY;
       for (const blk of blocks.values()) {
         const d = blk.position.distanceTo(new Vec3(0, 64, 0));
-        if (d <= maxDist && opts.matching(blk) && d < bestDist) {
+        if (d <= maxDist && matches(blk) && d < bestDist) {
           best = blk;
           bestDist = d;
         }
@@ -238,15 +247,21 @@ function createDeterministicFakeBot(): Bot {
       return best;
     },
     findBlocks: (opts: {
-      matching: (b: { name: string }) => boolean;
+      matching: number | number[] | ((b: { name: string }) => boolean);
       maxDistance?: number;
       count?: number;
     }) => {
+      const matches = (blk: { name: string }) => {
+        if (typeof opts.matching === "function") return opts.matching(blk);
+        const id = registry.blocksByName[blk.name]?.id;
+        if (id === undefined) return false;
+        return Array.isArray(opts.matching) ? opts.matching.includes(id) : opts.matching === id;
+      };
       const maxDist = opts.maxDistance ?? 16;
       const maxCount = opts.count ?? 64;
       const out: Vec3[] = [];
       for (const blk of blocks.values()) {
-        if (blk.position.distanceTo(new Vec3(0, 64, 0)) <= maxDist && opts.matching(blk)) {
+        if (blk.position.distanceTo(new Vec3(0, 64, 0)) <= maxDist && matches(blk)) {
           out.push(blk.position.clone());
           if (out.length >= maxCount) break;
         }

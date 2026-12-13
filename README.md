@@ -35,10 +35,10 @@ om embodied cerebellum test smolvla_libero
 om embodied body add libero_kitchen --cerebellum smolvla_libero --max-rate-hz 10
 
 # 3. Mint token & launch LIBERO Kitchen Body (or use bodies/libero-kitchen/scripts/run-libero-smolvla.sh)
-export OM_BODY_TOKEN="$(om embodied body token-create libero_kitchen --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
+export OMACHINE_BODY_TOKEN="$(om embodied body token-create libero_kitchen --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
 UV_LINK_MODE=copy uv run --directory bodies/libero-kitchen om-body-libero-kitchen \
   --transport reverse-ws --ws-url ws://127.0.0.1:9470/v1/body \
-  --body-id libero_kitchen --token-env OM_BODY_TOKEN --record-dir ./recordings
+  --body-id libero_kitchen --token-env OMACHINE_BODY_TOKEN --record-dir ./recordings
 
 # 4. Command via O-Machine Foreground
 om ask "Inspect the kitchen robot's cameras, pick up the black bowl between the plate and the ramekin and place it on the plate, confirm visually that it succeeded, and then tidy up."

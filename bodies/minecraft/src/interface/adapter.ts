@@ -5,23 +5,23 @@
  *
  * Responsibility: Wire `MinecraftSession`, `ObservationStore` + ingest hooks, `projectPerceptionFrame`,
  * `BodyArbiter`, `CerebellumExecutor`, `BreathingReflex`, `dispatchMinecraftTool`, `BodyReporter`,
- * vision capture, perception cadence throttling, and watchdog supervision.
- * Non-responsibility: Does NOT implement game sensing, salience scoring, motor skills, connection
- * protocols, or alert debouncing inline.
+ * vision capture, perception cadence throttling, and resilient watchdog supervision.
+ * Non-responsibility: Does NOT implement game sensing, salience scoring, preflight rules, motor
+ * skills, connection protocols, or alert debouncing inline.
  */
 
 import {
   type BinaryMediaAttachment,
   BodyAdapter,
+  type BodyControlCommand,
   type BodyExecuteAck,
-  type BodyProjectionContext,
   type BodyExecuteCommand,
   type BodyHandshake,
   type BodyHandshakeAck,
   type BodyInvokeToolCommand,
+  type BodyProjectionContext,
   type BodySenseRequest,
   type BodySessionHandle,
-  type BodyControlCommand,
   type SenseResponse,
   type ToolCancelToken,
   type ToolResponse,
@@ -34,7 +34,6 @@ import { UnreachableBlocks } from "../action/reachability.js";
 import { BlueprintBuilder } from "../action/skills/building.js";
 import { sendCommandAndCapture } from "../action/skills/chat.js";
 import { attachDoorNavigationHelper } from "../action/skills/navigation.js";
-import { WorldProject } from "./project.js";
 import { ProfileStore } from "../connection/profiles.js";
 import { MinecraftSession } from "../connection/session.js";
 import { extractDisconnectReason } from "../observation/decode/text.js";
@@ -43,31 +42,34 @@ import { attachPacketIngest } from "../observation/ingest/packets.js";
 import { attachWorldEventIngest } from "../observation/ingest/world_events.js";
 import { listedPlayerNames } from "../observation/read/entities.js";
 import { detectBiomeName } from "../observation/read/sensors.js";
+import { readServerOverview } from "../observation/read/server.js";
+import { readWorldSnapshot } from "../observation/read/snapshot.js";
 import { ObservationStore } from "../observation/record/store.js";
 import {
   startPrismarineViewer,
   type ViewerCameraMode,
   type ViewerHandle,
 } from "../observation/view/viewer.js";
-import { readServerOverview } from "../observation/read/server.js";
 import { MinecraftVisionCapturer, resolveRequestedStreams } from "../observation/view/vision.js";
 import {
   dispatchMinecraftTool,
   type JoinServerParams,
   type MinecraftToolHost,
 } from "../policy/brain/tools.js";
-import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
 import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_history.js";
+import { canContinueActionStep, verifyActionPreflight } from "../policy/cerebellum/preflight.js";
 import { BreathingReflex } from "../policy/reflex/reflex.js";
-import { readInventory } from "../observation/read/inventory.js";
-import { readWorldSnapshot } from "../observation/read/snapshot.js";
 import { projectBrainView } from "../projection/brain_view.js";
+import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
 import { SecretRedactor } from "../shared/redaction.js";
 import { sleepAbortable } from "../shared/timing.js";
 import { buildHandshake } from "./handshake.js";
+import { WorldProject } from "./project.js";
 import { BodyReporter } from "./reporting.js";
+
+const MENU_TTL_MS = 8_000;
 
 export interface MinecraftAdapterOptions {
   bodyId?: string;
@@ -190,6 +192,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
       onAfterAuth: async (bot) => ({ viewerUrl: await this.ensureViewerStarted(bot) }),
       onWillDisconnect: (bot) => {
+        this.project.flushSync();
         this.menus.clear();
         this.control.invalidate();
         this.cerebellum.stop(bot);
@@ -312,11 +315,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   private matches(bot: Bot, target: Target): boolean {
-    if (target.block)
+    if (target.block) {
+      const currentRef = this.observationStore.blockRef(target.pos);
       return (
         bot.blockAt(target.pos)?.name === target.block &&
-        this.observationStore.blockRef(target.pos) === target.ref
+        currentRef !== null &&
+        currentRef === target.ref
       );
+    }
     if (target.player || target.entity !== undefined) {
       const entity = target.player
         ? bot.players[target.player]?.entity
@@ -327,6 +333,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onExecute(command: BodyExecuteCommand): Promise<BodyExecuteAck> {
+    const nowMs = unixNowMs();
     if (
       command.control_revision !== this.control.revision ||
       command.source_perception_sequence > this.sequence
@@ -345,15 +352,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       };
     }
     const menu = this.menus.get(command.source_perception_sequence);
+    const assignment = this.assignment;
+    // Note: casual public chat MUST NOT invalidate an in-flight menu or action (no chatRevision drop!).
     if (
       !menu ||
+      !assignment ||
       menu.world !== this.observationStore.world ||
       menu.connection !== this.observationStore.connection ||
-      menu.chatRevision !== this.observationStore.eventLog.chatRevision ||
-      unixNowMs() - menu.issuedAt > 4000 ||
-      command.directive_revision !== this.assignment?.directive_revision ||
-      command.valid_until_ms < unixNowMs() ||
-      (this.assignment.expires_at_ms ?? Infinity) <= unixNowMs()
+      nowMs - menu.issuedAt > MENU_TTL_MS ||
+      command.directive_revision !== assignment.directive_revision ||
+      command.valid_until_ms < nowMs ||
+      (assignment.expires_at_ms ?? Infinity) <= nowMs
     ) {
       return {
         sequence: command.sequence,
@@ -396,30 +405,18 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         reason: "The selected action or target is unavailable.",
       };
     }
-    const operation = choice.operation;
-    if (operation.kind === "act") {
-      const { params } = operation;
-      const inventory = readInventory(bot, this.observationStore.inventory).totals;
-      const insufficient = Object.entries(choice.required ?? {}).some(
-        ([item, count]) => (inventory[item] ?? 0) < count,
-      );
-      const changed = Object.entries(choice.inventory ?? {}).some(
-        ([item, count]) => inventory[item] !== count,
-      );
-      const changedSlot =
-        choice.slotItem && bot.currentWindow?.slots[Number(params.slot)]?.name !== choice.slotItem;
-      const changedPlan =
-        choice.blueprintRevision !== undefined &&
-        choice.blueprintRevision !== this.blueprints.getActive()?.revision;
-      if (insufficient || changed || changedSlot || changedPlan)
-        return {
-          sequence: command.sequence,
-          status: "stale_dropped",
-          reason: "Supplies, slot or building plan changed.",
-        };
+
+    const preflight = verifyActionPreflight(bot, choice, this.observationStore, this.blueprints);
+    if (!preflight.ok) {
+      return {
+        sequence: command.sequence,
+        status: "stale_dropped",
+        reason: preflight.reason,
+      };
     }
+
     this.menus.delete(command.source_perception_sequence);
-    this.lastCommandAtMs = unixNowMs();
+    this.lastCommandAtMs = nowMs;
     const menuHealth = bot.health;
     const disposition = this.cerebellum.executeOption(
       bot,
@@ -429,45 +426,25 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       {
         worldRecord: this.observationStore.worldRecord,
         unreachable: this.unreachableBlocks,
+        store: this.observationStore,
         matches: (target) => this.matches(bot, target),
         submit: (params, id) => this.project.submit(bot, params, id),
-        canContinue: (step) => {
-          if (
-            command.directive_revision !== this.assignment?.directive_revision ||
-            (this.assignment.expires_at_ms ?? Infinity) <= unixNowMs() ||
-            menu.chatRevision !== this.observationStore.eventLog.chatRevision
-          )
-            return false;
-          if (
-            step.blueprintRevision !== undefined &&
-            step.blueprintRevision !== this.blueprints.getActive()?.revision
-          )
-            return false;
-          if (!choice.continuation) return true;
-          const pos = step.target!.pos;
-          if (
-            bot.health < menuHealth ||
-            (bot.entity as { isInWater?: boolean }).isInWater ||
-            Object.values(bot.players).some(
-              (p) => p.entity && p.entity !== bot.entity && p.entity.position.distanceTo(pos) < 1.5,
-            )
-          )
-            return false;
-          if (
-            step.operation.kind === "act" &&
-            step.operation.params.action === "mine" &&
-            bot.entity.position.floored().offset(0, -1, 0).equals(pos)
-          )
-            return false;
-          return Object.entries(step.required ?? {}).every(
-            ([name, count]) =>
-              bot.inventory
-                .items()
-                .reduce((total, i) => total + (i.name === name ? i.count : 0), 0) >= count,
-          );
-        },
+        canContinue: (step) =>
+          canContinueActionStep({
+            bot,
+            choice,
+            step,
+            commandDirectiveRevision: command.directive_revision,
+            assignment: this.assignment,
+            blueprints: this.blueprints,
+            menuHealth,
+            nowMs: unixNowMs(),
+          }),
         onActionFinished: (optionId, ok, detail) => {
           this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
+          if (ok && choice.finishAssignment && !this.control.held) {
+            this.reporter.reportMilestone(detail);
+          }
           void this.emitPerceptionIfReady();
         },
         onCue: (text) => this.pushCue(text),
@@ -498,50 +475,32 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onSense(request: BodySenseRequest): Promise<SenseResponse> {
-    const sequence = ++this.sequence;
     const bot = this.session.getBot();
     const store = this.observationStore;
-    const perception = projectBrainView(
-      {
-        snapshot: readWorldSnapshot({
-          sequence,
-          bot,
-          serverLabel: this.session.getServerLabel(),
-          store,
-        }),
-        controlRevision: this.control.revision,
-        assignment: this.assignment,
-        activeExecution: this.arbiter.getActiveExecution(),
-        interruption: this.arbiter.lastInterruption ?? undefined,
-        pendingEffects: this.optionHistory.pendingEffects(),
-        recentOutcomes: this.optionHistory.getRecentOutcomes(),
-        blueprintProgress: bot?.entity ? this.blueprints.evaluateProgress(bot, store) : null,
-        lastGiftTossAtMs: this.lastGiftTossAtMs,
-        redactor: this.redactor,
-      },
-      store.lastDeath,
-    );
-
     const attachments: BinaryMediaAttachment[] = [];
+    let mediaInfo: Record<string, unknown> | undefined;
+
+    // Capture media FIRST so the snapshot sequence & state reflect the exact post-capture world instant.
     if (request.include_media && bot && bot.entity) {
       const requestedStreams = resolveRequestedStreams(request.stream_ids);
-      const { connection, world, revision } = this.observationStore;
+      const { connection, world, revision: startRevision } = store;
       const started = unixNowMs();
+      const provisionalSeq = this.sequence + 1;
       if (
         requestedStreams.length > 0 &&
         this.enableVision &&
         this.viewer &&
         this.visionCapturer.isAvailable()
       ) {
-        const biome = detectBiomeName(bot, bot.entity.position, this.observationStore);
+        const biome = detectBiomeName(bot, bot.entity.position, store);
         const capturedFrames = await this.visionCapturer
           .captureStreams(bot, this.viewer, requestedStreams, biome)
           .catch(() => []);
         for (const frame of capturedFrames) {
           attachments.push({
-            frameId: `mc_${frame.streamId}_${sequence}_${unixNowMs()}`,
+            frameId: `mc_${frame.streamId}_${provisionalSeq}_${unixNowMs()}`,
             streamId: frame.streamId,
-            sequence,
+            sequence: provisionalSeq,
             timestampMs: unixNowMs(),
             mime: "image/jpeg",
             payload: frame.jpeg,
@@ -559,9 +518,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         if (jpegBuffer && jpegBuffer.byteLength > 0) {
           const fallbackStream = "pov_first_person";
           attachments.push({
-            frameId: `mc_${fallbackStream}_${sequence}_${unixNowMs()}`,
+            frameId: `mc_${fallbackStream}_${provisionalSeq}_${unixNowMs()}`,
             streamId: fallbackStream,
-            sequence,
+            sequence: provisionalSeq,
             timestampMs: unixNowMs(),
             mime: "image/jpeg",
             payload: jpegBuffer,
@@ -572,18 +531,48 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       }
       const changed =
         bot !== this.session.getBot() ||
-        connection !== this.observationStore.connection ||
-        world !== this.observationStore.world;
+        connection !== store.connection ||
+        world !== store.world;
       if (changed) attachments.length = 0;
-      (perception.state as Record<string, unknown>).media = {
+      mediaInfo = {
         requested: requestedStreams,
         captured: attachments.map((frame) => frame.streamId),
         started_at_ms: started,
         ended_at_ms: unixNowMs(),
-        start_revision: revision,
-        end_revision: this.observationStore.revision,
+        start_revision: startRevision,
+        end_revision: store.revision,
         world_changed: changed,
       };
+    }
+
+    const sequence = ++this.sequence;
+    for (const attachment of attachments) {
+      attachment.sequence = sequence;
+    }
+
+    const freshBot = this.session.getBot();
+    const perception = projectBrainView(
+      {
+        snapshot: readWorldSnapshot({
+          sequence,
+          bot: freshBot,
+          serverLabel: this.session.getServerLabel(),
+          store,
+        }),
+        controlRevision: this.control.revision,
+        assignment: this.assignment,
+        activeExecution: this.arbiter.getActiveExecution(),
+        interruption: this.arbiter.lastInterruption ?? undefined,
+        pendingEffects: this.optionHistory.pendingEffects(),
+        recentOutcomes: this.optionHistory.getRecentOutcomes(),
+        blueprintProgress: freshBot?.entity ? this.blueprints.evaluateProgress(freshBot, store) : null,
+        lastGiftTossAtMs: this.lastGiftTossAtMs,
+        redactor: this.redactor,
+      },
+      store.lastDeath,
+    );
+    if (mediaInfo) {
+      (perception.state as Record<string, unknown>).media = mediaInfo;
     }
     return { perception, attachments };
   }
@@ -613,12 +602,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onDisconnected(reason: string): Promise<void> {
+    this.project.flushSync();
     this.activeSession = null;
     this.assignment = undefined;
     this.menus.clear();
     this.reporter.clearPendingTimers();
-    // Losing the controller leaves an unlocked local ascent under its own deadline.
-    // Losing the Minecraft connection always stops the whole body in onWillDisconnect.
     if (!this.arbiter.isReflexActive() || !this.control.allowsLocalProtection) {
       this.cerebellum.stop(this.session.getBot());
     }
@@ -637,7 +625,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const connectedHeartbeatMs = 500;
     const lobbyIntervalMs = 2_000;
 
-    while (!stopSignal.aborted) {
+    while (!stopSignal.aborted && this.activeSession === session) {
       const nowMs = unixNowMs();
       const bot = this.session.getBot();
 
@@ -654,7 +642,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       }
 
       const emitted = await this.emitPerceptionIfReady(true);
-      if (!emitted) break;
+      if (!emitted && (stopSignal.aborted || this.activeSession !== session)) {
+        break;
+      }
 
       const waitMs = bot && bot.entity ? connectedHeartbeatMs : lobbyIntervalMs;
       await sleepAbortable(Math.max(25, waitMs - (unixNowMs() - nowMs)), stopSignal);
@@ -674,7 +664,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     try {
       await session.emitPerception(frame);
       return true;
-    } catch {
+    } catch (error) {
+      this.log(
+        `emitPerception failed (will retry): ${error instanceof Error ? error.message : String(error)}`,
+      );
       return false;
     }
   }
@@ -708,25 +701,30 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.session.disconnect(reason);
   }
 
+  private handleWorldTransition(bot: Bot | null): void {
+    if (this.projectedWorld === this.observationStore.world) return;
+    if (this.projectedWorld !== undefined) {
+      if (bot?.entity && this.session.getServerLabel()) {
+        this.project.open(
+          bot,
+          this.session.getServerLabel()!,
+          this.observationStore,
+          this.blueprints,
+        );
+      } else {
+        this.blueprints.clear();
+      }
+      this.menus.clear();
+      this.optionHistory.beginAssignment();
+      if (!this.arbiter.isReflexActive() && !this.arbiter.isBrainActionActive()) {
+        this.cerebellum.stop(bot);
+      }
+    }
+    this.projectedWorld = this.observationStore.world;
+  }
+
   private buildCurrentPerceptionFrame(sequence: number) {
     const bot = this.session.getBot();
-    if (this.projectedWorld !== this.observationStore.world) {
-      if (this.projectedWorld !== undefined) {
-        if (bot?.entity && this.session.getServerLabel())
-          this.project.open(
-            bot,
-            this.session.getServerLabel()!,
-            this.observationStore,
-            this.blueprints,
-          );
-        else this.blueprints.clear();
-        this.menus.clear();
-        this.optionHistory.beginAssignment();
-        if (!this.arbiter.isReflexActive() && !this.arbiter.isBrainActionActive())
-          this.cerebellum.stop(bot);
-      }
-      this.projectedWorld = this.observationStore.world;
-    }
     const blueprintProgress =
       bot && bot.entity ? this.blueprints.evaluateProgress(bot, this.observationStore) : null;
     const snapshot = readWorldSnapshot({
@@ -735,7 +733,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       serverLabel: this.session.getServerLabel(),
       store: this.observationStore,
     });
-    // Do not stop an in-flight inventory change on a transient slot update.
     const agreement = this.assignment;
     if (
       bot?.entity &&
@@ -856,6 +853,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.control.invalidate();
       this.cerebellum.stop(bot);
       this.arbiter.lastInterruption = null;
+      // Run world-transition side effects right on respawn (outside frame projection).
+      queueMicrotask(() => {
+        if (this.session.getBot() === bot) {
+          this.handleWorldTransition(bot);
+        }
+      });
       schedule();
     };
     bot._client.on("respawn", onRespawn);

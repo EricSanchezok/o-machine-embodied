@@ -14,23 +14,26 @@ export function eyeHeight(bot: Bot) {
   return player.eyeHeight ?? 1.62;
 }
 
+const WATER_LIKE_BLOCKS = new Set([
+  "water",
+  "bubble_column",
+  "kelp",
+  "kelp_plant",
+  "seagrass",
+  "tall_seagrass",
+]);
+
 function waterSurface(bot: Bot, position: Vec3) {
   const block = bot.blockAt(position);
   if (!block) return null;
   const properties = block.getProperties?.();
-  if (
-    !properties?.waterlogged &&
-    !["water", "bubble_column", "kelp", "kelp_plant", "seagrass", "tall_seagrass"].includes(
-      block.name,
-    )
-  )
-    return false;
+  if (!properties?.waterlogged && !WATER_LIKE_BLOCKS.has(block.name)) return false;
   const level = Number(properties?.level ?? 0);
   const height = (8 - (level >= 8 ? 0 : level)) / 9;
   const above = bot.blockAt(position.offset(0, 1, 0));
   const surface = Math.floor(position.y) + height;
   if (!above) return position.y < surface ? surface : null;
-  return above.name === "water" || above.getProperties?.().waterlogged === true
+  return WATER_LIKE_BLOCKS.has(above.name) || above.getProperties?.().waterlogged === true
     ? Math.floor(position.y) + 1
     : surface;
 }
@@ -52,8 +55,8 @@ export function readBreathing(bot: Bot, store: ObservationStore) {
   };
 }
 
-/** Detached cells intersecting the current body and the next metre above it. */
-export function readBodyVolume(bot: Bot) {
+/** Detached cells intersecting the current body and the vertical ascent column above it. */
+export function readBodyVolume(bot: Bot, maxExtraUp = 8) {
   const { position, width, height } = bot.entity;
   if (
     !Number.isFinite(width) ||
@@ -67,9 +70,11 @@ export function readBodyVolume(bot: Bot) {
     return null;
   const radius = width / 2;
   const cells = [];
+  const minY = Math.floor(position.y);
+  const maxY = Math.floor(position.y + Math.max(height, 1.8)) + Math.max(1, maxExtraUp);
   for (let x = Math.floor(position.x - radius); x < position.x + radius; ++x) {
     for (let z = Math.floor(position.z - radius); z < position.z + radius; ++z) {
-      for (let y = Math.floor(position.y); y < position.y + Math.max(height, 1.8) + 1; ++y) {
+      for (let y = minY; y <= maxY; ++y) {
         const point = position.floored().set(x, y, z);
         const block = bot.blockAt(point);
         cells.push({

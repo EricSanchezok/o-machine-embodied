@@ -1,10 +1,10 @@
 /**
  * Observation Ingest (`observation/ingest/world_events.ts`) — Mineflayer world event listener
- * writing teammate damage, pickups, sunrise/sunset transitions, low health, and death landmarks
- * into `ObservationStore`.
+ * writing teammate damage, ALL-player item pickups, sunrise/sunset transitions, low health, and
+ * death landmarks into `ObservationStore`.
  *
  * Responsibility: Observe Mineflayer entity/time/health/death events, update `ObservationStore`
- * (`eventLog` and `worldRecord`), and notify callbacks for high-level reporting or action halts.
+ * (`eventLog`, `worldRecord`, and `recentCollects`), and notify callbacks for high-level reporting.
  * Non-responsibility: Does NOT execute reflexes, stop actions directly, or emit `om-body` alerts.
  */
 
@@ -53,17 +53,44 @@ export function attachWorldEventIngest(
     }
   };
 
+  /** Record pickups for ALL players (enabling deterministic `give` receipt verification) + teammate cue. */
   const onPlayerCollect = (
-    collector: { id?: number },
-    collected: { getDroppedItem?: () => { name?: string } | null },
+    collector: { id?: number; username?: string },
+    collected: { id?: number; getDroppedItem?: () => { name?: string; count?: number } | null },
   ) => {
-    if (!bot.entity || collector.id !== bot.entity.id) return;
-    const droppedItem = collected.getDroppedItem?.();
-    if (!droppedItem?.name) return;
+    if (!bot.entity) return;
+    const droppedItem = collected?.getDroppedItem?.();
+    const itemName = droppedItem?.name ?? null;
+    const count = typeof droppedItem?.count === "number" ? droppedItem.count : 1;
+    const collectorId = typeof collector?.id === "number" ? collector.id : -1;
+    let collectorName: string | null = collector?.username ?? null;
+    if (!collectorName && collectorId === bot.entity.id) {
+      collectorName = bot.username;
+    } else if (!collectorName && collectorId >= 0) {
+      for (const [uname, player] of Object.entries(bot.players)) {
+        if (player.entity?.id === collectorId) {
+          collectorName = player.username || uname;
+          break;
+        }
+      }
+    }
+
+    const collectFact = {
+      collector_id: collectorId,
+      collector_name: collectorName,
+      item_entity_id: typeof collected?.id === "number" ? collected.id : -1,
+      item_name: itemName,
+      count,
+      at_ms: unixNowMs(),
+    };
+    store.recordCollect(collectFact);
+    store.record("player_collect", collectFact, "client", true);
+
+    if (collectorId !== bot.entity.id || !itemName) return;
     for (const [username, player] of Object.entries(bot.players)) {
       if (username === bot.username || !player.entity) continue;
       if (player.entity.position.distanceTo(bot.entity.position) <= 8) {
-        store.eventLog.push(`Picked up ${droppedItem.name} near ${username}`);
+        store.eventLog.push(`Picked up ${itemName} near ${username}`);
         callbacks.onObservedChange?.();
         break;
       }
@@ -110,9 +137,16 @@ export function attachWorldEventIngest(
   const onDeath = () => {
     store.resetBody();
     if (bot.entity) {
-      const inventory:Record<string,number>={};
-      for(const item of bot.inventory?.items?.() ?? []) inventory[item.name]=(inventory[item.name]??0)+item.count;
-      store.lastDeath={dimension:bot.game?.dimension??null,pos:bot.entity.position.floored(),at:Date.now(),inventory};
+      const inventory: Record<string, number> = {};
+      for (const item of bot.inventory?.items?.() ?? []) {
+        inventory[item.name] = (inventory[item.name] ?? 0) + item.count;
+      }
+      store.lastDeath = {
+        dimension: bot.game?.dimension ?? null,
+        pos: bot.entity.position.floored(),
+        at: Date.now(),
+        inventory,
+      };
     }
     store.eventLog.push("Avatar died. Dropped items are unconfirmed.");
     callbacks.onDeath?.();
@@ -126,7 +160,6 @@ export function attachWorldEventIngest(
     const pos = before.position;
     if (bot.entity && pos.distanceTo(bot.entity.position) < 5) callbacks.onBodyUpdate?.();
     const previousRef = store.blockRef(pos);
-    const key = [pos.x, pos.y, pos.z].join(",");
     const oldState = (before as { stateId?: number }).stateId;
     const newState = (after as { stateId?: number } | null)?.stateId;
     // Paper may coalesce removal and replacement within one tick into an
@@ -135,7 +168,9 @@ export function attachWorldEventIngest(
       before.name === after?.name && oldState === newState && isContainerBlock(before.name);
     if (before.name !== after?.name || uncertain) {
       store.worldRecord.forgetContainer(pos);
-      store.replacements.set(key, store.revision + 1);
+      store.markBlockReplacement(pos, store.revision + 1);
+    } else if (oldState !== newState) {
+      store.blockVersion++;
     }
     if (oldState !== newState || before.name !== after?.name || uncertain) {
       store.record(
@@ -151,19 +186,39 @@ export function attachWorldEventIngest(
           state: newState,
         },
         "client",
+        true,
       );
     }
   };
+
   const onUnload = (corner: Vec3) => {
-    const x = Math.floor(corner.x / 16),
-      z = Math.floor(corner.z / 16);
-    if (store.columns.has(x + "," + z))
-      store.record("unload_chunk", { x, z, requires_detail: true }, "client");
+    const x = Math.floor(corner.x / 16);
+    const z = Math.floor(corner.z / 16);
+    if (store.columns.has(x + "," + z)) {
+      store.record("unload_chunk", { x, z, requires_detail: true }, "client", true);
+    }
     store.unloadColumn(x, z);
   };
 
-  const onRespawn = () => store.worldRecord.reset();
+  const onRespawn = (packet?: Record<string, unknown>) => {
+    const world = (packet?.worldState ?? packet) as Record<string, unknown> | undefined;
+    const nextDim =
+      typeof world?.name === "string"
+        ? world.name
+        : typeof world?.worldName === "string"
+          ? world.worldName
+          : typeof world?.dimension === "string"
+            ? world.dimension
+            : null;
+    const currentDim = store.lastDimension ?? (bot.game?.dimension ?? null);
+    // Same-dimension respawn (e.g. dying and respawning in the Overworld) preserves landmarks & known chests.
+    if (!nextDim || !currentDim || nextDim !== currentDim) {
+      store.worldRecord.reset();
+    }
+    if (nextDim) store.lastDimension = nextDim;
+  };
   bot._client?.on?.("respawn", onRespawn);
+
   let lastPosition = "";
   const onMove = () => {
     if (!bot.entity) return;
@@ -199,23 +254,15 @@ export function attachWorldEventIngest(
         ref: store.entityRef(bot.entity.id, bot.entity.uuid),
       },
       "client",
+      true,
     );
   };
   bot.on("move", onMove);
   bot.on("blockUpdate", onBlockUpdate);
   bot.on("chunkColumnUnload", onUnload);
 
-
   const onPlayerPosition = (entity: Bot["entity"]) => {
     if (entity === bot.entity || !entity.position) return;
-    if (!entity.username) {
-      store.record(
-        "tracked_entity_position",
-        { entityId: entity.id, ref: store.entityRef(entity.id, entity.uuid), pos: entity.position },
-        "client",
-      );
-      return;
-    }
     if (entity.username) {
       store.worldRecord.recordPlayerSeen(entity.username, entity.position);
       store.record(
@@ -228,6 +275,7 @@ export function attachWorldEventIngest(
           pos: entity.position,
         },
         "client",
+        true,
       );
     }
   };

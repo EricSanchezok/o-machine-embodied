@@ -39,8 +39,8 @@ it("keeps an uncertain effect without asking about the same event on every coold
 
   expect(read(500, false, true).projection?.topics).not.toHaveProperty("check");
   expect(read(1000).projection?.topics).toMatchObject({
-    check: "Check the riverside oak",
-    blocked: "Route changed",
+    check: { summary: "Check the riverside oak", urgency: "normal", halt_cerebellum: false },
+    blocked: { summary: "Route changed", urgency: "normal", halt_cerebellum: false },
   });
   for (const frame of [read(1500, true), read(15000), read(30000)]) {
     expect(frame.projection?.topics).not.toHaveProperty("check");
@@ -49,5 +49,9 @@ it("keeps an uncertain effect without asking about the same event on every coold
   }
   expect(history.blocks(id)).toBe(true);
   history.markPending("give:Eric:apple", "Check the apple", snapshot.nowMs + 30000);
-  expect(read(30500).projection?.topics.check).toEqual("Check the apple");
+  expect(read(30500).projection?.topics.check).toEqual({
+    summary: "Check the apple",
+    urgency: "normal",
+    halt_cerebellum: false,
+  });
 });

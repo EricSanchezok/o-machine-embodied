@@ -8,12 +8,21 @@ import { isHostileMob, isVehicleOrMount } from "../../knowledge/entities.js";
 import { readSight } from "./sight.js";
 import { searchRegion, type Region } from "./spatial.js";
 
+function parseListedFlag(profile: Record<string, unknown>): boolean | null {
+  if (!("listed" in profile)) return null;
+  const flag = profile.listed;
+  if (flag === true || flag === 1) return true;
+  if (flag === false || flag === 0) return false;
+  return null;
+}
+
 export function listedPlayerNames(bot: Bot) {
   const names = new Map<string, string>();
   for (const [key, profile] of Object.entries(bot.players ?? {})) {
     const name = profile.username || key;
-    if (name.trim() && "listed" in profile && Number(profile.listed) === 1)
+    if (name.trim() && parseListedFlag(profile as unknown as Record<string, unknown>) === true) {
       names.set(profile.uuid || name, name);
+    }
   }
   return [...names.values()].sort((a, b) => a.localeCompare(b));
 }
@@ -26,8 +35,7 @@ export function readPlayers(bot: Bot, store: ObservationStore) {
     const entity = profile.entity;
     const known = store.worldRecord.getLandmark("player_" + name);
     const tracked = entity && entity === bot.entities[entity.id] && (!uuid || uuid === entity.uuid);
-    const flag = "listed" in profile ? profile.listed : null;
-    const listed = flag === true || flag === 1 ? true : flag === false || flag === 0 ? false : null;
+    const listed = parseListedFlag(profile as unknown as Record<string, unknown>);
     const current = tracked ? entity.position : null;
     seen.set(uuid || name, {
       uuid,
@@ -59,6 +67,7 @@ export function readEntities(
   const { min, max, origin } = region;
   const query = params.query?.trim().toLowerCase();
   const registry = getMinecraftRegistry(bot);
+  const serverRegistries = store.getServerItemRegistries();
   const result = [];
   for (const entity of Object.values(bot.entities)) {
     if (!entity || entity === bot.entity || !entity.position) continue;
@@ -81,7 +90,7 @@ export function readEntities(
     let dropped;
     if (name === "item") {
       try {
-        dropped = extractItemRichInfo(entity.getDroppedItem?.(), registry, Infinity);
+        dropped = extractItemRichInfo(entity.getDroppedItem?.(), registry, Infinity, serverRegistries);
       } catch {
         dropped = { unknown_reason: "unrecognized_stack" };
       }
@@ -118,7 +127,7 @@ export function readEntities(
             yaw_rad: entity.yaw,
             pitch_rad: entity.pitch,
             equipment: entity.equipment?.map((item) =>
-              extractItemRichInfo(item, registry, Infinity),
+              extractItemRichInfo(item, registry, Infinity, serverRegistries),
             ),
             metadata: entity.metadata,
             effects: entity.effects,

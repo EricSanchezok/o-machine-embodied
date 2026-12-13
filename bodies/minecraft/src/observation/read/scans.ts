@@ -1,6 +1,7 @@
 /** HUD and window state shared by observation, projection and explicit actions. */
 import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { publicEvidence } from "../decode/evidence.js";
 import { extractItemRichInfo, type ItemRichInfo } from "../decode/items.js";
 import { extractComponentPlainText } from "../decode/text.js";
 import type { ObservationStore } from "../record/store.js";
@@ -47,7 +48,7 @@ export function captureHudSnapshot(
         const title = extractComponentPlainText(bar.title);
         if (title) {
           bossBars.push({
-            title: title,
+            title: store.redactor ? store.redactor.scrub(title) : title,
             health: bar.health ?? null,
           });
         }
@@ -83,27 +84,34 @@ export function summarizeOpenWindow(
     maxLoreLines?: number;
     limit?: number;
     inventory?: ObservationStore["inventory"];
+    store?: ObservationStore;
   } = {},
 ): OpenWindowSummary | null {
   const openWindow = bot.currentWindow;
   if (!openWindow) return null;
   const registry = getMinecraftRegistry(bot);
+  const serverRegistries = options.store?.getServerItemRegistries();
+  const redactor = options.store?.redactor;
   const normalizedQuery = options.query?.trim().toLowerCase() ?? "";
   const maxLoreLines = options.maxLoreLines ?? 6;
   const limit = options.limit ?? 54;
-  const title =
+  const rawTitle =
     extractComponentPlainText((openWindow as unknown as { title?: unknown }).title) ||
     String(openWindow.type ?? "window");
-  const accepted = options.inventory?.window;
+  const title = redactor ? redactor.scrub(rawTitle) : rawTitle;
+  const accepted = (options.store?.inventory ?? options.inventory)?.window;
   const containerSlotCount = openWindow.inventoryStart ?? openWindow.slots.length;
   const slots: Array<{ slot: number; item: ItemRichInfo }> = [];
 
   for (let slotIndex = 0; slotIndex < containerSlotCount; slotIndex++) {
     const item = accepted?.id === openWindow.id ? accepted.slots[slotIndex] : undefined;
-    const richInfo =
+    const rawInfo =
       item === undefined
-        ? extractItemRichInfo(openWindow.slots[slotIndex], registry, maxLoreLines)
+        ? extractItemRichInfo(openWindow.slots[slotIndex], registry, maxLoreLines, serverRegistries)
         : structuredClone(item);
+    const richInfo = rawInfo
+      ? (publicEvidence(rawInfo, redactor) as ItemRichInfo)
+      : null;
     if (!richInfo) continue;
     if (normalizedQuery) {
       const searchable =

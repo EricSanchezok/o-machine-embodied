@@ -388,7 +388,7 @@ def test_dual_brain_video_recorder_produces_mp4(tmp_path: Path) -> None:
         chunk_step_idx=5,
         chunk_len=20,
         sim_step=12,
-        gripper_state="closed",
+        actuator_state="closed",
         status_badge="ACTIVE",
     )
     for i in range(5):
@@ -538,9 +538,12 @@ def test_tool_blob_helpers_and_strict_event_urgency():
     import json
 
     from om_body_sdk import (
+        BodyAlertEvent,
         BodyBlobAttachment,
-        BodyEvent,
+        BodyEventAdapter,
         BodyInvokeToolCommand,
+        BodyProjection,
+        BodyProjectionTopic,
         read_tool_blob_json,
     )
 
@@ -564,4 +567,86 @@ def test_tool_blob_helpers_and_strict_event_urgency():
     assert read_tool_blob_json(cmd, cmd.args["blueprint_blob"]) == payload
 
     with pytest.raises(ValidationError):
-        BodyEvent(event_kind="alert", code="x", urgency="low", summary="invalid")
+        BodyAlertEvent(code="x", urgency="low", summary="invalid")  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError):
+        BodyEventAdapter.validate_python(
+            {"event_kind": "dialogue", "batch_id": "b1", "lines": [], "pending": False}
+        )
+
+    proj = BodyProjection(
+        directive_revision=2,
+        topics={
+            "danger": BodyProjectionTopic(
+                summary="Low oxygen", urgency="urgent", halt_cerebellum=True
+            )
+        },
+    )
+    assert proj.topics["danger"].halt_cerebellum is True
+
+
+@pytest.mark.asyncio
+async def test_stdio_inlines_tool_and_event_media_and_interlock_blocks_projection_context():
+    import base64
+    import json
+
+    from om_body_sdk import (
+        BinaryMediaAttachment,
+        BodyAlertEvent,
+        BodyToolPart,
+        BodyToolResult,
+        MediaFrameRef,
+    )
+    from om_body_sdk.body_runtime import BodySessionHandle, _dispatch_outbound_message
+
+    installed: list[int] = []
+
+    class InterlockedBody(_DummyBody):
+        async def on_projection_context(self, context):
+            installed.append(context.directive_revision)
+
+    body = InterlockedBody()
+    body.set_local_interlock(True)
+    session = BodySessionHandle(supports_binary=False)
+    await _dispatch_outbound_message(
+        body,
+        session,
+        {
+            "type": "body.projection_context",
+            "directive_revision": 5,
+            "intent": "Should be ignored while locally interlocked",
+            "created_at_ms": 1_797_095_708_000,
+        },
+    )
+    assert installed == []
+
+    att = BinaryMediaAttachment(
+        frame_id="f_inline",
+        stream_id="cam",
+        sequence=1,
+        timestamp_ms=100,
+        mime="image/jpeg",
+        payload=b"\x01\x02\x03",
+    )
+    await session.emit_event(
+        BodyAlertEvent(code="notice", summary="hi"),
+        attachment=att,
+    )
+    ev_wire = json.loads(await session.next_outbound())
+    assert ev_wire["frame"]["data_base64"] == base64.b64encode(b"\x01\x02\x03").decode("ascii")
+
+    await session.emit_tool_result(
+        BodyToolResult(
+            call_id="c1",
+            parts=[
+                BodyToolPart.media_part(
+                    MediaFrameRef(frame_id="f_inline", stream_id="cam", mime="image/jpeg")
+                )
+            ],
+        ),
+        attachments=[att],
+    )
+    tool_wire = json.loads(await session.next_outbound())
+    assert tool_wire["parts"][0]["frame"]["data_base64"] == base64.b64encode(
+        b"\x01\x02\x03"
+    ).decode("ascii")

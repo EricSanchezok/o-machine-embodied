@@ -18,8 +18,10 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 
 from om_body_sdk.contract import (
+    BodyAlertEvent,
     BodyControlCommand,
     BodyControlMode,
+    BodyEmergencyEvent,
     BodyEvent,
     BodyExecuteAck,
     BodyExecuteCommand,
@@ -87,6 +89,7 @@ class BodySessionHandle:
     def __init__(self, *, supports_binary: bool) -> None:
         self.supports_binary = supports_binary
         self._queue: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=256)
+        self._send_lock = asyncio.Lock()
         self.last_command_sequence = -1
         self._sent_perceptions: dict[int, int] = {}
         self.directive_revision = 0
@@ -124,7 +127,8 @@ class BodySessionHandle:
 
     async def send_media(self, attachment: BinaryMediaAttachment) -> MediaFrameRef:
         if self.supports_binary:
-            await self._queue.put(attachment.to_ombf_bytes())
+            if not self._closed:
+                await self._queue.put(attachment.to_ombf_bytes())
             return attachment.to_ref(inline_base64=False)
         return attachment.to_ref(inline_base64=True)
 
@@ -133,22 +137,79 @@ class BodySessionHandle:
         frame: BodyPerceptionFrame,
         attachments: list[BinaryMediaAttachment] | None = None,
     ) -> None:
-        refs = list(frame.frames)
-        for att in attachments or ():
-            refs.append(await self.send_media(att))
-        outbound = frame.model_copy(update={"frames": refs})
-        await self.send_json(outbound.to_wire_dict())
-        self.record_perception(outbound)
+        async with self._send_lock:
+            refs = list(frame.frames)
+            for att in attachments or ():
+                refs.append(await self.send_media(att))
+            outbound = frame.model_copy(update={"frames": refs})
+            self.record_perception(outbound)
+            await self.send_json(outbound.to_wire_dict())
 
     async def emit_event(
         self,
         event: BodyEvent,
         attachment: BinaryMediaAttachment | None = None,
     ) -> None:
-        if attachment is not None:
-            ref = await self.send_media(attachment)
-            event = event.model_copy(update={"frame_id": ref.frame_id})
-        await self.send_json(event.to_wire_dict())
+        async with self._send_lock:
+            if attachment is not None and isinstance(event, (BodyEmergencyEvent, BodyAlertEvent)):
+                ref = await self.send_media(attachment)
+                updates: dict[str, Any] = {"frame_id": ref.frame_id}
+                if not self.supports_binary:
+                    updates["frame"] = ref
+                event = event.model_copy(update=updates)
+            await self.send_json(event.to_wire_dict())
+
+    async def emit_sense_result(
+        self,
+        request_id: str,
+        frame: BodyPerceptionFrame,
+        attachments: list[BinaryMediaAttachment] | None = None,
+    ) -> None:
+        async with self._send_lock:
+            refs = list(frame.frames)
+            for att in attachments or ():
+                refs.append(await self.send_media(att))
+            perception = frame.model_copy(update={"frames": refs})
+            self.record_perception(perception)
+            await self.send_json(
+                {
+                    "type": "body.sense_result",
+                    "request_id": request_id,
+                    "perception": perception.model_dump(mode="json", exclude_none=True),
+                }
+            )
+
+    async def emit_tool_result(
+        self,
+        result: BodyToolResult,
+        attachments: list[BinaryMediaAttachment] | None = None,
+    ) -> None:
+        async with self._send_lock:
+            att_list = list(attachments or ())
+            if self.supports_binary:
+                for att in att_list:
+                    await self.send_media(att)
+                outbound_result = result
+            elif att_list:
+                by_id = {att.frame_id: att for att in att_list}
+                updated_parts: list[BodyToolPart] = []
+                for part in result.parts:
+                    if (
+                        part.kind == "media"
+                        and part.frame is not None
+                        and not part.frame.data_base64
+                        and part.frame.frame_id in by_id
+                    ):
+                        att = by_id[part.frame.frame_id]
+                        updated_parts.append(
+                            part.model_copy(update={"frame": att.to_ref(inline_base64=True)})
+                        )
+                    else:
+                        updated_parts.append(part)
+                outbound_result = result.model_copy(update={"parts": updated_parts})
+            else:
+                outbound_result = result
+            await self.send_json(outbound_result.to_wire_dict())
 
     async def emit_tool_progress(self, call_id: str, message: str | None = None) -> None:
         payload: dict[str, Any] = {"type": "body.tool_progress", "call_id": call_id}
@@ -300,7 +361,7 @@ async def _dispatch_outbound_message(
         await asyncio.sleep(0)
     elif msg_type == "body.projection_context":
         context = BodyProjectionContext.model_validate(raw)
-        if context.directive_revision < session.directive_revision or adapter.remote_hold:
+        if context.directive_revision < session.directive_revision or adapter.held:
             return
         session.directive_revision = context.directive_revision
         await adapter.on_projection_context(context)
@@ -334,18 +395,7 @@ async def _dispatch_outbound_message(
             # camera request must never hold up the next takeover command.
             try:
                 frame, attachments = await adapter.on_sense(req)
-                refs = list(frame.frames)
-                for att in attachments:
-                    refs.append(await session.send_media(att))
-                perception = frame.model_copy(update={"frames": refs})
-                await session.send_json(
-                    {
-                        "type": "body.sense_result",
-                        "request_id": req.request_id,
-                        "perception": perception.model_dump(mode="json", exclude_none=True),
-                    }
-                )
-                session.record_perception(perception)
+                await session.emit_sense_result(req.request_id, frame, attachments)
             except Exception:
                 logger.exception("Observation failed")
 
@@ -356,6 +406,7 @@ async def _dispatch_outbound_message(
         tool = BodyInvokeToolCommand.model_validate(raw)
 
         async def invoke() -> None:
+            attachments: list[BinaryMediaAttachment] = []
             if adapter.held or tool.control_revision != adapter.control_revision:
                 result = BodyToolResult(
                     call_id=tool.call_id,
@@ -369,8 +420,6 @@ async def _dispatch_outbound_message(
             else:
                 try:
                     result, attachments = await adapter.on_invoke_tool(tool, session)
-                    for att in attachments:
-                        await session.send_media(att)
                 except asyncio.CancelledError:
                     result = BodyToolResult(
                         call_id=tool.call_id,
@@ -392,7 +441,7 @@ async def _dispatch_outbound_message(
                             )
                         ],
                     )
-            await session.send_json(result.to_wire_dict())
+            await session.emit_tool_result(result, attachments)
 
         task = asyncio.create_task(invoke())
         session.tools[tool.call_id] = task
@@ -469,7 +518,7 @@ class ReverseWsClient:
             ack = BodyHandshakeAck.model_validate(ack_doc)
             session = BodySessionHandle(supports_binary=True)
             session_stop = asyncio.Event()
-            self.adapter.remote_hold |= self.adapter.build_handshake().require_safety_unlock
+            self.adapter.remote_hold |= handshake.require_safety_unlock
             await self.adapter.on_connected(ack, session)
 
             writer_task = asyncio.create_task(self._writer_loop(ws, session, session_stop))
@@ -481,8 +530,11 @@ class ReverseWsClient:
                         reason = "shutdown requested"
                         break
                     if isinstance(message, str):
-                        doc = json.loads(message)
-                        await _dispatch_outbound_message(self.adapter, session, doc)
+                        try:
+                            doc = json.loads(message)
+                            await _dispatch_outbound_message(self.adapter, session, doc)
+                        except Exception:
+                            logger.exception("Failed to process inbound WS message")
             finally:
                 session_stop.set()
                 writer_task.cancel()
@@ -533,7 +585,7 @@ class StdioRunner:
 
         session = BodySessionHandle(supports_binary=False)
         session_stop = asyncio.Event()
-        self.adapter.remote_hold |= self.adapter.build_handshake().require_safety_unlock
+        self.adapter.remote_hold |= handshake.require_safety_unlock
         await self.adapter.on_connected(ack, session)
 
         async def writer_loop() -> None:
@@ -552,8 +604,11 @@ class StdioRunner:
                 text = line.decode("utf-8").strip()
                 if not text:
                     continue
-                doc = json.loads(text)
-                await _dispatch_outbound_message(self.adapter, session, doc)
+                try:
+                    doc = json.loads(text)
+                    await _dispatch_outbound_message(self.adapter, session, doc)
+                except Exception:
+                    logger.exception("Failed to process inbound stdio message")
         finally:
             session_stop.set()
             writer_task.cancel()

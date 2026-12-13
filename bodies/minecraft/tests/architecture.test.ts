@@ -199,4 +199,19 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
     }
     expect(cycles).toEqual([]);
   });
+
+  it("forbids static knowledge modules from performing live world queries", () => {
+    const violations: string[] = [];
+    const liveWorldQueryPattern = /\b(?:bot|world)\.(?:blockAt|findBlock|findBlocks)\s*\(/g;
+    for (const file of allFiles) {
+      const relPath = getRelativeSourcePath(file);
+      if (!relPath.startsWith("knowledge/")) continue;
+      const source = readFileSync(file, "utf8");
+      const matches = source.match(liveWorldQueryPattern);
+      if (matches && matches.length > 0) {
+        violations.push(`${relPath}: ${matches.join(", ")}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });

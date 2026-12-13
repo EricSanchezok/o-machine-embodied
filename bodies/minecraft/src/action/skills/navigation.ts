@@ -1,9 +1,10 @@
 /**
  * Action Skill (`action/skills/navigation.ts`) — Door-aware, non-destructive movement, pathfinding,
- * chunk-safe long-distance relays, and pit/water escape primitives.
+ * shared block-reach approach, chunk-safe long-distance relays, and BFS lava/water escape.
  *
  * Responsibility: Configure `mineflayer-pathfinder` movements without tunneling (`canDig = false`),
- * handle open/closed hand-openable doors cleanly, compute chunk-safe relays, and escape pits/water.
+ * handle open/closed hand-openable doors cleanly, cancel pathfinding immediately on abort/noPath,
+ * compute chunk-safe relays, and escape lava pools via 6–8 block BFS.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or mutate `WorldRecord`.
  */
 
@@ -12,6 +13,8 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import {
+  HAZARD_BLOCK_NAMES,
+  isAirBlock,
   isDoorLikeBlock,
   isHandOpenableDoorLike,
   REPLACEABLE_BLOCK_NAMES,
@@ -19,7 +22,7 @@ import {
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { delay } from "../../shared/timing.js";
 
-const { Movements } = pathfinderPkg;
+const { Movements, goals } = pathfinderPkg;
 
 export interface MovementBuildOptions {
   /** Allow opening closed hand-openable doors/gates during intentional movement (default true). */
@@ -79,7 +82,6 @@ export function buildDoorAwareMovements(
     getBlock: (pos: Vec3, dx: number, dy: number, dz: number) => PathfinderBlockLike;
   };
   movements.canDig = allowDig;
-  // Disable upstream broken `useOne` path; handled cleanly by `attachDoorNavigationHelper`.
   movements.canOpenDoors = false;
   movements.allowOpenClosedDoors = allowOpenClosedDoors;
   movements.scafoldingBlocks = [];
@@ -87,25 +89,13 @@ export function buildDoorAwareMovements(
   movements.allowParkour = pace === "urgent";
   movements.maxDropDown = pace === "cautious" ? 2 : 3;
 
-  // Natural physical hazard avoidance only (zero constructed-block blacklists).
+  // Single-source physical hazard avoidance (+ farmland to avoid trampling crops).
   const registry = getMinecraftRegistry(bot);
-  for (const hazardBlockName of [
-    "lava",
-    "fire",
-    "soul_fire",
-    "magma_block",
-    "cactus",
-    "sweet_berry_bush",
-    "farmland",
-    "wither_rose",
-    "campfire",
-    "soul_campfire",
-  ]) {
+  for (const hazardBlockName of [...HAZARD_BLOCK_NAMES, "farmland"]) {
     const blockDefinition = registry.blocksByName[hazardBlockName];
     if (blockDefinition) movements.blocksToAvoid.add(blockDefinition.id);
   }
 
-  // Slight preference (+1.5 step cost) for already-open doors over closed ones.
   movements.exclusionAreasStep.push((block: PathfinderBlockLike) => {
     if (!block?.name || !isHandOpenableDoorLike(block.name)) return 0;
     const isOpen = Boolean(block.getProperties?.()?.["open"]);
@@ -125,7 +115,6 @@ export function buildDoorAwareMovements(
       return block;
     }
 
-    // Closed door/gate: passable ONLY when intentional movement permits opening AND hand-openable.
     if (
       movements.allowOpenClosedDoors &&
       isHandOpenableDoorLike(block.name) &&
@@ -158,7 +147,6 @@ export function computeDoorClearCenter(shapes: readonly number[][] | undefined):
   ];
   let offsetX = 0.5;
   let offsetZ = 0.5;
-  // Thin leaf along west edge (0..0.1875) -> shift slightly east; east edge -> shift west.
   if (maxX <= 0.25) offsetX = 0.58;
   else if (minX >= 0.75) offsetX = 0.42;
   if (maxZ <= 0.25) offsetZ = 0.58;
@@ -176,7 +164,6 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
     const floorY = Math.floor(node.y);
     const floorZ = Math.floor(node.z);
 
-    // Case 1: `postProcessPath` placed `node.y` on top of the lower door block (`floorY - 1`).
     const blockBelow = bot.blockAt(new Vec3(floorX, floorY - 1, floorZ));
     if (blockBelow && isDoorLikeBlock(blockBelow.name)) {
       const [offsetX, offsetZ] = computeDoorClearCenter(
@@ -188,7 +175,6 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
       continue;
     }
 
-    // Case 2: waypoint already at door foot height; ensure horizontal center clears the leaf.
     const blockAtNode = bot.blockAt(new Vec3(floorX, floorY, floorZ));
     if (blockAtNode && isDoorLikeBlock(blockAtNode.name)) {
       const [offsetX, offsetZ] = computeDoorClearCenter(
@@ -202,14 +188,13 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
 
 /**
  * Attaches live doorway waypoint normalization and intentional-movement door opening to a bot.
- *
- * Strictly bound to active pathfinder movement when `movements.allowOpenClosedDoors === true`:
- * never triggers during idle/hold, flee_danger, or System-0 reflexes.
+ * Prunes stale cooldown entries so memory stays bounded over multi-hour sessions.
  */
 export function attachDoorNavigationHelper(bot: Bot): () => void {
   let latestPath: PathNodeLike[] = [];
   const lastClickedDoorMsByKey = new Map<string, number>();
   let openingInFlight = false;
+  let lastPruneMs = 0;
 
   const onPathUpdate = (results: { path?: PathNodeLike[] } | undefined) => {
     if (!results?.path || !Array.isArray(results.path)) return;
@@ -236,7 +221,13 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
 
     const botPosition = bot.entity.position;
     const nowMs = Date.now();
-    // Inspect the next 3 waypoints on the active path for a closed hand-openable door/gate.
+    if (nowMs - lastPruneMs > 15_000 && lastClickedDoorMsByKey.size > 0) {
+      lastPruneMs = nowMs;
+      for (const [key, clickedAt] of lastClickedDoorMsByKey.entries()) {
+        if (nowMs - clickedAt > 15_000) lastClickedDoorMsByKey.delete(key);
+      }
+    }
+
     const inspectCount = Math.min(3, latestPath.length);
     for (let index = 0; index < inspectCount; index++) {
       const node = latestPath[index]!;
@@ -287,7 +278,7 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
 
 /**
  * Navigates cleanly to a pathfinder goal using `DoorAwareMovements` (`canDig = false`) with
- * bounded timeout and cancellation support.
+ * immediate cancellation stop, fast empty-`noPath` exit, and bounded timeout.
  */
 export async function navigateToGoal(
   bot: Bot,
@@ -320,23 +311,49 @@ export async function navigateToGoal(
   const timeoutMs = options.timeoutMs ?? 8_000;
   try {
     await new Promise<void>((resolve, reject) => {
-      const timeoutHandle = setTimeout(() => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeoutHandle);
+        clearInterval(cancelPoll);
+        bot.off("path_update", onPathUpdate as (...args: unknown[]) => void);
+      };
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         try {
-          if (!options.isCancelled?.()) pathfinder.setGoal(null);
+          pathfinder.setGoal(null);
         } catch {
           // Ignore pathfinder stop errors after disconnect.
         }
-        reject(new Error("navigation timeout"));
-      }, timeoutMs);
-      pathfinder.goto(goal).then(
-        () => {
-          clearTimeout(timeoutHandle);
-          resolve();
-        },
-        (error) => {
-          clearTimeout(timeoutHandle);
-          reject(error);
-        },
+        reject(err);
+      };
+      const succeed = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      const onPathUpdate = (result: { status?: string; path?: unknown[] } | undefined) => {
+        if (
+          result &&
+          result.status === "noPath" &&
+          (!Array.isArray(result.path) || result.path.length === 0)
+        ) {
+          fail(new Error("no path to goal"));
+        }
+      };
+
+      const timeoutHandle = setTimeout(() => fail(new Error("navigation timeout")), timeoutMs);
+      const cancelPoll = setInterval(() => {
+        if (options.isCancelled?.() || !bot.entity) {
+          fail(new Error("navigation cancelled"));
+        }
+      }, 50);
+
+      bot.on("path_update", onPathUpdate as (...args: unknown[]) => void);
+      pathfinder.goto(goal).then(succeed, (error) =>
+        fail(error instanceof Error ? error : new Error(String(error))),
       );
     });
     return !options.isCancelled?.();
@@ -348,6 +365,43 @@ export async function navigateToGoal(
     }
     return false;
   }
+}
+
+/**
+ * Shared block-approach helper: walks within `standDistance` of `blockPos` if currently beyond
+ * `walkThreshold`, returning whether the bot is now within `maxReach` of the block center.
+ */
+export async function approachBlockWithinReach(
+  bot: Bot,
+  blockPos: Vec3,
+  options: {
+    walkThreshold?: number;
+    standDistance?: number;
+    maxReach?: number;
+    timeoutMs?: number;
+    allowOpenClosedDoors?: boolean;
+    isCancelled?: () => boolean;
+  } = {},
+): Promise<boolean> {
+  if (!bot.entity || options.isCancelled?.()) return false;
+  const center = blockPos.offset(0.5, 0.5, 0.5);
+  const walkThreshold = options.walkThreshold ?? 3.4;
+  const standDistance = options.standDistance ?? 2.3;
+  const maxReach = options.maxReach ?? 4.5;
+
+  if (bot.entity.position.distanceTo(center) > walkThreshold) {
+    await navigateToGoal(
+      bot,
+      new goals.GoalNear(blockPos.x, blockPos.y, blockPos.z, standDistance),
+      {
+        timeoutMs: options.timeoutMs ?? 8_000,
+        allowOpenClosedDoors: options.allowOpenClosedDoors ?? true,
+        isCancelled: options.isCancelled,
+      },
+    );
+  }
+  if (!bot.entity || options.isCancelled?.()) return false;
+  return bot.entity.position.distanceTo(center) <= maxReach;
 }
 
 /**
@@ -366,9 +420,9 @@ export function computeChunkSafeTravelRelay(
   if (horizontalDistance <= 48) {
     return {
       isFinal: true,
-      x: Math.round(targetPosition.x),
-      y: Math.round(targetPosition.y),
-      z: Math.round(targetPosition.z),
+      x: Math.floor(targetPosition.x),
+      y: Math.floor(targetPosition.y),
+      z: Math.floor(targetPosition.z),
     };
   }
   const unitX = deltaX / horizontalDistance;
@@ -390,61 +444,148 @@ export function startAscent(bot: Bot): () => void {
   return () => bot.setControlState("jump", false);
 }
 
+const LAVA_ESCAPE_CARDINALS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+] as const;
+
+function isPassableLandingCell(bot: Bot, point: Vec3): boolean {
+  const block = bot.blockAt(point);
+  if (!block) return false;
+  if (HAZARD_BLOCK_NAMES.has(block.name)) return false;
+  return (
+    isAirBlock(block.name) ||
+    block.name === "water" ||
+    (REPLACEABLE_BLOCK_NAMES.has(block.name) && block.boundingBox === "empty") ||
+    block.boundingBox === "empty"
+  );
+}
+
+function isSafeLavaEscapeLanding(bot: Bot, feet: Vec3): boolean {
+  const feetBlock = bot.blockAt(feet);
+  if (!feetBlock || HAZARD_BLOCK_NAMES.has(feetBlock.name)) return false;
+  // Adjacent water immediately extinguishes fire and floats the bot safely.
+  if (feetBlock.name === "water") {
+    return isPassableLandingCell(bot, feet.offset(0, 1, 0));
+  }
+  const support = bot.blockAt(feet.offset(0, -1, 0));
+  return (
+    support?.boundingBox === "block" &&
+    !HAZARD_BLOCK_NAMES.has(support.name) &&
+    isPassableLandingCell(bot, feet) &&
+    isPassableLandingCell(bot, feet.offset(0, 1, 0))
+  );
+}
+
 /**
- * Swim to a visible adjacent ledge. Land pathfinding assumes solid footing and
- * can drop jump while still in lava. Keep both inputs under the chosen task.
+ * Finds the nearest dry ground or extinguishing water shore within 7 blocks of a lava pool via BFS.
+ */
+function findNearestLavaEscapeTarget(bot: Bot, origin: Vec3, maxRadius = 7): Vec3 | null {
+  const key = (p: Vec3) => `${p.x},${p.y},${p.z}`;
+  const visited = new Set<string>([key(origin)]);
+  const queue: Array<{ pos: Vec3; dist: number }> = [{ pos: origin, dist: 0 }];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current.dist > 0 && isSafeLavaEscapeLanding(bot, current.pos)) {
+      return current.pos;
+    }
+    if (current.dist >= maxRadius) continue;
+
+    for (const [dx, dz] of LAVA_ESCAPE_CARDINALS) {
+      for (const dy of [0, 1, -1]) {
+        const next = current.pos.offset(dx, dy, dz);
+        const k = key(next);
+        if (visited.has(k)) continue;
+        visited.add(k);
+
+        // Landing cell check first (can climb +1 onto a bank from lava).
+        if (isSafeLavaEscapeLanding(bot, next)) {
+          return next;
+        }
+
+        // Otherwise only traverse through lava/air/water cells with headroom.
+        const nextBlock = bot.blockAt(next);
+        const headBlock = bot.blockAt(next.offset(0, 1, 0));
+        if (!nextBlock || !headBlock) continue;
+        const canSwimThrough =
+          (nextBlock.name === "lava" ||
+            nextBlock.name === "water" ||
+            isAirBlock(nextBlock.name) ||
+            nextBlock.boundingBox === "empty") &&
+          (headBlock.name === "lava" ||
+            headBlock.name === "water" ||
+            isAirBlock(headBlock.name) ||
+            headBlock.boundingBox === "empty");
+        if (canSwimThrough && dy <= 0) {
+          queue.push({ pos: next, dist: current.dist + 1 });
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Escapes lava pools (including multi-block 3x3+ pools) by running BFS up to 7 blocks to the
+ * nearest dry bank or water shore and continuously re-aiming while swimming + jumping out.
  */
 export async function escapeLava(bot: Bot, isCancelled: () => boolean): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
   const immersed = () =>
-    (bot.entity as Bot["entity"] & { isInLava?: boolean }).isInLava ||
+    Boolean((bot.entity as Bot["entity"] & { isInLava?: boolean }).isInLava) ||
     bot.blockAt(bot.entity.position.floored())?.name === "lava";
   if (!immersed()) return false;
+
   const origin = bot.entity.position.floored();
-  const clear = (point: Vec3) => ["air", "cave_air"].includes(bot.blockAt(point)?.name ?? "");
-  const safeLanding = (feet: Vec3) => {
-    const support = bot.blockAt(feet.offset(0, -1, 0));
-    return (
-      support?.boundingBox === "block" &&
-      !["magma_block", "campfire", "soul_campfire", "cactus"].includes(support.name) &&
-      clear(feet) &&
-      clear(feet.offset(0, 1, 0))
-    );
-  };
-  const landing = [0, 1]
-    .flatMap((y) => [
-      origin.offset(1, y, 0),
-      origin.offset(-1, y, 0),
-      origin.offset(0, y, 1),
-      origin.offset(0, y, -1),
-    ])
-    .find(safeLanding);
-  if (!landing || !clear(origin.offset(0, 1, 0)) || !clear(origin.offset(0, 2, 0))) return false;
-  await bot.lookAt(landing.offset(0.5, 1, 0.5), true);
-  if (isCancelled() || !immersed() || !safeLanding(landing)) return false;
-  const deadline = Date.now() + 2_200;
-  bot.setControlState("jump", true);
-  bot.setControlState("forward", true);
+  let landing = findNearestLavaEscapeTarget(bot, origin, 7);
+  if (!landing) return false;
+
+  const deadline = Date.now() + 4_500;
+  let lastReaimMs = 0;
+  let controlsActive = false;
   try {
-    while (!isCancelled() && Date.now() < deadline && safeLanding(landing)) {
-      const { position, onGround } = bot.entity;
-      if (position.floored().equals(landing)) {
-        bot.setControlState("jump", false);
-        if (
-          position.x >= landing.x + 0.3 &&
-          position.x <= landing.x + 0.7 &&
-          position.z >= landing.z + 0.3 &&
-          position.z <= landing.z + 0.7
-        ) {
-          bot.setControlState("forward", false);
-        }
-        if (onGround && !immersed()) return true;
+    while (!isCancelled() && Date.now() < deadline && bot.entity) {
+      if (!isSafeLavaEscapeLanding(bot, landing)) {
+        landing = findNearestLavaEscapeTarget(bot, bot.entity.position.floored(), 7);
+        if (!landing) return false;
       }
-      await delay(25);
+
+      const now = Date.now();
+      if (now - lastReaimMs >= 120) {
+        lastReaimMs = now;
+        await bot.lookAt(landing.offset(0.5, 0.9, 0.5), true).catch(() => {});
+        if (isCancelled() || !bot.entity) return false;
+      }
+
+      const { position, onGround } = bot.entity;
+      const inWaterNow = bot.blockAt(position.floored())?.name === "water";
+      if (inWaterNow && !immersed()) {
+        return true;
+      }
+      if (position.floored().equals(landing)) {
+        if (controlsActive) bot.setControlState("jump", false);
+        if (
+          position.x >= landing.x + 0.25 &&
+          position.x <= landing.x + 0.75 &&
+          position.z >= landing.z + 0.25 &&
+          position.z <= landing.z + 0.75
+        ) {
+          if (controlsActive) bot.setControlState("forward", false);
+        }
+        if ((onGround || inWaterNow) && !immersed()) return true;
+      } else {
+        controlsActive = true;
+        bot.setControlState("jump", true);
+        bot.setControlState("forward", true);
+      }
+      await delay(30);
     }
-    return false;
+    return !immersed();
   } finally {
-    if (!isCancelled()) {
+    if (controlsActive && !isCancelled()) {
       bot.setControlState("jump", false);
       bot.setControlState("forward", false);
     }

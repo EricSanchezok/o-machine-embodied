@@ -11,11 +11,13 @@ import json
 from enum import Enum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 BODY_PROTOCOL_VERSION = "om-body/0-beta"
 MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024
 MAX_TOOL_BLOB_INPUT_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_TOOL_BLOB_INPUT_BYTES = 16 * 1024 * 1024
+MAX_HANDSHAKE_SCHEMA_BYTES = 64 * 1024
 INTERFACE_CONTRACT_PATTERN = r"^[a-z0-9-]+@[0-9]+\.[0-9]+$"
 
 
@@ -183,10 +185,16 @@ class BodyProjectionContext(BaseModel):
     expires_at_ms: int | None = None
 
 
+class BodyProjectionTopic(BaseModel):
+    summary: str = Field(min_length=1)
+    urgency: EscalationUrgency = EscalationUrgency.NORMAL
+    halt_cerebellum: bool = False
+
+
 class BodyProjection(BaseModel):
     directive_revision: int = Field(ge=0)
     decision_axes: list[DecisionAxisSpec] = Field(default_factory=list)
-    topics: dict[str, str] = Field(default_factory=dict)
+    topics: dict[str, BodyProjectionTopic] = Field(default_factory=dict)
     suppress_confidence_escalation: bool = False
 
 
@@ -242,7 +250,7 @@ class BodyPerceptionFrame(BaseModel):
     control_revision: int = Field(ge=0)
     timestamp_ms: int
     summary_text: str
-    state: dict[str, Any] = Field(default_factory=dict)
+    state: Any = Field(default_factory=dict)
     tensors: list[NamedTensor] = Field(default_factory=list)
     frames: list[MediaFrameRef] = Field(default_factory=list)
     cues: list[SensoryCue] = Field(default_factory=list)
@@ -365,40 +373,72 @@ class BodyToolResult(BaseModel):
 
 
 class Utterance(BaseModel):
-    sequence: int
+    sequence: int = Field(ge=1)
     received_at_ms: int
-    speaker: str
-    text: str
+    speaker: str = Field(min_length=1)
+    text: str = Field(min_length=1)
     scene: dict[str, object]
 
 
-class BodyEvent(BaseModel):
-    event_kind: Literal[
-        "dialogue",
-        "emergency",
-        "alert",
-        "execution_stuck",
-        "human_takeover",
-        "safety_lock_changed",
-    ]
-    batch_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,64}$")
-    lines: list[Utterance] | None = None
-    pending: bool | None = None
-    code: str | None = None
-    urgency: Literal["normal", "high", "urgent"] | None = None
-    halt_cerebellum: bool | None = None
-    summary: str | None = None
-    frame_id: str | None = None
-    action_id: str | None = None
-    elapsed_ms: int | None = None
-    active: bool | None = None
-    holder: str | None = None
-    locked: bool | None = None
-    reason: str | None = None
-
+class _BodyEventBase(BaseModel):
     def to_wire_dict(self) -> dict[str, Any]:
         data = self.model_dump(mode="json", exclude_none=True)
         return {"type": "body.event", **data}
+
+
+class BodyDialogueEvent(_BodyEventBase):
+    event_kind: Literal["dialogue"] = "dialogue"
+    batch_id: str = Field(pattern=r"^[a-zA-Z0-9._-]{1,64}$")
+    lines: list[Utterance] = Field(min_length=1, max_length=12)
+    pending: bool
+
+
+class BodyEmergencyEvent(_BodyEventBase):
+    event_kind: Literal["emergency"] = "emergency"
+    code: str = Field(min_length=1)
+    summary: str
+    frame_id: str | None = None
+    frame: MediaFrameRef | None = None
+
+
+class BodyAlertEvent(_BodyEventBase):
+    event_kind: Literal["alert"] = "alert"
+    code: str = Field(min_length=1)
+    urgency: EscalationUrgency = EscalationUrgency.NORMAL
+    halt_cerebellum: bool = False
+    summary: str
+    frame_id: str | None = None
+    frame: MediaFrameRef | None = None
+
+
+class BodyHumanTakeoverEvent(_BodyEventBase):
+    event_kind: Literal["human_takeover"] = "human_takeover"
+    active: bool
+    holder: str | None = None
+
+
+class BodySafetyLockChangedEvent(_BodyEventBase):
+    event_kind: Literal["safety_lock_changed"] = "safety_lock_changed"
+    locked: bool
+    reason: str
+
+
+class BodyExecutionStuckEvent(_BodyEventBase):
+    event_kind: Literal["execution_stuck"] = "execution_stuck"
+    action_id: str = Field(min_length=1)
+    elapsed_ms: int = Field(ge=0)
+
+
+BodyEvent = Annotated[
+    BodyDialogueEvent
+    | BodyEmergencyEvent
+    | BodyAlertEvent
+    | BodyHumanTakeoverEvent
+    | BodySafetyLockChangedEvent
+    | BodyExecutionStuckEvent,
+    Field(discriminator="event_kind"),
+]
+BodyEventAdapter: TypeAdapter[BodyEvent] = TypeAdapter(BodyEvent)
 
 
 # ---------------------------------------------------------------------------

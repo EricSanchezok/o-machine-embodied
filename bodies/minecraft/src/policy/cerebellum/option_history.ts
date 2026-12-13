@@ -1,10 +1,11 @@
 /**
  * Policy — System-1 Cerebellum (`policy/cerebellum/option_history.ts`) — Directive-revision-scoped
- * option outcomes and short-term failure tabu filter.
+ * option outcomes, survival-preserving tabu suppression, and assignment completion checks.
  *
  * Responsibility: Track recent Cerebellum option execution results, suppress repeatedly failing
- * options for 20 s (`isTabu` / `filterTabuOptions`), and scope reported outcomes by directive
- * revision and TTL.
+ * non-survival options for 20 s (`isTabu` / `filterTabuOptions`), NEVER block or tabu survival
+ * options (`evade`, `defend`, `eat`, `escape_lava`, `surface`, `exit:*`, `hold_position`), and
+ * evaluate assignment completion (`finishIfObserved`).
  * Non-responsibility: Does NOT store factual world records (`observation/record/world_record.ts`)
  * or unreachable block coordinates (`action/reachability.ts`), and does NOT generate candidate
  * menus (`projection/cerebellum_menu.ts`).
@@ -33,6 +34,22 @@ const MAX_RECENT_OUTCOMES = 12;
 const FAILURE_TABU_DURATION_MS = 20_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
+/**
+ * Survival & safety options must never be permanently blocked by `finished` or suppressed by
+ * the 20 s failure tabu list so the companion can always defend, evade, eat, surface, or escape.
+ */
+export function isSurvivalOptionId(optionId: string): boolean {
+  return (
+    optionId === "hold_position" ||
+    optionId === "surface" ||
+    optionId === "escape_lava" ||
+    optionId.startsWith("exit:") ||
+    optionId.startsWith("evade:") ||
+    optionId.startsWith("defend:") ||
+    optionId.startsWith("eat:")
+  );
+}
+
 export class OptionHistory {
   private finished = false;
   private readonly completed = new Set<string>();
@@ -48,14 +65,19 @@ export class OptionHistory {
     this.pending.clear();
   }
 
-  markPending(key: string, detail: string, nowMs = unixNowMs()) {
+  markPending(key: string, detail: string, nowMs = unixNowMs()): void {
+    if (isSurvivalOptionId(key)) return;
     this.pending.set(key, { detail, submittedAtMs: nowMs });
   }
 
-  resolve(key: string, once: boolean, finishAssignment = false) {
+  clearPending(key: string): void {
+    this.pending.delete(key);
+  }
+
+  resolve(key: string, once: boolean, finishAssignment = false): void {
     if (finishAssignment) this.finished = true;
     this.pending.delete(key);
-    if (once) this.completed.add(key);
+    if (once && !isSurvivalOptionId(key)) this.completed.add(key);
   }
 
   finishIfObserved(
@@ -96,16 +118,9 @@ export class OptionHistory {
     return Array.from(this.pending, ([optionId, effect]) => ({ optionId, ...effect }));
   }
 
-  blocks(key: string) {
-    return (
-      (this.finished &&
-        key !== "hold_position" &&
-        key !== "surface" &&
-        !key.startsWith("exit:") &&
-        key !== "escape_lava") ||
-      this.completed.has(key) ||
-      this.pending.has(key)
-    );
+  blocks(key: string): boolean {
+    if (isSurvivalOptionId(key)) return false;
+    return this.finished || this.completed.has(key) || this.pending.has(key);
   }
 
   recordOutcome(
@@ -121,7 +136,7 @@ export class OptionHistory {
       this.recentOutcomes.splice(0, this.recentOutcomes.length - MAX_RECENT_OUTCOMES);
     }
 
-    if (ok) {
+    if (ok || isSurvivalOptionId(optionId)) {
       this.optionFailures.delete(optionId);
       return;
     }
@@ -137,6 +152,7 @@ export class OptionHistory {
   }
 
   isTabu(optionId: string, nowMs = unixNowMs(), targetRef?: string): boolean {
+    if (isSurvivalOptionId(optionId)) return false;
     const tracker = this.optionFailures.get(optionId);
     if (!tracker || tracker.targetRef !== targetRef) return false;
     if (tracker.suppressedUntilMs <= nowMs) {
@@ -181,7 +197,7 @@ export class OptionHistory {
 
 /**
  * Applies System-1 failure tabu suppression to candidate discrete options projected by
- * `projection/cerebellum_menu.ts`.
+ * `projection/cerebellum_menu.ts`. Survival options are never suppressed.
  */
 export function filterTabuOptions(
   candidates: readonly DiscreteOption[],

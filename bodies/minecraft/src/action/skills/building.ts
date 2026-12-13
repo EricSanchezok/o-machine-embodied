@@ -1,8 +1,9 @@
 /** Declarative designs. No site selection, inventory mutation or movement. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { z } from "zod";
+import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { countInventoryItem } from "../../observation/read/sensors.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { BlueprintProgress } from "../../shared/actions.js";
@@ -67,8 +68,37 @@ const faces = [
   [0, 0, -1],
   [0, 1, 0],
 ] as const;
-const empty = new Set(["air", "cave_air", "void_air"]);
+
 const key = (v: VoxelSpec) => [v.dx, v.dy, v.dz].join(",");
+
+const BLOCK_TO_ITEM_MAP: Record<string, string> = {
+  wall_torch: "torch",
+  soul_wall_torch: "soul_torch",
+  redstone_wall_torch: "redstone_torch",
+  redstone_wire: "redstone",
+  tripwire: "string",
+  wheat: "wheat_seeds",
+  carrots: "carrot",
+  potatoes: "potato",
+  beetroots: "beetroot_seeds",
+  cocoa: "cocoa_beans",
+  pumpkin_stem: "pumpkin_seeds",
+  melon_stem: "melon_seeds",
+};
+
+/** Maps wall-variant / crop block IDs to the actual inventory item needed to place them. */
+export function blockToInventoryItemName(blockName: string): string {
+  if (BLOCK_TO_ITEM_MAP[blockName]) return BLOCK_TO_ITEM_MAP[blockName]!;
+  if (blockName.endsWith("_wall_sign")) return blockName.replace("_wall_sign", "_sign");
+  if (blockName.endsWith("_wall_hanging_sign")) {
+    return blockName.replace("_wall_hanging_sign", "_hanging_sign");
+  }
+  if (blockName.endsWith("_wall_banner")) return blockName.replace("_wall_banner", "_banner");
+  if (blockName.endsWith("_wall_head")) return blockName.replace("_wall_head", "_head");
+  if (blockName.endsWith("_wall_skull")) return blockName.replace("_wall_skull", "_skull");
+  if (blockName.endsWith("_wall_fan")) return blockName.replace("_wall_fan", "_fan");
+  return blockName;
+}
 
 /** Later writes replace earlier cells, including intentional empty spaces. */
 function compile(bot: Bot, input: Design, base?: BlueprintDefinition) {
@@ -211,22 +241,22 @@ export class BlueprintBuilder {
   ): BlueprintProgress | null {
     const plan = this.active;
     if (!plan) return null;
-    // Only reuse the local menu projection while every input is unchanged.
-    // Explicit inspections always sample the world again.
+
     const here = bot.entity.position;
+    const feet = here.floored();
+    const invTotals = new Map<string, number>();
+    for (const item of bot.inventory.items()) {
+      invTotals.set(item.name, (invTotals.get(item.name) ?? 0) + item.count);
+    }
+    const invSig = [...invTotals.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([n, c]) => `${n}:${c}`)
+      .join(",");
+
+    // Cache by integer feet cell, world block version, and compact inventory totals (not float coords!).
     const key =
       !page && store.channels.has("map_chunk")
-        ? JSON.stringify([
-            store.connection,
-            store.world,
-            ...["block_update", "map_chunk", "unload_chunk"].map(
-              (kind) => store.channels.get(kind)?.revision,
-            ),
-            here.x,
-            here.y,
-            here.z,
-            bot.inventory.items().map(({ name, count }) => [name, count]),
-          ])
+        ? `${store.connection}|${store.world}|${store.blockVersion}|${feet.x},${feet.y},${feet.z}|${invSig}`
         : undefined;
     if (
       key &&
@@ -235,6 +265,7 @@ export class BlueprintBuilder {
       this.lastSurvey.key === key
     )
       return this.lastSurvey.progress;
+
     const footprint = new Set<string>();
     const cells: BlueprintProgress["cells"] = [];
     const missing: Record<string, number> = {};
@@ -249,10 +280,14 @@ export class BlueprintBuilder {
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
       if (here.distanceTo(pos) <= 32) footprint.add([pos.x, pos.y, pos.z].join(","));
       const block = bot.blockAt(pos);
-      const vacant = block && empty.has(block.name);
+      const isAir = Boolean(block && isAirBlock(block.name));
+      // Replaceable terrain (grass, fern, snow, water) counts as placeable empty for solid blocks.
+      const isPlaceableSpace = Boolean(
+        block && (isAir || (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name))),
+      );
       const matches =
         block &&
-        (block.name === v.block || (vacant && v.block === "air")) &&
+        (block.name === v.block || (isAir && v.block === "air")) &&
         (!v.properties ||
           Object.entries(v.properties).every(
             ([k, value]) => (block.getProperties() as Record<string, unknown>)[k] === value,
@@ -263,14 +298,16 @@ export class BlueprintBuilder {
       }
       if (!block) unknown++;
       else if (v.block === "air") clear++;
-      else if (!vacant) conflicts++;
+      else if (!isPlaceableSpace) conflicts++;
       if (
         block &&
         v.block !== "air" &&
         v.properties?.half !== "upper" &&
         v.properties?.part !== "head"
-      )
-        missing[v.block] = (missing[v.block] ?? 0) + 1;
+      ) {
+        const itemName = blockToInventoryItemName(v.block);
+        missing[itemName] = (missing[itemName] ?? 0) + 1;
+      }
       if (page) {
         if (index >= page.offset && index < page.offset + page.limit)
           local.push({ index, distance: 0 });
@@ -285,28 +322,37 @@ export class BlueprintBuilder {
       const v = plan.voxels[index]!;
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
       const block = bot.blockAt(pos);
+      const isAir = Boolean(block && isAirBlock(block.name));
+      const isPlaceableSpace = Boolean(
+        block && (isAir || (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name))),
+      );
       const state = !block
         ? "unknown"
         : v.block === "air"
           ? "clear"
-          : empty.has(block.name)
+          : isPlaceableSpace
             ? "empty"
             : "conflict";
+      // Match `placeBlockAtPosition`'s support rule: any non-replaceable adjacent block provides support.
       const supported =
         state === "empty" &&
-        faces.some(([x, y, z]) => bot.blockAt(pos.offset(x, y, z))?.boundingBox === "block");
+        faces.some(([x, y, z]) => {
+          const neighbor = bot.blockAt(pos.offset(x, y, z));
+          return Boolean(neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name));
+        });
+      const itemName = blockToInventoryItemName(v.block);
       const buildable =
         supported &&
         v.properties?.half !== "upper" &&
         v.properties?.part !== "head" &&
-        countInventoryItem(bot, v.block) > 0;
+        countInventoryItem(bot, itemName) > 0;
       ready ||= buildable;
-      if (page || cells.length < 24 || buildable || state === "clear")
+      if (page || cells.length < 24 || buildable || state === "clear" || state === "conflict")
         cells.push({
           index,
           pos,
           ref: store.blockRef(pos),
-          expected: v.block,
+          expected: itemName,
           properties: v.properties,
           actual: block?.name ?? null,
           actualProperties: v.properties && block ? block.getProperties() : undefined,

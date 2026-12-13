@@ -24,6 +24,7 @@ import {
   BodyProjectionContextSchema,
   BodyToolCancelCommandSchema,
   type BodyEvent,
+  type BodyHandshake,
   type BodyHandshakeAck,
   type BodyPerceptionFrame,
   textPart,
@@ -94,16 +95,24 @@ class SessionController implements BodySessionHandle {
 
   private directiveRevision = 0;
   private writeChain: Promise<void> = Promise.resolve();
+  private controlChain: Promise<void> = Promise.resolve();
   private readonly activeTools = new Map<string, (reason: string) => void>();
 
   constructor(
     private readonly adapter: BodyAdapter,
     private readonly sender: WireSender,
+    handshake: BodyHandshake,
     ack: BodyHandshakeAck,
   ) {
-    adapter.control.connect(adapter.buildHandshake());
+    adapter.control.connect(handshake);
     this.negotiatedRateHz = ack.negotiated_max_rate_hz;
     this.negotiatedStreams = ack.negotiated_media_streams;
+  }
+
+  private enqueueOrdered(fn: () => Promise<void>): Promise<void> {
+    const next = this.controlChain.then(fn, fn);
+    this.controlChain = next.catch(() => {});
+    return next;
   }
 
   private recordPerception(frame: BodyPerceptionFrame): void {
@@ -149,14 +158,32 @@ class SessionController implements BodySessionHandle {
     const prepared = attachMediaToFrame(frame, attachments, inlineBase64);
     const wire = toPerceptionWire(prepared);
     return this.enqueueWrite(async () => {
+      this.recordPerception(prepared);
       await this.writeAttachments(attachments);
       await this.sender.sendJson(wire);
-      this.recordPerception(prepared);
     });
   }
 
   emitEvent(event: BodyEvent, attachments?: readonly BinaryMediaAttachment[]): Promise<void> {
-    const wire = toEventWire(event);
+    let preparedEvent: BodyEvent = event;
+    if (
+      !this.sender.supportsBinary &&
+      attachments &&
+      attachments.length > 0 &&
+      (event.event_kind === "emergency" || event.event_kind === "alert")
+    ) {
+      const matched = event.frame_id
+        ? attachments.find((a) => a.frameId === event.frame_id) ?? attachments[0]
+        : attachments[0];
+      if (matched) {
+        preparedEvent = {
+          ...event,
+          frame_id: event.frame_id ?? matched.frameId,
+          frame: attachmentToFrameRef(matched, true),
+        };
+      }
+    }
+    const wire = toEventWire(preparedEvent);
     return this.enqueueWrite(async () => {
       await this.writeAttachments(attachments);
       await this.sender.sendJson(wire);
@@ -194,55 +221,63 @@ class SessionController implements BodySessionHandle {
 
       case "body.projection_context": {
         const context = BodyProjectionContextSchema.parse(msg);
-        if (context.directive_revision < this.directiveRevision || this.adapter.control.held) return;
-        if (!this.adapter.onProjectionContext) throw new Error("Unexpected projection context");
-        this.directiveRevision = context.directive_revision;
-        await this.adapter.onProjectionContext(context);
+        await this.enqueueOrdered(async () => {
+          if (context.directive_revision < this.directiveRevision || this.adapter.control.held) {
+            return;
+          }
+          if (!this.adapter.onProjectionContext) throw new Error("Unexpected projection context");
+          this.directiveRevision = context.directive_revision;
+          await this.adapter.onProjectionContext(context);
+        });
         return;
       }
 
       case "body.execute": {
         const cmd = BodyExecuteCommandSchema.parse(msg);
-        const stale =
-          cmd.sequence <= this.lastCommandSequence ||
-          cmd.directive_revision < this.directiveRevision ||
-          cmd.control_revision !== this.adapter.control.revision ||
-          this.sentPerceptions.get(cmd.source_perception_sequence) !== cmd.control_revision ||
-          (cmd.valid_until_ms > 0 && unixNowMs() > cmd.valid_until_ms);
-        this.lastCommandSequence = Math.max(cmd.sequence, this.lastCommandSequence);
-        if (stale || this.adapter.control.held) {
-          await this.enqueueWrite(() =>
-            this.sender.sendJson(
-              toExecuteAckWire({
-                sequence: cmd.sequence,
-                status: stale ? "stale_dropped" : "safety_rejected",
-                reason: stale ? "Expired or superseded command" : "Control is held",
-              }),
-            ),
-          );
-          return;
-        }
-        this.directiveRevision = cmd.directive_revision;
-        const ack = await this.adapter.onExecute(cmd);
-        await this.enqueueWrite(() => this.sender.sendJson(toExecuteAckWire(ack)));
+        await this.enqueueOrdered(async () => {
+          const stale =
+            cmd.sequence <= this.lastCommandSequence ||
+            cmd.directive_revision < this.directiveRevision ||
+            cmd.control_revision !== this.adapter.control.revision ||
+            this.sentPerceptions.get(cmd.source_perception_sequence) !== cmd.control_revision ||
+            (cmd.valid_until_ms > 0 && unixNowMs() > cmd.valid_until_ms);
+          this.lastCommandSequence = Math.max(cmd.sequence, this.lastCommandSequence);
+          if (stale || this.adapter.control.held) {
+            await this.enqueueWrite(() =>
+              this.sender.sendJson(
+                toExecuteAckWire({
+                  sequence: cmd.sequence,
+                  status: stale ? "stale_dropped" : "safety_rejected",
+                  reason: stale ? "Expired or superseded command" : "Control is held",
+                }),
+              ),
+            );
+            return;
+          }
+          this.directiveRevision = cmd.directive_revision;
+          const ack = await this.adapter.onExecute(cmd);
+          await this.enqueueWrite(() => this.sender.sendJson(toExecuteAckWire(ack)));
+        });
         return;
       }
 
       case "body.control": {
         const cmd = BodyControlCommandSchema.parse(msg);
-        if (cmd.directive_revision < this.directiveRevision && cmd.mode === "release") return;
-        this.directiveRevision = Math.max(cmd.directive_revision, this.directiveRevision);
-        this.adapter.control.apply(cmd);
-        this.cancelAllTools(cmd.reason);
-        await this.adapter.onControl(cmd);
-        const ack = {
-          type: "body.control_ack",
-          directive_revision: cmd.directive_revision,
-          mode: cmd.mode,
-          control_revision: this.adapter.control.revision,
-          held: this.adapter.control.held,
-        };
-        await this.enqueueWrite(() => this.sender.sendJson(ack));
+        await this.enqueueOrdered(async () => {
+          if (cmd.directive_revision < this.directiveRevision && cmd.mode === "release") return;
+          this.directiveRevision = Math.max(cmd.directive_revision, this.directiveRevision);
+          this.adapter.control.apply(cmd);
+          this.cancelAllTools(cmd.reason);
+          await this.adapter.onControl(cmd);
+          const ack = {
+            type: "body.control_ack",
+            directive_revision: cmd.directive_revision,
+            mode: cmd.mode,
+            control_revision: this.adapter.control.revision,
+            held: this.adapter.control.held,
+          };
+          await this.enqueueWrite(() => this.sender.sendJson(ack));
+        });
         return;
       }
 
@@ -254,13 +289,13 @@ class SessionController implements BodySessionHandle {
           attachMediaToFrame(perception, attachments, inlineBase64),
         );
         await this.enqueueWrite(async () => {
+          this.recordPerception(prepared);
           await this.writeAttachments(attachments);
           await this.sender.sendJson({
             type: "body.sense_result",
             request_id: req.request_id,
             perception: prepared,
           });
-          this.recordPerception(prepared);
         });
         return;
       }
@@ -408,6 +443,17 @@ export class ReverseWsClient {
       },
     });
 
+    // Attach a single persistent error listener for the full WebSocket lifetime so
+    // transient socket errors during handshake or teardown never become uncaught exceptions.
+    let activeErrorHandler: ((err: Error) => void) | null = null;
+    ws.on("error", (err: Error) => {
+      if (activeErrorHandler) {
+        activeErrorHandler(err);
+      } else {
+        this.log(`WebSocket error: ${err.message}`);
+      }
+    });
+
     await new Promise<void>((resolve, reject) => {
       const onOpen = () => {
         cleanup();
@@ -424,11 +470,11 @@ export class ReverseWsClient {
       };
       const cleanup = () => {
         ws.off("open", onOpen);
-        ws.off("error", onError);
+        if (activeErrorHandler === onError) activeErrorHandler = null;
         stopSignal?.removeEventListener("abort", onAbort);
       };
       ws.once("open", onOpen);
-      ws.once("error", onError);
+      activeErrorHandler = onError;
       stopSignal?.addEventListener("abort", onAbort, { once: true });
     });
 
@@ -472,12 +518,28 @@ export class ReverseWsClient {
       });
     };
 
-    const handshakeWire = toHandshakeWire(this.adapter.buildHandshake());
+    const handshake = this.adapter.buildHandshake();
+    const handshakeWire = toHandshakeWire(handshake);
     let ackResolved = false;
     const ackPromise = new Promise<BodyHandshakeAck>((resolve, reject) => {
+      const failAck = (err: Error) => {
+        if (ackResolved) return;
+        ackResolved = true;
+        clearTimeout(timer);
+        ws.off("close", onEarlyClose);
+        if (activeErrorHandler === failAck) activeErrorHandler = null;
+        reject(err);
+      };
+      const onEarlyClose = (code: number, reasonBuf: Buffer) => {
+        const reason = reasonBuf.toString("utf8") || `code=${code}`;
+        failAck(new Error(`ws closed before handshake_ack: ${reason}`));
+      };
       const timer = setTimeout(() => {
-        reject(new Error(`handshake_ack timeout after ${this.handshakeTimeoutMs}ms`));
+        failAck(new Error(`handshake_ack timeout after ${this.handshakeTimeoutMs}ms`));
       }, this.handshakeTimeoutMs);
+
+      activeErrorHandler = failAck;
+      ws.once("close", onEarlyClose);
 
       ws.on("message", (data, isBinary) => {
         if (isBinary) return;
@@ -491,6 +553,8 @@ export class ReverseWsClient {
         if (!ackResolved) {
           ackResolved = true;
           clearTimeout(timer);
+          ws.off("close", onEarlyClose);
+          if (activeErrorHandler === failAck) activeErrorHandler = null;
           if (parsed["type"] === "body.handshake_error") {
             reject(
               new Error(
@@ -514,10 +578,15 @@ export class ReverseWsClient {
       });
     });
 
-    await sender.sendJson(handshakeWire);
+    try {
+      await sender.sendJson(handshakeWire);
+    } catch (err) {
+      ws.terminate();
+      throw err;
+    }
     const ack = await ackPromise;
 
-    session = new SessionController(this.adapter, sender, ack);
+    session = new SessionController(this.adapter, sender, handshake, ack);
     for (const queued of queuedAfterAck.splice(0)) {
       dispatchParsed(queued);
     }
@@ -534,25 +603,44 @@ export class ReverseWsClient {
       this.log(`runBackground error: ${err instanceof Error ? err.message : String(err)}`);
     });
 
-    await new Promise<void>((resolve, reject) => {
-      ws.once("close", (code, reasonBuf) => {
-        const reason = reasonBuf.toString("utf8") || `code=${code}`;
-        bgAbort.abort();
-        session?.cancelAllTools(`ws closed: ${reason}`);
-        this.adapter.control.disconnect();
-        void this.adapter.onDisconnected(reason).finally(() => resolve());
+    let disconnected = false;
+    const disconnectOnce = (reason: string): Promise<void> => {
+      if (disconnected) return Promise.resolve();
+      disconnected = true;
+      bgAbort.abort();
+      session?.cancelAllTools(reason);
+      this.adapter.control.disconnect();
+      return this.adapter.onDisconnected(reason).catch((err) => {
+        this.log(`onDisconnected error: ${err instanceof Error ? err.message : String(err)}`);
       });
+    };
 
-      ws.once("error", (err) => {
-        bgAbort.abort();
-        session?.cancelAllTools(`ws error: ${err.message}`);
-        this.adapter.control.disconnect();
-        void this.adapter.onDisconnected(err.message).finally(() => reject(err));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const onClose = (code: number, reasonBuf: Buffer) => {
+          if (settled) return;
+          settled = true;
+          activeErrorHandler = null;
+          const reason = reasonBuf.toString("utf8") || `code=${code}`;
+          void disconnectOnce(`ws closed: ${reason}`).finally(() => resolve());
+        };
+        const onError = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          activeErrorHandler = null;
+          ws.off("close", onClose);
+          void disconnectOnce(`ws error: ${err.message}`).finally(() => reject(err));
+        };
+        activeErrorHandler = onError;
+        ws.once("close", onClose);
       });
-    });
-
-    stopSignal?.removeEventListener("abort", onOuterAbort);
-    await bgPromise;
+    } finally {
+      activeErrorHandler = null;
+      stopSignal?.removeEventListener("abort", onOuterAbort);
+      bgAbort.abort();
+      await bgPromise;
+    }
   }
 }
 
@@ -597,7 +685,8 @@ export class StdioTransport {
     const rl = createInterface({ input: this.input, crlfDelay: Infinity });
     const lineIterator = rl[Symbol.asyncIterator]();
 
-    await sender.sendJson(toHandshakeWire(this.adapter.buildHandshake()));
+    const handshake = this.adapter.buildHandshake();
+    await sender.sendJson(toHandshakeWire(handshake));
 
     const first = await lineIterator.next();
     if (first.done) {
@@ -617,7 +706,7 @@ export class StdioTransport {
     }
     const ack = BodyHandshakeAckSchema.parse(firstMsg);
 
-    const session = new SessionController(this.adapter, sender, ack);
+    const session = new SessionController(this.adapter, sender, handshake, ack);
     const bgAbort = new AbortController();
     const onAbort = () => {
       bgAbort.abort();

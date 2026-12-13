@@ -1,7 +1,7 @@
 /**
  * Observation Record (`observation/record/world_record.ts`) — Observed spatial facts across a
- * session: named landmarks (distinguished by `kind`), last-seen player locations, and inspected
- * container contents.
+ * session: named landmarks (distinguished by `kind`), bounded last-seen player locations, and
+ * inspected container contents.
  *
  * Responsibility: Persist factual world records gathered from observation, actions (placed
  * stations), or Brain-pinned waypoints so projection and action modules can query them uniformly.
@@ -11,6 +11,8 @@
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
+
+const MAX_PLAYER_LANDMARKS = 64;
 
 export interface LandmarkRecord {
   name: string;
@@ -55,8 +57,23 @@ export class WorldRecord {
       note,
       updatedAtMs: unixNowMs(),
     };
+    this.landmarks.delete(key);
     this.landmarks.set(key, record);
+    if (kind === "player_last_seen") {
+      this.prunePlayerLandmarks();
+    }
     return record;
+  }
+
+  private prunePlayerLandmarks(): void {
+    const playerKeys: string[] = [];
+    for (const [key, rec] of this.landmarks) {
+      if (rec.kind === "player_last_seen") playerKeys.push(key);
+    }
+    while (playerKeys.length > MAX_PLAYER_LANDMARKS) {
+      const oldest = playerKeys.shift();
+      if (oldest) this.landmarks.delete(oldest);
+    }
   }
 
   getLandmark(name: string): LandmarkRecord | undefined {

@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "BodyPerceptionFrame (om-body/0-beta)",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "type",
     "sequence",
@@ -84,6 +85,7 @@
     },
     "projection": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["directive_revision"],
       "properties": {
         "directive_revision": { "type": "integer", "minimum": 0 },
@@ -91,6 +93,7 @@
           "type": "array",
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["name", "instructions", "choices"],
             "properties": {
               "name": { "type": "string", "minLength": 1 },
@@ -105,7 +108,16 @@
         },
         "topics": {
           "type": "object",
-          "additionalProperties": { "type": "string" }
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string", "minLength": 1 },
+              "urgency": { "enum": ["normal", "high", "urgent"], "default": "normal" },
+              "halt_cerebellum": { "type": "boolean", "default": false }
+            }
+          }
         },
         "suppress_confidence_escalation": { "type": "boolean", "default": false }
       }

@@ -25,13 +25,16 @@ class DualBrainHudState:
     task_name: str = "idle"
     brain_directive: str = "(waiting for Brain Directive)"
     directive_revision: int = 0
-    cerebellum_label: str = "SmolVLA 450M"
+    cerebellum_label: str = "Cerebellum"
+    body_label: str = "S0 BODY"
+    primary_camera_label: str = "PRIMARY CAM"
+    secondary_camera_label: str = "SECONDARY CAM"
     chunk_id: str = "-"
     cerebellum_latency_ms: int = 0
     chunk_step_idx: int = 0
     chunk_len: int = 0
     sim_step: int = 0
-    gripper_state: str = "open"
+    actuator_state: str = "-"
     status_badge: str = "READY"
     status_color: tuple[int, int, int] = (72, 199, 142)
 
@@ -108,18 +111,18 @@ class DualBrainVideoRecorder:
         draw = ImageDraw.Draw(canvas)
         # Camera label pills
         draw.rectangle([(8, 8), (195, 28)], fill=(15, 19, 26))
-        draw.text((14, 12), "EXT CAM (agentview)", fill=(230, 238, 248), font=self._font_title)
+        draw.text((14, 12), hud.primary_camera_label, fill=(230, 238, 248), font=self._font_title)
 
         if wrist_img is not None:
             right_top = wrist_img.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
             canvas.paste(right_top, (512, 0))
             draw.rectangle([(520, 8), (680, 28)], fill=(15, 19, 26))
             draw.text(
-                (526, 12), "WRIST CAM (eye_in_hand)", fill=(230, 238, 248), font=self._font_title
+                (526, 12), hud.secondary_camera_label, fill=(230, 238, 248), font=self._font_title
             )
         else:
             draw.rectangle([(512, 0), (768, 256)], fill=(25, 30, 40))
-            draw.text((580, 120), "NO WRIST CAM", fill=(140, 150, 165), font=self._font_body)
+            draw.text((580, 120), "NO SECONDARY CAM", fill=(140, 150, 165), font=self._font_body)
 
         # Divider lines
         draw.line([(512, 0), (512, 512)], fill=(55, 65, 81), width=2)
@@ -174,7 +177,7 @@ class DualBrainVideoRecorder:
             draw.rectangle([(x0 + 1, y + 1), (x0 + fill_w, y + 9)], fill=(253, 203, 110))
         y += 18
 
-        draw.text((x0, y), "S0 BODY (LIBERO MuJoCo)", fill=(129, 236, 236), font=self._font_title)
+        draw.text((x0, y), hud.body_label, fill=(129, 236, 236), font=self._font_title)
         y += 14
         wrapped_task = textwrap.wrap(f"scene: {hud.task_name}", width=36)[:2]
         for line in wrapped_task:
@@ -182,7 +185,7 @@ class DualBrainVideoRecorder:
             y += 13
         draw.text(
             (x0, y),
-            f"gripper: {hud.gripper_state}",
+            f"actuator: {hud.actuator_state}",
             fill=(210, 222, 235),
             font=self._font_body,
         )

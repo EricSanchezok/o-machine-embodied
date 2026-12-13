@@ -60,4 +60,37 @@ describe("om-body/0-beta contracts & conformance", () => {
     expect(errs.some((e) => e.includes("additionalProperties"))).toBe(true);
     expect(errs.some((e) => e.includes("Bad_Skill"))).toBe(true);
   });
+
+  it("validates structured BodyProjectionTopic and rejects oversized directive_params_schema", () => {
+    const perc = BodyPerceptionFrameSchema.parse({
+      sequence: 1,
+      control_revision: 0,
+      timestamp_ms: 1796746000500,
+      summary_text: "ok",
+      projection: {
+        directive_revision: 2,
+        topics: {
+          danger: {
+            summary: "Low health",
+            urgency: "urgent",
+            halt_cerebellum: true,
+          },
+        },
+      },
+    });
+    expect(perc.projection?.topics["danger"]?.urgency).toBe("urgent");
+    expect(perc.projection?.topics["danger"]?.halt_cerebellum).toBe(true);
+
+    const hugeErrs = validateHandshake({
+      protocol_version: "om-body/0-beta",
+      body_id: "bot_huge",
+      display_name: "Huge Schema",
+      supported_action_modes: ["discrete_choice"],
+      directive_params_schema: {
+        type: "object",
+        description: "x".repeat(70_000),
+      },
+    });
+    expect(hugeErrs.some((e) => e.includes("directive_params_schema exceeds"))).toBe(true);
+  });
 });

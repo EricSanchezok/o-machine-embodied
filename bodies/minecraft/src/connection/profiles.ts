@@ -2,13 +2,22 @@
  * Connection (`connection/profiles.ts`) — Local Minecraft server profile store (`0600`) and
  * connection configuration schemas.
  *
- * Responsibility: Validate and persist named server profiles (`host`, `port`, `username`,
- * `auth`, `version`, optional `server_password`) with strict `0600` file permissions.
+ * Responsibility: Validate and atomically persist named server profiles (`host`, `port`,
+ * `username`, `auth`, `version`, optional `server_password`) with strict `0600` permissions
+ * without silently clobbering corrupt profile files.
  * Non-responsibility: Does NOT initiate Mineflayer connections, touch `ObservationStore`, or
  * perform AuthMe handshakes.
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -43,8 +52,10 @@ export class ProfileStore {
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as unknown;
       return ProfilesFileSchema.parse(parsed);
-    } catch {
-      return {};
+    } catch (error) {
+      throw new Error(
+        `Corrupt Minecraft profiles file at ${this.filePath}: ${error instanceof Error ? error.message : String(error)}. Refusing to silently overwrite.`,
+      );
     }
   }
 
@@ -59,14 +70,30 @@ export class ProfileStore {
     }
     const existingProfiles = this.loadAll();
     existingProfiles[profileName] = ServerProfileSchema.parse(profile);
-    writeFileSync(this.filePath, JSON.stringify(existingProfiles, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    const tmpPath = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
     try {
-      chmodSync(this.filePath, 0o600);
-    } catch {
-      // Best effort on non-POSIX filesystems.
+      writeFileSync(tmpPath, JSON.stringify(existingProfiles, null, 2), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      try {
+        chmodSync(tmpPath, 0o600);
+      } catch {
+        // Best effort on non-POSIX filesystems.
+      }
+      renameSync(tmpPath, this.filePath);
+      try {
+        chmodSync(this.filePath, 0o600);
+      } catch {
+        // Best effort on non-POSIX filesystems.
+      }
+    } catch (error) {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup errors.
+      }
+      throw error;
     }
   }
 }

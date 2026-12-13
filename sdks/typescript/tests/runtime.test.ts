@@ -473,3 +473,61 @@ it("decodes out-of-band tool blob attachments without mutating args", async () =
   expect(cmd.args["blueprint_blob"]).toBe("sha256:abc");
   expect(readToolBlobJson(cmd, String(cmd.args["blueprint_blob"]))).toEqual(payload);
 });
+
+it("calls buildHandshake once per connection and inlines event media on stdio", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const lines: Record<string, unknown>[] = [];
+  let buf = "";
+  output.on("data", (chunk: Buffer) => {
+    buf += chunk.toString("utf8");
+    let nl = buf.indexOf("\n");
+    while (nl >= 0) {
+      const s = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (s) lines.push(JSON.parse(s) as Record<string, unknown>);
+      nl = buf.indexOf("\n");
+    }
+  });
+  let handshakeCalls = 0;
+  class CountingBody extends DummyBody {
+    override buildHandshake() {
+      handshakeCalls++;
+      return super.buildHandshake();
+    }
+    override async runBackground(_ack: import("../src/contract.js").BodyHandshakeAck, session: import("../src/adapter.js").BodySessionHandle) {
+      await session.emitEvent(
+        { event_kind: "alert", code: "low_hp", urgency: "high", halt_cerebellum: true, summary: "hurt" },
+        [
+          {
+            frameId: "ev_1",
+            streamId: "pov_rgb",
+            sequence: 1,
+            timestampMs: 1000,
+            mime: "image/jpeg",
+            payload: Uint8Array.from([1, 2, 3, 4]),
+          },
+        ],
+      );
+      input.end();
+    }
+  }
+  const run = new StdioTransport(new CountingBody(), { input, output, logger: () => {} }).run();
+  input.write(
+    `${JSON.stringify({
+      type: "body.handshake_ack",
+      protocol_version: "om-body/0-beta",
+      body_id: "dummy_ts_body",
+      negotiated_media_streams: [],
+      negotiated_max_rate_hz: 5,
+      heartbeat_ms: 5000,
+    })}\n`,
+  );
+  await run;
+  expect(handshakeCalls).toBe(1);
+  const ev = lines.find((l) => l["type"] === "body.event") as
+    | { frame_id?: string; frame?: { data_base64?: string } }
+    | undefined;
+  expect(ev?.frame_id).toBe("ev_1");
+  expect(ev?.frame?.data_base64).toBe(Buffer.from([1, 2, 3, 4]).toString("base64"));
+});

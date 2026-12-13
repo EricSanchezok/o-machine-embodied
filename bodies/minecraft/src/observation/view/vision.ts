@@ -1,9 +1,10 @@
 /**
- * Observation View (`observation/view/vision.ts`) — Optional zero-idle-CPU multi-angle headless
- * WebGL vision capturer for `@omachine/body-minecraft`.
+ * Observation View (`observation/view/vision.ts`) — Zero-idle-CPU multi-angle headless WebGL
+ * vision capturer for `@omachine/body-minecraft`.
  *
  * Responsibility: Lazily capture `pov_first_person`, `pov_overview`, and `pov_surround` JPEGs
- * against the local `prismarine-viewer` server when requested by `body.sense(include_media=true)`.
+ * against the local `prismarine-viewer` server when requested by `body.sense(include_media=true)`,
+ * using real pose-aware `eyeHeight(bot)` and clean CDP timeout recovery.
  * Non-responsibility: Does NOT run background gameplay loops or emit protocol messages.
  */
 
@@ -16,6 +17,8 @@ import type { Bot } from "mineflayer";
 import WebSocket from "ws";
 
 import { delay } from "../../shared/timing.js";
+import { eyeHeight } from "../read/self.js";
+import { getCompassDirectionFromDelta } from "../read/sensors.js";
 import {
   computeThirdPersonPose,
   type ViewerHandle,
@@ -58,7 +61,7 @@ const DEFAULT_CHROME_CANDIDATES = [
 /**
  * Pure stream selector protecting vision token budget:
  * - Empty `requested` defaults strictly to `["pov_first_person"]` (1 single frame).
- * - Explicit requests filter to valid unique stream IDs (legacy `"pov_rgb"` maps to `"pov_first_person"`).
+ * - Explicit requests filter strictly to canonical `VALID_VISION_STREAMS`.
  */
 export function resolveRequestedStreams(
   requested: readonly string[],
@@ -68,14 +71,11 @@ export function resolveRequestedStreams(
   }
   const out: MinecraftVisionStreamId[] = [];
   for (const raw of requested) {
-    const normalized = raw === "pov_rgb" ? "pov_first_person" : raw;
     if (
-      (normalized === "pov_first_person" ||
-        normalized === "pov_overview" ||
-        normalized === "pov_surround") &&
-      !out.includes(normalized)
+      (raw === "pov_first_person" || raw === "pov_overview" || raw === "pov_surround") &&
+      !out.includes(raw)
     ) {
-      out.push(normalized);
+      out.push(raw);
     }
   }
   return out;
@@ -92,13 +92,8 @@ export function detectChromeBinary(explicit?: string): string | null {
   return null;
 }
 
-function compassForYaw(yaw: number): string {
-  // Mineflayer yaw: 0 = N (-Z), pi/2 = W (-X), pi = S (+Z), -pi/2 = E (+X)
-  const fx = -Math.sin(yaw);
-  const fz = -Math.cos(yaw);
-  const deg = ((Math.atan2(fx, -fz) * 180) / Math.PI + 360) % 360;
-  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-  return dirs[Math.round(deg / 45) % 8] ?? "N";
+function compassLabelForYaw(yaw: number): string {
+  return getCompassDirectionFromDelta(-Math.sin(yaw), -Math.cos(yaw));
 }
 
 class MinimalCdpClient {
@@ -109,13 +104,32 @@ class MinimalCdpClient {
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
   >();
 
+  private rejectAllPending(error: Error): void {
+    for (const p of this.pending.values()) {
+      p.reject(error);
+    }
+    this.pending.clear();
+  }
+
   async connect(wsUrl: string): Promise<void> {
-    this.ws = new WebSocket(wsUrl, { maxPayload: 32 * 1024 * 1024 });
+    const ws = new WebSocket(wsUrl, { maxPayload: 32 * 1024 * 1024 });
+    this.ws = ws;
     await new Promise<void>((resolve, reject) => {
-      this.ws!.once("open", () => resolve());
-      this.ws!.once("error", reject);
+      const onOpen = () => {
+        ws.off("error", onOpenError);
+        resolve();
+      };
+      const onOpenError = (err: Error) => {
+        ws.off("open", onOpen);
+        reject(err);
+      };
+      ws.once("open", onOpen);
+      ws.once("error", onOpenError);
     });
-    this.ws.on("message", (raw) => {
+    ws.on("error", (err: Error) => {
+      this.rejectAllPending(new Error(`CDP websocket error: ${err.message}`));
+    });
+    ws.on("message", (raw) => {
       try {
         const msg = JSON.parse(raw.toString("utf8")) as {
           id?: number;
@@ -132,15 +146,16 @@ class MinimalCdpClient {
         // ignore malformed message
       }
     });
-    this.ws.on("close", () => {
-      for (const p of this.pending.values()) {
-        p.reject(new Error("CDP connection closed"));
-      }
-      this.pending.clear();
+    ws.on("close", () => {
+      this.rejectAllPending(new Error("CDP connection closed"));
     });
   }
 
-  send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 12_000,
+  ): Promise<T> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error("CDP websocket is not open"));
     }
@@ -148,8 +163,9 @@ class MinimalCdpClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.close();
         reject(new Error(`CDP timeout on ${method}`));
-      }, 12_000);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
@@ -160,17 +176,31 @@ class MinimalCdpClient {
           reject(e);
         },
       });
-      this.ws!.send(JSON.stringify({ id, method, params }));
+      try {
+        this.ws!.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
   close(): void {
-    try {
-      this.ws?.close();
-    } catch {
-      // ignore
-    }
+    const ws = this.ws;
     this.ws = null;
+    this.rejectAllPending(new Error("CDP client closed"));
+    if (ws) {
+      try {
+        ws.terminate();
+      } catch {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 }
 
@@ -230,7 +260,8 @@ export class MinecraftVisionCapturer {
 
   /**
    * Captures one or more requested visual streams serially on the dedicated virtual camera socket,
-   * bounded cleanly to `maxCaptureMs` (default 7,500 ms) so `body.sense` never times out.
+   * bounded cleanly to `maxCaptureMs` (default 7,500 ms). If a CDP call hangs past the budget,
+   * the hung browser session is aborted and recreated on the next request instead of wedging.
    */
   async captureStreams(
     bot: Bot,
@@ -244,25 +275,41 @@ export class MinecraftVisionCapturer {
     if (!this.chromeBin) {
       if (!this.warnedNoChrome) {
         this.warnedNoChrome = true;
-        this.log("Chrome/Chromium binary not found; built-in vision capture skipped (set OMACHINE_MC_CHROME_BIN to enable).");
+        this.log(
+          "Chrome/Chromium binary not found; built-in vision capture skipped (set OMACHINE_MC_CHROME_BIN to enable).",
+        );
       }
       return [];
     }
 
+    let abortedByBudget = false;
     const run = async (): Promise<CapturedVisionFrame[]> => {
+      if (abortedByBudget) return [];
       try {
         await this.ensureBrowserReady(viewer);
+        if (abortedByBudget) return [];
         this.bumpIdleTimer();
 
         const atm = viewer.getAtmosphere();
-        await this.cdp?.send("Runtime.evaluate", {
-          expression: `window.__omApplyAtmosphere && window.__omApplyAtmosphere(${JSON.stringify(atm)});`,
-        });
+        await this.cdp?.send(
+          "Runtime.evaluate",
+          {
+            expression: `window.__omApplyAtmosphere && window.__omApplyAtmosphere(${JSON.stringify(atm)});`,
+          },
+          Math.max(1_500, maxCaptureMs),
+        );
 
         const frames: CapturedVisionFrame[] = [];
         for (const streamId of streams) {
-          if (!bot.entity) break;
-          const jpeg = await this.captureSingleStream(bot, viewer, streamId, atm.label, biomeLabel);
+          if (abortedByBudget || !bot.entity) break;
+          const jpeg = await this.captureSingleStream(
+            bot,
+            viewer,
+            streamId,
+            atm.label,
+            biomeLabel,
+            Math.max(1_500, maxCaptureMs),
+          );
           if (jpeg && jpeg.byteLength > 0) {
             frames.push({
               streamId,
@@ -275,10 +322,12 @@ export class MinecraftVisionCapturer {
         viewer.setClientCamera(this.clientId, null);
         return frames;
       } catch (err) {
-        const tail = this.recentStderr.slice(-3).join(" | ");
-        this.log(
-          `vision capture error: ${err instanceof Error ? err.message : String(err)}${tail ? ` (${tail})` : ""}`,
-        );
+        if (!abortedByBudget) {
+          const tail = this.recentStderr.slice(-3).join(" | ");
+          this.log(
+            `vision capture error: ${err instanceof Error ? err.message : String(err)}${tail ? ` (${tail})` : ""}`,
+          );
+        }
         this.close();
         return [];
       }
@@ -292,17 +341,21 @@ export class MinecraftVisionCapturer {
 
     return new Promise<CapturedVisionFrame[]>((resolve) => {
       const budget = setTimeout(() => {
-        this.log(`vision capture exceeded ${maxCaptureMs}ms budget; returning empty media cleanly.`);
+        abortedByBudget = true;
+        this.log(
+          `vision capture exceeded ${maxCaptureMs}ms budget; aborting hung CDP session so the next request recovers cleanly.`,
+        );
+        this.close();
         resolve([]);
       }, Math.max(1_000, maxCaptureMs));
       next.then(
         (frames) => {
           clearTimeout(budget);
-          resolve(frames);
+          if (!abortedByBudget) resolve(frames);
         },
         () => {
           clearTimeout(budget);
-          resolve([]);
+          if (!abortedByBudget) resolve([]);
         },
       );
     });
@@ -315,35 +368,72 @@ export class MinecraftVisionCapturer {
     }
     this.cdp?.close();
     this.cdp = null;
-    if (this.chrome) {
-      try {
-        this.chrome.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-      this.chrome = null;
-    }
-    if (this.userDataDir) {
-      try {
-        rmSync(this.userDataDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
-      this.userDataDir = null;
-    }
     this.activeViewerUrl = null;
+
+    const proc = this.chrome;
+    const dirToRemove = this.userDataDir;
+    this.chrome = null;
+    this.userDataDir = null;
+
+    const cleanupDir = () => {
+      if (!dirToRemove) return;
+      try {
+        rmSync(dirToRemove, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup race
+      }
+    };
+
+    if (proc) {
+      let cleaned = false;
+      const finishCleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        clearTimeout(killTimer);
+        cleanupDir();
+      };
+      const killTimer = setTimeout(() => {
+        try {
+          if (proc.exitCode === null && proc.signalCode === null) {
+            proc.kill("SIGKILL");
+          }
+        } catch {
+          // ignore
+        }
+        finishCleanup();
+      }, 1_500);
+      killTimer.unref?.();
+
+      proc.once("exit", finishCleanup);
+      proc.once("close", finishCleanup);
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        finishCleanup();
+      }
+    } else {
+      cleanupDir();
+    }
   }
 
   private bumpIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      this.log(`idle for ${Math.round(this.idleShutdownMs / 1000)}s; closing headless vision browser.`);
+      this.log(
+        `idle for ${Math.round(this.idleShutdownMs / 1000)}s; closing headless vision browser.`,
+      );
       this.close();
     }, this.idleShutdownMs);
   }
 
   private async ensureBrowserReady(viewer: ViewerHandle): Promise<void> {
-    if (this.cdp && this.chrome && this.activeViewerUrl === viewer.url && viewer.hasClient(this.clientId)) {
+    if (
+      this.cdp &&
+      this.chrome &&
+      this.chrome.exitCode === null &&
+      this.activeViewerUrl === viewer.url &&
+      viewer.hasClient(this.clientId)
+    ) {
       return;
     }
     this.close();
@@ -409,7 +499,6 @@ export class MinecraftVisionCapturer {
     this.cdp = cdp;
     this.activeViewerUrl = viewer.url;
 
-    // Wait for Socket.IO connection + initial Three.js world chunks to upload and render.
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline && !viewer.hasClient(this.clientId)) {
       await delay(100);
@@ -423,35 +512,37 @@ export class MinecraftVisionCapturer {
     streamId: MinecraftVisionStreamId,
     atmosphereLabel: string,
     biomeLabel?: string,
+    timeoutMs = 7_500,
   ): Promise<Buffer | null> {
+    const currentEyeHeight = eyeHeight(bot);
+
     if (streamId === "pov_first_person") {
       const pos = bot.entity.position;
       viewer.setClientCamera(this.clientId, {
-        eyePos: { x: pos.x, y: pos.y + 1.62, z: pos.z },
+        eyePos: { x: pos.x, y: pos.y + currentEyeHeight, z: pos.z },
         yaw: bot.entity.yaw,
         pitch: bot.entity.pitch,
         showSelf: false,
       });
       await delay(140);
-      return this.snapJpeg(84);
+      return this.snapJpeg(84, timeoutMs);
     }
 
     if (streamId === "pov_overview") {
       const pose = computeThirdPersonPose(bot, "overview");
       viewer.setClientCamera(this.clientId, pose);
       await delay(160);
-      return this.snapJpeg(84);
+      return this.snapJpeg(84, timeoutMs);
     }
 
-    // `pov_surround`: 2x2 labeled 360-degree mosaic (FRONT / RIGHT / BACK / LEFT) in 1 JPEG!
     const pos = bot.entity.position;
     const baseYaw = bot.entity.yaw;
-    const eyePos = { x: pos.x, y: pos.y + 1.62, z: pos.z };
+    const eyePos = { x: pos.x, y: pos.y + currentEyeHeight, z: pos.z };
     const quadrants: Array<{ label: string; yaw: number }> = [
-      { label: `FRONT (${compassForYaw(baseYaw)})`, yaw: baseYaw },
-      { label: `RIGHT (${compassForYaw(baseYaw - Math.PI / 2)})`, yaw: baseYaw - Math.PI / 2 },
-      { label: `BACK (${compassForYaw(baseYaw + Math.PI)})`, yaw: baseYaw + Math.PI },
-      { label: `LEFT (${compassForYaw(baseYaw + Math.PI / 2)})`, yaw: baseYaw + Math.PI / 2 },
+      { label: `FRONT (${compassLabelForYaw(baseYaw)})`, yaw: baseYaw },
+      { label: `RIGHT (${compassLabelForYaw(baseYaw - Math.PI / 2)})`, yaw: baseYaw - Math.PI / 2 },
+      { label: `BACK (${compassLabelForYaw(baseYaw + Math.PI)})`, yaw: baseYaw + Math.PI },
+      { label: `LEFT (${compassLabelForYaw(baseYaw + Math.PI / 2)})`, yaw: baseYaw + Math.PI / 2 },
     ];
 
     const panelsB64: Array<{ label: string; b64: string }> = [];
@@ -464,14 +555,16 @@ export class MinecraftVisionCapturer {
       };
       viewer.setClientCamera(this.clientId, pose);
       await delay(120);
-      const b64 = await this.snapBase64(76);
+      const b64 = await this.snapBase64(76, timeoutMs);
       if (b64) {
         panelsB64.push({ label: q.label, b64 });
       }
     }
     if (panelsB64.length === 0) return null;
 
-    const banner = biomeLabel ? `360° Surround · ${atmosphereLabel} · ${biomeLabel}` : `360° Surround · ${atmosphereLabel}`;
+    const banner = biomeLabel
+      ? `360° Surround · ${atmosphereLabel} · ${biomeLabel}`
+      : `360° Surround · ${atmosphereLabel}`;
     const mosaicExpr = `
       (async () => {
         const panels = ${JSON.stringify(panelsB64)};
@@ -511,26 +604,34 @@ export class MinecraftVisionCapturer {
         return canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
       })()
     `;
-    const evalRes = await this.cdp!.send<{ result?: { value?: string } }>("Runtime.evaluate", {
-      expression: mosaicExpr,
-      awaitPromise: true,
-      returnByValue: true,
-    });
+    const evalRes = await this.cdp!.send<{ result?: { value?: string } }>(
+      "Runtime.evaluate",
+      {
+        expression: mosaicExpr,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      timeoutMs,
+    );
     const outB64 = evalRes.result?.value;
     return outB64 ? Buffer.from(outB64, "base64") : null;
   }
 
-  private async snapBase64(quality: number): Promise<string | null> {
+  private async snapBase64(quality: number, timeoutMs = 7_500): Promise<string | null> {
     if (!this.cdp) return null;
-    const res = await this.cdp.send<{ data?: string }>("Page.captureScreenshot", {
-      format: "jpeg",
-      quality,
-    });
+    const res = await this.cdp.send<{ data?: string }>(
+      "Page.captureScreenshot",
+      {
+        format: "jpeg",
+        quality,
+      },
+      timeoutMs,
+    );
     return res.data ?? null;
   }
 
-  private async snapJpeg(quality: number): Promise<Buffer | null> {
-    const b64 = await this.snapBase64(quality);
+  private async snapJpeg(quality: number, timeoutMs = 7_500): Promise<Buffer | null> {
+    const b64 = await this.snapBase64(quality, timeoutMs);
     return b64 ? Buffer.from(b64, "base64") : null;
   }
 }

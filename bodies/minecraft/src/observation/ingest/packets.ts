@@ -19,6 +19,16 @@ const transport = new Set([
   "debug_sample",
   "bundle_delimiter",
 ]);
+
+/** High-frequency entity movement/rotation/velocity deltas tracked via Mineflayer live entities without flooding ChangeHistory. */
+const highFreqEntityMotion = new Set([
+  "rel_entity_move",
+  "entity_move_look",
+  "entity_look",
+  "entity_head_rotation",
+  "entity_velocity",
+]);
+
 const inventory = new Set([
   "open_window",
   "open_horse_window",
@@ -30,6 +40,7 @@ const inventory = new Set([
   "craft_progress_bar",
   "trade_list",
 ]);
+
 const current = new Set([
   "difficulty",
   "server_data",
@@ -89,23 +100,33 @@ export function attachPacketIngest(
       totalCount,
     );
     store.commandTree = publicEvidence(packet, redactor);
-    store.record("declare_commands", {
-      commands: store.getAvailableCommands().commands,
-      tree: store.commandTree,
-      totalCount,
-    });
+    store.record(
+      "declare_commands",
+      {
+        commands: store.getAvailableCommands().commands,
+        tree: store.commandTree,
+        totalCount,
+      },
+      "server",
+      true,
+    );
   };
   const onBar = (packet: { text?: unknown }) => {
     if (store.connection !== connection) return;
     const text = redactor.scrub(extractComponentPlainText(packet?.text ?? packet));
     store.setActionBar(text);
-    store.record("action_bar", { text });
+    store.record("action_bar", { text }, "server", true);
   };
   const onClose = () => {
     if (store.connection !== connection) return;
     const window = store.inventory.window;
     if (window) {
-      store.record("close_window", { windowId: window.id, instance: window.instance }, "client");
+      store.record(
+        "close_window",
+        { windowId: window.id, instance: window.instance },
+        "client",
+        true,
+      );
       store.inventory.close();
     }
   };
@@ -117,8 +138,13 @@ export function attachPacketIngest(
       transport.has(kind) ||
       kind === "declare_commands" ||
       kind === "action_bar"
-    )
+    ) {
       return;
+    }
+    if (highFreqEntityMotion.has(kind)) {
+      store.touchChannel(kind);
+      return;
+    }
     try {
       if (inventory.has(kind)) {
         applyInventoryPacket(bot, store, kind, packet);
@@ -156,13 +182,38 @@ export function attachPacketIngest(
         }
       }
       if (kind === "respawn" || kind === "login") {
-        store.resetWorld();
         const world = (packet.worldState ?? packet) as Record<string, unknown>;
-        if (world.hashedSeed != null)
-          store.worldIdentity =
-            String(world.name ?? world.worldName ?? "") + "/" + String(world.hashedSeed);
-        if (kind === "respawn" && bot.entity)
+        const nextDim =
+          typeof world.name === "string"
+            ? world.name
+            : typeof world.worldName === "string"
+              ? world.worldName
+              : typeof world.dimension === "string"
+                ? world.dimension
+                : null;
+        const nextIdentity =
+          world.hashedSeed != null
+            ? `${String(nextDim ?? "")}/${String(world.hashedSeed)}`
+            : null;
+        const sameWorldRespawn =
+          kind === "respawn" &&
+          ((nextIdentity !== null && store.worldIdentity !== null && nextIdentity === store.worldIdentity) ||
+            (nextIdentity === null &&
+              nextDim !== null &&
+              store.lastDimension !== null &&
+              nextDim === store.lastDimension));
+        const copyMeta = Number(packet.copyMetadata ?? 0);
+        const preserveInventory = sameWorldRespawn && (copyMeta & 0x01) !== 0;
+
+        store.resetWorld({
+          preserveWorldRecord: sameWorldRespawn,
+          preserveInventory,
+        });
+        if (nextIdentity !== null) store.worldIdentity = nextIdentity;
+        if (nextDim !== null) store.lastDimension = nextDim;
+        if (kind === "respawn" && bot.entity) {
           store.trackedEntities.set(bot.entity.id, store.revision + 1);
+        }
       }
       if (kind === "start_configuration" || kind === "transfer") {
         store.clearConnectionState(kind === "start_configuration");
@@ -176,18 +227,23 @@ export function attachPacketIngest(
         store.serverRecipes.ingestPacket(kind, packet, getMinecraftRegistry(bot));
       }
       if (kind === "map_chunk" || kind === "unload_chunk") {
-        const { x, z } = packet;
-        const revision = store.record(kind, { x, z, requires_detail: true });
-        if (store.columns.has(x + "," + z)) store.unloadColumn(Number(x), Number(z));
+        const x = Number(packet.x);
+        const z = Number(packet.z);
+        const revision = store.record(kind, { x, z, requires_detail: true }, "server", true);
+        if (store.columns.has(x + "," + z)) store.unloadColumn(x, z);
         const key = x + "," + z;
-        if (kind === "map_chunk")
+        if (kind === "map_chunk") {
           store.columns.set(key, {
             revision,
             blockLight: lightMask(packet.blockLightMask) | lightMask(packet.emptyBlockLightMask),
             skyLight: lightMask(packet.skyLightMask) | lightMask(packet.emptySkyLightMask),
             biomes: true,
           });
-        else store.columns.delete(key);
+          store.blockVersion++;
+        } else {
+          store.columns.delete(key);
+          store.blockVersion++;
+        }
         return;
       }
       if (kind === "custom_payload") {
@@ -201,13 +257,13 @@ export function attachPacketIngest(
           if (!column) return { position, reason: "unloaded" };
           try {
             if (
-              bot.version !== "1.21.4" ||
               !Buffer.isBuffer(data) ||
               !bot.game ||
               !("height" in bot.game) ||
               typeof bot.game.height !== "number"
-            )
+            ) {
               throw new Error("Unsupported biome update");
+            }
             column.biomeIds = decodeBiomeColumn(data, bot.game.height);
             column.biomes = true;
             return { position };
@@ -217,7 +273,7 @@ export function attachPacketIngest(
             return { position, reason: "biome_update_not_decoded" };
           }
         });
-        store.record(kind, { columns, requires_detail: true });
+        store.record(kind, { columns, requires_detail: true }, "server", true);
         return;
       }
       if (kind === "update_light") {
@@ -228,7 +284,7 @@ export function attachPacketIngest(
             lightMask(packet.blockLightMask) | lightMask(packet.emptyBlockLightMask);
           column.skyLight |= lightMask(packet.skyLightMask) | lightMask(packet.emptySkyLightMask);
         }
-        store.record(kind, { chunkX, chunkZ, requires_detail: true });
+        store.record(kind, { chunkX, chunkZ, requires_detail: true }, "server", true);
         return;
       }
       if (kind === "entity_destroy" && Array.isArray(packet.entityIds)) {
@@ -238,7 +294,7 @@ export function attachPacketIngest(
           ref: store.entityRef(id),
           pos: bot.entities[id]?.position,
         }));
-        store.record(kind, { entityIds: packet.entityIds, removed });
+        store.record(kind, { entityIds: packet.entityIds, removed }, "server", true);
         for (const id of packet.entityIds) store.trackedEntities.delete(Number(id));
         return;
       }
@@ -258,7 +314,7 @@ export function attachPacketIngest(
         kind === "profileless_chat" ||
         (kind === "system_chat" && !packet.isActionBar)
       ) {
-        store.record(kind, { text_withheld: true });
+        store.record(kind, { text_withheld: true }, "server", true);
         return;
       }
       const data = publicEvidence(packet, redactor) as Record<string, unknown>;
@@ -274,8 +330,9 @@ export function attachPacketIngest(
             pending.tree_revision !== (store.channels.get("declare_commands")?.revision ?? null);
         } else data.request_unknown = true;
       }
-      if (kind.startsWith("scoreboard_") || kind === "reset_score")
+      if (kind.startsWith("scoreboard_") || kind === "reset_score") {
         applyScoreboardPacket(store, kind, data);
+      }
       if (kind.startsWith("world_border_")) {
         const previous = store.server.get("initialize_world_border") as
           | Record<string, unknown>
@@ -288,28 +345,33 @@ export function attachPacketIngest(
       }
       if (current.has(kind)) store.server.set(kind, data);
       if (kind === "registry_data") store.server.set("registry:" + String(packet.id), data);
-      if (kind === "add_resource_pack")
+      if (kind === "add_resource_pack") {
         store.server.set("pack:" + String(packet.uuid), {
           uuid: packet.uuid,
           requested: true,
           applied: null,
         });
-      if (kind === "remove_resource_pack")
+      }
+      if (kind === "remove_resource_pack") {
         for (const key of store.server.keys()) {
           if (
             key.startsWith("pack:") &&
             (packet.uuid == null || key === "pack:" + String(packet.uuid))
-          )
+          ) {
             store.server.delete(key);
+          }
         }
+      }
       if (kind === "map") applyMapPatch(store, packet, data);
-      if (kind === "add_resource_pack" || kind === "server_data" || kind === "server_links")
+      if (kind === "add_resource_pack" || kind === "server_data" || kind === "server_links") {
         delete data.url;
+      }
       if (typeof packet.entityId === "number") {
         data.instance = store.trackedEntities.get(packet.entityId);
         data.ref = store.entityRef(packet.entityId);
-        if (kind !== "spawn_entity" && !("x" in data) && bot.entities[packet.entityId]?.position)
+        if (kind !== "spawn_entity" && !("x" in data) && bot.entities[packet.entityId]?.position) {
           data.last_tracked_pos = bot.entities[packet.entityId]!.position;
+        }
       }
       if (kind === "damage_event") {
         // Java 1.21.4 reserves 0 for no source and transmits entity ids plus one.
@@ -328,9 +390,9 @@ export function attachPacketIngest(
       ) {
         data.pos = { x: packet.x / 8, y: packet.y / 8, z: packet.z / 8 };
       }
-      store.record(kind, data);
+      store.record(kind, data, "server", true);
     } catch {
-      store.record("observation_gap", { kind, reason: "decode_failed" });
+      store.record("observation_gap", { kind, reason: "decode_failed" }, "server", true);
     }
   };
   const detach = () => {
@@ -381,8 +443,9 @@ function applyScoreboardPacket(
     }
     case "reset_score":
       for (const [name, objective] of store.objectives) {
-        if (data.objective_name == null || data.objective_name === name)
+        if (data.objective_name == null || data.objective_name === name) {
           objective.scores.delete(String(data.entity_name));
+        }
       }
       break;
   }
@@ -394,17 +457,26 @@ function applyMapPatch(
   data: Record<string, unknown>,
 ) {
   const id = String(packet.itemDamage);
-  const bytes = Buffer.isBuffer(packet.data) ? Array.from(packet.data) : [];
-  if (bytes.length) {
+  const columns = Number(packet.columns ?? 0);
+  const rows = Number(packet.rows ?? 0);
+  const bytes = Buffer.isBuffer(packet.data) ? packet.data : null;
+  if (bytes && bytes.length > 0 && columns > 0) {
     const pixels = store.maps.get(id) ?? new Array<number | null>(128 * 128).fill(null);
+    const baseX = Number(packet.x ?? 0);
+    const baseY = Number(packet.y ?? 0);
     for (let i = 0; i < bytes.length; i++) {
-      const x = Number(packet.x) + (i % Number(packet.columns));
-      const y = Number(packet.y) + Math.floor(i / Number(packet.columns));
+      const x = baseX + (i % columns);
+      const y = baseY + Math.floor(i / columns);
       if (x >= 0 && x < 128 && y >= 0 && y < 128) pixels[x + 128 * y] = bytes[i]!;
     }
-    store.maps.set(id, pixels);
+    store.setMapPixels(id, pixels);
   }
-  data.pixels = bytes;
+  // Keep compact metadata in ChangeHistory instead of duplicating up to 16,384 pixel bytes per patch.
+  delete data.data;
+  data.map_id = id;
+  data.patch_width = columns;
+  data.patch_height = rows;
+  data.patch_bytes = bytes?.length ?? 0;
   store.server.set("map:" + id, { scale: packet.scale, icons: data.icons });
 }
 
@@ -413,16 +485,26 @@ function recordPluginMessage(store: ObservationStore, packet: Record<string, unk
   const channel = packet.channel;
   const bytes = Buffer.isBuffer(packet.data) ? packet.data.length : undefined;
   if (channel !== "minecraft:register" && channel !== "minecraft:unregister") {
-    store.record("custom_payload", {
-      channel,
-      bytes,
-      reason: channel === "minecraft:brand" ? "decoded_by_mineflayer" : "unrecognized_channel",
-    });
+    store.record(
+      "custom_payload",
+      {
+        channel,
+        bytes,
+        reason: channel === "minecraft:brand" ? "decoded_by_mineflayer" : "unrecognized_channel",
+      },
+      "server",
+      true,
+    );
     return;
   }
   const names = Buffer.isBuffer(packet.data) ? packet.data.toString("utf8").split("\0") : [];
   if (!names.length || names.some((name) => !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(name))) {
-    store.record("custom_payload", { channel, bytes, reason: "invalid_channel_list" });
+    store.record(
+      "custom_payload",
+      { channel, bytes, reason: "invalid_channel_list" },
+      "server",
+      true,
+    );
     return;
   }
   const channels = new Set(store.server.get("registered_channels") as string[] | undefined);
@@ -431,5 +513,5 @@ function recordPluginMessage(store: ObservationStore, packet: Record<string, unk
     else channels.delete(name);
   }
   store.server.set("registered_channels", [...channels]);
-  store.record("custom_payload", { channel, bytes, names });
+  store.record("custom_payload", { channel, bytes, names }, "server", true);
 }

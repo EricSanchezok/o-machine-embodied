@@ -1,8 +1,14 @@
 import type { BodyPerceptionFrame } from "@omachine/body-sdk";
-import type { ProjectionContext } from "./perception_frame.js";
+import { publicEvidence } from "../observation/decode/evidence.js";
 import type { ObservationStore } from "../observation/record/store.js";
+import type { ProjectionContext } from "./perception_frame.js";
+import { enrichPlayersWithGaze, rankNearbyInteractables } from "./salience.js";
 
-/** A deliberate observation does not generate decisions or displace a pending menu. */
+/**
+ * Deliberate Brain observation view (`body.sense` / `observe` tool).
+ * Uses clean projected summaries (never leaking raw `gazeSamples`) and symmetric keys matching
+ * `perception_frame.ts` and `server_status`.
+ */
 export function projectBrainView(
   context: ProjectionContext,
   death: ObservationStore["lastDeath"],
@@ -11,72 +17,101 @@ export function projectBrainView(
   const state: Record<string, unknown> = s.connected
     ? {
         connected: true,
+        server: s.serverLabel,
         dimension: s.dimension,
-        pos: s.position,
+        pos: { x: s.position.x, y: s.position.y, z: s.position.z },
         feet_cell: s.feetCell,
         facing: s.facing,
         health: s.health,
         food: s.food,
+        saturation: s.saturation,
         oxygen: s.oxygen,
+        breathing: s.breathing,
         hazards: s.hazards,
-        time: s.timePhase,
+        time_phase: s.timePhase,
+        time_of_day: s.timeOfDay,
         weather: s.weather,
         biome: s.biome,
+        hud: s.hud,
+        threats: s.hostiles.slice(0, 8).map((hostile) => ({
+          ref: hostile.ref,
+          name: hostile.name,
+          ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
+          distance_m: Number(hostile.distance.toFixed(1)),
+          relative_dir: hostile.relative_dir,
+          is_ranged: hostile.is_ranged,
+          is_neutral: hostile.is_neutral,
+          near_player: hostile.near_player,
+        })),
+        drops: s.drops.slice(0, 6),
+        players: enrichPlayersWithGaze(s.players.slice(0, 8), s.position, s.timePhase),
+        online_players: s.onlinePlayers,
+        held_item: s.heldItem,
+        offhand_item: s.offhandItem,
+        armor: s.armorEquipped,
+        weapon: s.bestWeapon,
+        best_pickaxe: s.bestPickaxe,
+        inventory: s.inventoryCounts,
+        free_slots: s.freeSlots,
+        open_window: s.openWindowTitle,
+        interactables: rankNearbyInteractables(s.interactables).slice(0, 8),
+        landmarks: s.landmarks.slice(0, 8).map((landmark) => ({
+          name: landmark.name,
+          kind: landmark.kind,
+          distance_m: Math.round(landmark.pos.distanceTo(s.position)),
+          pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
+          note: landmark.note ?? null,
+        })),
         activity: assignment?.intent,
         settings: assignment?.params,
         constraints: assignment?.rules,
-        interrupted: context.interruption,
+        last_interruption: context.interruption,
         pending: context.pendingEffects?.slice(-4),
-        recent: context.recentOutcomes?.slice(-4),
+        recent_outcomes: context.recentOutcomes?.slice(-4),
         last_death: death,
-        construction: plan && {
+        active_blueprint: plan && {
           name: plan.name,
           revision: plan.revision,
           assigned: assignment?.params?.build_revision === plan.revision,
-          origin: plan.origin,
-          matched: plan.placed,
+          origin: { x: plan.origin.x, y: plan.origin.y, z: plan.origin.z },
+          placed: plan.placed,
           total: plan.total,
           unknown: plan.unknown,
           conflicts: plan.conflicts,
-          needed: plan.missing,
+          missing: plan.missing,
         },
-        nearby: s.players.slice(0, 8),
-        landmarks: s.landmarks.slice(0, 8),
-        held: s.heldItem,
-        inventory: s.inventoryCounts,
-        free_slots: s.freeSlots,
-        window: s.openWindowTitle,
-        places: s.interactables.slice(0, 8),
       }
     : { connected: false };
-  // Keep whole fields so clipped JSON never implies a complete list.
+
+  // Drop lower-priority sections whole so JSON is never mid-truncated and threats/vitals always survive.
   let summary = s.connected ? "Current surroundings. Nearby lists are samples." : "Disconnected.";
   for (const key of [
-    "places",
+    "interactables",
     "landmarks",
-    "nearby",
-    "recent",
+    "hud",
+    "drops",
+    "recent_outcomes",
     "inventory",
     "last_death",
-    "construction",
+    "active_blueprint",
     "pending",
     "constraints",
+    "settings",
     "activity",
+    "online_players",
+    "players",
   ]) {
-    if (Buffer.byteLength(JSON.stringify(state)) < 11000) break;
+    if (Buffer.byteLength(JSON.stringify(state)) < 11_000) break;
     delete state[key];
     summary = "Partial view. Inspect specific objects for details.";
   }
+
   return {
     sequence: s.sequence,
     timestamp_ms: s.nowMs,
     control_revision: context.controlRevision,
     summary_text: summary,
-    state: JSON.parse(
-      JSON.stringify(state, (_key, value) =>
-        typeof value === "string" ? context.redactor.scrub(value) : value,
-      ),
-    ),
+    state: publicEvidence(state, context.redactor) as Record<string, unknown>,
     options: [],
     cues: [],
     tensors: [],

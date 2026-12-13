@@ -1,7 +1,9 @@
 /** Read one version of the world. Only continuations may use a previously captured version. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { isAirBlock } from "../../knowledge/blocks.js";
 import { searchAllRecipes } from "../../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
 import { readMapSlice } from "../view/slice.js";
@@ -130,7 +132,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
               status = "unknown";
               break;
             }
-            if (["air", "cave_air", "void_air"].includes(block.name)) continue;
+            if (isAirBlock(block.name)) continue;
             name = block.name;
             top = pos.y;
             status = top === maxY ? "at_upper_limit" : "observed";
@@ -258,12 +260,24 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       return page(kind, rows, headers, "terrain");
     }
     case "recipes": {
+      const serverRegistries = store.getServerItemRegistries();
+      const tableId = getMinecraftRegistry(bot)?.blocksByName?.["crafting_table"]?.id;
+      const hasNearbyCraftingTable = Boolean(
+        tableId !== undefined &&
+          bot.findBlock({
+            matching: tableId,
+            maxDistance: 8,
+          }),
+      );
       const { results } = searchAllRecipes(bot, store.serverRecipes.list(), {
         query,
         detail,
         craftableOnly: params.craftable_only,
         limit: Infinity,
-        inventoryCounts: readInventory(bot, store.inventory).totals,
+        inventoryCounts: readInventory(bot, store.inventory, serverRegistries).totals,
+        hasNearbyCraftingTable,
+        serverRecipesVersion: store.serverRecipes.version,
+        itemTags: store.getItemTags(getMinecraftRegistry(bot)),
       });
       return page(
         "results",
@@ -278,7 +292,11 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       );
     }
     case "inventory": {
-      const { carried, totals, held, armor, offhand, slots } = readInventory(bot, store.inventory);
+      const { carried, totals, held, armor, offhand, slots } = readInventory(
+        bot,
+        store.inventory,
+        store.getServerItemRegistries(),
+      );
       const cursor = store.inventory.cursor;
       const facts = {
         totals,
@@ -357,7 +375,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
     case "window": {
       const menu = summarizeOpenWindow(bot, {
         query,
-        inventory: store.inventory,
+        store,
         maxLoreLines: Infinity,
         limit: Infinity,
       });

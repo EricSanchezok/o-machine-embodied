@@ -189,7 +189,6 @@
               "supports_vision": { "type": "boolean" },
               "stateful_session": { "type": "boolean" },
               "action_space_id": { "type": "string", "minLength": 1 },
-              "observation_space_id": { "type": "string", "minLength": 1 },
               "timeout_ms": { "type": "integer", "minimum": 50, "maximum": 60000 },
               "max_tokens": { "type": "integer", "minimum": 1 },
               "reasoning_effort": { "enum": ["off", "low", "medium", "high", "max"] },

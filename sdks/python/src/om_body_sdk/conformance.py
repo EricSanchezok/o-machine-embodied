@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import re
 import sys
 
 from om_body_sdk.contract import (
     BODY_PROTOCOL_VERSION,
+    MAX_HANDSHAKE_SCHEMA_BYTES,
     ActionMode,
     BodyHandshake,
 )
@@ -61,6 +63,17 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
                         f"dimension '{dim.name}' has invalid bounds min={dim.min} >= max={dim.max}"
                     )
 
+    if handshake.directive_params_schema is not None:
+        raw_dir = json.dumps(handshake.directive_params_schema, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        if len(raw_dir) > MAX_HANDSHAKE_SCHEMA_BYTES:
+            errors.append(f"directive_params_schema exceeds {MAX_HANDSHAKE_SCHEMA_BYTES} bytes")
+    if handshake.observation_schema is not None:
+        raw_obs = json.dumps(handshake.observation_schema, separators=(",", ":")).encode("utf-8")
+        if len(raw_obs) > MAX_HANDSHAKE_SCHEMA_BYTES:
+            errors.append(f"observation_schema exceeds {MAX_HANDSHAKE_SCHEMA_BYTES} bytes")
+
     seen_tools: set[str] = set()
     for tool in handshake.domain_tools:
         if not _TOOL_NAME_RE.match(tool.name):
@@ -72,6 +85,12 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
             errors.append(
                 f"domain_tool '{tool.name}' params_schema must declare "
                 "'additionalProperties': false"
+            )
+        raw_schema = json.dumps(tool.params_schema, separators=(",", ":")).encode("utf-8")
+        if len(raw_schema) > MAX_HANDSHAKE_SCHEMA_BYTES:
+            errors.append(
+                f"domain_tool '{tool.name}' params_schema exceeds "
+                f"{MAX_HANDSHAKE_SCHEMA_BYTES} bytes"
             )
 
     if handshake.default_activity is not None and not handshake.default_activity.strip():
@@ -91,7 +110,13 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
         seen_blob_inputs.add(pair)
         props = matching_tool.params_schema.get("properties")
         prop = props.get(spec.arg_name) if isinstance(props, dict) else None
-        if not isinstance(prop, dict) or prop.get("type") != "string":
+        prop_type = prop.get("type") if isinstance(prop, dict) else None
+        is_string_type = prop_type == "string" or (
+            isinstance(prop_type, list)
+            and "string" in prop_type
+            and all(item in ("string", "null") for item in prop_type)
+        )
+        if not is_string_type:
             errors.append(
                 f"tool_blob_inputs '{spec.tool_name}.{spec.arg_name}' must match a string property"
             )
@@ -109,7 +134,13 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
             errors.append(f"skill '{skill.name}' description exceeds 1024 chars")
         if not skill.content.strip():
             errors.append(f"skill '{skill.name}' content must not be empty")
+        seen_ifaces: set[str] = set()
         for req in skill.requires:
+            if req.interface in seen_ifaces:
+                errors.append(
+                    f"skill '{skill.name}' lists duplicate interface requirement '{req.interface}'"
+                )
+            seen_ifaces.add(req.interface)
             seen_ops: set[str] = set()
             for op in req.operations:
                 if not _TOOL_NAME_RE.match(op):

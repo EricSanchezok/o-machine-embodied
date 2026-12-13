@@ -5,9 +5,13 @@ import { decodeRecipe } from "../decode/recipes.js";
 /** The server assigns transient display ids. Two recipes may have the same output. */
 export class DynamicRecipeRegistry {
   private readonly recipesById = new Map<string, ServerRecipeRecord>();
+  version = 0;
 
   clear(): void {
-    this.recipesById.clear();
+    if (this.recipesById.size > 0) {
+      this.recipesById.clear();
+      this.version++;
+    }
   }
   size(): number {
     return this.recipesById.size;
@@ -21,16 +25,52 @@ export class DynamicRecipeRegistry {
     const data = packet as Record<string, unknown>;
     if (packetName === "recipe_book_remove") {
       if (Array.isArray(data.recipeIds)) {
-        for (const id of data.recipeIds) this.recipesById.delete(String(id));
+        let removed = false;
+        for (const id of data.recipeIds) {
+          if (this.recipesById.delete(String(id))) removed = true;
+        }
+        if (removed) this.version++;
       }
       return;
     }
-    const entries = data.entries ?? data.recipes;
-    if (!Array.isArray(entries)) return;
-    if (data.replace === true) this.clear();
-    for (const entry of entries) {
-      const recipe = decodeRecipe(entry, registry);
-      if (recipe) this.recipesById.set(recipe.id, recipe);
+
+    let changed = false;
+    if (data.replace === true && this.recipesById.size > 0) {
+      this.recipesById.clear();
+      changed = true;
     }
+
+    const entries = data.entries ?? data.recipes;
+    if (Array.isArray(entries)) {
+      for (const entry of entries) {
+        const recipe = decodeRecipe(entry, registry);
+        if (recipe) {
+          this.recipesById.set(recipe.id, recipe);
+          changed = true;
+        }
+      }
+    }
+
+    // 1.21.4 `declare_recipes` also delivers `stoneCutterRecipes` separately.
+    const stonecutter = data.stoneCutterRecipes ?? data.stonecutter_recipes;
+    if (Array.isArray(stonecutter)) {
+      for (const [idx, entry] of stonecutter.entries()) {
+        const raw =
+          entry && typeof entry === "object"
+            ? {
+                displayId: `stonecutter_${idx}`,
+                type: "stonecutting",
+                ...(entry as Record<string, unknown>),
+              }
+            : entry;
+        const recipe = decodeRecipe(raw, registry);
+        if (recipe) {
+          this.recipesById.set(recipe.id, recipe);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) this.version++;
   }
 }

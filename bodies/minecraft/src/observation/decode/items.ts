@@ -1,6 +1,6 @@
 /**
  * `observation/decode/items.ts` — Minecraft 1.21.4 item component & legacy NBT metadata decoder
- * (custom display name, lore, enchantments, potions, durability).
+ * (custom display name, lore, enchantments, potions, durability, containers/books/bundles/etc.).
  *
  * Boundary: `observation/decode` only. Imports ONLY `./text.js` (and static `MinecraftRegistry`
  * type).
@@ -22,7 +22,62 @@ export interface ItemRichInfo {
   item_id?: number;
   max_stack?: number;
   components?: Record<string, unknown>;
+  removed_components?: string[];
   unknown_reason?: string;
+}
+
+export interface ServerItemRegistries {
+  enchantments?: readonly string[];
+  potions?: readonly string[];
+}
+
+const PRIVATE_ITEM_COMPONENTS = new Set(["custom_data", "profile"]);
+const SURFACED_TOP_LEVEL_COMPONENTS = new Set([
+  "custom_name",
+  "item_name",
+  "lore",
+  "enchantments",
+  "stored_enchantments",
+]);
+
+function normalizeComponentValue(
+  value: unknown,
+  registry: MinecraftRegistry | undefined,
+  serverRegistries: ServerItemRegistries | undefined,
+  depth = 0,
+): unknown {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value !== "object") return value;
+  if (ArrayBuffer.isView(value)) return { bytes: value.byteLength };
+  if (Array.isArray(value)) {
+    return value.slice(0, 64).map((entry) => {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        "itemCount" in (entry as Record<string, unknown>) &&
+        registry
+      ) {
+        return decodeItemStack(entry, registry, undefined, serverRegistries, depth + 1);
+      }
+      return normalizeComponentValue(entry, registry, serverRegistries, depth + 1);
+    });
+  }
+  const record = value as Record<string, unknown>;
+  if ("itemCount" in record && "itemId" in record && registry) {
+    return decodeItemStack(record, registry, undefined, serverRegistries, depth + 1);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (PRIVATE_ITEM_COMPONENTS.has(k)) continue;
+    if ((k === "text" || k === "raw" || k === "filtered") && typeof v === "object") {
+      const rendered = extractComponentPlainText(v);
+      if (rendered) out[k] = rendered;
+      continue;
+    }
+    out[k] = normalizeComponentValue(v, registry, serverRegistries, depth + 1);
+  }
+  return out;
 }
 
 /**
@@ -33,6 +88,7 @@ export function extractItemRichInfo(
   rawItem: unknown,
   registry?: MinecraftRegistry,
   maxLoreLines = 6,
+  serverRegistries?: ServerItemRegistries,
 ): ItemRichInfo | null {
   if (!rawItem || typeof rawItem !== "object") return null;
   const item = rawItem as {
@@ -72,7 +128,7 @@ export function extractItemRichInfo(
     if (loreLines.length > 0) lore = loreLines;
   }
 
-  const enchantments = extractItemEnchantments(item, registry);
+  const enchantments = extractItemEnchantments(item, registry, serverRegistries);
 
   let durabilityPct: number | undefined;
   try {
@@ -98,8 +154,11 @@ export function extractItemRichInfo(
     | undefined;
   if (potionComponent && typeof potionComponent === "object") {
     const potionId = potionComponent["potionId"] ?? potionComponent["potion"];
-    if (typeof potionId === "string" || typeof potionId === "number") {
-      potion = String(potionId).replace(/^minecraft:/, "");
+    if (typeof potionId === "number") {
+      const resolved = serverRegistries?.potions?.[potionId];
+      potion = resolved ? resolved.replace(/^minecraft:/, "") : String(potionId);
+    } else if (typeof potionId === "string") {
+      potion = potionId.replace(/^minecraft:/, "");
     }
   }
 
@@ -126,6 +185,7 @@ function extractItemEnchantments(
     componentMap?: Map<string, { type?: string; data?: unknown }>;
   },
   registry?: MinecraftRegistry,
+  serverRegistries?: ServerItemRegistries,
 ): Array<{ name: string; level: number }> {
   const enchantments: Array<{ name: string; level: number }> = [];
   const seenNames = new Set<string>();
@@ -135,7 +195,10 @@ function extractItemEnchantments(
     const level = typeof rawLevel === "number" ? rawLevel : 1;
     let name: string | null = null;
     if (typeof rawId === "number") {
-      name = enchantmentsById[rawId]?.name ?? `enchant_${rawId}`;
+      const serverName = serverRegistries?.enchantments?.[rawId];
+      name = serverName
+        ? serverName.replace(/^minecraft:/, "")
+        : (enchantmentsById[rawId]?.name ?? `enchant_${rawId}`);
     } else if (typeof rawId === "string" && rawId.trim()) {
       name = rawId.replace(/^minecraft:/, "");
     }
@@ -184,21 +247,43 @@ function extractItemEnchantments(
   return enchantments;
 }
 
-/** Decode a protocol stack without changing Mineflayer's live window or logging private NBT. */
+/**
+ * Decode a protocol stack without mutating Mineflayer's live window or leaking private NBT.
+ * Preserves all non-private 1.21.4 item components (shulker `container`, `bundle_contents`,
+ * books, attribute modifiers, trim, etc.) and tracks `removeComponents`.
+ */
 export function decodeItemStack(
   value: unknown,
   registry: MinecraftRegistry,
   slot?: number,
+  serverRegistries?: ServerItemRegistries,
+  depth = 0,
 ): ItemRichInfo | null {
-  if (!value || typeof value !== "object") return null;
+  if (depth > 6 || !value || typeof value !== "object") return null;
   const stack = value as {
     itemId?: number;
     itemCount?: number;
     components?: { type: string; data: unknown }[];
+    removeComponents?: Array<string | { type?: string }>;
   };
-  if (stack.itemCount === 0) return null;
+  if (
+    typeof stack.itemCount !== "number" ||
+    !Number.isInteger(stack.itemCount) ||
+    stack.itemCount <= 0
+  ) {
+    return null;
+  }
   const definition = stack.itemId === undefined ? undefined : registry.items[stack.itemId];
   const componentMap = new Map((stack.components ?? []).map((c) => [c.type, c]));
+  const removedNames: string[] = [];
+  for (const rem of stack.removeComponents ?? []) {
+    const name = typeof rem === "string" ? rem : rem?.type;
+    if (name) {
+      removedNames.push(name.replace(/^minecraft:/, ""));
+      componentMap.delete(name);
+    }
+  }
+
   const item = extractItemRichInfo(
     {
       name: definition?.name ?? "unknown_item",
@@ -210,37 +295,24 @@ export function decodeItemStack(
     },
     registry,
     Infinity,
+    serverRegistries,
   );
   if (item) {
     item.item_id = stack.itemId;
     item.max_stack =
       Number(componentMap.get("max_stack_size")?.data ?? definition?.stackSize) || undefined;
-    item.components = Object.fromEntries(
-      [...componentMap]
-        .filter(([name]) =>
-          [
-            "damage",
-            "max_damage",
-            "max_stack_size",
-            "map_id",
-            "potion_contents",
-            "custom_model_data",
-            "dyed_color",
-            "rarity",
-            "repair_cost",
-            "trim",
-            "fire_resistant",
-            "food",
-            "consumable",
-            "unbreakable",
-            "glider",
-            "item_model",
-            "instrument",
-          ].includes(name),
-        )
-        .map(([name, component]) => [name, component.data]),
-    );
-    if (!Object.keys(item.components).length) delete item.components;
+    const generalComponents: Record<string, unknown> = {};
+    for (const [name, component] of componentMap) {
+      if (PRIVATE_ITEM_COMPONENTS.has(name) || SURFACED_TOP_LEVEL_COMPONENTS.has(name)) continue;
+      generalComponents[name] = normalizeComponentValue(
+        component.data,
+        registry,
+        serverRegistries,
+        depth + 1,
+      );
+    }
+    if (Object.keys(generalComponents).length > 0) item.components = generalComponents;
+    if (removedNames.length > 0) item.removed_components = removedNames;
     if (!definition) item.unknown_reason = "unrecognized_item_id";
   }
   return item;

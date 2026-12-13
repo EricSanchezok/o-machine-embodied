@@ -2,8 +2,13 @@
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
+import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { delay } from "../../shared/timing.js";
-import { buildDoorAwareMovements, computeChunkSafeTravelRelay } from "./navigation.js";
+import {
+  buildDoorAwareMovements,
+  computeChunkSafeTravelRelay,
+  normalizeDoorWaypoints,
+} from "./navigation.js";
 
 export interface MotionControls {
   gait: string;
@@ -11,15 +16,23 @@ export interface MotionControls {
   look: "path" | "keep" | Vec3 | { yaw: number; pitch: number };
 }
 
+const MOVEMENT_HAZARDS = new Set<string>([...HAZARD_BLOCK_NAMES, "farmland"]);
+
 function angle(value: number) {
   return Math.atan2(Math.sin(value), Math.cos(value));
 }
+
 function clamp(value: number, limit: number) {
   return Math.max(-limit, Math.min(limit, value));
 }
 
+/**
+ * Computes lateral/trailing world offset relative to a companion facing `yaw`
+ * (Mineflayer: forward = `(-sin(yaw), -cos(yaw))`, right = `(+cos(yaw), -sin(yaw))`,
+ * left = `(-cos(yaw), +sin(yaw))`).
+ */
 export function companionOffset(yaw: number, spacing: string) {
-  const lateral = spacing === "left" ? 2.6 : spacing === "right" ? -2.6 : 0;
+  const lateral = spacing === "left" ? -2.6 : spacing === "right" ? 2.6 : 0;
   const behind = spacing === "trail" ? 3.1 : 0.8;
   return new Vec3(
     lateral * Math.cos(yaw) + behind * Math.sin(yaw),
@@ -45,8 +58,6 @@ function steer(bot: Bot, step: Vec3 | null, controls: MotionControls, swim: bool
     desiredYaw = yaw;
     desiredPitch = pitch;
   }
-  // Ease into the requested view. Looking around and changing direction need
-  // different turn rates because forward movement depends on the latter.
   const followPath = look === "path";
   const nextYaw = yaw + clamp(angle(desiredYaw - yaw) * 0.28, followPath ? 0.19 : 0.105);
   const nextPitch = pitch + clamp((desiredPitch - pitch) * 0.28, 0.075);
@@ -66,19 +77,11 @@ function steer(bot: Bot, step: Vec3 | null, controls: MotionControls, swim: bool
   );
 }
 
-const hazards = new Set([
-  "lava",
-  "fire",
-  "soul_fire",
-  "campfire",
-  "magma_block",
-  "farmland",
-  "cactus",
-  "sweet_berry_bush",
-  "powder_snow",
-]);
-// A visible bank can overhang an air pocket. Rise alongside it before
-// steering out of the water column, even if the destination itself is safe.
+/**
+ * Checks whether direct swimming toward `delta` is safe (clear at head height `y = 1` and
+ * climb headroom `y = 1..climb` when ascending toward a bank; stepping onto a solid shoreline
+ * bank requires at least 2 empty cells above the bank block).
+ */
 function canSwimToward(bot: Bot, delta: Vec3) {
   const distance = Math.hypot(delta.x, delta.z);
   if (distance < 0.05) return false;
@@ -87,20 +90,27 @@ function canSwimToward(bot: Bot, delta: Vec3) {
     const next = bot.entity.position.offset(delta.x * scale, 0, delta.z * scale).floored();
     const feet = bot.blockAt(next);
     const below = bot.blockAt(next.offset(0, -1, 0));
-    if (!feet || !below || hazards.has(feet.name) || hazards.has(below.name)) return false;
-    // Flowing water can spread underneath a ledge. Check room to rise even
-    // if the next cell happens to contain water at this instant.
-    const climb = Math.min(4, Math.floor(bot.entity.position.y + delta.y) - next.y);
-    for (let y = 1; y < climb; y++) {
-      if (bot.blockAt(next.offset(0, y, 0))?.boundingBox !== "empty") return false;
+    if (!feet || !below || MOVEMENT_HAZARDS.has(feet.name) || MOVEMENT_HAZARDS.has(below.name)) {
+      return false;
+    }
+    const minHeadroom = feet.boundingBox !== "empty" ? 2 : 1;
+    const climb = Math.max(
+      minHeadroom,
+      Math.min(4, Math.floor(bot.entity.position.y + delta.y) - next.y),
+    );
+    for (let y = 1; y <= climb; y++) {
+      const cell = bot.blockAt(next.offset(0, y, 0));
+      if (!cell || MOVEMENT_HAZARDS.has(cell.name)) return false;
+      if (cell.boundingBox !== "empty") return false;
     }
     if (
       feet.name !== "water" &&
       feet.boundingBox === "empty" &&
       below.name !== "water" &&
       below.boundingBox === "empty"
-    )
+    ) {
       return false;
+    }
   }
   return true;
 }
@@ -119,9 +129,9 @@ function clearStep(bot: Bot, delta: Vec3) {
       !floor ||
       !body ||
       !head ||
-      hazards.has(floor.name) ||
-      hazards.has(body.name) ||
-      hazards.has(head.name)
+      MOVEMENT_HAZARDS.has(floor.name) ||
+      MOVEMENT_HAZARDS.has(body.name) ||
+      MOVEMENT_HAZARDS.has(head.name)
     )
       return false;
     if (
@@ -132,6 +142,41 @@ function clearStep(bot: Bot, delta: Vec3) {
       return false;
   }
   return true;
+}
+
+/**
+ * Selects a pathfindable retreat destination `safeDistance` away from `threatPos` using a fan
+ * of escape bearings so `away` routes around walls/corners instead of backing blindly into a wall.
+ */
+function planRetreatWaypoint(
+  bot: Bot,
+  here: Vec3,
+  threatPos: Vec3,
+  movements: ReturnType<typeof buildDoorAwareMovements>,
+  safeDistance: number,
+): Vec3 | null {
+  const awayX = here.x - threatPos.x;
+  const awayZ = here.z - threatPos.z;
+  const len = Math.hypot(awayX, awayZ) || 1;
+  const baseAngle = Math.atan2(awayZ / len, awayX / len);
+
+  const fanOffsets = [0, 0.55, -0.55, 1.15, -1.15, 1.75, -1.75];
+  for (const offset of fanOffsets) {
+    const dir = baseAngle + offset;
+    const goalX = Math.floor(here.x + Math.cos(dir) * safeDistance);
+    const goalZ = Math.floor(here.z + Math.sin(dir) * safeDistance);
+    const route = bot.pathfinder.getPathTo(
+      movements as unknown as pathfinder.Movements,
+      new pathfinder.goals.GoalXZ(goalX, goalZ),
+      24,
+    );
+    if (route.path.length > 0) {
+      normalizeDoorWaypoints(bot, route.path);
+      const node = route.path.find((n) => Math.hypot(n.x - here.x, n.z - here.z) > 0.35);
+      if (node) return new Vec3(node.x, node.y, node.z);
+    }
+  }
+  return null;
 }
 
 export async function moveContinuously(
@@ -161,7 +206,7 @@ export async function moveContinuously(
       let delta = destination.pos.minus(here);
       const horizontal = Math.hypot(delta.x, delta.z);
       if (mode === "surface" && !inWater) return { ok: true, detail: "Left water." };
-      if (mode === "surface" && now - started > 2400)
+      if (mode === "surface" && now - started > 3_500)
         return { ok: false, detail: "Still in water. Check air and nearby exits." };
       if (mode === "follow") {
         leader ??= destination.pos.clone();
@@ -172,7 +217,6 @@ export async function moveContinuously(
           movingUntil = now + 310;
           leader = destination.pos.clone();
         }
-        // Match the line of travel. Turning to talk does not move the meeting point.
         heading ??= destination.yaw ?? 0;
         const loose = settings.spacing === "loose";
         if (
@@ -197,10 +241,19 @@ export async function moveContinuously(
           }
         }
       }
+
+      // Retreat safely to >= 12m (pathfinding around walls rather than backing 2m into corners).
+      const safeAwayDistance = 12;
       if (mode === "away") {
-        if (horizontal > 5) return { ok: true, detail: "Made space." };
-        delta = horizontal < 0.1 ? new Vec3(0, 0, 2) : delta.scaled(-2 / horizontal);
+        if (horizontal >= safeAwayDistance) {
+          return { ok: true, detail: `Made safe distance (${horizontal.toFixed(1)}m).` };
+        }
+        delta =
+          horizontal < 0.1
+            ? new Vec3(0, 0, safeAwayDistance)
+            : delta.scaled(-safeAwayDistance / horizontal);
       }
+
       const distance = Math.hypot(delta.x, delta.z);
       if (mode === "exit" && !inWater && here.y >= destination.pos.y - 0.15 && bot.entity.onGround)
         return { ok: true, detail: "Standing on dry ground." };
@@ -232,38 +285,70 @@ export async function moveContinuously(
         previous = here.clone();
         lastProgress = now;
       }
-      if (now - lastProgress > 4500)
+      if (now - lastProgress > 4_500)
         return { ok: false, detail: "Route blocked. Try another approach." };
-      if (
-        step &&
+
+      const canRiseDirectly = (() => {
+        const aboveHead = bot.blockAt(here.offset(0, 2, 0).floored());
+        return Boolean(aboveHead && aboveHead.boundingBox === "empty");
+      })();
+      const needsPathfinder =
+        Boolean(step) &&
+        Boolean(bot.pathfinder) &&
         mode !== "exit" &&
-        !inWater &&
-        (!clearStep(bot, step) || now - lastProgress > 1000 || Math.abs(step.y) > 1.6)
-      ) {
+        (mode === "away" ||
+          (inWater && !canSwimToward(bot, delta) && !(delta.y > 0.5 && canRiseDirectly)) ||
+          (!inWater &&
+            (!clearStep(bot, step!) || now - lastProgress > 1_000 || Math.abs(step!.y) > 1.6)));
+
+      if (step && needsPathfinder) {
         if (now >= replanAt) {
-          const end = here.plus(step).floored();
-          const goal =
-            mode === "travel"
-              ? computeChunkSafeTravelRelay(here, end, 32, now - lastProgress > 2500 ? 0.55 : 0)
-              : end;
-          movements ??= buildDoorAwareMovements(bot, "cautious", {
-            allowOpenClosedDoors: false,
+          movements ??= buildDoorAwareMovements(bot, mode === "away" ? "urgent" : "cautious", {
+            allowOpenClosedDoors: mode !== "away",
             allowDig: false,
           });
-          const route = bot.pathfinder.getPathTo(
-            movements as unknown as pathfinder.Movements,
-            new pathfinder.goals.GoalNear(goal.x, goal.y, goal.z, 1),
-            16,
-          );
-          const node = route.path.find((n) => Math.hypot(n.x - here.x, n.z - here.z) > 0.35);
-          waypoint = node ? new Vec3(node.x, node.y, node.z) : null;
+          if (mode === "away") {
+            waypoint = planRetreatWaypoint(bot, here, destination.pos, movements, safeAwayDistance);
+          } else {
+            const end = here.plus(step).floored();
+            const goal =
+              mode === "travel"
+                ? computeChunkSafeTravelRelay(here, end, 32, now - lastProgress > 2_500 ? 0.55 : 0)
+                : end;
+            const route = bot.pathfinder.getPathTo(
+              movements as unknown as pathfinder.Movements,
+              new pathfinder.goals.GoalNear(goal.x, goal.y, goal.z, 1),
+              20,
+            );
+            normalizeDoorWaypoints(bot, route.path);
+            const node = route.path.find((n) => Math.hypot(n.x - here.x, n.z - here.z) > 0.35);
+            waypoint = node ? new Vec3(node.x, node.y, node.z) : null;
+          }
           replanAt = now + 250;
         }
-        step = waypoint?.minus(here) ?? null;
-      } else if (step) step = new Vec3(step.x, 0, step.z);
+        step = waypoint?.minus(here) ?? (mode === "away" && clearStep(bot, step) ? step : null);
+      } else if (step) {
+        step = new Vec3(step.x, 0, step.z);
+      }
+
       const swimming = mode === "surface" || mode === "exit" || (!!step && inWater);
-      if (step && inWater && !canSwimToward(bot, delta)) step = null;
-      steer(bot, step, settings, swimming);
+      const swimProbe = step ? new Vec3(step.x, delta.y, step.z) : null;
+      if (step && swimProbe && inWater && !canSwimToward(bot, swimProbe)) {
+        if (delta.y > 0.5 && canRiseDirectly) {
+          // Rise straight up first before steering forward under an overhanging bank.
+          step = null;
+        } else {
+          // Lateral overhang escape: try stepping perpendicular around an overhanging ceiling/bank.
+          const perpA = new Vec3(-step.z, 0, step.x);
+          const perpB = new Vec3(step.z, 0, -step.x);
+          if (canSwimToward(bot, perpA)) step = perpA;
+          else if (canSwimToward(bot, perpB)) step = perpB;
+          else step = null;
+        }
+      }
+      const effectiveControls =
+        mode === "away" ? { ...settings, gait: "run" } : settings;
+      steer(bot, step, effectiveControls, swimming);
       await delay(50);
     }
     return { ok: false, detail: "Interrupted." };

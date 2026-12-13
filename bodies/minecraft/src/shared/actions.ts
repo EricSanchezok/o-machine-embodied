@@ -13,7 +13,9 @@ export type AtomicActionName =
   | "equip"
   | "use"
   | "move_to"
-  | "window";
+  | "window"
+  | "look"
+  | "defend";
 
 export interface AtomicActionParams {
   action: AtomicActionName;
@@ -29,6 +31,8 @@ export interface AtomicActionParams {
   ingredients?: Record<string, number>;
   properties?: Record<string, string | number | boolean>;
   replant?: boolean;
+  yaw?: number;
+  pitch?: number;
 }
 
 /** Verified world matches cover the team. They do not attribute placement to a player. */
@@ -49,7 +53,7 @@ export interface BlueprintProgress {
     index: number;
     actualProperties?: Record<string, unknown>;
     pos: Vec3;
-    ref: string;
+    ref: string | null;
     expected: string;
     properties?: Record<string, string | boolean | number>;
     actual: string | null;

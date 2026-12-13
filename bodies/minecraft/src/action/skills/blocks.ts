@@ -1,6 +1,6 @@
 /**
- * Action Skill (`action/skills/blocks.ts`) — Terrain, block placement, bed placement, mining,
- * and crop replanting.
+ * Action Skill (`action/skills/blocks.ts`) — Terrain, block placement, bed/door/directional block
+ * placement, safe mining (with `isDigSafe`, underfoot guard, and dig timeout), and crop replanting.
  *
  * Responsibility: Find reachable blocks (skipping `UnreachableBlocks`), safely dig/place blocks,
  * and replant mature crops when requested.
@@ -15,15 +15,17 @@ import {
   canHarvestBlockDynamic,
   classifyInteractableBlock,
   CROP_REPLANT_SEED,
+  isAirBlock,
   isLogBlock,
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../knowledge/blocks.js";
-import { syncInventoryWithServer } from "../inventory_resync.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { isWildTreeLog } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
+import { syncInventoryWithServer } from "../inventory_resync.js";
 import type { UnreachableBlocks } from "../reachability.js";
-import { navigateToGoal } from "./navigation.js";
+import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -76,8 +78,7 @@ export function isDigSafe(bot: Bot, targetPosition: Vec3): boolean {
 
 /**
  * Finds the nearest reachable blocks matching `predicate` while skipping any coordinates
- * recently marked unreachable in `UnreachableBlocks` and applying an optional live-block `postFilter`
- * (guards against Mineflayer passing prototype blocks with `position === null` into `matching`).
+ * recently marked unreachable in `UnreachableBlocks` and applying an optional live-block `postFilter`.
  */
 export function findReachableBlocks(
   bot: Bot,
@@ -110,10 +111,37 @@ export function findReachableBlocks(
   return reachable;
 }
 
+function isReplaceableForPlacement(blockName: string): boolean {
+  return isAirBlock(blockName) || REPLACEABLE_BLOCK_NAMES.has(blockName);
+}
+
 /**
- * Places `itemName` cleanly at exact coordinate `targetPosition`.
- * Sneaks automatically when placing against an interactable reference block (chest, table, door,
- * furnace, bed) so Minecraft places the block instead of opening/toggling the neighbor.
+ * Computes the Mineflayer yaw needed so Minecraft places `itemName` with blockstate `facing`
+ * pointing in `desiredYaw`:
+ * - Away-facing blocks (`stairs`, `door`, `bed`, `fence_gate`, `repeater`, `comparator`): `desiredYaw`
+ * - Sideways blocks (`anvil`, `chipped_anvil`, `damaged_anvil`): `desiredYaw + PI/2`
+ * - Toward-player blocks (`furnace`, `chest`, `observer`, `piston`, `barrel`, `crafter`, etc.): `desiredYaw + PI`
+ */
+function placementYawForFacing(itemName: string, desiredYaw: number): number {
+  if (
+    itemName.endsWith("_stairs") ||
+    itemName.endsWith("_door") ||
+    itemName.endsWith("_bed") ||
+    itemName.endsWith("_fence_gate") ||
+    itemName === "repeater" ||
+    itemName === "comparator"
+  ) {
+    return desiredYaw;
+  }
+  if (itemName === "anvil" || itemName.endsWith("_anvil")) {
+    return desiredYaw + Math.PI / 2;
+  }
+  return desiredYaw + Math.PI;
+}
+
+/**
+ * Places `itemName` cleanly at exact coordinate `targetPosition`, supporting replaceable grass/snow,
+ * double slabs, directional blocks, beds/doors, and pillar-up underfoot placement.
  */
 export async function placeBlockAtPosition(
   bot: Bot,
@@ -122,6 +150,7 @@ export async function placeBlockAtPosition(
   isCancelled: () => boolean,
   onSubmitted?: () => void,
   properties: Record<string, string | number | boolean> = {},
+  markProgress?: () => void,
 ): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
   const floored = targetPosition.floored();
@@ -129,6 +158,7 @@ export async function placeBlockAtPosition(
   if (!existing) return false;
   const bed = itemName.endsWith("_bed");
   const door = itemName.endsWith("_door");
+  const isSlab = itemName.endsWith("_slab");
   if ((bed && properties.part === "head") || (door && properties.half === "upper")) return false;
   const half = properties.half ?? properties.type;
   const facing = properties.facing === undefined ? undefined : String(properties.facing);
@@ -146,6 +176,7 @@ export async function placeBlockAtPosition(
       : door
         ? floored.offset(0, 1, 0)
         : null;
+
   const matches = () => {
     const block = bot.blockAt(floored);
     if (block?.name !== itemName) return false;
@@ -162,21 +193,40 @@ export async function placeBlockAtPosition(
         : state.half === "lower" && continuation.half === "upper")
     );
   };
-  if (existing.name === itemName) return matches();
-  if (!["air", "cave_air", "void_air", "water"].includes(existing.name)) return false;
-  if (second && bot.blockAt(second)?.name !== "air") return false;
+
+  if (existing.name === itemName && matches()) return true;
+
+  // Allow completing a double slab when an existing single half-slab of the same type occupies `floored`.
+  const upgradingDoubleSlab =
+    isSlab &&
+    properties.type === "double" &&
+    existing.name === itemName &&
+    existing.getProperties().type !== "double";
+
+  if (!upgradingDoubleSlab && !isReplaceableForPlacement(existing.name)) return false;
+  if (second) {
+    const secondBlock = bot.blockAt(second);
+    if (!secondBlock || !isReplaceableForPlacement(secondBlock.name)) return false;
+  }
+
   let referenceBlock: ReturnType<Bot["blockAt"]> = null;
   let placementFace: Vec3 | null = null;
-  for (const candidateFace of CARDINAL_PLACEMENT_FACES) {
-    const { x, y, z } = candidateFace.face;
-    if (properties.axis && properties.axis !== (x ? "x" : y ? "y" : "z")) continue;
-    if ((half === "top" && y > 0) || (half === "bottom" && y < 0)) continue;
-    if ((door || bed) && y !== 1) continue;
-    const neighbor = bot.blockAt(floored.plus(candidateFace.offset));
-    if (neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) {
-      referenceBlock = neighbor;
-      placementFace = candidateFace.face;
-      break;
+  if (upgradingDoubleSlab) {
+    referenceBlock = existing;
+    const existingType = existing.getProperties().type;
+    placementFace = existingType === "top" ? new Vec3(0, -1, 0) : new Vec3(0, 1, 0);
+  } else {
+    for (const candidateFace of CARDINAL_PLACEMENT_FACES) {
+      const { x, y, z } = candidateFace.face;
+      if (properties.axis && properties.axis !== (x ? "x" : y ? "y" : "z")) continue;
+      if ((half === "top" && y > 0) || (half === "bottom" && y < 0)) continue;
+      if ((door || bed) && y !== 1) continue;
+      const neighbor = bot.blockAt(floored.plus(candidateFace.offset));
+      if (neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) {
+        referenceBlock = neighbor;
+        placementFace = candidateFace.face;
+        break;
+      }
     }
   }
   if (!referenceBlock || !placementFace) return false;
@@ -190,11 +240,11 @@ export async function placeBlockAtPosition(
     botPosition.y >= floored.y - 1.8 &&
     botPosition.y <= floored.y + 1.0;
 
-  const underfoot = botPosition.floored().equals(floored) && placementFace.y === 1;
+  const underfoot = botPosition.floored().equals(floored) && placementFace.y === 1 && !upgradingDoubleSlab;
   if (underfoot) {
-    if (!bot.entity.onGround || bot.blockAt(floored.offset(0, 2, 0))?.name !== "air") return false;
-  } else if (overlapsSelf) {
-    // Step cleanly off the exact target block so Minecraft allows placing into it.
+    const headroom = bot.blockAt(floored.offset(0, 2, 0));
+    if (!bot.entity.onGround || !headroom || !isReplaceableForPlacement(headroom.name)) return false;
+  } else if (overlapsSelf && !upgradingDoubleSlab) {
     const stepOffsets = [
       [1.8, 0],
       [-1.8, 0],
@@ -213,12 +263,13 @@ export async function placeBlockAtPosition(
       if (moved) break;
     }
   } else if (distanceToCenter > 4.2) {
-    const verticalDelta = floored.y - botPosition.y;
-    const approachGoal =
-      verticalDelta >= -1 && verticalDelta <= 4
-        ? new goals.GoalNear(floored.x, floored.y, floored.z, 3.0)
-        : new goals.GoalNear(floored.x, floored.y, floored.z, 3.5);
-    await navigateToGoal(bot, approachGoal, { timeoutMs: 5_000, isCancelled });
+    await approachBlockWithinReach(bot, floored, {
+      walkThreshold: 4.2,
+      standDistance: 3.0,
+      maxReach: 4.8,
+      timeoutMs: 5_000,
+      isCancelled,
+    });
   }
 
   if (isCancelled() || !bot.entity) return false;
@@ -229,16 +280,17 @@ export async function placeBlockAtPosition(
 
   await bot.equip(item, "hand");
   if (isCancelled()) return false;
+
   if (underfoot) {
     if (!bot.entity.onGround || !bot.entity.position.floored().equals(floored)) return false;
-    // Face the support while grounded. Turning after jumping can consume the
-    // short window in which the target is no longer inside the player.
+    // Aim downward toward the support block while grounded so jump apex exposes the placement cell.
     await bot.look(bot.entity.yaw, -Math.PI / 2, true);
-    if (isCancelled() || !bot.entity.onGround || !bot.entity.position.floored().equals(floored))
+    if (isCancelled() || !bot.entity.onGround || !bot.entity.position.floored().equals(floored)) {
       return false;
+    }
     bot.setControlState("jump", true);
     try {
-      for (let i = 0; i < 12 && bot.entity.position.y < floored.y + 1.01; i++) {
+      for (let i = 0; i < 14 && bot.entity.position.y < floored.y + 1.01; i++) {
         if (isCancelled()) return false;
         await delay(25);
       }
@@ -247,31 +299,42 @@ export async function placeBlockAtPosition(
       bot.setControlState("jump", false);
     }
   }
-  const requiresSneak = classifyInteractableBlock(referenceBlock.name) !== null;
+
+  const requiresSneak = !upgradingDoubleSlab && classifyInteractableBlock(referenceBlock.name) !== null;
   if (requiresSneak) bot.setControlState("sneak", true);
+
+  // Validate state & orient BEFORE calling `onSubmitted` (never inside the swallowed try/catch!).
+  let readyToPlace = false;
   try {
-    if (
-      bot.blockAt(floored)?.name !== "air" &&
-      !["cave_air", "void_air", "water"].includes(bot.blockAt(floored)?.name ?? "")
-    )
+    const liveCell = bot.blockAt(floored);
+    if (!liveCell || (!upgradingDoubleSlab && !isReplaceableForPlacement(liveCell.name))) {
       return false;
-    if (yaw !== undefined) {
-      // A forced look changes local orientation before the next movement packet.
-      // Wait for the normal turn so the server sees this heading before placement.
-      await bot.look(yaw + (/(_stairs|_door|_bed)$/.test(itemName) ? 0 : Math.PI), 0);
     }
+    if (yaw !== undefined) {
+      await bot.look(placementYawForFacing(itemName, yaw), 0);
+    }
+    const secondBlockNow = second ? bot.blockAt(second) : null;
     if (
       isCancelled() ||
-      (second && bot.blockAt(second)?.name !== "air") ||
+      (second && (!secondBlockNow || !isReplaceableForPlacement(secondBlockNow.name))) ||
       bot.blockAt(floored)?.stateId !== existing.stateId ||
       bot.blockAt(referenceBlock.position)?.stateId !== referenceBlock.stateId
-    )
+    ) {
       return false;
-    onSubmitted?.();
-    if (!underfoot && yaw === undefined && half !== "top" && half !== "bottom")
+    }
+    readyToPlace = true;
+  } finally {
+    if (!readyToPlace && requiresSneak && !isCancelled()) {
+      bot.setControlState("sneak", false);
+    }
+  }
+
+  // Fire `onSubmitted` outside the swallowed catch so callback bugs are never silently masked.
+  onSubmitted?.();
+  try {
+    if (!underfoot && yaw === undefined && half !== "top" && half !== "bottom") {
       await bot.placeBlock(referenceBlock, placementFace);
-    else {
-      // Mineflayer's regular placeBlock turns to the support before placing.
+    } else {
       const oriented = bot as Bot & {
         _placeBlockWithOptions: (
           ...args: [...Parameters<Bot["placeBlock"]>, { half?: string; forceLook?: string }]
@@ -282,6 +345,7 @@ export async function placeBlockAtPosition(
         forceLook: underfoot || yaw !== undefined ? "ignore" : undefined,
       });
     }
+    markProgress?.();
   } catch {
     await delay(140);
   } finally {
@@ -291,45 +355,88 @@ export async function placeBlockAtPosition(
   return matches();
 }
 
-/** Choose the site before sending any interaction. A missing acknowledgement
- * must never cause a second placement at a different site. */
+/** Choose the site before sending any interaction. */
 export function findNearbyPlacement(bot: Bot, itemName: string, facing?: string): Vec3 | null {
   const here = bot.entity.position.floored();
   for (let radius = 1; radius <= 4; radius++) {
-    for (let x = -radius; x <= radius; x++)
+    for (let x = -radius; x <= radius; x++) {
       for (let z = -radius; z <= radius; z++) {
         if (Math.max(Math.abs(x), Math.abs(z)) !== radius) continue;
         for (const y of [0, 1, -1]) {
           const site = here.offset(x, y, z);
           if (!clearSite(bot, site)) continue;
           if (itemName.endsWith("_bed") && !bedDirection(bot, site, facing)) continue;
-          if (itemName.endsWith("_door") && bot.blockAt(site.offset(0, 1, 0))?.name !== "air")
+          const above = bot.blockAt(site.offset(0, 1, 0));
+          if (itemName.endsWith("_door") && (!above || !isReplaceableForPlacement(above.name))) {
             continue;
+          }
           return site;
         }
       }
+    }
   }
   return null;
 }
+
 function clearSite(bot: Bot, site: Vec3) {
   const support = bot.blockAt(site.offset(0, -1, 0));
+  const atSite = bot.blockAt(site);
   return (
     !site.equals(bot.entity.position.floored()) &&
-    bot.blockAt(site)?.name === "air" &&
+    Boolean(atSite && isReplaceableForPlacement(atSite.name)) &&
     support?.boundingBox === "block" &&
     support.name !== "farmland"
   );
 }
+
 const horizontalDirections = [
   { name: "north", x: 0, z: -1, yaw: 0 },
   { name: "south", x: 0, z: 1, yaw: Math.PI },
   { name: "west", x: -1, z: 0, yaw: Math.PI / 2 },
   { name: "east", x: 1, z: 0, yaw: -Math.PI / 2 },
 ];
+
 function bedDirection(bot: Bot, foot: Vec3, facing?: string) {
   return horizontalDirections.find(
     (d) => (facing === undefined || facing === d.name) && clearSite(bot, foot.offset(d.x, 0, d.z)),
   );
+}
+
+async function digBlockWithTimeout(
+  bot: Bot,
+  block: NonNullable<ReturnType<Bot["blockAt"]>>,
+  isCancelled: () => boolean,
+): Promise<boolean> {
+  const estimatedMs = typeof bot.digTime === "function" ? bot.digTime(block) : 2_000;
+  const timeoutMs = Math.max(8_000, Math.min(30_000, estimatedMs * 3 + 4_000));
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(cancelPoll);
+      resolve(ok);
+    };
+    const abortDig = () => {
+      try {
+        bot.stopDigging();
+      } catch {
+        // Ignore stopDigging error.
+      }
+      finish(false);
+    };
+    const timer = setTimeout(abortDig, timeoutMs);
+    const cancelPoll = setInterval(() => {
+      if (isCancelled() || !bot.entity) abortDig();
+    }, 60);
+
+    bot.dig(block).then(
+      () => finish(!isCancelled()),
+      () => finish(false),
+    );
+  });
 }
 
 export async function mineTargetBlock(
@@ -337,10 +444,10 @@ export async function mineTargetBlock(
   options: {
     target?: string;
     pos?: { x: number; y: number; z: number };
-
     replant?: boolean;
     mode?: string;
     onSubmitted?: () => void;
+    markProgress?: () => void;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
@@ -360,9 +467,9 @@ export async function mineTargetBlock(
 
   if (options.pos) {
     targetPosition = new Vec3(
-      Math.round(options.pos.x),
-      Math.round(options.pos.y),
-      Math.round(options.pos.z),
+      Math.floor(options.pos.x),
+      Math.floor(options.pos.y),
+      Math.floor(options.pos.z),
     );
   } else if (targetName) {
     const searchDistance = isLogBlock(targetName) ? 32 : 24;
@@ -382,46 +489,54 @@ export async function mineTargetBlock(
   if (!targetPosition) return missing;
 
   const initialBlock = bot.blockAt(targetPosition);
-  if (!initialBlock || initialBlock.name === "air" || initialBlock.name === "cave_air") {
+  if (!initialBlock || isAirBlock(initialBlock.name)) {
     return missing;
   }
   if (targetName && initialBlock.name !== targetName) return missing;
-  if (options.mode && options.mode !== "clear")
+  if (options.mode && options.mode !== "clear") {
     return { ok: false, summary: "Omit mode for harvesting or choose clear at an exact position." };
-  if (options.mode === "clear") {
-    if (
-      !options.pos ||
-      !initialBlock.diggable ||
-      !isDigSafe(bot, targetPosition) ||
-      bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition)
-    )
-      return {
-        ok: false,
-        summary: "Choose a diggable, supported location away from falling material and fluids.",
-      };
-  } else if (!canHarvestBlockDynamic(bot, initialBlock.name)) {
+  }
+  if (options.mode === "clear" && !options.pos) {
+    return { ok: false, summary: "clear mode requires an exact 'pos'." };
+  }
+
+  // Enforce dig safety and underfoot protection in ALL mine modes (never only in `clear`).
+  const registry = getMinecraftRegistry(bot);
+  const isUndiggable =
+    initialBlock.diggable === false || registry.blocksByName[initialBlock.name]?.diggable === false;
+  if (
+    isUndiggable ||
+    !isDigSafe(bot, targetPosition) ||
+    bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition)
+  ) {
+    return {
+      ok: false,
+      summary: "Choose a diggable, supported location away from falling material, fluids, and directly underfoot.",
+    };
+  }
+  if (options.mode !== "clear" && !canHarvestBlockDynamic(bot, initialBlock.name)) {
     return {
       ok: false,
       summary: `Cannot harvest '${initialBlock.name}' with these tools. For deliberate removal without drops use clear at an exact position.`,
     };
   }
 
-  if (bot.entity.position.distanceTo(targetPosition.offset(0.5, 0.5, 0.5)) > 3.6) {
-    const reached = await navigateToGoal(
-      bot,
-      new goals.GoalNear(targetPosition.x, targetPosition.y, targetPosition.z, 2.4),
-      { timeoutMs: 9_000, isCancelled },
-    );
-    if (!reached && bot.entity.position.distanceTo(targetPosition) > 4.6) {
-      unreachable.mark(targetPosition);
-      if (options.pos) {
-        return {
-          ok: false,
-          summary: `Could not reach ${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}).`,
-        };
-      }
-      return missing;
+  const reached = await approachBlockWithinReach(bot, targetPosition, {
+    walkThreshold: 3.6,
+    standDistance: 2.4,
+    maxReach: 4.6,
+    timeoutMs: 9_000,
+    isCancelled,
+  });
+  if (!reached) {
+    if (!isCancelled()) unreachable.mark(targetPosition);
+    if (options.pos) {
+      return {
+        ok: false,
+        summary: `Could not reach ${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}).`,
+      };
     }
+    return missing;
   }
   if (isCancelled() || !bot.entity) return missing;
 
@@ -430,23 +545,26 @@ export async function mineTargetBlock(
   const lastBlockName = freshBlock.name;
 
   await toolPlugin?.equipForBlock(freshBlock).catch(() => {});
-  if (isCancelled()) return missing;
+  if (isCancelled() || !bot.entity) return missing;
   if (
-    options.mode === "clear" &&
-    (!isDigSafe(bot, targetPosition) ||
-      bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition))
-  )
+    !isDigSafe(bot, targetPosition) ||
+    bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition)
+  ) {
     return missing;
+  }
+
   options.onSubmitted?.();
-  await bot.dig(freshBlock);
+  const dug = await digBlockWithTimeout(bot, freshBlock, isCancelled);
+  if (!dug) return missing;
+  options.markProgress?.();
+
   const after = bot.blockAt(targetPosition);
   if (!after || after.name === freshBlock.name) return missing;
 
-  // Pickups have their own observed target. Never walk into the newly opened cell.
   if (shouldReplant && Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, lastBlockName)) {
     const seedName = CROP_REPLANT_SEED[lastBlockName];
     if (seedName) {
-      if (!isCancelled()) await syncInventoryWithServer(bot);
+      if (!isCancelled()) await syncInventoryWithServer(bot, 180);
       const seedItem = bot.inventory.items().find((item) => item.name === seedName);
       const soilBlock = bot.blockAt(targetPosition.offset(0, -1, 0));
       const openAir = bot.blockAt(targetPosition);
@@ -456,7 +574,7 @@ export async function mineTargetBlock(
         soilBlock &&
         (soilBlock.name === "farmland" || soilBlock.name === "soul_sand") &&
         openAir &&
-        openAir.name === "air"
+        isAirBlock(openAir.name)
       ) {
         await bot.equip(seedItem, "hand").catch(() => {});
         if (isCancelled()) return missing;

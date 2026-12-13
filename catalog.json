@@ -81,7 +81,7 @@
             },
             "max_rate_hz_override": 5
           },
-          "remote_launch_command": "npx -y @omachine/body-minecraft --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OM_BODY_TOKEN"
+          "remote_launch_command": "npx -y @omachine/body-minecraft --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OMACHINE_BODY_TOKEN"
         }
       ]
     },
@@ -118,7 +118,7 @@
             },
             "max_rate_hz_override": 10
           },
-          "remote_launch_command": "uv run --directory bodies/libero-kitchen om-body-libero-kitchen --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OM_BODY_TOKEN"
+          "remote_launch_command": "uv run --directory bodies/libero-kitchen om-body-libero-kitchen --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OMACHINE_BODY_TOKEN"
         },
         {
           "kind": "stdio",
@@ -201,7 +201,7 @@
             },
             "max_rate_hz_override": 5
           },
-          "remote_launch_command": "uv run --directory bodies/template-python om-body-template-python --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OM_BODY_TOKEN"
+          "remote_launch_command": "uv run --directory bodies/template-python om-body-template-python --transport reverse-ws --ws-url {{ws_url}} --body-id {{body_id}} --token-env OMACHINE_BODY_TOKEN"
         }
       ]
     }

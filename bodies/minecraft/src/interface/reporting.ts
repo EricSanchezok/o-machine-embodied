@@ -2,19 +2,27 @@
  * Interface (`interface/reporting.ts`) — Single `om-body/0-beta` `body.event` reporter for
  * `@omachine/body-minecraft`.
  *
- * Responsibility: Debounce and emit ordered public conversations, server system
- * notices (`server_notice_N` with 8 s auth-block cooldown), low-health warnings, death alerts,
- * and unexpected disconnect alerts in full compliance with Spec 0001 (pure factual reporting
- * without prescriptive follow-up guidance).
+ * Responsibility: Debounce and emit ordered public conversations (with mutex + bounded offline
+ * buffer), server system notices (fixed `server_notice` code + automatic batch rescheduling),
+ * low-health warnings, dedicated `avatar_died` alerts, and factual unexpected disconnect alerts
+ * in full compliance with Spec 0001.
  * Non-responsibility: Does NOT decode/classify raw Mineflayer messages (`observation/ingest/chat.ts`)
  * or send outgoing Minecraft commands (`action/skills/chat.ts`).
  */
 
 import { randomUUID } from "node:crypto";
-import { type BodySessionHandle, type Utterance, unixNowMs } from "@omachine/body-sdk";
+import {
+  type BodyEvent,
+  type BodySessionHandle,
+  type Utterance,
+  unixNowMs,
+} from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
 import type { SystemMessageKind } from "../observation/decode/commands.js";
+
+const MAX_PENDING_PLAYER_LINES = 64;
+const MAX_PENDING_SYSTEM_NOTICES = 32;
 
 export interface BodyReporterHost {
   getBot(): Bot | null;
@@ -26,14 +34,24 @@ export interface BodyReporterHost {
 export class BodyReporter {
   private pendingPlayerLines: Utterance[] = [];
   private playerFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushingChat = false;
   private batchId = randomUUID();
 
   private pendingSystemNotices: Array<{ kind: SystemMessageKind; text: string }> = [];
   private systemNoticeTimer: ReturnType<typeof setTimeout> | null = null;
-  private systemNoticeSequence = 0;
   private lastAuthBlockedAlertMs = 0;
 
   constructor(private readonly host: BodyReporterHost) {}
+
+  private emitEventSafely(payload: BodyEvent): void {
+    const session = this.host.getActiveSession();
+    if (!session) return;
+    void Promise.resolve(session.emitEvent(payload)).catch((error) => {
+      this.host.log(
+        `emitEvent(${payload.event_kind}) failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
 
   clearPendingTimers(): void {
     this.clearPlayerChatTimer();
@@ -46,6 +64,7 @@ export class BodyReporter {
       this.playerFlushTimer = null;
     }
     this.pendingPlayerLines = [];
+    this.flushingChat = false;
     this.batchId = randomUUID();
   }
 
@@ -59,18 +78,22 @@ export class BodyReporter {
 
   queuePlayerChat(line: Utterance): void {
     this.pendingPlayerLines.push(line);
+    if (this.pendingPlayerLines.length > MAX_PENDING_PLAYER_LINES) {
+      this.pendingPlayerLines.splice(0, this.pendingPlayerLines.length - MAX_PENDING_PLAYER_LINES);
+    }
     this.scheduleSpeech(300);
   }
 
-  private scheduleSpeech(delay: number): void {
-    this.playerFlushTimer ??= setTimeout(() => {
+  private scheduleSpeech(delayMs: number): void {
+    if (this.playerFlushTimer) return;
+    this.playerFlushTimer = setTimeout(() => {
       this.playerFlushTimer = null;
       void this.flushPendingPlayerChat();
-    }, delay);
+    }, delayMs);
   }
 
   reportPrivateNotice(): void {
-    void this.host.getActiveSession()?.emitEvent({
+    this.emitEventSafely({
       event_kind: "alert",
       code: "private_notice",
       urgency: "normal",
@@ -87,17 +110,23 @@ export class BodyReporter {
     }
     if (!this.pendingSystemNotices.some((notice) => notice.text === text)) {
       this.pendingSystemNotices.push({ kind, text });
+      if (this.pendingSystemNotices.length > MAX_PENDING_SYSTEM_NOTICES) {
+        this.pendingSystemNotices.shift();
+      }
     }
-    if (!this.systemNoticeTimer) {
-      this.systemNoticeTimer = setTimeout(() => {
-        this.systemNoticeTimer = null;
-        this.flushSystemNotices();
-      }, 800);
-    }
+    this.scheduleSystemNoticeFlush(800);
+  }
+
+  private scheduleSystemNoticeFlush(delayMs: number): void {
+    if (this.systemNoticeTimer) return;
+    this.systemNoticeTimer = setTimeout(() => {
+      this.systemNoticeTimer = null;
+      this.flushSystemNotices();
+    }, delayMs);
   }
 
   reportMilestone(evidence: string): void {
-    void this.host.getActiveSession()?.emitEvent({
+    this.emitEventSafely({
       event_kind: "alert",
       code: "activity_threshold",
       urgency: "normal",
@@ -110,19 +139,22 @@ export class BodyReporter {
   }
 
   reportLowHealth(health: number, threatNote: string): void {
-    void this.host.getActiveSession()?.emitEvent({
+    this.emitEventSafely({
       event_kind: "alert",
       code: "low_health_danger",
-      urgency: health <= 4 ? "urgent" : "high",
+      urgency: "high",
       halt_cerebellum: false,
       summary: `Low health warning (${Math.round(health)}/20 HP, ${threatNote}).`,
     });
   }
 
   reportDeath(): void {
-    void this.host.getActiveSession()?.emitEvent({
+    // Dedicated `avatar_died` code so a prior low-health cooldown never swallows death alerts,
+    // using `urgency: "high", halt_cerebellum: true` to soft-pause cleanly without locking
+    // the hardware-style `operator_safety_locked` interlock.
+    this.emitEventSafely({
       event_kind: "alert",
-      code: "low_health_danger",
+      code: "avatar_died",
       urgency: "high",
       halt_cerebellum: true,
       summary:
@@ -131,19 +163,24 @@ export class BodyReporter {
   }
 
   reportUnexpectedDisconnect(previousServer: string | null, detail: string): void {
-    void this.host.getActiveSession()?.emitEvent({
+    this.emitEventSafely({
       event_kind: "alert",
       code: "server_disconnected",
       urgency: "high",
       halt_cerebellum: true,
-      summary: `Disconnected from ${previousServer ?? "server"}: ${detail}. Avatar is now in Lobby; inspect server_status() or call join_server to reconnect if appropriate.`,
+      summary: `Disconnected from ${previousServer ?? "server"}: ${detail}. Avatar returned to Lobby.`,
     });
   }
 
   private async flushPendingPlayerChat(): Promise<void> {
+    if (this.flushingChat || this.pendingPlayerLines.length === 0) return;
     const session = this.host.getActiveSession();
-    if (!this.pendingPlayerLines.length) return;
-    if (!session) return this.scheduleSpeech(500);
+    if (!session) {
+      this.scheduleSpeech(500);
+      return;
+    }
+
+    this.flushingChat = true;
     const batch_id = this.batchId;
     const lines = this.pendingPlayerLines.slice(0, 12);
     try {
@@ -153,14 +190,22 @@ export class BodyReporter {
         lines,
         pending: this.pendingPlayerLines.length > lines.length,
       });
-    } catch {
+      if (this.batchId !== batch_id) return;
+      this.batchId = randomUUID();
+      this.pendingPlayerLines.splice(0, lines.length);
+    } catch (error) {
+      this.host.log(
+        `dialogue flush failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
       if (this.batchId === batch_id) this.scheduleSpeech(500);
       return;
+    } finally {
+      this.flushingChat = false;
     }
-    if (this.batchId !== batch_id) return;
-    this.batchId = randomUUID();
-    this.pendingPlayerLines.splice(0, lines.length);
-    if (this.pendingPlayerLines.length) this.scheduleSpeech(0);
+
+    if (this.pendingPlayerLines.length > 0) {
+      this.scheduleSpeech(0);
+    }
   }
 
   private flushSystemNotices(): void {
@@ -170,15 +215,17 @@ export class BodyReporter {
     if (hasAuthBlocked) {
       this.lastAuthBlockedAlertMs = unixNowMs();
     }
-    this.systemNoticeSequence += 1;
     const joinedText = batch.map((notice) => notice.text).join(" | ");
-    this.host.log(`server notice #${this.systemNoticeSequence}`);
-    void this.host.getActiveSession()?.emitEvent({
+    this.host.log(`server notice (${batch.length} line(s))`);
+    this.emitEventSafely({
       event_kind: "alert",
-      code: `server_notice_${this.systemNoticeSequence}`,
+      code: "server_notice",
       urgency: "high",
       halt_cerebellum: false,
       summary: `Server system notice: ${joinedText}`,
     });
+    if (this.pendingSystemNotices.length > 0) {
+      this.scheduleSystemNoticeFlush(800);
+    }
   }
 }

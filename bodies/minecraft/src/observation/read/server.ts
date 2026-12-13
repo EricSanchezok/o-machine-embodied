@@ -64,10 +64,12 @@ export function readCommandNodes(store: ObservationStore, query?: string) {
   if (!tree?.nodes) return [];
   const nodes = tree.nodes;
   const root = tree.rootIndex ?? 0;
-  const included = new Set<number>([root]);
-  const queue = (nodes[root]?.children ?? []).filter(
+  const matchingChildren = (nodes[root]?.children ?? []).filter(
     (i) => !query || nodes[i]?.extraNodeData?.name?.toLowerCase().includes(query.toLowerCase()),
   );
+  if (query && matchingChildren.length === 0) return [];
+  const included = new Set<number>([root]);
+  const queue = [...matchingChildren];
   for (let i = 0; i < queue.length; i++) {
     const index = queue[i]!;
     const node = nodes[index];

@@ -55,6 +55,62 @@ export function readChanges(
           z * 16 + 16 > region.min.z,
       );
     }
+    if (kind === "multi_block_change") {
+      const section = data.chunkCoordinates as
+        | { x?: number; y?: number; z?: number }
+        | undefined;
+      if (
+        section &&
+        typeof section.x === "number" &&
+        typeof section.y === "number" &&
+        typeof section.z === "number"
+      ) {
+        const baseX = section.x * 16;
+        const baseY = section.y * 16;
+        const baseZ = section.z * 16;
+        const records = Array.isArray(data.records) ? data.records : [];
+        if (records.length > 0) {
+          return records.some((entry) => {
+            if (typeof entry === "number" || typeof entry === "bigint" || typeof entry === "string") {
+              try {
+                const low = Number(BigInt(entry) & 0xfffn);
+                const lx = (low >> 8) & 0xf;
+                const lz = (low >> 4) & 0xf;
+                const ly = low & 0xf;
+                return within({ x: baseX + lx, y: baseY + ly, z: baseZ + lz });
+              } catch {
+                return false;
+              }
+            }
+            if (entry && typeof entry === "object") {
+              const rec = entry as {
+                x?: number;
+                y?: number;
+                z?: number;
+                horizontalPos?: number;
+              };
+              if (typeof rec.x === "number" && typeof rec.y === "number" && typeof rec.z === "number") {
+                return within(rec);
+              }
+              if (typeof rec.horizontalPos === "number" && typeof rec.y === "number") {
+                const lx = (rec.horizontalPos >> 4) & 0xf;
+                const lz = rec.horizontalPos & 0xf;
+                return within({ x: baseX + lx, y: rec.y, z: baseZ + lz });
+              }
+            }
+            return false;
+          });
+        }
+        return (
+          baseX < region.max.x &&
+          baseX + 16 > region.min.x &&
+          baseY < region.max.y &&
+          baseY + 16 > region.min.y &&
+          baseZ < region.max.z &&
+          baseZ + 16 > region.min.z
+        );
+      }
+    }
     // Raw map-pixel, border and chunk coordinates do not describe block positions.
     const coords =
       data.pos ??

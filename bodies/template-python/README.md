@@ -18,7 +18,7 @@ om embodied body add template_body --transport stdio \
 # Mode 2: Reverse WebSocket (for remote / NAT-behind devices)
 om embodied body add template_body
 om embodied body token-create template_body
-export OM_BODY_TOKEN="<minted-token>"
+export OMACHINE_BODY_TOKEN="<minted-token>"
 uv run --directory bodies/template-python om-body-template \
-  --transport reverse-ws --ws-url ws://127.0.0.1:9470/v1/body --token-env OM_BODY_TOKEN
+  --transport reverse-ws --ws-url ws://127.0.0.1:9470/v1/body --token-env OMACHINE_BODY_TOKEN
 ```

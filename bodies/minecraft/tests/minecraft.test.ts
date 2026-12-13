@@ -58,7 +58,7 @@ import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
-import { selectExploreDirections } from "../src/projection/salience.js";
+import { extractRecentKeywords } from "../src/projection/salience.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
 import { createFakeBot } from "./fixtures/world.js";
@@ -127,12 +127,16 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(getSmeltOutput("red_terracotta")).toBe("red_glazed_terracotta");
     expect(getSmeltOutput("raw_copper")).toBe("copper_ingot");
 
-    // Interactable classification handles doors, chests, beds, levers, buttons, bells, and plugin waystones.
+    // Interactable classification handles real vanilla interactables while rejecting fake noise/plugin hardcodes.
     expect(classifyInteractableBlock("acacia_door")).toBe("door");
     expect(classifyInteractableBlock("barrel")).toBe("container");
+    expect(classifyInteractableBlock("hopper")).toBe("container");
     expect(classifyInteractableBlock("red_bed")).toBe("bed");
     expect(classifyInteractableBlock("lever")).toBe("switch");
-    expect(classifyInteractableBlock("waystone")).toBe("generic");
+    expect(classifyInteractableBlock("farmland")).toBeNull();
+    expect(classifyInteractableBlock("flower_pot")).toBeNull();
+    expect(classifyInteractableBlock("tnt")).toBeNull();
+    expect(classifyInteractableBlock("waystone")).toBeNull();
 
     // Full 803+ recipe catalog finds non-whitelisted items + merges server-pushed custom recipes!
     const serverRecipes = new DynamicRecipeRegistry();
@@ -321,7 +325,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
   it("protects vision token budgets in resolveRequestedStreams and maps Minecraft sky atmosphere accurately", () => {
     expect(resolveRequestedStreams([])).toEqual(["pov_first_person"]);
-    expect(resolveRequestedStreams(["pov_rgb"])).toEqual(["pov_first_person"]);
+    expect(resolveRequestedStreams(["pov_rgb"])).toEqual([]);
     expect(resolveRequestedStreams(["pov_overview", "pov_surround", "invalid_cam"])).toEqual([
       "pov_overview",
       "pov_surround",
@@ -785,7 +789,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       );
       expect(events).toContainEqual(
         expect.objectContaining({
-          code: "server_notice_1",
+          code: "server_notice",
           summary: `Server system notice: ${notice}`,
         }),
       );
@@ -795,7 +799,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       await vi.advanceTimersByTimeAsync(800);
       expect(emitEvent).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          code: "server_notice_2",
+          code: "server_notice",
           summary: `Server system notice: ${blocked}`,
         }),
       );
@@ -808,7 +812,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       await vi.advanceTimersByTimeAsync(800);
       expect(emitEvent).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          code: "server_notice_3",
+          code: "server_notice",
         }),
       );
     } finally {
@@ -900,23 +904,22 @@ describe("@omachine/body-minecraft v0.5", () => {
     });
     expect(afterRespawn.options.map((o) => o.id)).not.toContain("interact:white_bed:2,64,0");
 
-    const spread = selectExploreDirections(
-      {
-        N: "open_terrain",
-        NE: "open_terrain",
-        E: "trees",
-        SE: "open_terrain",
-        S: "stone_or_cave",
-        SW: "water",
-        W: "built_structure",
-        NW: "open_terrain",
-      },
-      4,
-    ).map(([d]) => d);
-    expect(spread).toHaveLength(4);
-    expect(spread).toContain("W");
-    expect(spread).toContain("E");
-    expect(spread).not.toContain("SW");
+    // Keyword extraction strips English stop-words (`one`, `and`, `air`) and retains CJK tokens.
+    const keywords = extractRecentKeywords(
+      [
+        {
+          timestampMs: Date.now(),
+          text: "Eric: bring one iron sword and 橡木木板 please",
+          isPlayerChat: true,
+        },
+      ],
+      Date.now(),
+    );
+    expect(keywords).toContain("iron");
+    expect(keywords).toContain("sword");
+    expect(keywords).toContain("橡木木板");
+    expect(keywords).not.toContain("one");
+    expect(keywords).not.toContain("and");
   });
 
   it("captures live action_bar into HUD without alert spam while alerting on auth blocks", async () => {
@@ -943,7 +946,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     await new Promise((r) => setTimeout(r, 950));
     expect(emittedEvents).toHaveLength(1);
-    expect(String(emittedEvents[0]?.["code"])).toMatch(/^server_notice_\d+$/);
+    expect(String(emittedEvents[0]?.["code"])).toBe("server_notice");
   });
 
   it("decouples cinema follow-cam azimuth from rapid bot head-whip and computes chunk-safe travel relays", () => {

@@ -107,7 +107,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "server_status",
       effect: { type: "read_only" },
       description:
-        "Read-only compact snapshot of connection status, coordinates, vitals, inventory totals, online_players, recently advertised commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
+        "Read-only compact snapshot of connection status, coordinates, vitals, breathing, threats, gear, inventory totals, online_players, recently advertised commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
       params_schema: {
         type: "object",
         properties: {},
@@ -197,6 +197,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
               "use",
               "move_to",
               "window",
+              "look",
+              "defend",
             ],
             description: "Atomic physical action to execute.",
           },
@@ -266,6 +268,14 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "string",
             description:
               "Optional item to hold in hand before action='interact' (e.g. 'wheat' to breed cows, 'bucket' to milk).",
+          },
+          yaw: {
+            type: "number",
+            description: "Target horizontal look yaw in radians for action='look'.",
+          },
+          pitch: {
+            type: "number",
+            description: "Target vertical look pitch in radians for action='look'.",
           },
         },
         additionalProperties: false,

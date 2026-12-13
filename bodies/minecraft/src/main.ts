@@ -4,9 +4,9 @@
  *
  * Supports:
  *   --transport reverse-ws | stdio          (default: reverse-ws)
- *   --ws-url <ws://host:9470/v1/body>
- *   --body-id <id>                          (default: minecraft)
- *   --token-env <ENV_VAR>                   (default: OM_BODY_TOKEN)
+ *   --ws-url <ws://host:9470/v1/body>       (env: OMACHINE_BODY_WS_URL)
+ *   --body-id <id>                          (default: minecraft; env: OMACHINE_BODY_ID)
+ *   --token-env <ENV_VAR>                   (default: OMACHINE_BODY_TOKEN)
  *   --profiles-file <path>
  *   --viewer-port <port>                    (optional live 3D prismarine-viewer HTTP port)
  *   --camera first_person|overview|third_person|orbit_overview
@@ -15,7 +15,6 @@
  *   --chrome-bin <path>                     (explicit Chrome/Chromium path for built-in vision)
  */
 
-import { existsSync, readFileSync } from "node:fs";
 import {
   resolveBearerToken,
   ReverseWsClient,
@@ -35,18 +34,16 @@ function parseCliArgs(argv: string[]): {
   defaultCamera: ViewerCameraMode;
   enableVision: boolean;
   chromeBin?: string;
-  povImageFile?: string;
 } {
   let transport: "reverse-ws" | "stdio" = "reverse-ws";
-  let wsUrl = process.env["OM_WS_URL"] ?? "ws://127.0.0.1:9470/v1/body";
-  let bodyId = process.env["OM_BODY_ID"] ?? "minecraft";
-  let tokenEnv = "OM_BODY_TOKEN";
+  let wsUrl = process.env["OMACHINE_BODY_WS_URL"] ?? "ws://127.0.0.1:9470/v1/body";
+  let bodyId = process.env["OMACHINE_BODY_ID"] ?? "minecraft";
+  let tokenEnv = "OMACHINE_BODY_TOKEN";
   let profilesFile: string | undefined;
   let viewerPort: number | undefined;
   let defaultCamera: ViewerCameraMode = "first_person";
   let enableVision = true;
   let chromeBin: string | undefined;
-  let povImageFile: string | undefined;
 
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -56,6 +53,8 @@ function parseCliArgs(argv: string[]): {
         if (nextValue === "reverse-ws" || nextValue === "stdio") {
           transport = nextValue;
           index++;
+        } else {
+          throw new Error(`Invalid --transport '${String(nextValue)}' (expected reverse-ws|stdio).`);
         }
         break;
       case "--ws-url":
@@ -82,12 +81,18 @@ function parseCliArgs(argv: string[]): {
           index++;
         }
         break;
-      case "--viewer-port":
-        if (nextValue) {
-          viewerPort = Number.parseInt(nextValue, 10);
-          index++;
+      case "--viewer-port": {
+        if (!nextValue || !/^\d+$/.test(nextValue)) {
+          throw new Error(`Invalid --viewer-port '${String(nextValue)}' (expected integer 0..65535).`);
         }
+        const parsed = Number.parseInt(nextValue, 10);
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65_535) {
+          throw new Error(`--viewer-port ${parsed} out of valid range 0..65535.`);
+        }
+        viewerPort = parsed;
+        index++;
         break;
+      }
       case "--camera":
         if (
           nextValue === "first_person" ||
@@ -97,6 +102,10 @@ function parseCliArgs(argv: string[]): {
         ) {
           defaultCamera = nextValue;
           index++;
+        } else {
+          throw new Error(
+            `Invalid --camera '${String(nextValue)}' (expected first_person|overview|third_person|orbit_overview).`,
+          );
         }
         break;
       case "--first-person":
@@ -108,12 +117,6 @@ function parseCliArgs(argv: string[]): {
       case "--chrome-bin":
         if (nextValue) {
           chromeBin = nextValue;
-          index++;
-        }
-        break;
-      case "--pov-image-file":
-        if (nextValue) {
-          povImageFile = nextValue;
           index++;
         }
         break;
@@ -136,7 +139,6 @@ function parseCliArgs(argv: string[]): {
     defaultCamera,
     enableVision,
     chromeBin,
-    povImageFile,
   };
 }
 
@@ -149,21 +151,20 @@ async function main(): Promise<void> {
     defaultCamera: options.defaultCamera,
     enableVision: options.enableVision,
     chromeBin: options.chromeBin,
-    povCaptureFn: options.povImageFile
-      ? async () => {
-          const imagePath = options.povImageFile!;
-          if (!existsSync(imagePath)) return null;
-          return readFileSync(imagePath);
-        }
-      : undefined,
   });
 
   const abortController = new AbortController();
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     abortController.abort();
-    void adapter.leaveServer("process shutdown").finally(() => {
-      process.exit(0);
-    });
+    void adapter
+      .leaveServer("process shutdown")
+      .catch(() => {})
+      .finally(() => {
+        process.exit(0);
+      });
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

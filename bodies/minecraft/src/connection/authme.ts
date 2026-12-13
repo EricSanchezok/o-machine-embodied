@@ -2,8 +2,9 @@
  * Connection (`connection/authme.ts`) — Silent AuthMeReloaded `/register` and `/login`
  * handshake for offline-mode Minecraft servers.
  *
- * Responsibility: Register the server password with `SecretRedactor`, replay early join prompts,
- * silently dispatch `/register` or `/login`, and confirm authentication success or failure.
+ * Responsibility: Register the server password with `SecretRedactor`, replay early join system
+ * prompts, silently dispatch `/register` or `/login` ONLY in response to genuine system prompts,
+ * and confirm authentication success, rejection, or disconnect.
  * Non-responsibility: Does NOT persist credentials (`connection/profiles.ts`), manage Mineflayer
  * bot lifecycle (`connection/session.ts`), or emit `om-body` events.
  */
@@ -24,11 +25,31 @@ const AUTH_SUCCESS_PATTERN =
   /successfully (registered|logged in)|successful login|already logged in|登录成功|注册成功|welcome back/i;
 const AUTH_FAILURE_PATTERN =
   /wrong password|invalid password|密码错误|incorrect password|max number of registration/i;
+const PLAYER_CHAT_PREFIX_PATTERN =
+  /^(?:<[A-Za-z0-9_]{1,32}>|(?:\[[^\]\n]{1,32}\]\s+){1,3}(?:<[A-Za-z0-9_]{1,32}>|[A-Za-z0-9_]{1,32})\s*[:»>])\s+/;
 
 /**
- * Waits briefly for AuthMeReloaded prompts on a freshly spawned Mineflayer bot,
- * executes `/register <pwd> <pwd>` or `/login <pwd>` silently (zero password
- * logging), and confirms authentication completion.
+ * Returns true only for server/system announcements, strictly rejecting player chat or whispers
+ * so another player cannot spoof an AuthMe prompt to trigger `/login` or `/register`.
+ */
+export function isAuthMeSystemMessage(
+  rawMessage: string,
+  messagePosition?: string,
+  sender?: unknown,
+): boolean {
+  if (messagePosition === "chat" || messagePosition === "game_info") return false;
+  if (typeof sender === "string" && sender.trim().length > 0 && sender !== "00000000-0000-0000-0000-000000000000") {
+    return false;
+  }
+  const trimmed = rawMessage.trim();
+  if (!trimmed || PLAYER_CHAT_PREFIX_PATTERN.test(trimmed)) return false;
+  return messagePosition === undefined || messagePosition === "system";
+}
+
+/**
+ * Waits briefly for genuine AuthMeReloaded system prompts on a freshly spawned Mineflayer bot,
+ * executes `/register <pwd> <pwd>` or `/login <pwd>` silently (zero password logging), and
+ * confirms authentication completion. Never blindly transmits `/login` on non-AuthMe servers.
  */
 export async function performAuthMeHandshake(
   bot: Bot,
@@ -44,22 +65,44 @@ export async function performAuthMeHandshake(
     let actionTaken: AuthMeResult["actionTaken"] = "none";
     let sentRegister = false;
     let sentLogin = false;
-    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (result: AuthMeResult) => {
       if (settled) return;
       settled = true;
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (fallbackTimer) clearTimeout(fallbackTimer);
       bot.off("messagestr", onMessage);
+      bot.off("end", onEnd);
+      bot.off("kicked", onKicked);
       resolve({
         ...result,
         note: redactor.scrub(result.note),
       });
     };
 
-    const onMessage = (rawMessage: string) => {
+    const onEnd = () => {
+      finish({
+        authenticated: false,
+        actionTaken,
+        note: "Disconnected from server during AuthMe handshake.",
+      });
+    };
+
+    const onKicked = () => {
+      finish({
+        authenticated: false,
+        actionTaken,
+        note: "Kicked by server during AuthMe handshake.",
+      });
+    };
+
+    const onMessage = (
+      rawMessage: string,
+      messagePosition?: string,
+      _jsonMsg?: unknown,
+      sender?: unknown,
+    ) => {
+      if (!isAuthMeSystemMessage(rawMessage, messagePosition, sender)) return;
       const scrubbed = redactor.scrub(rawMessage);
       if (AUTH_FAILURE_PATTERN.test(scrubbed)) {
         finish({
@@ -94,26 +137,19 @@ export async function performAuthMeHandshake(
     };
 
     bot.on("messagestr", onMessage);
+    bot.on("end", onEnd);
+    bot.on("kicked", onKicked);
 
-    // Replay any early join/AuthMe messages captured during the spawn window so we never miss
+    // Replay any early system messages captured during the spawn window so we never miss
     // a fast server prompt that arrived before `spawn` resolved.
     for (const earlyMessage of earlyMessages) {
       if (settled) break;
-      onMessage(earlyMessage);
+      onMessage(earlyMessage, "system");
     }
     if (settled) return;
 
-    // If the server doesn't emit a prompt within 2.5s, proactively try /login once
-    // (covers custom-localized AuthMe plugins or silent servers).
-    fallbackTimer = setTimeout(() => {
-      if (!settled && !sentRegister && !sentLogin) {
-        sentLogin = true;
-        actionTaken = "logged_in";
-        bot.chat(`/login ${password}`);
-      }
-    }, 2_500);
-
-    // If the server has no AuthMe plugin at all, finish gracefully after timeout.
+    // If the server has no AuthMe plugin (never emitted a system prompt), finish gracefully
+    // without leaking `/login <password>` to a non-AuthMe server.
     timeoutTimer = setTimeout(() => {
       finish({
         authenticated: true,

@@ -3,8 +3,8 @@
  * System-2 `act(...)` tool calls and System-1 discrete options.
  *
  * Responsibility: Route atomic action requests (`interact`, `dismount`, `mine`, `place`, `craft`,
- * `smelt`, `chest`, `give`, `drop`, `equip`, `use`, `move_to`, `window`) to `action/skills/*`
- * and record placed beds/stations as landmarks in `WorldRecord`.
+ * `smelt`, `chest`, `give`, `drop`, `equip`, `use`, `move_to`, `window`, `look`, `defend`) to
+ * `action/skills/*`, normalize all block coordinates with `Math.floor`, and record landmarks.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold execution locks, or select targets on behalf of the decision policy.
  */
 
@@ -14,35 +14,42 @@ import { Vec3 } from "vec3";
 
 import { isBedBlock, isContainerBlock, isFurnaceBlock } from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
-import { syncInventoryWithServer } from "./inventory_resync.js";
+import { getMinecraftRegistry } from "../knowledge/registry.js";
 import { countInventoryItem } from "../observation/read/sensors.js";
+import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
+import type { AtomicActionParams } from "../shared/actions.js";
 import type { UnreachableBlocks } from "./reachability.js";
-import { mineTargetBlock, placeBlockAtPosition, findNearbyPlacement } from "./skills/blocks.js";
+import { findNearbyPlacement, mineTargetBlock, placeBlockAtPosition } from "./skills/blocks.js";
+import { engageHostileBurst } from "./skills/combat.js";
+import { interactWithOpenWindow, transferContainerItems } from "./skills/containers.js";
+import { craftRecipeBatches } from "./skills/crafting.js";
+import { operateFurnace } from "./skills/furnace.js";
 import { interactWithWorldTarget } from "./skills/interaction.js";
 import {
-  craftRecipeBatches,
   dropInventoryItem,
   equipSpecificItem,
   giveItemToPlayer,
-  interactWithOpenWindow,
-  operateFurnace,
-  transferContainerItems,
   useEquippedItem,
-} from "./skills/items.js";
+} from "./skills/inventory_ops.js";
 import { navigateToGoal } from "./skills/navigation.js";
 
 const { goals } = pathfinderPkg;
 
-import type { AtomicActionParams } from "../shared/actions.js";
-
 export interface AtomicActionContext {
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
+  store?: ObservationStore;
   isCancelled: () => boolean;
+  markProgress?: () => void;
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;
   onSubmitted?: () => void;
+  onCombatSwing?: (targetPos: { x: number; y: number; z: number }) => void;
+  onArrowShot?: (
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+  ) => void;
   targetChanged?: () => boolean;
 }
 
@@ -50,6 +57,11 @@ export interface AtomicActionOutcome {
   ok: boolean;
   summary: string;
   data?: Record<string, unknown>;
+  deliveryStatus?: "confirmed_received" | "tossed_uncollected";
+}
+
+function floorPos(pos: { x: number; y: number; z: number }): Vec3 {
+  return new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
 }
 
 /**
@@ -63,27 +75,33 @@ export async function executeAtomicAction(
   if (!bot.entity) {
     return { ok: false, summary: "Not connected to a Minecraft server." };
   }
-  const { isCancelled, worldRecord, unreachable } = context;
+  const { isCancelled, worldRecord, unreachable, store, markProgress } = context;
 
-  // Wake cleanly from bed before executing physical actions other than resting in bed.
-  if (bot.isSleeping && params.action !== "interact") {
+  // Check cancellation BEFORE waking from bed so cancelled calls never have side effects.
+  if (isCancelled()) return { ok: false, summary: "Action interrupted." };
+
+  if (bot.isSleeping && params.action !== "interact" && params.action !== "look") {
     await bot.wake().catch(() => {});
+    if (isCancelled()) return { ok: false, summary: "Action interrupted." };
   }
 
-  if (isCancelled()) return { ok: false, summary: "Action interrupted." };
   if (
     params.count !== undefined &&
     (!Number.isInteger(params.count) || params.count < 1 || params.count > 64)
-  )
+  ) {
     return { ok: false, summary: "Choose a positive whole count up to 64." };
-  if (params.action === "mine" && (params.count ?? 1) > 1)
+  }
+  if (params.action === "mine" && (params.count ?? 1) > 1) {
     return {
       ok: false,
       summary:
         "Mine one block at a time. For sustained gathering, agree on the material, quantity and when to stop.",
     };
-  if (params.action === "chest" && params.mode !== "inspect" && (!params.pos || !params.target))
+  }
+  if (params.action === "chest" && params.mode !== "inspect" && (!params.pos || !params.target)) {
     return { ok: false, summary: "Choose an exact container position and item to transfer." };
+  }
+
   switch (params.action) {
     case "dismount": {
       const mountedVehicle = (bot as unknown as { vehicle?: unknown }).vehicle;
@@ -92,6 +110,86 @@ export async function executeAtomicAction(
       }
       await bot.dismount();
       return { ok: true, summary: "Dismounted cleanly." };
+    }
+
+    case "look": {
+      if (typeof params.yaw === "number" && Number.isFinite(params.yaw)) {
+        const pitch =
+          typeof params.pitch === "number" && Number.isFinite(params.pitch) ? params.pitch : 0;
+        await bot.look(params.yaw, pitch, true);
+        return {
+          ok: true,
+          summary: `Looked to yaw=${params.yaw.toFixed(2)}, pitch=${pitch.toFixed(2)}.`,
+          data: { yaw: params.yaw, pitch },
+        };
+      }
+      if (params.player) {
+        const playerEntity = bot.players[params.player]?.entity;
+        if (!playerEntity) {
+          return { ok: false, summary: `Player '${params.player}' is not visible nearby.` };
+        }
+        await bot.lookAt(playerEntity.position.offset(0, (playerEntity.height ?? 1.8) * 0.88, 0), true);
+        return { ok: true, summary: `Looked at player ${params.player}.` };
+      }
+      if (params.entity_id !== undefined) {
+        const entity = bot.entities[params.entity_id];
+        if (!entity) {
+          return { ok: false, summary: `Entity id=${params.entity_id} is not visible nearby.` };
+        }
+        await bot.lookAt(entity.position.offset(0, (entity.height ?? 1.4) * 0.7, 0), true);
+        return { ok: true, summary: `Looked at ${entity.name ?? "entity"} (id=${entity.id}).` };
+      }
+      if (params.pos) {
+        const target = new Vec3(params.pos.x, params.pos.y, params.pos.z);
+        await bot.lookAt(target, true);
+        return {
+          ok: true,
+          summary: `Looked toward (${params.pos.x}, ${params.pos.y}, ${params.pos.z}).`,
+        };
+      }
+      return { ok: false, summary: "look requires 'yaw' (and optional 'pitch'), 'pos', 'player', or 'entity_id'." };
+    }
+
+    case "defend": {
+      let targetEntity =
+        params.entity_id !== undefined ? bot.entities[params.entity_id] : undefined;
+      if (!targetEntity && params.target) {
+        const origin = bot.entity.position;
+        targetEntity = Object.values(bot.entities ?? {})
+          .filter(
+            (e) =>
+              Boolean(e) &&
+              e.isValid &&
+              e !== bot.entity &&
+              e.name === params.target &&
+              e.position.distanceTo(origin) <= 20,
+          )
+          .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0];
+      }
+      if (!targetEntity || !targetEntity.isValid) {
+        return {
+          ok: false,
+          summary: `No hostile target '${params.target ?? String(params.entity_id ?? "")}' visible nearby.`,
+        };
+      }
+      const mobName = targetEntity.name ?? params.target ?? "hostile";
+      const engaged = await engageHostileBurst(bot, {
+        entityId: targetEntity.id,
+        mobName,
+        isCancelled,
+        callbacks: {
+          markProgress,
+          onCombatSwing: context.onCombatSwing,
+          onArrowShot: context.onArrowShot,
+        },
+      });
+      return {
+        ok: engaged,
+        summary: engaged
+          ? `Engaged ${mobName} (id=${targetEntity.id}). Recheck nearby threats.`
+          : `Could not engage ${mobName} (id=${targetEntity.id}).`,
+        data: { entity_id: targetEntity.id, target: mobName },
+      };
     }
 
     case "move_to": {
@@ -116,31 +214,45 @@ export async function executeAtomicAction(
 
       const arrivalRange = params.player ? 2.4 : 1.5;
       const cell = destination.floored();
-      // GoalNear compares integer nodes, so a node on a different floor can
-      // satisfy it before the avatar has climbed a step.
+      const cellBlock = bot.blockAt(cell);
+      const headBlock = bot.blockAt(cell.offset(0, 1, 0));
+      const supportBlock = bot.blockAt(cell.offset(0, -1, 0));
+      const isFluidCell = cellBlock?.name === "water" || cellBlock?.name === "lava";
+      const isSlabFoot = Boolean(
+        cellBlock?.name.endsWith("_slab") || supportBlock?.name.endsWith("_slab"),
+      );
       const standHere =
         !params.player &&
-        bot.blockAt(cell)?.boundingBox === "empty" &&
-        bot.blockAt(cell.offset(0, 1, 0))?.boundingBox === "empty" &&
-        bot.blockAt(cell.offset(0, -1, 0))?.boundingBox === "block";
+        !isFluidCell &&
+        !isSlabFoot &&
+        cellBlock?.boundingBox === "empty" &&
+        headBlock?.boundingBox === "empty" &&
+        supportBlock?.boundingBox === "block";
       const goal = standHere
         ? new goals.GoalBlock(cell.x, cell.y, cell.z)
         : new goals.GoalNear(destination.x, destination.y, destination.z, arrivalRange);
+
       await navigateToGoal(bot, goal, { timeoutMs: 10_000, isCancelled });
       const currentPosition = bot.entity.position;
       if (params.player) {
         const player = bot.players[params.player]?.entity;
-        if (!player)
+        if (!player) {
           return {
             ok: false,
             summary: "The player left sight. The last position cannot confirm arrival.",
           };
+        }
         destination = player.position;
       }
       const distance = currentPosition.distanceTo(destination);
       const distanceMeters = Number(distance.toFixed(1));
       const feetCell = currentPosition.floored();
-      const targetCellReached = feetCell.equals(destination.floored());
+      const targetCellReached =
+        feetCell.equals(destination.floored()) ||
+        (isSlabFoot &&
+          feetCell.x === cell.x &&
+          feetCell.z === cell.z &&
+          Math.abs(currentPosition.y - destination.y) <= 0.65);
       const arrived = !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
       return {
         ok: arrived,
@@ -164,7 +276,9 @@ export async function executeAtomicAction(
         mode: params.mode,
         item: params.held_item,
         onSubmitted: context.onSubmitted,
+        markProgress,
         worldRecord,
+        store,
         unreachable,
         isCancelled,
       });
@@ -174,10 +288,12 @@ export async function executeAtomicAction(
         mode: params.mode,
         targetChanged: context.targetChanged,
         onSubmitted: context.onSubmitted,
+        markProgress,
         target: params.target,
         count: params.count,
         pos: params.pos,
         worldRecord,
+        store,
         unreachable,
         isCancelled,
       });
@@ -189,6 +305,7 @@ export async function executeAtomicAction(
         replant: params.replant,
         mode: params.mode,
         onSubmitted: context.onSubmitted,
+        markProgress,
         unreachable,
         isCancelled,
       });
@@ -198,7 +315,6 @@ export async function executeAtomicAction(
       if (!itemName) {
         return { ok: false, summary: "place requires 'target' (item name from inventory)." };
       }
-      await syncInventoryWithServer(bot);
       if (countInventoryItem(bot, itemName) === 0) {
         return { ok: false, summary: `No '${itemName}' in inventory to place.` };
       }
@@ -212,25 +328,27 @@ export async function executeAtomicAction(
       if (
         (itemName.endsWith("_bed") && params.properties?.part === "head") ||
         (itemName.endsWith("_door") && params.properties?.half === "upper")
-      )
+      ) {
         return {
           ok: false,
           summary:
             "Place a bed at the foot or a door at its lower half. Leave space for both blocks.",
         };
+      }
       const placedPosition = params.pos
-        ? new Vec3(Math.round(params.pos.x), Math.round(params.pos.y), Math.round(params.pos.z))
+        ? floorPos(params.pos)
         : findNearbyPlacement(
             bot,
             itemName,
             params.properties?.facing === undefined ? undefined : String(params.properties.facing),
           );
-      if (!placedPosition)
+      if (!placedPosition) {
         return {
           ok: false,
           summary:
             "No clear supported space nearby. Inspect the site before choosing another location.",
         };
+      }
       const placed = await placeBlockAtPosition(
         bot,
         placedPosition,
@@ -238,12 +356,14 @@ export async function executeAtomicAction(
         isCancelled,
         context.onSubmitted,
         params.properties,
+        markProgress,
       );
-      if (!placed)
+      if (!placed) {
         return {
           ok: false,
           summary: `Could not confirm '${itemName}' at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z}). Check support, clearance, orientation and inventory before retrying.`,
         };
+      }
       recordPlacedLandmark(worldRecord, itemName, placedPosition);
       context.onCue?.(
         `Placed ${itemName} at (${placedPosition.x},${placedPosition.y},${placedPosition.z})`,
@@ -272,6 +392,11 @@ export async function executeAtomicAction(
         isCancelled,
         context.onSubmitted,
         params.ingredients,
+        {
+          serverRecipes: store?.serverRecipes.list(),
+          itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
+          markProgress,
+        },
       );
       context.onCue?.(`Crafted ${itemName} (+${result.delta}, total=${result.total})`);
       return {
@@ -287,22 +412,30 @@ export async function executeAtomicAction(
     }
 
     case "smelt":
-      return operateFurnace(bot, params, context);
+      return operateFurnace(bot, params, {
+        isCancelled,
+        onSubmitted: context.onSubmitted,
+        markProgress,
+        serverRecipes: store?.serverRecipes.list(),
+      });
 
     case "give":
       return giveItemToPlayer(bot, {
         player: params.player,
         target: params.target,
         count: params.count,
+        store,
         isCancelled,
         onCue: context.onCue,
         onGiftTossed: context.onGiftTossed,
         onSubmitted: context.onSubmitted,
+        markProgress,
       });
 
     case "drop":
       return dropInventoryItem(bot, {
         onSubmitted: context.onSubmitted,
+        markProgress,
         isCancelled,
         target: params.target,
         count: params.count,
@@ -314,6 +447,8 @@ export async function executeAtomicAction(
     case "use":
       return useEquippedItem(bot, {
         onSubmitted: context.onSubmitted,
+        markProgress,
+        store,
         target: params.target,
         pos: params.pos,
         isCancelled,
@@ -324,7 +459,9 @@ export async function executeAtomicAction(
         isCancelled,
         mode: params.mode,
         slot: params.slot,
+        store,
         onSubmitted: context.onSubmitted,
+        markProgress,
       });
   }
 }

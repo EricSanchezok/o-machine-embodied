@@ -31,6 +31,7 @@ export interface DeclareCommandsPacket {
 export interface ExtractedCommands {
   commands: string[];
   totalCount: number;
+  truncated?: boolean;
 }
 
 export type SystemMessageKind =
@@ -43,6 +44,10 @@ export interface ClassifiedSystemMessage {
   kind: SystemMessageKind;
   text: string;
 }
+
+const MAX_COMMAND_DFS_VISITS = 8_000;
+const MAX_COMMAND_ENTRIES = 2_000;
+const MAX_COMMAND_DEPTH = 14;
 
 const PLAYER_CHAT_LINE_PATTERN = /^(?:\[Not Secure\]\s*)?<[^>\n]{1,32}>\s+/i;
 const VANILLA_WHISPER_LINE_PATTERN = /^[A-Za-z0-9_]{1,32}\s+whispers to you:/i;
@@ -74,7 +79,7 @@ function getCommandRedirectIndex(node: RawCommandNode | undefined): number | nul
   return hasRedirect ? node.redirectNode : null;
 }
 
-/** Preserve namespaces and all reachable syntax. Redirects are edges, including cycles. */
+/** Preserve namespaces and reachable syntax with deterministic expansion budgets against DAG blowup. */
 export function extractAvailableCommands(
   packet: DeclareCommandsPacket | null | undefined,
 ): ExtractedCommands {
@@ -82,7 +87,19 @@ export function extractAvailableCommands(
   const root = nodes[packet?.rootIndex ?? 0];
   const commands: string[] = [];
   let totalCount = 0;
-  function visit(index: number, prefix: string, ancestors: Set<number>) {
+  let visits = 0;
+  let truncated = false;
+
+  function visit(index: number, prefix: string, ancestors: Set<number>, depth: number) {
+    if (
+      depth > MAX_COMMAND_DEPTH ||
+      visits >= MAX_COMMAND_DFS_VISITS ||
+      commands.length >= MAX_COMMAND_ENTRIES
+    ) {
+      truncated = true;
+      return;
+    }
+    visits++;
     const node = nodes[index];
     if (!node || ancestors.has(index)) return;
     const value = node.extraNodeData?.name;
@@ -96,18 +113,23 @@ export function extractAvailableCommands(
         (redirect === packet?.rootIndex ? "/" : "#" + redirect);
       commands.push(path + " → " + target);
     }
-    if (commandNodeIsExecutable(node) || (!node.children?.length && redirect === null))
+    if (commandNodeIsExecutable(node) || (!node.children?.length && redirect === null)) {
       commands.push(path);
+    }
     ancestors.add(index);
-    for (const child of node.children ?? []) visit(child, path, ancestors);
+    for (const child of node.children ?? []) {
+      visit(child, path, ancestors, depth + 1);
+      if (truncated) break;
+    }
     ancestors.delete(index);
   }
+
   for (const index of root?.children ?? []) {
     if (getCommandNodeType(nodes[index]) !== 1) continue;
     totalCount++;
-    visit(index, "", new Set());
+    visit(index, "", new Set(), 0);
   }
-  return { commands: commands.sort(), totalCount };
+  return { commands: commands.sort(), totalCount, ...(truncated ? { truncated: true } : {}) };
 }
 
 /**

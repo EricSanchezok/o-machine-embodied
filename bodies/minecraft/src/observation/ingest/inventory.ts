@@ -1,9 +1,16 @@
 import type { Bot } from "mineflayer";
 import { extractComponentPlainText } from "../decode/text.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { decodeItemStack } from "../decode/items.js";
+import { decodeItemStack, type ItemRichInfo } from "../decode/items.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
+
+function scrubItemText(item: ItemRichInfo | null, store: ObservationStore): ItemRichInfo | null {
+  if (!item || !store.redactor) return item;
+  if (item.custom_name) item.custom_name = store.redactor.scrub(item.custom_name);
+  if (item.lore) item.lore = item.lore.map((line) => store.redactor!.scrub(line));
+  return item;
+}
 
 /** Track the logical player slots separately from each transient menu layout. */
 export function applyInventoryPacket(
@@ -14,17 +21,19 @@ export function applyInventoryPacket(
 ) {
   const inventory = store.inventory;
   const registry = getMinecraftRegistry(bot);
+  const serverRegistries = store.getServerItemRegistries();
   const id = Number(packet.windowId);
   let reason: string | null = null;
+  const decode = (raw: unknown, slot?: number) =>
+    scrubItemText(decodeItemStack(raw, registry, slot, serverRegistries), store);
+
   switch (kind) {
     case "open_window":
-    case "open_horse_window":
-      inventory.open(
-        id,
-        store.redactor?.scrub(extractComponentPlainText(packet.windowTitle)) ??
-          extractComponentPlainText(packet.windowTitle),
-      );
+    case "open_horse_window": {
+      const title = extractComponentPlainText(packet.windowTitle);
+      inventory.open(id, store.redactor?.scrub(title) ?? title);
       break;
+    }
     case "close_window":
       if (inventory.window?.id === id) inventory.close();
       else reason = "unmatched_window";
@@ -33,27 +42,58 @@ export function applyInventoryPacket(
       const index = Number(packet.slotId);
       const slot = index < 9 ? index + 36 : index === 40 ? 45 : index >= 36 ? 44 - index : index;
       if (index < 0 || index > 40) reason = "invalid_slot";
-      else inventory.player.set(slot, decodeItemStack(packet.contents, registry, slot));
+      else inventory.player.set(slot, decode(packet.contents, slot));
       break;
     }
     case "set_cursor_item":
-      inventory.cursor = decodeItemStack(packet.contents, registry);
+      inventory.cursor = decode(packet.contents);
       break;
     case "craft_progress_bar":
-      if (inventory.window?.id === id)
+      if (inventory.window?.id === id) {
         inventory.window.properties[String(packet.property)] = Number(packet.value);
-      else reason = "unmatched_window";
+      } else {
+        reason = "unmatched_window";
+      }
       break;
     case "trade_list":
-      if (inventory.window?.id === id && Array.isArray(packet.trades))
+      if (inventory.window?.id === id && Array.isArray(packet.trades)) {
         inventory.window.trades = publicEvidence(packet.trades, store.redactor) as unknown[];
-      else reason = "unmatched_window";
+      } else {
+        reason = "unmatched_window";
+      }
       break;
     case "window_items":
     case "set_slot": {
+      // Minecraft uses windowId = -1 for carried cursor item and windowId = -2 for direct player slot.
+      if (kind === "set_slot" && id === -1) {
+        inventory.cursor = decode(packet.item);
+        break;
+      }
+      if (kind === "set_slot" && id === -2) {
+        const rawSlot = Number(packet.slot);
+        const mappedSlot =
+          rawSlot >= 0 && rawSlot < 9
+            ? rawSlot + 36
+            : rawSlot === 40
+              ? 45
+              : rawSlot >= 36 && rawSlot <= 39
+                ? 44 - rawSlot
+                : rawSlot;
+        if (mappedSlot >= 0 && mappedSlot <= 45) {
+          inventory.player.set(mappedSlot, decode(packet.item, mappedSlot));
+        } else {
+          reason = "invalid_slot";
+        }
+        break;
+      }
+
       const layout = id === 0 ? bot.inventory : bot.currentWindow;
       if (!layout || layout.id !== id) {
         reason = "missing_layout";
+        // Evict shadowed player slot(s) so Mineflayer's live inventory remains visible if packet order raced.
+        if (id === 0) {
+          inventory.invalidatePlayerSlot(kind === "set_slot" ? Number(packet.slot) : undefined);
+        }
         break;
       }
       const slot = kind === "set_slot" ? Number(packet.slot) : undefined;
@@ -64,12 +104,16 @@ export function applyInventoryPacket(
         stateId: typeof packet.stateId === "number" ? packet.stateId : undefined,
         slotCount: layout.slots.length,
         inventoryStart: layout.inventoryStart,
-        items: items.map((raw, i) => decodeItemStack(raw, registry, (slot ?? 0) + i)),
-        cursor: "carriedItem" in packet ? decodeItemStack(packet.carriedItem, registry) : undefined,
+        items: items.map((raw, i) => decode(raw, (slot ?? 0) + i)),
+        cursor: "carriedItem" in packet ? decode(packet.carriedItem) : undefined,
       });
+      if (reason && id === 0) {
+        inventory.invalidatePlayerSlot(slot);
+      }
       break;
     }
   }
+
   const window = inventory.window;
   const evidence = reason
     ? { reason, windowId: id }
@@ -81,9 +125,11 @@ export function applyInventoryPacket(
           ? {
               slot: packet.slot,
               item:
-                id === 0
-                  ? inventory.player.get(Number(packet.slot))
-                  : window?.slots[Number(packet.slot)],
+                id === -1
+                  ? inventory.cursor
+                  : id === 0 || id === -2
+                    ? inventory.player.get(Number(packet.slot))
+                    : window?.slots[Number(packet.slot)],
             }
           : {}),
         ...(kind === "window_items"

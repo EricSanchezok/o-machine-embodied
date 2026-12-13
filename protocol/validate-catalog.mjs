@@ -73,6 +73,7 @@ async function main() {
       check(ACTION_MODES.has(mode), `${ctx}: invalid action_mode '${mode}'`);
     }
     check(!('api_key' in tmpl), `${ctx}: upsert_template must never include api_key`);
+    check(!('observation_space_id' in tmpl), `${ctx}: observation_space_id is removed`);
     if (tmpl.protocol === 'djev_evaluate' && tmpl.extra?.dialect !== undefined) {
       check(DJEV_DIALECTS.has(tmpl.extra.dialect), `${ctx}: invalid djev_evaluate dialect '${tmpl.extra.dialect}'`);
     }

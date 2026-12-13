@@ -2,44 +2,44 @@
  * Observation Read (`observation/read/snapshot.ts`) — Pure factual world snapshot assembly.
  *
  * Responsibility: Collect a single factual `WorldSnapshot` from Mineflayer sensors and
- * `ObservationStore`. All last-seen timestamps come from ingestion.
- * Non-responsibility: Does NOT compute S1 salience heuristics (`craftableNow`, `smeltableNow`,
- * `harvestableResources`, `headings`), interpretive labels (`skyMood`, `vantage`, gaze strings),
- * S1 options, or `BodyPerceptionFrame` formatting — all of those belong in `projection/*`.
+ * `ObservationStore` using the unified cached numeric-ID spatial scan.
+ * Non-responsibility: Does NOT compute S1 salience heuristics, interpretive labels, S1 options,
+ * or `BodyPerceptionFrame` formatting — all of those belong in `projection/*`.
  */
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import { isAirBlock } from "../../knowledge/blocks.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
 import type { ObservedEvent } from "../record/event_log.js";
 import type { LandmarkRecord, ContainerRecord } from "../record/world_record.js";
 import { findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
-import { extractComponentPlainText } from "../decode/text.js";
 import type { ItemRichInfo } from "../decode/items.js";
 import type { ObservationStore } from "../record/store.js";
 import { listedPlayerNames } from "./entities.js";
 import { readBreathing } from "./self.js";
 import { readInventory } from "./inventory.js";
-import { captureHudSnapshot, type HudSnapshot } from "./scans.js";
+import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
 import {
   computeEffectiveLightLevel,
-  readLight,
-  readCompassBlocks,
-  readLocalTerrain,
-  readHarvestableBlocks,
-  hasUnequippedBetterGear,
   detectBiomeName,
   findBestPickaxeInfo,
   findBestWeaponName,
-  findMatureCrops,
   findNearbyAnimals,
   findNearbyDrops,
   findNearbyPlayers,
   findNearestHostiles,
-  FLOWER_BLOCK_NAMES,
   getCompassDirectionFromDelta,
+  readCompassBlocks,
+  readLight,
+  readLocalTerrain,
+  scanInteractableEntities,
+  scanNearbyWorldLabels,
+  scanNeighborhoodCached,
+  type HarvestableBlockFact,
   type HostileInfo,
   type NearbyAnimalInfo,
   type NearbyDropInfo,
@@ -47,9 +47,6 @@ import {
   type NearbyPlayerFact,
   type NearbyStructuresSummary,
   type NearbyWorldLabel,
-  scanNearbyInteractables,
-  scanNearbyStructuresSummary,
-  scanNearbyWorldLabels,
 } from "./sensors.js";
 
 export interface WorldSnapshotInput {
@@ -68,7 +65,6 @@ export interface ConnectedWorldSnapshot {
   world: number;
   username: string;
   isSleeping: boolean;
-  betterGearAvailable: boolean;
   landmarks: LandmarkRecord[];
   containers: ContainerRecord[];
   events: ObservedEvent[];
@@ -78,7 +74,7 @@ export interface ConnectedWorldSnapshot {
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
   viewAngles: { yaw: number; pitch: number };
   steadyViewMs: number | null;
-  harvestableBlocks: ReturnType<typeof readHarvestableBlocks>;
+  harvestableBlocks: HarvestableBlockFact[];
   craftableRecipes: RecipeSearchEntry[];
   nearbyCraftingTable: boolean;
   hasFurnaceAndFuel: boolean;
@@ -93,8 +89,8 @@ export interface ConnectedWorldSnapshot {
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
   placeable: string[];
-  airSpaces: Array<{ pos: Vec3; ref: string; ground: string }>;
-  matureCrops: Array<{ pos: Vec3; ref: string; name: string }>;
+  airSpaces: Array<{ pos: Vec3; ref: string | null; ground: string }>;
+  matureCrops: Array<{ pos: Vec3; ref: string | null; name: string }>;
   window: { id: number; slots: { slot: number; item: string; count: number }[] } | null;
   timeOfDay: number | null;
   timePhase: "unknown" | "dawn" | "day" | "dusk" | "night";
@@ -182,11 +178,13 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const saturation = bot.foodSaturation ?? null;
   const breathing = readBreathing(bot, input.store);
   const { oxygen, isSubmerged } = breathing;
-  const timeOfDay = bot.time?.timeOfDay ?? null;
+
+  const rawTime = bot.time?.timeOfDay ?? null;
+  const timeOfDay = rawTime === null ? null : ((rawTime % 24_000) + 24_000) % 24_000;
   const timePhase: ConnectedWorldSnapshot["timePhase"] =
     timeOfDay === null
       ? "unknown"
-      : timeOfDay < 1_000
+      : timeOfDay < 1_000 || timeOfDay >= 23_000
         ? "dawn"
         : timeOfDay < 12_000
           ? "day"
@@ -194,6 +192,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
             ? "dusk"
             : "night";
   const isNightOrDusk = timePhase === "dusk" || timePhase === "night";
+
   const weather: ConnectedWorldSnapshot["weather"] =
     bot.thunderState > 0
       ? "thunder"
@@ -203,7 +202,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
           ? "clear"
           : "unknown";
   const dimension = String(bot.game?.dimension ?? "unknown");
-  const feetBlock = bot.blockAt(position.floored());
+  const feetBlock = bot.blockAt(feetCell);
   const light = readLight(bot, input.store, position, feetBlock);
   const lightLevel =
     timeOfDay === null ||
@@ -215,9 +214,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     feetCell.y <= 0 ? "deep_slate" : feetCell.y <= 52 ? "shallow_cave" : "surface";
   const facing = getCompassDirectionFromDelta(-Math.sin(bot.entity.yaw), -Math.cos(bot.entity.yaw));
   const onlinePlayers = listedPlayerNames(bot);
+
   const {
     carried,
-    slots,
     totals: inventoryCounts,
     armor,
     held,
@@ -239,28 +238,42 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const mountedVehicle = rawVehicle ? (rawVehicle.name ?? "mount") : null;
 
   const hostiles = findNearestHostiles(bot, 24);
-  for (const hostile of hostiles)
+  for (const hostile of hostiles) {
     hostile.ref = input.store.entityRef(hostile.id, bot.entities[hostile.id]?.uuid);
+  }
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
   const drops = findNearbyDrops(bot, input.store, 14);
   const animals = findNearbyAnimals(bot, 20);
-  const interactables = scanNearbyInteractables(bot, input.store, 18);
+
+  // Single cached numeric-ID spatial scan shared across interactables, structures, crops, resources, and hazards.
+  const neighborhood = scanNeighborhoodCached(bot, input.store, carried);
+  const interactables: NearbyInteractable[] = [
+    ...neighborhood.blockInteractables,
+    ...scanInteractableEntities(bot, input.store, 14),
+  ];
   const worldLabels = scanNearbyWorldLabels(bot, input.store, 18);
-  const structures = scanNearbyStructuresSummary(bot);
   const biome = detectBiomeName(bot, position, input.store);
-  const matureCrops = findMatureCrops(bot, 18);
   const hud = captureHudSnapshot(bot, input.store, nowMs);
-  const openWindowTitle = bot.currentWindow
-    ? extractComponentPlainText(bot.currentWindow.title) || String(bot.currentWindow.type)
+
+  // Unified window summary backed by `store.inventory.window` single source of truth.
+  const openSummary = summarizeOpenWindow(bot, { inventory: input.store.inventory, limit: 90 });
+  const openWindowTitle = openSummary?.title ?? null;
+  const windowSnapshot = openSummary
+    ? {
+        id: openSummary.window_id,
+        slots: openSummary.slots.map((entry) => ({
+          slot: entry.slot,
+          item: entry.item.name,
+          count: entry.item.count,
+        })),
+      }
     : null;
 
-  const hasRangedBow = (inventoryCounts["bow"] ?? 0) > 0 && (inventoryCounts["arrow"] ?? 0) > 0;
-  const waterNearby = Boolean(
-    bot.findBlock({ matching: (block) => block.name === "water", maxDistance: 16 }),
-  );
-  const flowersNearby = Boolean(
-    bot.findBlock({ matching: (block) => FLOWER_BLOCK_NAMES.has(block.name), maxDistance: 14 }),
-  );
+  const hasAnyArrows =
+    (inventoryCounts["arrow"] ?? 0) > 0 ||
+    (inventoryCounts["spectral_arrow"] ?? 0) > 0 ||
+    (inventoryCounts["tipped_arrow"] ?? 0) > 0;
+  const hasRangedBow = (inventoryCounts["bow"] ?? 0) > 0 && hasAnyArrows;
 
   const nearbyBedDistance = closestInteractableDistance(
     interactables,
@@ -282,15 +295,24 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const hazards: string[] = [];
   if (
     (bot.entity as unknown as { isInLava?: boolean }).isInLava ||
-    bot.blockAt(position.floored())?.name === "lava"
-  )
+    feetBlock?.name === "lava"
+  ) {
     hazards.push("in_lava");
+  }
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
   if (isSubmerged && oxygen !== null && oxygen < 14) hazards.push("low_oxygen");
   if (lightLevel !== null && lightLevel <= 7) hazards.push("dark_area_needs_torch");
-  if (bot.findBlock({ matching: (block) => block.name === "lava", maxDistance: 8 })) {
-    hazards.push("lava_nearby");
-  }
+  if (neighborhood.lavaNearby) hazards.push("lava_nearby");
+
+  const registry = getMinecraftRegistry(bot);
+  const craftableRecipes = searchAllRecipes(bot, input.store.serverRecipes.list(), {
+    craftableOnly: true,
+    limit: 150,
+    inventoryCounts,
+    hasNearbyCraftingTable: nearbyTableDistance !== null,
+    serverRecipesVersion: input.store.serverRecipes.version,
+    itemTags: input.store.getItemTags(registry),
+  }).results;
 
   return {
     connected: true,
@@ -301,7 +323,6 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     world: input.store.world,
     username: bot.username,
     isSleeping: Boolean(bot.isSleeping),
-    betterGearAvailable: hasUnequippedBetterGear(slots, carried),
     landmarks: input.store.worldRecord
       .listLandmarks()
       .map((row) => ({ ...row, pos: row.pos.clone() })),
@@ -326,12 +347,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       yaw: Number(bot.entity.yaw?.toFixed(2)),
       pitch: Number(bot.entity.pitch?.toFixed(2)),
     },
-    harvestableBlocks: readHarvestableBlocks(bot, input.store),
-    craftableRecipes: searchAllRecipes(bot, input.store.serverRecipes.list(), {
-      craftableOnly: true,
-      limit: 150,
-      inventoryCounts,
-    }).results,
+    harvestableBlocks: neighborhood.harvestableBlocks,
+    craftableRecipes,
     nearbyCraftingTable: nearbyTableDistance !== null,
     hasFurnaceAndFuel:
       carried.some((item) => isValidFuel(item.name)) && nearbyFurnaceDistance !== null,
@@ -347,19 +364,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     velocity: bot.entity.velocity?.clone() ?? null,
     placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),
     airSpaces: readAirSpaces(bot, input.store),
-    matureCrops: matureCrops.map((pos) => ({
-      pos,
-      ref: input.store.blockRef(pos),
-      name: bot.blockAt(pos)!.name,
-    })),
-    window: bot.currentWindow
-      ? {
-          id: bot.currentWindow.id,
-          slots: (bot.currentWindow.slots ?? [])
-            .slice(0, bot.currentWindow.inventoryStart)
-            .flatMap((item, slot) => (item ? [{ slot, item: item.name, count: item.count }] : [])),
-        }
-      : null,
+    matureCrops: neighborhood.matureCrops,
+    window: windowSnapshot,
     timeOfDay,
     timePhase,
     isNightOrDusk,
@@ -392,14 +398,14 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     animals,
     interactables,
     worldLabels,
-    structures,
+    structures: neighborhood.structures,
     biome,
-    matureCropsCount: matureCrops.length,
+    matureCropsCount: neighborhood.matureCrops.length,
     hud,
     openWindowTitle,
     hasRangedBow,
-    waterNearby,
-    flowersNearby,
+    waterNearby: neighborhood.waterNearby,
+    flowersNearby: neighborhood.flowersNearby,
     nearbyBedDistance,
     nearbyContainerDistance,
     nearbyTableDistance,
@@ -408,32 +414,35 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   };
 }
 
-// Adjacent two-block air columns. Do not infer passability in unloaded cells.
+// Adjacent two-block air columns (supports air & cave_air). Do not infer passability in unloaded cells.
 function readAirSpaces(bot: Bot, store: ObservationStore) {
   const result = [];
   const feet = bot.entity.position.floored();
   const wet = Boolean((bot.entity as { isInWater?: boolean }).isInWater);
   const radius = wet ? 5 : 2;
-  for (let x = -radius; x <= radius; x++)
+  for (let x = -radius; x <= radius; x++) {
     for (let z = -radius; z <= radius; z++) {
       const underfoot = x === 0 && z === 0;
       if (
         underfoot &&
-        (wet || !bot.entity.onGround || bot.blockAt(feet.offset(0, 2, 0))?.name !== "air")
-      )
+        (wet || !bot.entity.onGround || !isAirBlock(bot.blockAt(feet.offset(0, 2, 0))?.name))
+      ) {
         continue;
+      }
       for (const y of underfoot ? [0] : wet ? [0, 1, 2, 3, 4, -1] : [0, 1, -1]) {
         const pos = feet.offset(x, y, z);
         const ground = bot.blockAt(pos.offset(0, -1, 0));
         if (
           ground?.boundingBox !== "block" ||
-          bot.blockAt(pos)?.name !== "air" ||
-          bot.blockAt(pos.offset(0, 1, 0))?.name !== "air"
-        )
+          !isAirBlock(bot.blockAt(pos)?.name) ||
+          !isAirBlock(bot.blockAt(pos.offset(0, 1, 0))?.name)
+        ) {
           continue;
+        }
         result.push({ pos, ref: store.blockRef(pos), ground: ground.name });
         break;
       }
     }
+  }
   return result;
 }

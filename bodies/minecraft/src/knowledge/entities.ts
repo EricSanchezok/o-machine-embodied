@@ -21,8 +21,18 @@ export const NEUTRAL_MOB_NAMES = new Set([
   "enderman",
   "zombified_piglin",
   "piglin",
+  "iron_golem",
+  "wolf",
+  "bee",
+  "polar_bear",
+  "panda",
+  "dolphin",
+  "llama",
+  "trader_llama",
+  "goat",
 ]);
 
+/** Hostile mobs with ranged, beam, trident, or sonic attacks requiring shield/cover tactics. */
 export const RANGED_HOSTILE_NAMES = new Set([
   "skeleton",
   "stray",
@@ -35,6 +45,10 @@ export const RANGED_HOSTILE_NAMES = new Set([
   "breeze",
   "evoker",
   "illusioner",
+  "guardian",
+  "elder_guardian",
+  "drowned",
+  "warden",
 ]);
 
 const RIDEABLE_ANIMAL_NAMES = new Set([
@@ -48,7 +62,7 @@ const RIDEABLE_ANIMAL_NAMES = new Set([
   "happy_ghast",
 ]);
 
-const ANIMAL_BREEDING_ITEMS: Record<string, string[]> = {
+export const ANIMAL_BREEDING_ITEMS: Readonly<Record<string, readonly string[]>> = {
   cow: ["wheat"],
   mooshroom: ["wheat"],
   sheep: ["wheat"],
@@ -60,13 +74,39 @@ const ANIMAL_BREEDING_ITEMS: Record<string, string[]> = {
     "melon_seeds",
     "beetroot_seeds",
     "torchflower_seeds",
+    "pitcher_pod",
   ],
   rabbit: ["dandelion", "carrot", "golden_carrot"],
   horse: ["golden_apple", "golden_carrot", "wheat", "apple", "sugar"],
   donkey: ["golden_apple", "golden_carrot", "wheat", "apple"],
-  wolf: ["bone", "beef", "porkchop", "chicken", "mutton", "cooked_beef", "cooked_porkchop"],
+  llama: ["hay_block", "wheat"],
+  trader_llama: ["hay_block", "wheat"],
+  camel: ["cactus"],
+  wolf: [
+    "bone",
+    "beef",
+    "porkchop",
+    "chicken",
+    "mutton",
+    "rabbit",
+    "cooked_beef",
+    "cooked_porkchop",
+    "cooked_chicken",
+    "cooked_mutton",
+    "cooked_rabbit",
+  ],
   cat: ["cod", "salmon"],
-  bee: ["dandelion", "poppy", "cornflower", "oxeye_daisy"],
+  ocelot: ["cod", "salmon"],
+  fox: ["sweet_berries", "glow_berries"],
+  bee: ["dandelion", "poppy", "cornflower", "oxeye_daisy", "sunflower", "pink_petals"],
+  turtle: ["seagrass"],
+  panda: ["bamboo"],
+  strider: ["warped_fungus"],
+  hoglin: ["crimson_fungus"],
+  axolotl: ["tropical_fish_bucket"],
+  frog: ["slime_ball"],
+  sniffer: ["torchflower_seeds"],
+  armadillo: ["spider_eye"],
 };
 
 export function isHostileMob(bot: Bot | null | undefined, entityName: string): boolean {

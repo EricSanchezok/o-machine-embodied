@@ -87,16 +87,20 @@ function immersed() {
 }
 
 describe("bounded breathing reflex", () => {
-  it("requires recent self evidence and yields to upward progress", () => {
+  it("requires recent self evidence (<= 1500ms) and yields to upward progress", () => {
     const { store, bot, keys, reflex, sample } = immersed();
     store.lastMotion = { y: 64, observedAtMs: 160, rising: true };
+    // Rising motion yields before activating.
     reflex.update(bot, 170);
-    reflex.update(bot, 680);
-    sample(690, 11);
     expect(keys).toEqual([]);
-    sample(740, 10);
+    // Stale air evidence (> 1500ms since air.observedAtMs = 150) does not trigger reflex.
+    reflex.update(bot, 1750);
+    expect(keys).toEqual([]);
+    // Fresh falling air triggers ascent immediately.
+    sample(1800, 11);
     expect(keys.at(-1)).toBe(true);
-    reflex.update(bot, 1300);
+    // Bounded burst releases after max hold without progress.
+    reflex.update(bot, 2400);
     expect(keys.at(-1)).toBe(false);
   });
   it("releases before recovery and waits for an actual increase", () => {

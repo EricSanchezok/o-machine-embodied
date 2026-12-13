@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { equipBestArmorAndShield } from "../src/action/skills/items.js";
+import { equipBestArmorAndShield } from "../src/action/skills/inventory_ops.js";
 import { escapeLava } from "../src/action/skills/navigation.js";
 import { friendlyCrouchNod } from "../src/action/skills/social.js";
 

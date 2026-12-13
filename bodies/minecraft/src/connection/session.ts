@@ -1,7 +1,8 @@
 /**
  * Connection (`connection/session.ts`) — Mineflayer bot connection lifecycle manager.
  *
- * Responsibility: Resolve saved profiles, create the Mineflayer bot, load plugins, await `spawn`,
+ * Responsibility: Serialize concurrent connects, resolve saved profiles, create the Mineflayer
+ * bot, load active plugins (`pathfinder`, `tool`), await `spawn` with leak-free error/end cleanup,
  * run AuthMe handshake, track disconnect/kick reasons, and disconnect cleanly.
  * Non-responsibility: Does NOT import `observation/`, `projection/`, `action/`, `policy/`, or
  * `interface/` — observation ingestion, reflexes, and viewer startup are injected via hooks from
@@ -9,13 +10,11 @@
  */
 
 import mineflayer, { type Bot } from "mineflayer";
-import collectBlockPkg from "mineflayer-collectblock";
 import pathfinderPkg from "mineflayer-pathfinder";
-import pvpPkg from "mineflayer-pvp";
 import toolPkg from "mineflayer-tool";
 
 import type { SecretRedactor } from "../shared/redaction.js";
-import { type AuthMeResult, performAuthMeHandshake } from "./authme.js";
+import { type AuthMeResult, isAuthMeSystemMessage, performAuthMeHandshake } from "./authme.js";
 import { type AuthMode, ProfileStore, type ServerProfile } from "./profiles.js";
 
 export interface SessionConnectParams {
@@ -55,6 +54,7 @@ export class MinecraftSession {
   private lastDisconnectReason: string | null = null;
   private intentionalDisconnect = false;
   private authHandshakeInProgress = false;
+  private connectMutex: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly profiles: ProfileStore,
@@ -79,10 +79,34 @@ export class MinecraftSession {
   }
 
   listSavedProfiles(): string[] {
-    return Object.keys(this.profiles.loadAll());
+    try {
+      return Object.keys(this.profiles.loadAll());
+    } catch (error) {
+      this.hooks.log?.(
+        `Failed to load saved profiles: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
   }
 
   async connect(
+    params: SessionConnectParams,
+    onProgress: (message: string) => Promise<void>,
+  ): Promise<SessionConnectResult> {
+    let releaseMutex!: () => void;
+    const previous = this.connectMutex;
+    this.connectMutex = new Promise<void>((resolve) => {
+      releaseMutex = resolve;
+    });
+    await previous;
+    try {
+      return await this.connectExclusive(params, onProgress);
+    } finally {
+      releaseMutex();
+    }
+  }
+
+  private async connectExclusive(
     params: SessionConnectParams,
     onProgress: (message: string) => Promise<void>,
   ): Promise<SessionConnectResult> {
@@ -139,8 +163,6 @@ export class MinecraftSession {
     });
 
     bot.loadPlugin(pathfinderPkg.pathfinder);
-    bot.loadPlugin(collectBlockPkg.plugin);
-    bot.loadPlugin(pvpPkg.plugin);
     bot.loadPlugin(toolPkg.plugin);
 
     this.lastKickReason = null;
@@ -150,7 +172,13 @@ export class MinecraftSession {
     this.hooks.onBeforeSpawn?.(bot);
 
     const earlyMessages: string[] = [];
-    const onEarlyMessage = (message: string) => {
+    const onEarlyMessage = (
+      message: string,
+      messagePosition?: string,
+      _jsonMsg?: unknown,
+      sender?: unknown,
+    ) => {
+      if (!isAuthMeSystemMessage(message, messagePosition, sender)) return;
       earlyMessages.push(message);
       if (earlyMessages.length > 20) earlyMessages.shift();
     };
@@ -158,42 +186,62 @@ export class MinecraftSession {
 
     const formatReason = this.hooks.formatDisconnectReason ?? ((raw: unknown) => String(raw));
 
-    await new Promise<void>((resolve, reject) => {
-      const spawnTimeout = setTimeout(() => {
-        detachSpawnListeners();
-        try {
-          bot.quit("spawn timeout");
-        } catch {
-          // Ignore quit errors on timeout.
-        }
-        reject(new Error(`Timed out waiting to spawn on ${host}:${port}`));
-      }, 25_000);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const spawnTimeout = setTimeout(() => {
+          detachSpawnListeners();
+          try {
+            bot.quit("spawn timeout");
+          } catch {
+            // Ignore quit errors on timeout.
+          }
+          reject(new Error(`Timed out waiting to spawn on ${host}:${port}`));
+        }, 25_000);
 
-      const onSpawn = () => {
-        detachSpawnListeners();
-        resolve();
-      };
-      const onError = (error: Error) => {
-        detachSpawnListeners();
-        reject(error);
-      };
-      const onKicked = (reason: unknown) => {
-        detachSpawnListeners();
-        const detail = this.redactor.scrub(formatReason(reason));
-        this.lastDisconnectReason = detail;
-        reject(new Error(`Kicked by server: ${detail}`));
-      };
-      const detachSpawnListeners = () => {
-        clearTimeout(spawnTimeout);
-        bot.off("spawn", onSpawn);
-        bot.off("error", onError);
-        bot.off("kicked", onKicked);
-      };
+        const onSpawn = () => {
+          detachSpawnListeners();
+          resolve();
+        };
+        const onError = (error: Error) => {
+          detachSpawnListeners();
+          reject(error);
+        };
+        const onKicked = (reason: unknown) => {
+          detachSpawnListeners();
+          const detail = this.redactor.scrub(formatReason(reason));
+          this.lastDisconnectReason = detail;
+          reject(new Error(`Kicked by server: ${detail}`));
+        };
+        const onEndBeforeSpawn = (reason: unknown) => {
+          detachSpawnListeners();
+          const detail = this.redactor.scrub(formatReason(reason));
+          this.lastDisconnectReason = detail;
+          reject(new Error(`Connection closed before spawn: ${detail}`));
+        };
+        const detachSpawnListeners = () => {
+          clearTimeout(spawnTimeout);
+          bot.off("spawn", onSpawn);
+          bot.off("error", onError);
+          bot.off("kicked", onKicked);
+          bot.off("end", onEndBeforeSpawn);
+        };
 
-      bot.once("spawn", onSpawn);
-      bot.once("error", onError);
-      bot.once("kicked", onKicked);
-    });
+        bot.once("spawn", onSpawn);
+        bot.once("error", onError);
+        bot.once("kicked", onKicked);
+        bot.once("end", onEndBeforeSpawn);
+      });
+    } catch (error) {
+      bot.off("messagestr", onEarlyMessage);
+      const detail = error instanceof Error ? this.redactor.scrub(error.message) : String(error);
+      this.hooks.onWillDisconnect?.(bot, detail);
+      try {
+        bot.quit("spawn failed");
+      } catch {
+        // Ignore quit errors on already-closed sockets.
+      }
+      throw error;
+    }
 
     const serverLabel = `${host}:${port}`;
     this.bot = bot;
@@ -247,6 +295,12 @@ export class MinecraftSession {
       }
     } else {
       bot.off("messagestr", onEarlyMessage);
+    }
+
+    if (this.bot !== bot) {
+      throw new Error(
+        `Disconnected from ${serverLabel} during setup${this.lastDisconnectReason ? `: ${this.lastDisconnectReason}` : "."}`,
+      );
     }
 
     const afterAuth = (await this.hooks.onAfterAuth?.(bot)) ?? { viewerUrl: null };

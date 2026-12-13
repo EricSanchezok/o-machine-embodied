@@ -124,7 +124,13 @@ class LiberoKitchenWorld:
         self._stopped: bool = False
         self._last_gripper: float = -1.0
 
-        self._hud = DualBrainHudState(cerebellum_label="SmolVLA 450M")
+        self._hud = DualBrainHudState(
+            cerebellum_label="SmolVLA 450M",
+            body_label="S0 BODY (LIBERO MuJoCo)",
+            primary_camera_label="EXT CAM (agentview)",
+            secondary_camera_label="WRIST CAM (eye_in_hand)",
+            actuator_state="gripper: open",
+        )
         self._recorder: DualBrainVideoRecorder | None = None
         self._episode_counter: int = 0
         self._last_video_path: Path | None = None
@@ -226,12 +232,15 @@ class LiberoKitchenWorld:
             brain_directive=str(task.language),
             directive_revision=0,
             cerebellum_label="SmolVLA 450M",
+            body_label="S0 BODY (LIBERO MuJoCo)",
+            primary_camera_label="EXT CAM (agentview)",
+            secondary_camera_label="WRIST CAM (eye_in_hand)",
             chunk_id="-",
             cerebellum_latency_ms=0,
             chunk_step_idx=0,
             chunk_len=0,
             sim_step=0,
-            gripper_state="open",
+            actuator_state="gripper: open",
             status_badge="READY",
             status_color=(72, 199, 142),
         )
@@ -329,7 +338,9 @@ class LiberoKitchenWorld:
 
             self._hud.chunk_step_idx = idx + 1
             self._hud.sim_step = self._sim_step
-            self._hud.gripper_state = "closed" if self._last_gripper > 0.0 else "open"
+            self._hud.actuator_state = (
+                f"gripper: {'closed' if self._last_gripper > 0.0 else 'open'}"
+            )
 
             succeeded = bool(self._env.check_success())
             if succeeded:

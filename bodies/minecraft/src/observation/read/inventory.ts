@@ -1,5 +1,9 @@
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { extractItemRichInfo, type ItemRichInfo } from "../decode/items.js";
+import {
+  extractItemRichInfo,
+  type ItemRichInfo,
+  type ServerItemRegistries,
+} from "../decode/items.js";
 import type { InventoryRecord } from "../record/inventory.js";
 import type { Bot } from "mineflayer";
 
@@ -7,7 +11,13 @@ import type { Bot } from "mineflayer";
 export function readPlayerSlots(bot: Bot) {
   const slots = bot.inventory.slots.slice();
   const window = bot.currentWindow;
-  if (window && window.inventoryStart >= 0 && window.slots.length >= window.inventoryStart + 36) {
+  if (
+    window &&
+    typeof window.inventoryStart === "number" &&
+    window.inventoryStart >= 0 &&
+    Array.isArray(window.slots) &&
+    window.slots.length >= window.inventoryStart + 36
+  ) {
     for (let offset = 0; offset < 36; offset++) {
       slots[9 + offset] = window.slots[window.inventoryStart + offset] ?? null;
     }
@@ -17,8 +27,14 @@ export function readPlayerSlots(bot: Bot) {
 
 export function readCarriedItems(bot: Bot) {
   const window = bot.currentWindow;
-  if (!window || window.inventoryStart < 0 || window.slots.length < window.inventoryStart + 36) {
-    return bot.inventory.items();
+  if (
+    !window ||
+    typeof window.inventoryStart !== "number" ||
+    window.inventoryStart < 0 ||
+    !Array.isArray(window.slots) ||
+    window.slots.length < window.inventoryStart + 36
+  ) {
+    return bot.inventory?.items?.() ?? [];
   }
   return readPlayerSlots(bot)
     .slice(9, 45)
@@ -26,12 +42,16 @@ export function readCarriedItems(bot: Bot) {
 }
 
 /** An accepted slot update takes precedence over predictions in Mineflayer's open window. */
-export function readInventory(bot: Bot, record: InventoryRecord) {
+export function readInventory(
+  bot: Bot,
+  record: InventoryRecord,
+  serverRegistries?: ServerItemRegistries,
+) {
   const registry = getMinecraftRegistry(bot);
   const slots = Array.from(readPlayerSlots(bot), (raw, slot) => {
     const known = record.player.get(slot);
     if (known !== undefined) return structuredClone(known);
-    const item = extractItemRichInfo(raw, registry, Infinity);
+    const item = extractItemRichInfo(raw, registry, Infinity, serverRegistries);
     if (item) item.slot = slot;
     return item;
   });
@@ -41,7 +61,7 @@ export function readInventory(bot: Bot, record: InventoryRecord) {
   for (const item of carried) totals[item.name] = (totals[item.name] ?? 0) + item.count;
   const held = Number.isInteger(bot.quickBarSlot)
     ? (slots[36 + bot.quickBarSlot] ?? null)
-    : extractItemRichInfo(bot.heldItem, registry, Infinity);
+    : extractItemRichInfo(bot.heldItem, registry, Infinity, serverRegistries);
   return {
     slots,
     carried,

@@ -7,13 +7,17 @@ import { moveContinuously, type MotionControls } from "../../action/skills/locom
 import { buildDoorAwareMovements, escapeLava } from "../../action/skills/navigation.js";
 import { friendlyCrouchNod } from "../../action/skills/social.js";
 import { executeAtomicAction } from "../../action/space.js";
-import type { ActionChoice, Target } from "../../projection/cerebellum_menu.js";
+import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
+import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
 import { OptionHistory } from "./option_history.js";
+
+const MIN_GAZE_HOLD_MS = 1_800;
 
 export interface CerebellumRuntime {
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
+  store?: ObservationStore;
   submit?: (
     params: import("../../shared/actions.js").AtomicActionParams,
     id: string,
@@ -35,10 +39,14 @@ export interface CerebellumRuntime {
   ) => void;
 }
 
+function isDirectionalGaze(target: GazeTarget): target is { direction: { yaw: number; pitch: number } } {
+  return "direction" in target;
+}
+
 export class CerebellumExecutor {
   readonly arbiter: BodyArbiter;
   readonly history: OptionHistory;
-  private gaze?: Target;
+  private gaze?: GazeTarget;
   private gazeSince = 0;
   private active?: ActionChoice;
   private changes: Array<{
@@ -104,24 +112,28 @@ export class CerebellumExecutor {
     this.gaze = undefined;
     this.axisChoices = {};
     this.changes = [];
-    this.arbiter.stopAll(bot);
+    this.arbiter.stopAll(bot, { closeWindow: true });
   }
 
   private motion(bot: Bot, runtime: CerebellumRuntime): MotionControls {
     const { gait = "walk", spacing = "trail", gaze = "path" } = this.axisChoices;
     let look: MotionControls["look"] = gaze === "keep" ? "keep" : "path";
     const target = this.gaze;
-    if (target && runtime.matches(target)) {
-      const entity = target.player
-        ? bot.players[target.player]?.entity
-        : target.entity !== undefined
-          ? bot.entities[target.entity]
-          : null;
-      if (entity)
-        look = gaze.startsWith("with_")
-          ? { yaw: entity.yaw, pitch: entity.pitch }
-          : entity.position.offset(0, entity.height * 0.88, 0);
-      else look = target.block ? target.pos.offset(0.5, 0.5, 0.5) : target.pos;
+    if (target) {
+      if (isDirectionalGaze(target)) {
+        look = { yaw: target.direction.yaw, pitch: target.direction.pitch };
+      } else if (runtime.matches(target)) {
+        const entity = target.player
+          ? bot.players[target.player]?.entity
+          : target.entity !== undefined
+            ? bot.entities[target.entity]
+            : null;
+        if (entity)
+          look = gaze.startsWith("with_")
+            ? { yaw: entity.yaw, pitch: entity.pitch }
+            : entity.position.offset(0, entity.height * 0.88, 0);
+        else look = target.block ? target.pos.offset(0.5, 0.5, 0.5) : target.pos;
+      }
     }
     return { gait, spacing, look };
   }
@@ -132,7 +144,7 @@ export class CerebellumExecutor {
     axes: Record<string, string>,
     directiveRevision: number,
     runtime: CerebellumRuntime,
-    gaze?: Target,
+    gaze?: GazeTarget,
   ): "executed" | "deferred" {
     if (
       this.arbiter.control.held ||
@@ -165,23 +177,42 @@ export class CerebellumExecutor {
     )
       return "deferred";
     if (!same && this.history.blocks(id)) return "deferred";
+
+    const now = Date.now();
     if (operation.kind === "move" || operation.kind === "hold") {
-      const { gait = "walk", spacing = "trail", gaze: attention = "path" } = axes;
-      if (this.axisChoices.gaze !== attention) this.gazeSince = Date.now();
+      const { gait = "walk", spacing = "trail", gaze: requestedGaze = "path" } = axes;
+      const previousGaze = this.axisChoices.gaze;
+      const holdPreviousGaze =
+        same &&
+        !choice.urgent &&
+        Boolean(previousGaze) &&
+        previousGaze !== requestedGaze &&
+        now - this.gazeSince < MIN_GAZE_HOLD_MS;
+      const effectiveGaze = holdPreviousGaze ? previousGaze! : requestedGaze;
+      if (!holdPreviousGaze) {
+        if (previousGaze !== effectiveGaze) this.gazeSince = now;
+        this.gaze = gaze;
+      }
       const last = this.changes.at(-1);
-      if (!same || last?.gait !== gait || last.spacing !== spacing || last.gaze !== attention) {
-        this.changes.push({ since: Date.now(), action: id, gait, spacing, gaze: attention });
+      if (
+        !same ||
+        last?.gait !== gait ||
+        last.spacing !== spacing ||
+        last.gaze !== effectiveGaze
+      ) {
+        this.changes.push({ since: now, action: id, gait, spacing, gaze: effectiveGaze });
         if (this.changes.length > 12) this.changes.shift();
       }
-      this.axisChoices = { gait, spacing, gaze: attention };
-      this.gaze = gaze;
-    } else this.axisChoices = {};
+      this.axisChoices = { gait, spacing, gaze: effectiveGaze };
+    } else {
+      this.axisChoices = {};
+    }
     if (same) return "executed";
     this.active = choice;
     return this.arbiter.startCerebellumTask(
       bot,
       id,
-      async ({ isCancelled, finish }) => {
+      async ({ isCancelled, markProgress, finish }) => {
         const target = choice.target;
         let submitted = false;
         const stale = () => isCancelled() || (!submitted && !!target && !runtime.matches(target));
@@ -217,18 +248,24 @@ export class CerebellumExecutor {
             const escaped = await escapeLava(bot, isCancelled);
             return finish(escaped, escaped ? "Out of lava." : "Still in lava.");
           }
-          case "defend":
-            await engageHostileBurst(bot, {
+          case "defend": {
+            const engaged = await engageHostileBurst(bot, {
               entityId: operation.entity,
               mobName: operation.name,
               isCancelled: stale,
-              callbacks: runtime,
+              callbacks: { ...runtime, markProgress },
             });
-            return finish(true, "Defensive movement ended. Recheck nearby threats.");
+            return finish(
+              engaged,
+              engaged
+                ? "Defensive engagement step completed. Recheck nearby threats."
+                : "Could not engage threat cleanly. Recheck nearby threats.",
+            );
+          }
           case "act": {
             bot.pathfinder?.setMovements(
               buildDoorAwareMovements(bot, "cautious", {
-                allowOpenClosedDoors: false,
+                allowOpenClosedDoors: true,
                 allowDig: false,
               }) as unknown as Parameters<typeof bot.pathfinder.setMovements>[0],
             );
@@ -246,25 +283,58 @@ export class CerebellumExecutor {
               if (changed() || this.history.blocks(step.id))
                 return finish(false, completed + " confirmed. Recheck the next target.");
               let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
-              const result = await executeAtomicAction(bot, params, {
-                ...runtime,
-                isCancelled: params.action === "chest" ? isCancelled : changed,
-                targetChanged: changed,
-                onSubmitted: () => {
-                  receipt ??= runtime.submit?.(params, step.id);
-                  submitted = true;
-                  this.history.markPending(
-                    step.id,
-                    step.id + " submitted. Inspect before repeating.",
-                  );
-                },
-              });
-              if (isCancelled()) return;
-              receipt?.(result.ok && params.action !== "give", result.summary);
-              if (result.ok && params.action !== "give")
+              let receiptSettled = false;
+              let result: Awaited<ReturnType<typeof executeAtomicAction>>;
+              try {
+                result = await executeAtomicAction(bot, params, {
+                  ...runtime,
+                  markProgress,
+                  isCancelled: params.action === "chest" ? isCancelled : changed,
+                  targetChanged: changed,
+                  onSubmitted: () => {
+                    markProgress();
+                    receipt ??= runtime.submit?.(params, step.id);
+                    submitted = true;
+                    if (params.action !== "give") {
+                      this.history.markPending(
+                        step.id,
+                        step.id + " submitted. Inspect before repeating.",
+                      );
+                    }
+                  },
+                });
+              } catch (error) {
+                if (receipt && !receiptSettled) {
+                  receiptSettled = true;
+                  receipt(false, error instanceof Error ? error.message : String(error));
+                }
+                this.history.clearPending(step.id);
+                throw error;
+              }
+              if (isCancelled()) {
+                if (receipt && !receiptSettled) {
+                  receiptSettled = true;
+                  receipt(false, "interrupted");
+                }
+                this.history.clearPending(step.id);
+                return;
+              }
+              const confirmedGive =
+                params.action === "give" &&
+                result.ok &&
+                result.deliveryStatus === "confirmed_received";
+              const confirmed = params.action === "give" ? confirmedGive : result.ok;
+              if (receipt && !receiptSettled) {
+                receiptSettled = true;
+                receipt(confirmed, result.summary);
+              }
+              if (confirmed) {
                 this.history.resolve(step.id, !!step.once, step.finishAssignment);
-              if (params.action === "give" && submitted)
-                this.history.markPending(step.id, result.summary);
+              } else {
+                // Never permanently lock out a future retry once execution completes.
+                this.history.clearPending(step.id);
+              }
+              markProgress();
               if (!result.ok || steps.length === 1) return finish(result.ok, result.summary);
               completed++;
             }

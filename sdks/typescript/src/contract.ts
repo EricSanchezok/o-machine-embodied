@@ -106,6 +106,8 @@ export type MediaStreamSpec = z.infer<typeof MediaStreamSpecSchema>;
 
 export const INTERFACE_CONTRACT_RE = /^[a-z0-9-]+@[0-9]+\.[0-9]+$/;
 export const MAX_TOOL_BLOB_INPUT_BYTES = 8 * 1024 * 1024;
+export const MAX_TOTAL_TOOL_BLOB_INPUT_BYTES = 16 * 1024 * 1024;
+export const MAX_HANDSHAKE_SCHEMA_BYTES = 64 * 1024;
 
 export const CapabilityEffectSchema = z.discriminatedUnion("type", [
   z.object({
@@ -181,10 +183,18 @@ export const BodyProjectionContextSchema = z.object({
 });
 export type BodyProjectionContext = z.infer<typeof BodyProjectionContextSchema>;
 
+export const BodyProjectionTopicSchema = z.object({
+  summary: z.string().min(1),
+  urgency: EscalationUrgencySchema.default("normal"),
+  halt_cerebellum: z.boolean().default(false),
+});
+export type BodyProjectionTopic = z.input<typeof BodyProjectionTopicSchema>;
+export type ParsedBodyProjectionTopic = z.infer<typeof BodyProjectionTopicSchema>;
+
 export const BodyProjectionSchema = z.object({
   directive_revision: z.number().int().nonnegative(),
   decision_axes: z.array(DecisionAxisSpecSchema).default([]),
-  topics: z.record(z.string(), z.string()).default({}),
+  topics: z.record(z.string(), BodyProjectionTopicSchema).default({}),
   suppress_confidence_escalation: z.boolean().default(false),
 });
 export type BodyProjection = z.input<typeof BodyProjectionSchema>;
@@ -366,8 +376,11 @@ export const BodyToolResultSchema = z.object({
 export type BodyToolResult = z.input<typeof BodyToolResultSchema>;
 
 export const UtteranceSchema = z.object({
-  sequence: z.number().int().positive(), received_at_ms: z.number().int().nonnegative(),
-  speaker: z.string().min(1), text: z.string().min(1), scene: z.record(z.unknown()),
+  sequence: z.number().int().positive(),
+  received_at_ms: z.number().int(),
+  speaker: z.string().min(1),
+  text: z.string().min(1),
+  scene: z.record(z.unknown()),
 });
 export type Utterance = z.infer<typeof UtteranceSchema>;
 export const BodyEventSchema = z.discriminatedUnion("event_kind", [
@@ -382,6 +395,7 @@ export const BodyEventSchema = z.discriminatedUnion("event_kind", [
     code: z.string().min(1),
     summary: z.string(),
     frame_id: z.string().optional(),
+    frame: MediaFrameRefSchema.optional(),
   }),
   z.object({
     event_kind: z.literal("alert"),
@@ -390,6 +404,7 @@ export const BodyEventSchema = z.discriminatedUnion("event_kind", [
     halt_cerebellum: z.boolean().default(false),
     summary: z.string(),
     frame_id: z.string().optional(),
+    frame: MediaFrameRefSchema.optional(),
   }),
   z.object({
     event_kind: z.literal("human_takeover"),
@@ -507,6 +522,19 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     }
   }
 
+  if (
+    hs.directive_params_schema &&
+    Buffer.byteLength(JSON.stringify(hs.directive_params_schema), "utf8") > MAX_HANDSHAKE_SCHEMA_BYTES
+  ) {
+    errors.push(`directive_params_schema exceeds ${MAX_HANDSHAKE_SCHEMA_BYTES} bytes`);
+  }
+  if (
+    hs.observation_schema &&
+    Buffer.byteLength(JSON.stringify(hs.observation_schema), "utf8") > MAX_HANDSHAKE_SCHEMA_BYTES
+  ) {
+    errors.push(`observation_schema exceeds ${MAX_HANDSHAKE_SCHEMA_BYTES} bytes`);
+  }
+
   const seenTools = new Set<string>();
   for (const tool of hs.domain_tools) {
     if (!TOOL_NAME_RE.test(tool.name)) {
@@ -519,6 +547,11 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     if (tool.params_schema["additionalProperties"] !== false) {
       errors.push(
         `domain_tool '${tool.name}' params_schema must declare "additionalProperties": false`,
+      );
+    }
+    if (Buffer.byteLength(JSON.stringify(tool.params_schema), "utf8") > MAX_HANDSHAKE_SCHEMA_BYTES) {
+      errors.push(
+        `domain_tool '${tool.name}' params_schema exceeds ${MAX_HANDSHAKE_SCHEMA_BYTES} bytes`,
       );
     }
   }
@@ -536,7 +569,13 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     }
     seenBlobInputs.add(key);
     const props = tool.params_schema["properties"] as Record<string, Record<string, unknown>> | undefined;
-    if (props?.[spec.arg_name]?.["type"] !== "string") {
+    const propType = props?.[spec.arg_name]?.["type"];
+    const isStringType =
+      propType === "string" ||
+      (Array.isArray(propType) &&
+        propType.includes("string") &&
+        propType.every((t) => t === "string" || t === "null"));
+    if (!isStringType) {
       errors.push(`tool_blob_inputs '${key}' must match a string property in params_schema`);
     }
   }
@@ -556,7 +595,12 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     if (!skill.content.trim()) {
       errors.push(`skill '${skill.name}' content must not be empty`);
     }
+    const seenIfaces = new Set<string>();
     for (const req of skill.requires ?? []) {
+      if (seenIfaces.has(req.interface)) {
+        errors.push(`skill '${skill.name}' lists duplicate interface requirement '${req.interface}'`);
+      }
+      seenIfaces.add(req.interface);
       const seenOps = new Set<string>();
       for (const op of req.operations) {
         if (!TOOL_NAME_RE.test(op)) {

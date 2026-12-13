@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
-import { operateFurnace } from "../src/action/skills/items.js";
+import { operateFurnace } from "../src/action/skills/furnace.js";
 it("reports ongoing production and refuses a different output or a partial take", async () => {
   const pos = new Vec3(1, 65, 1);
   const furnace = {

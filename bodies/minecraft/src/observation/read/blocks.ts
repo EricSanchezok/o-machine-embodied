@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import {
   classifyInteractableBlock,
+  isAirBlock,
   isContainerBlock,
   isFurnaceBlock,
 } from "../../knowledge/blocks.js";
@@ -28,9 +29,7 @@ const directions = [
   [0, 0, 1],
   [0, 0, -1],
 ] as const;
-const containerTypes = new Set(["hopper", "dispenser", "dropper", "brewing_stand"]);
-const airTypes = new Set(["air", "cave_air", "void_air"]);
-const maxScanCells = 101 ** 3;
+const maxScanCells = 65_536;
 const maxMatchBytes = 20 * 1024 * 1024;
 
 function containerDetails(block: Block, position: Vec3, store: ObservationStore) {
@@ -82,22 +81,82 @@ function blockDetails(bot: Bot, block: Block, position: Vec3, store: Observation
 }
 
 function reachableCells(bot: Bot, start: Vec3, min: Vec3, max: Vec3) {
-  const queue = [start.floored()],
-    seen = new Set<string>(),
-    result = new Set<string>();
+  const startCell = start.floored();
+  const queue = [startCell];
+  const seen = new Set<string>([startCell.toString()]);
+  const result = new Set<string>();
   for (let i = 0; i < queue.length; i++) {
     const p = queue[i]!;
     if (p.x < min.x || p.y < min.y || p.z < min.z || p.x >= max.x || p.y >= max.y || p.z >= max.z)
       continue;
-    const key = p.toString();
-    if (seen.has(key)) continue;
-    seen.add(key);
     const block = bot.blockAt(p);
     if (!block?.name || block.boundingBox !== "empty") continue;
-    result.add(key);
-    for (const [x, y, z] of directions) queue.push(p.offset(x, y, z));
+    result.add(p.toString());
+    for (const [x, y, z] of directions) {
+      const next = p.offset(x, y, z);
+      const nextKey = next.toString();
+      if (!seen.has(nextKey)) {
+        seen.add(nextKey);
+        queue.push(next);
+      }
+    }
   }
   return result;
+}
+
+/** 3D Amanatides-Woo DDA voxel traversal for fast exact ray scanning without scanning a full AABB. */
+function* traverseRayVoxels(origin: Vec3, end: Vec3, maxSteps: number): Generator<Vec3> {
+  const dx = end.x - origin.x;
+  const dy = end.y - origin.y;
+  const dz = end.z - origin.z;
+  let x = Math.floor(origin.x);
+  let y = Math.floor(origin.y);
+  let z = Math.floor(origin.z);
+  const endX = Math.floor(end.x);
+  const endY = Math.floor(end.y);
+  const endZ = Math.floor(end.z);
+
+  const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+  const stepY = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+  const stepZ = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+
+  const tDeltaX = stepX !== 0 ? Math.abs(1 / dx) : Number.POSITIVE_INFINITY;
+  const tDeltaY = stepY !== 0 ? Math.abs(1 / dy) : Number.POSITIVE_INFINITY;
+  const tDeltaZ = stepZ !== 0 ? Math.abs(1 / dz) : Number.POSITIVE_INFINITY;
+
+  let tMaxX =
+    stepX > 0
+      ? (x + 1 - origin.x) * tDeltaX
+      : stepX < 0
+        ? (origin.x - x) * tDeltaX
+        : Number.POSITIVE_INFINITY;
+  let tMaxY =
+    stepY > 0
+      ? (y + 1 - origin.y) * tDeltaY
+      : stepY < 0
+        ? (origin.y - y) * tDeltaY
+        : Number.POSITIVE_INFINITY;
+  let tMaxZ =
+    stepZ > 0
+      ? (z + 1 - origin.z) * tDeltaZ
+      : stepZ < 0
+        ? (origin.z - z) * tDeltaZ
+        : Number.POSITIVE_INFINITY;
+
+  for (let step = 0; step < maxSteps; step++) {
+    yield new Vec3(x, y, z);
+    if (x === endX && y === endY && z === endZ) break;
+    if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+      x += stepX;
+      tMaxX += tDeltaX;
+    } else if (tMaxY <= tMaxZ) {
+      y += stepY;
+      tMaxY += tDeltaY;
+    } else {
+      z += stepZ;
+      tMaxZ += tDeltaZ;
+    }
+  }
 }
 
 /** Count the selected volume before pagination. Only materialize matching rows. */
@@ -161,112 +220,122 @@ export function scanRegion(
       start[axis] = Math.max(start[axis], min[axis]);
       stop[axis] = Math.min(stop[axis], max[axis]);
     }
-  search: for (let x = start.x; x < stop.x; x++)
-    for (let z = start.z; z < stop.z; z++)
-      for (let y = start.y; y < stop.y; y++) {
-        cursor.set(x, y, z);
-        if (examined++ >= maxScanCells) {
-          next = cursor.clone();
-          break search;
+  const visitCell = (x: number, y: number, z: number): boolean => {
+    cursor.set(x, y, z);
+    if (examined++ >= maxScanCells) {
+      next = cursor.clone();
+      return false;
+    }
+    if (shape !== "ray" && !region.contains(cursor)) return true;
+    requested++;
+    const block = y < minY || y >= minY + height ? null : bot.blockAt(cursor);
+    if (!block?.name) {
+      if (block) {
+        unknownStateCount++;
+        if (unknownStates.length < 12) {
+          unknownStates.push({ pos: cursor.clone(), state_id: block.stateId ?? null });
         }
-        if (!region.contains(cursor)) continue;
-        requested++;
-        const block = y < minY || y >= minY + height ? null : bot.blockAt(cursor);
-        if (!block?.name) {
-          if (block) {
-            unknownStateCount++;
-            if (unknownStates.length < 12)
-              unknownStates.push({ pos: cursor.clone(), state_id: block.stateId ?? null });
-          }
-          unknown.add([Math.floor(x / 16), Math.floor(y / 16), Math.floor(z / 16)].join(","));
-          if (shape === "ray" && end)
-            firstUnknown = Math.min(
-              firstUnknown,
-              segmentEntry(origin, end, cursor, cursor.offset(1, 1, 1)) ?? Infinity,
-            );
-          continue;
-        }
-        scanned++;
-        if (connected && !connected.has(cursor.toString())) continue;
-        if (!includeAir && airTypes.has(block.name)) continue;
-        if (shape === "surface") {
-          if (block.boundingBox === "empty") continue;
-          const above = bot.blockAt(cursor.offset(0, 1, 0));
-          if (!above?.name) {
-            omitted = true;
-            continue;
-          }
-          if (above.boundingBox !== "empty") continue;
-        }
-        const ref = store.blockRef(cursor);
-        let hit: boolean | undefined;
-        if (shape === "ray" || shape === "path") {
-          const width = shape === "path" ? (params.width ?? 0.6) / 2 : 0;
-          const h = shape === "path" ? (params.height ?? 1.8) : 0;
-          hit = false;
-          if (!block.shapes) {
-            hit = undefined;
-            if (shape === "ray" && end)
-              firstUnknown = Math.min(
-                firstUnknown,
-                segmentEntry(origin, end, cursor, cursor.offset(1, 1, 1)) ?? Infinity,
-              );
-          }
-          for (const [x1, y1, z1, x2, y2, z2] of block.shapes ?? []) {
-            const lower = cursor.offset(x1 - width, y1 - h, z1 - width);
-            const upper = cursor.offset(x2 + width, y2, z2 + width);
-            for (const [i, to] of ends.entries()) {
-              const entry = segmentEntry(path[i]!, to, lower, upper);
-              if (entry === null) continue;
-              hit = true;
-              if (shape === "ray" && (!firstHit || entry < firstHit.entry))
-                firstHit = { ref, entry };
-            }
-          }
-        }
-        if (
-          containers &&
-          !isContainerBlock(block.name) &&
-          !isFurnaceBlock(block.name) &&
-          !containerTypes.has(block.name)
-        )
-          continue;
-        if (query && !containers && !block.name.includes(query)) continue;
-        const category = classifyInteractableBlock(block.name);
-        if (params.interactable_only && !category) continue;
-        if (params.ref && ref !== params.ref) continue;
-        const container = containers ? containerDetails(block, cursor, store) : undefined;
-        if (
-          containers &&
-          query &&
-          ![block.name, ...Object.keys(container?.known_items ?? {})].join(" ").includes(query)
-        )
-          continue;
-        const row = {
-          ref,
-          name: block.name,
-          pos: { x, y, z },
-          distance_m: cursor.distanceTo(origin),
-          category,
-          properties: { ...block.getProperties?.() },
-          ...container,
-          ...(hit !== undefined ? { intersects_collision: hit } : {}),
-          ...(params.detail || params.ref || shape === "point"
-            ? blockDetails(bot, block, cursor, store)
-            : {}),
-          ...(shape === "point"
-            ? { sight: readSight(bot, cursor.offset(0.5, 0.5, 0.5), true) }
-            : {}),
-        };
-        matchBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-        if (matchBytes > maxMatchBytes) {
-          next = cursor.clone();
-          scanned--;
-          break search;
-        }
-        counts[block.name] = (counts[block.name] ?? 0) + 1;
-        matches.push(row);
       }
+      unknown.add([Math.floor(x / 16), Math.floor(y / 16), Math.floor(z / 16)].join(","));
+      if (shape === "ray" && end) {
+        firstUnknown = Math.min(
+          firstUnknown,
+          segmentEntry(origin, end, cursor, cursor.offset(1, 1, 1)) ?? Infinity,
+        );
+      }
+      return true;
+    }
+    scanned++;
+    if (connected && !connected.has(cursor.toString())) return true;
+    if (!includeAir && isAirBlock(block.name)) return true;
+    if (shape === "surface") {
+      if (block.boundingBox === "empty") return true;
+      const above = bot.blockAt(cursor.offset(0, 1, 0));
+      if (!above?.name) {
+        omitted = true;
+        return true;
+      }
+      if (above.boundingBox !== "empty") return true;
+    }
+    const ref = store.blockRef(cursor);
+    let hit: boolean | undefined;
+    if (shape === "ray" || shape === "path") {
+      const width = shape === "path" ? (params.width ?? 0.6) / 2 : 0;
+      const h = shape === "path" ? (params.height ?? 1.8) : 0;
+      hit = false;
+      if (!block.shapes) {
+        hit = undefined;
+        if (shape === "ray" && end) {
+          firstUnknown = Math.min(
+            firstUnknown,
+            segmentEntry(origin, end, cursor, cursor.offset(1, 1, 1)) ?? Infinity,
+          );
+        }
+      }
+      for (const [x1, y1, z1, x2, y2, z2] of block.shapes ?? []) {
+        const lower = cursor.offset(x1 - width, y1 - h, z1 - width);
+        const upper = cursor.offset(x2 + width, y2, z2 + width);
+        for (const [i, to] of ends.entries()) {
+          const entry = segmentEntry(path[i]!, to, lower, upper);
+          if (entry === null) continue;
+          hit = true;
+          if (shape === "ray" && (!firstHit || entry < firstHit.entry)) {
+            firstHit = { ref: ref ?? "", entry };
+          }
+        }
+      }
+    }
+    if (containers && !isContainerBlock(block.name) && !isFurnaceBlock(block.name)) return true;
+    if (query && !containers && !block.name.includes(query)) return true;
+    const category = classifyInteractableBlock(block.name);
+    if (params.interactable_only && !category) return true;
+    if (params.ref && ref !== params.ref) return true;
+    const container = containers ? containerDetails(block, cursor, store) : undefined;
+    if (
+      containers &&
+      query &&
+      ![block.name, ...Object.keys(container?.known_items ?? {})].join(" ").includes(query)
+    ) {
+      return true;
+    }
+    const row = {
+      ref,
+      name: block.name,
+      pos: { x, y, z },
+      distance_m: cursor.distanceTo(origin),
+      category,
+      properties: { ...block.getProperties?.() },
+      ...container,
+      ...(hit !== undefined ? { intersects_collision: hit } : {}),
+      ...(params.detail || params.ref || shape === "point"
+        ? blockDetails(bot, block, cursor, store)
+        : {}),
+      ...(shape === "point"
+        ? { sight: readSight(bot, cursor.offset(0.5, 0.5, 0.5), true) }
+        : {}),
+    };
+    const size = Buffer.byteLength(JSON.stringify(row));
+    if (matchBytes + size > maxMatchBytes) {
+      omitted = true;
+      return true;
+    }
+    matchBytes += size;
+    counts[block.name] = (counts[block.name] ?? 0) + 1;
+    matches.push(row);
+    return true;
+  };
+
+  if (shape === "ray" && end) {
+    for (const cell of traverseRayVoxels(origin, end, maxScanCells)) {
+      if (!visitCell(cell.x, cell.y, cell.z)) break;
+    }
+  } else {
+    search: for (let x = start.x; x < stop.x; x++)
+      for (let z = start.z; z < stop.z; z++)
+        for (let y = start.y; y < stop.y; y++) {
+          if (!visitCell(x, y, z)) break search;
+        }
+  }
   matches.sort((a, b) => a.distance_m - b.distance_m);
   const exact = !clip && !next && !omitted && requested === scanned;
   const firstCollision =

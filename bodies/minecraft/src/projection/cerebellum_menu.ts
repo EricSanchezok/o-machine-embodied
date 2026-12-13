@@ -1,6 +1,17 @@
 /** Ground selectable operations in one observation. Only labels and ids cross the wire. */
-import type { BodyProjectionContext, DecisionAxisSpec, DiscreteOption } from "@omachine/body-sdk";
+import type {
+  BodyProjectionContext,
+  BodyProjectionTopic,
+  DecisionAxisSpec,
+  DiscreteOption,
+} from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
+import {
+  CROP_REPLANT_SEED,
+  isProtectedClearBlock,
+  MATURE_CROP_MAX_AGE,
+} from "../knowledge/blocks.js";
+import { isValidFuel, pickBestSafeFoodFromCounts } from "../knowledge/items.js";
 import {
   COMPASS_DIRECTIONS,
   getCompassDirectionFromDelta,
@@ -8,8 +19,6 @@ import {
 } from "../observation/read/sensors.js";
 import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
 import type { AtomicActionParams, BlueprintProgress } from "../shared/actions.js";
-import { MATURE_CROP_MAX_AGE, CROP_REPLANT_SEED } from "../knowledge/blocks.js";
-import { isValidFuel } from "../knowledge/items.js";
 import type { NearbyPlayerInfo } from "./salience.js";
 
 export interface ProjectedWorldView
@@ -34,6 +43,9 @@ export type Target = {
   entity?: number;
   player?: string;
 };
+
+export type GazeTarget = Target | { direction: { yaw: number; pitch: number } };
+
 export type Operation =
   | {
       kind: "move";
@@ -55,14 +67,14 @@ export interface ActionChoice {
   continuation?: ActionChoice[];
   once?: boolean;
   finishAssignment?: boolean;
-  inventory?: Record<string, number>;
   required?: Record<string, number>;
 }
+
 export interface DecisionMenu {
   actions: Map<string, ActionChoice>;
-  gaze: Map<string, Target>;
+  gaze: Map<string, GazeTarget>;
   axes: DecisionAxisSpec[];
-  topics: Record<string, string>;
+  topics: Record<string, BodyProjectionTopic>;
   options: DiscreteOption[];
   world: number;
   connection: number;
@@ -73,8 +85,25 @@ export interface DecisionMenu {
 function point({ x, y, z }: { x: number; y: number; z: number }) {
   return new Vec3(x, y, z);
 }
+
+function blockCenter(pos: Vec3) {
+  return pos.offset(0.5, 0.5, 0.5);
+}
+
 function coordinate(pos: Vec3) {
   return pos.toArray().join(",");
+}
+
+function makeTopic(
+  summary: string,
+  urgency: BodyProjectionTopic["urgency"] = "normal",
+  haltCerebellum = false,
+): BodyProjectionTopic {
+  return {
+    summary,
+    urgency,
+    halt_cerebellum: haltCerebellum,
+  };
 }
 
 export function buildDecisionMenu(
@@ -83,8 +112,8 @@ export function buildDecisionMenu(
 ): DecisionMenu {
   const actions = new Map<string, ActionChoice>();
   const options: DiscreteOption[] = [];
-  const topics: Record<string, string> = {};
-  const gaze = new Map<string, Target>();
+  const topics: Record<string, BodyProjectionTopic> = {};
+  const gaze = new Map<string, GazeTarget>();
   const { params = {} } = assignment ?? {};
   const item = typeof params.material === "string" ? params.material : null;
   const count = typeof params.count === "number" ? params.count : 1;
@@ -98,6 +127,16 @@ export function buildDecisionMenu(
   const allowed = Array.isArray(params.allowed) ? new Set(params.allowed) : null;
   const building = view.blueprintProgress;
   const dense = view.interactables.length > 24;
+
+  const hasDanger =
+    view.hazards.some((h) => h !== "in_water" && h !== "dark_area_needs_torch") ||
+    view.hostiles.some((h) => !h.is_neutral);
+
+  const hasBlueprintMaterialGap = Boolean(
+    building &&
+      Object.entries(building.missing).some(([mat, needed]) => available(mat) < needed),
+  );
+
   const add = (
     family: string,
     id: string,
@@ -113,13 +152,19 @@ export function buildDecisionMenu(
         : operation.kind === "move"
           ? operation.mode
           : operation.kind;
-    if (
-      allowed &&
-      !allowed.has(verb) &&
-      verb !== "hold" &&
-      !["escape", "surface", "exit"].includes(verb)
-    )
+    // Survival & defensive options are NEVER stripped by `params.allowed`.
+    const isSurvivalOption =
+      id === "hold_position" ||
+      id === "escape_lava" ||
+      id === "surface" ||
+      id.startsWith("exit:") ||
+      id.startsWith("evade:") ||
+      id.startsWith("defend:") ||
+      id.startsWith("eat:") ||
+      ["hold", "escape", "surface", "exit", "defend"].includes(verb);
+    if (allowed && !allowed.has(verb) && !isSurvivalOption) {
       return;
+    }
     const choice: ActionChoice = { id, operation, target, urgent };
     if (operation.kind === "act") {
       const action = operation.params;
@@ -127,9 +172,10 @@ export function buildDecisionMenu(
         choice.window = view.window?.id;
         choice.slotItem = view.window?.slots.find((slot) => slot.slot === action.slot)?.item;
       }
-      choice.finishAssignment = params.once === true;
+      choice.finishAssignment = params.once === true && !isSurvivalOption;
       choice.once =
-        params.once === true || ["give", "drop", "chest", "window"].includes(action.action);
+        (params.once === true && !isSurvivalOption) ||
+        ["drop", "chest", "window"].includes(action.action);
       if (
         (action.target &&
           ["give", "drop", "equip", "use", "place", "smelt"].includes(action.action)) ||
@@ -139,9 +185,23 @@ export function buildDecisionMenu(
         choice.required = { [name]: (action.count ?? 1) + (reserve[name] ?? 0) };
       }
       if (action.action === "smelt" && action.mode === "collect") delete choice.required;
-      if (["craft", "smelt"].includes(action.action)) choice.inventory = view.inventoryCounts;
-      if (building && ["place", "mine", "craft"].includes(action.action))
+      if (action.action === "smelt" && action.fuel) {
+        const fuelReq = (choice.required?.[action.fuel] ?? 0) + 1;
+        choice.required = {
+          ...(choice.required ?? {}),
+          [action.fuel]: Math.max(fuelReq, (reserve[action.fuel] ?? 0) + 1),
+        };
+      }
+      if (action.action === "craft" && action.ingredients) {
+        const req: Record<string, number> = {};
+        for (const [ing, qty] of Object.entries(action.ingredients)) {
+          req[ing] = qty * (action.count ?? 1) + (reserve[ing] ?? 0);
+        }
+        choice.required = req;
+      }
+      if (building && ["place", "mine", "craft"].includes(action.action)) {
         choice.blueprintRevision = building.revision;
+      }
     }
     actions.set(id, choice);
     options.push({
@@ -149,7 +209,7 @@ export function buildDecisionMenu(
       label,
       tags: [family],
       target_ref: target?.ref ?? undefined,
-      interruptible: true,
+      interruptible: !id.startsWith("eat:"),
       preempt_hysteresis: urgent,
     });
   };
@@ -233,16 +293,27 @@ export function buildDecisionMenu(
         loose: "Give extra room and stay within sight",
       },
     });
-  if (
-    view.hazards.some((h) => h !== "in_water" && h !== "dark") ||
-    view.hostiles.some((h) => !h.is_neutral)
-  )
-    topics.danger = `Check possible danger near ${coordinate(view.position.floored())}: ${[...view.hazards, ...view.hostiles.map((h) => h.name)].join(", ")}.`;
-  if (view.worldLabels.length)
-    topics.unknown =
-      "An unfamiliar sign or interaction may need interpretation: " + view.worldLabels[0]!.text;
-  if (item && available(item) < count)
-    topics.supplies = `Need ${count} ${item}, have ${available(item)} available after reservations.`;
+  if (hasDanger) {
+    const activeHazards = view.hazards.filter(
+      (h) => h !== "in_water" && h !== "dark_area_needs_torch",
+    );
+    const activeHostiles = view.hostiles.filter((h) => !h.is_neutral).map((h) => h.name);
+    topics.danger = makeTopic(
+      `Check possible danger near ${coordinate(view.position.floored())}: ${[...activeHazards, ...activeHostiles].join(", ")}.`,
+      "high",
+      false,
+    );
+  }
+  if (view.worldLabels.length) {
+    topics.unknown = makeTopic(
+      "An unfamiliar sign or interaction may need interpretation: " + view.worldLabels[0]!.text,
+    );
+  }
+  if (item && available(item) < count) {
+    topics.supplies = makeTopic(
+      `Need ${count} ${item}, have ${available(item)} available after reservations.`,
+    );
+  }
   if (
     !params.quiet &&
     (view.worldLabels.length ||
@@ -250,12 +321,20 @@ export function buildDecisionMenu(
       view.landmarks.length > 1 ||
       view.flowersNearby ||
       view.waterNearby)
-  )
-    topics.share = `Consider sharing a noteworthy discovery near ${coordinate(view.position.floored())}: ${view.biome}, ${view.skyMood}. Only when there is something new to share.`;
-  if (!params.quiet || view.hazards.length)
-    topics.consult = `Ask for help if unsure how to proceed near ${coordinate(view.position.floored())}. Report incomplete or conflicting evidence when it matters.`;
+  ) {
+    topics.share = makeTopic(
+      `Consider sharing a noteworthy discovery near ${coordinate(view.position.floored())}: ${view.biome}, ${view.skyMood}. Only when there is something new to share.`,
+    );
+  }
+  if (!params.quiet || hasDanger) {
+    topics.consult = makeTopic(
+      `Ask for help if unsure how to proceed near ${coordinate(view.position.floored())}. Report incomplete or conflicting evidence when it matters.`,
+      hasDanger ? "high" : "normal",
+    );
+  }
   if (params.quiet) {
-    for (const key of ["share", "unknown", "consult"]) delete topics[key];
+    for (const key of ["share", "unknown"]) delete topics[key];
+    if (!hasDanger) delete topics.consult;
   }
   options.sort((a, b) => a.tags![0]!.localeCompare(b.tags![0]!));
   return {
@@ -276,16 +355,25 @@ export function buildDecisionMenu(
       add(
         "survival",
         "escape_lava",
-        "Swim toward a dry ledge",
+        "URGENT: Escape lava immediately onto the nearest safe dry ground or water",
         { kind: "escape" },
         undefined,
         true,
       );
     if (view.isSubmerged || view.breathing.feetInWater || view.hazards.includes("in_water")) {
       if (view.isSubmerged !== false)
-        add("survival", "surface", "Swim up for air", { kind: "surface" }, undefined, true);
+        add(
+          "survival",
+          "surface",
+          view.hazards.includes("low_oxygen")
+            ? "URGENT: Swim up to the surface for air immediately"
+            : "Swim up for air",
+          { kind: "surface" },
+          undefined,
+          true,
+        );
       for (const { pos, ref, ground } of view.airSpaces.filter(
-        (cell) => !["magma_block", "cactus", "campfire"].includes(cell.ground),
+        (cell) => !["magma_block", "cactus", "campfire", "soul_campfire", "lava"].includes(cell.ground),
       ))
         move(
           "exit",
@@ -298,14 +386,23 @@ export function buildDecisionMenu(
     if (view.mountedVehicle) act("dismount", "Dismount", { action: "dismount" });
     if (view.window) {
       act("window:close", "Close the current window", { action: "window", mode: "close" });
-      for (const { slot, item, count } of view.window.slots)
-        if (params.window_slot === slot)
-          act("window:" + slot, `Click ${item} ×${count} in slot ${slot}`, {
+      const pinnedSlot =
+        typeof params.window_slot === "number" ? params.window_slot : undefined;
+      // Offer clickable GUI slots when Brain explicitly authorized `window` or pinned a slot;
+      // unapproved plugin/shop popups only offer `window:close` + `topics.window` for safety.
+      if (pinnedSlot !== undefined || allowed?.has("window")) {
+        for (const { slot, item: slotItemName, count: slotCount } of view.window.slots) {
+          if (pinnedSlot !== undefined && pinnedSlot !== slot) continue;
+          act("window:" + slot, `Click ${slotItemName} ×${slotCount} in slot ${slot}`, {
             action: "window",
             mode: "click",
             slot,
           });
-      topics.window = `Check the meaning of ${view.openWindowTitle} and any cost before confirming a choice.`;
+        }
+      }
+      topics.window = makeTopic(
+        `Check the meaning of ${view.openWindowTitle} and any cost before confirming a choice.`,
+      );
     }
   }
 
@@ -330,7 +427,7 @@ export function buildDecisionMenu(
       move("approach", "approach:" + name, "Get within talking distance of " + name, target);
       move("away", "away:" + name, "Give " + name + " more space", target);
       if (
-        (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 15_000) &&
+        (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 2_000) &&
         (!params.partner || params.partner === name)
       ) {
         for (const material of Object.keys(view.inventoryCounts)) {
@@ -390,7 +487,8 @@ export function buildDecisionMenu(
       });
       const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
       gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
-      gaze.set(name, { ref: null, pos: pos.offset(0, 1.62, 0) });
+      // Store pure directional angles for compass gaze so walking past 8 m never triggers a 180° whip.
+      gaze.set(name, { direction: { yaw: Math.atan2(-dx, -dz), pitch: 0 } });
     }
     const sights = new Set<string>();
     for (const { name, pos, ref, distance_m } of view.harvestableResources) {
@@ -436,7 +534,8 @@ export function buildDecisionMenu(
         gazeChoices["see:" + key] = "Look at " + what;
       }
       if (!mutable(pos)) continue;
-      const mode = entry.open === undefined ? undefined : entry.open ? "close" : "open";
+      // Canonical door mode symmetry: `"open"` | `"closed"`.
+      const mode = entry.open === undefined ? undefined : entry.open ? "closed" : "open";
       if (entry.category === "container") {
         act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
         const remembered = view.containers.find((c) => pos.equals(c.pos));
@@ -473,13 +572,12 @@ export function buildDecisionMenu(
             { action: "smelt", mode: "check", pos },
             target,
           );
-          if (item && site)
-            act(
-              "collect_output:" + key,
-              `Collect ${item} from ${key}`,
-              { action: "smelt", mode: "collect", target: item, pos },
-              target,
-            );
+          act(
+            "collect_output:" + key,
+            item ? `Collect ${item} from furnace at ${key}` : `Collect smelted output from furnace at ${key}`,
+            { action: "smelt", mode: "collect", ...(item ? { target: item } : {}), pos },
+            target,
+          );
           const fuel = Object.keys(view.inventoryCounts).find(
             (name) => isValidFuel(name) && available(name) > 0,
           );
@@ -494,9 +592,10 @@ export function buildDecisionMenu(
           }
         }
         const location = entry.kind === "entity" ? { entity_id: entry.entity_id } : { pos };
+        const actionVerb = mode === "closed" ? "Close" : mode === "open" ? "Open" : "Interact with";
         act(
           `interact:${entry.target}:${key}`,
-          `${mode ?? "Interact with"} ${what}`,
+          `${actionVerb} ${what}`,
           { action: "interact", target: entry.target, ...location, mode },
           target,
         );
@@ -512,7 +611,8 @@ export function buildDecisionMenu(
   }
 
   function offerHarvest() {
-    if (params.build_revision !== undefined) return;
+    // During active construction, still allow harvesting whenever blueprint materials are short.
+    if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
     const perMaterial = new Map<string, number>();
     for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
       const { name, pos, ref } = resource;
@@ -543,11 +643,17 @@ export function buildDecisionMenu(
   }
 
   function offerInventoryActions() {
+    // If bestSafeFood is reserved, fall back to the next-best unreserved safe food in inventory.
+    const unreservedSafeFood =
+      view.bestSafeFood && available(view.bestSafeFood) > 0
+        ? view.bestSafeFood
+        : pickBestSafeFoodFromCounts(view.inventoryCounts, reserve);
+
     for (const name of Object.keys(view.inventoryCounts)) {
       if (available(name) <= 0) continue;
       if (view.heldItem !== name)
         act("equip:" + name, "Hold " + name, { action: "equip", target: name });
-      if (name === view.bestSafeFood && (view.food ?? 20) < 20)
+      if (name === unreservedSafeFood && (view.food ?? 20) < 20)
         act(
           "eat:" + name,
           "Eat " + name,
@@ -567,11 +673,12 @@ export function buildDecisionMenu(
       )
         continue;
       for (const { pos, ref } of view.airSpaces) {
+        const center = blockCenter(pos);
         if (
           !mutable(pos) ||
           building?.footprint?.has(coordinate(pos)) ||
-          (!site && pos.distanceTo(view.position) > 1.9) ||
-          view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4)
+          (!site && center.distanceTo(view.position) > 2.2) ||
+          view.players.some((p) => point(p.pos).distanceTo(center) < 1.15)
         )
           continue;
         act(
@@ -604,33 +711,34 @@ export function buildDecisionMenu(
   function offerConstruction() {
     if (!building || params.build_revision === undefined) return;
     if (params.build_revision !== building.revision) {
-      topics.plan = "Design revision changed. Review the new plan before working.";
+      topics.plan = makeTopic("Design revision changed. Review the new plan before working.");
       return;
     }
     if (building.conflicts || building.unknown)
-      topics.plan =
+      topics.plan = makeTopic(
         building.name +
-        " has " +
-        building.conflicts +
-        " conflicts and " +
-        building.unknown +
-        " unknown cells.";
+          " has " +
+          building.conflicts +
+          " conflicts and " +
+          building.unknown +
+          " unknown cells.",
+      );
+    const canClear = !allowed || allowed.has("mine");
     for (const cell of building.cells) {
       const { pos, expected, actual } = cell;
+      const center = blockCenter(pos);
       if (
         !actual ||
         !mutable(pos) ||
-        view.players.some((p) => point(p.pos).distanceTo(pos) < 1.4) ||
-        view.position.distanceTo(pos) < 1.25
+        view.players.some((p) => point(p.pos).distanceTo(center) < 1.15) ||
+        view.position.distanceTo(center) < 1.05
       )
         continue;
       const target = { pos, ref: cell.ref, block: actual };
       if (
-        cell.state === "clear" &&
-        allowed?.has("mine") &&
-        !/(chest|barrel|shulker_box|furnace|hopper|water|lava|bedrock|spawner|sign|_bed)$/.test(
-          actual,
-        )
+        (cell.state === "clear" || cell.state === "conflict") &&
+        canClear &&
+        !isProtectedClearBlock(actual)
       ) {
         act(
           "clear:" + coordinate(pos),
@@ -639,6 +747,7 @@ export function buildDecisionMenu(
           target,
         );
       } else if (
+        cell.state === "empty" &&
         cell.supported &&
         available(expected) > 0 &&
         cell.properties?.half !== "upper" &&
@@ -654,8 +763,6 @@ export function buildDecisionMenu(
     }
   }
 
-  // Offer a run alongside its individual operations. Never infer a second
-  // target that the player or the current observation did not permit.
   function offerRuns() {
     const rows = new Map<string, ActionChoice[]>();
     for (const choice of actions.values()) {

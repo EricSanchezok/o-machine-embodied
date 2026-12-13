@@ -11,7 +11,11 @@ interface WindowState {
   trades: unknown[];
 }
 
-/** Only apply server slots within a known layout. An empty slot is a confirmed value. */
+/**
+ * Tracks confirmed server inventory slots separately from transient container layouts.
+ * Handles Paper's `stateId === 0` refreshes, reused `windowId` values, non-sparse slot arrays,
+ * and evicts shadowed cached slots on rejected updates so Mineflayer live slots stay visible.
+ */
 export class InventoryRecord {
   player = new Map<number, ItemRichInfo | null>();
   cursor: ItemRichInfo | null | undefined;
@@ -48,6 +52,15 @@ export class InventoryRecord {
     this.window = null;
   }
 
+  /** Clears a potentially stale player slot override so `readInventory` falls back to live Mineflayer slots. */
+  invalidatePlayerSlot(slot?: number) {
+    if (slot === undefined) {
+      this.player.clear();
+    } else {
+      this.player.delete(slot);
+    }
+  }
+
   applySlots(update: {
     windowId: number;
     stateId?: number;
@@ -62,19 +75,41 @@ export class InventoryRecord {
     if (windowId !== 0 && active?.id !== windowId) return "unmatched_window";
 
     const previous = active ? active.stateId : this.playerStateId;
-    if (previous !== null && stateId !== undefined && ((stateId - previous) & 32767) > 16384)
+    // Paper/Spigot may reset `stateId` to `0` on full resyncs or re-opened containers.
+    const isFreshFullSync = slot === undefined && (stateId === 0 || (active !== null && !active.full));
+    if (
+      !isFreshFullSync &&
+      previous !== null &&
+      stateId !== undefined &&
+      stateId !== 0 &&
+      ((stateId - previous) & 32767) > 16384
+    ) {
       return "older_state";
-    if (active && !active.full && slot !== undefined && this.closed.has(windowId))
+    }
+    if (active && !active.full && slot !== undefined && this.closed.has(windowId)) {
       return "reused_window";
+    }
     if (slot === undefined && update.slotCount !== items.length) return "incomplete_window";
-    if (slot !== undefined && (!Number.isInteger(slot) || slot < 0 || slot >= update.slotCount))
+    if (slot !== undefined && (!Number.isInteger(slot) || slot < 0 || slot >= update.slotCount)) {
       return "invalid_slot";
+    }
     const start = slot ?? 0;
 
     if (active) {
       active.stateId = stateId ?? previous;
-      if (slot === undefined) active.full = true;
-    } else this.playerStateId = stateId ?? previous;
+      if (slot === undefined) {
+        active.full = true;
+        this.closed.delete(windowId);
+        active.slots = new Array<ItemRichInfo | null>(update.slotCount).fill(null);
+      } else if (active.slots.length < update.slotCount) {
+        const prevLen = active.slots.length;
+        active.slots.length = update.slotCount;
+        active.slots.fill(null, prevLen);
+      }
+    } else {
+      this.playerStateId = stateId ?? previous;
+    }
+
     for (const [index, item] of items.entries()) {
       const local = start + index;
       if (active) active.slots[local] = item;

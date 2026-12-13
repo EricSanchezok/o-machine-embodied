@@ -8,7 +8,7 @@ import { executeAtomicAction } from "../src/action/space.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { companionOffset } from "../src/action/skills/locomotion.js";
-import { transferContainerItems } from "../src/action/skills/items.js";
+import { transferContainerItems } from "../src/action/skills/containers.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
 import { MinecraftSession } from "../src/connection/session.js";
 import { ObservationStore } from "../src/observation/record/store.js";
@@ -466,12 +466,18 @@ describe("Company, ownership and coordination", () => {
     expect(log.blocks("give:Eric:apple")).toBe(true);
     expect(log.pendingEffects()).toMatchObject([{ detail: "Toss sent, receiver unknown" }]);
   });
-  it("41 allows observation without offering unsolicited conversation", () => {
+  it("41 allows observation without offering unsolicited conversation while keeping survival actions", () => {
     const w = villagers();
     w.bot.__setBlock(7, 64, 0, "oak_log");
     const m = w.menu({ quiet: true, allowed: ["hold"], protected: [new Vec3(7, 64, 0)] });
     expect(m.gaze.get("see:7,64,0")?.block).toBe("oak_log");
-    expect([...m.actions.keys()]).toEqual(["hold_position"]);
+    // Survival actions (evade/defend/eat) remain available even under `allowed: ["hold"]`,
+    // while non-survival actions (`follow`, `mine`, `explore`) and unsolicited `share` stay suppressed.
+    expect(m.actions.has("hold_position")).toBe(true);
+    expect(m.actions.has("evade:9")).toBe(true);
+    expect(m.actions.has("defend:9")).toBe(true);
+    expect(m.actions.has("follow:Eric")).toBe(false);
+    expect(m.actions.has("explore:N")).toBe(false);
     expect(m.topics.share).toBeUndefined();
     expect(m.axes.find((a) => a.name === "gaze")?.choices).toHaveProperty("N");
   });
@@ -528,7 +534,11 @@ describe("Lifecycle and asynchronous decisions", () => {
         pos: location,
       },
     ];
-    expect(buildDecisionMenu(v).topics.unknown).toMatch(/Grave of Mina/);
+    expect(buildDecisionMenu(v).topics.unknown).toMatchObject({
+      summary: expect.stringMatching(/Grave of Mina/),
+      urgency: "normal",
+      halt_cerebellum: false,
+    });
   });
   it("49 dimension change invalidates a menu without coordinate change", async () => {
     const { adapter, frame } = await issued();
@@ -595,12 +605,23 @@ describe("Lifecycle and asynchronous decisions", () => {
     expect((await adapter.onExecute(cmd)).status).toBe("stale_dropped");
     adapter.getArbiter().stopAll(bot);
   });
-  it("57 intervening speech invalidates a pending answer", async () => {
-    const { adapter, frame } = await issued();
-    adapter.pushCue("Wait!", true);
-    expect((await adapter.onExecute(command(frame.sequence, "explore:N"))).status).toBe(
-      "stale_dropped",
-    );
+  it("57 casual public chat does not invalidate an active exploration choice, while explicit stop does", async () => {
+    const { adapter, frame, bot } = await issued();
+    Object.assign(bot, { setControlState: () => {} });
+    adapter.pushCue("Wait, nice sunset!", true);
+    expect((await adapter.onExecute(command(frame.sequence, "explore:N"))).status).toBe("accepted");
+    adapter.getArbiter().stopAll(bot);
+    // Explicit control hold DOES invalidate pending answers.
+    const next = await (async () => {
+      const issued2 = await issued();
+      issued2.adapter.control.apply({
+        mode: "soft_pause",
+        directive_revision: 2,
+        reason: "explicit_stop",
+      });
+      return issued2.adapter.onExecute(command(issued2.frame.sequence, "explore:N"));
+    })();
+    expect(next.status).toBe("stale_dropped");
   });
   it("58 read-only inspection leaves the actuator with its owner", async () => {
     const { adapter, sense } = await issued();

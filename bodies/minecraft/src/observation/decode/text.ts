@@ -1,24 +1,78 @@
 /**
  * `observation/decode/text.ts` — Pure Minecraft rich-text, 1.21.4 NBT chat component,
- * and disconnect-reason plain-text decoders.
+ * MiniMessage/Paper hex-color, and disconnect-reason plain-text decoders.
  *
  * Boundary: `observation/decode` only. Zero imports outside `observation/decode`.
  */
 
-const MINECRAFT_FORMATTING_CODE_PATTERN = /§[0-9a-fk-or]/gi;
+/** Matches both legacy `§0-§r` codes and Paper/Bungee 24-bit hex `§x§r§r§g§g§b§b` codes. */
+const MINECRAFT_FORMATTING_CODE_PATTERN = /§x(?:§[0-9a-f]){6}|§[0-9a-fklmnor]/gi;
+
+/** Strips legacy & Paper hex formatting codes without trimming internal fragment spacing. */
+function stripFormattingRaw(raw: string): string {
+  return raw.replace(MINECRAFT_FORMATTING_CODE_PATTERN, "");
+}
 
 /**
- * Strips legacy Minecraft section-sign formatting codes (`§a`, `§l`, ...) and normalizes whitespace.
+ * Strips legacy & hex Minecraft formatting codes and normalizes outer/repeated whitespace.
  */
 export function stripMinecraftFormatting(raw: string): string {
-  return raw.replace(MINECRAFT_FORMATTING_CODE_PATTERN, "").replace(/\s+/g, " ").trim();
+  return stripFormattingRaw(raw).replace(/\s+/g, " ").trim();
+}
+
+function renderSubComponent(node: unknown, depth: number): string {
+  const parts: string[] = [];
+  collectComponentPlainText(node, parts, depth);
+  return parts.join("");
+}
+
+function unwrapNbt(node: unknown): unknown {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+  const record = node as Record<string, unknown>;
+  if ("type" in record && "value" in record) {
+    const tagType = record["type"];
+    if (
+      tagType === "byte" ||
+      tagType === "short" ||
+      tagType === "int" ||
+      tagType === "long" ||
+      tagType === "float" ||
+      tagType === "double"
+    ) {
+      return undefined;
+    }
+    const inner = record["value"];
+    if (
+      tagType === "list" &&
+      inner &&
+      typeof inner === "object" &&
+      "value" in (inner as Record<string, unknown>)
+    ) {
+      return (inner as Record<string, unknown>)["value"];
+    }
+    return inner;
+  }
+  return node;
+}
+
+function formatTranslation(template: string, args: string[]): string {
+  let positionalIdx = 0;
+  let replaced = false;
+  const formatted = template.replace(/%(?:(\d+)\$)?([sd%])/g, (match, indexStr, spec) => {
+    if (spec === "%") return "%";
+    replaced = true;
+    const idx = indexStr ? Number(indexStr) - 1 : positionalIdx++;
+    return idx >= 0 && idx < args.length ? args[idx]! : match;
+  });
+  if (replaced || args.length === 0) return formatted;
+  return `${formatted} ${args.join(" ")}`;
 }
 
 function collectComponentPlainText(node: unknown, parts: string[], depth: number): void {
   if (depth > 28 || node === null || node === undefined) return;
 
   if (typeof node === "string") {
-    const cleaned = stripMinecraftFormatting(node);
+    const cleaned = stripFormattingRaw(node);
     if (cleaned) parts.push(cleaned);
     return;
   }
@@ -34,47 +88,46 @@ function collectComponentPlainText(node: unknown, parts: string[], depth: number
   }
   if (typeof node !== "object") return;
 
-  const record = node as Record<string, unknown>;
-
-  // Minecraft 1.21.4 prismarine-nbt wrapper: `{ type: "string"|"compound"|"list", value: ... }`
-  if ("type" in record && "value" in record) {
-    const tagType = record["type"];
-    if (
-      tagType === "byte" ||
-      tagType === "short" ||
-      tagType === "int" ||
-      tagType === "long" ||
-      tagType === "float" ||
-      tagType === "double"
-    ) {
-      return;
-    }
-    const innerValue = record["value"];
-    if (
-      tagType === "list" &&
-      innerValue &&
-      typeof innerValue === "object" &&
-      "value" in (innerValue as Record<string, unknown>)
-    ) {
-      collectComponentPlainText((innerValue as Record<string, unknown>)["value"], parts, depth + 1);
-      return;
-    }
-    collectComponentPlainText(innerValue, parts, depth + 1);
+  const unwrapped = unwrapNbt(node);
+  if (unwrapped !== node) {
+    collectComponentPlainText(unwrapped, parts, depth + 1);
     return;
   }
+
+  const record = node as Record<string, unknown>;
 
   if ("text" in record) {
     collectComponentPlainText(record["text"], parts, depth + 1);
   }
   if ("translate" in record) {
-    const translateParts: string[] = [];
-    collectComponentPlainText(record["translate"], translateParts, depth + 1);
-    const hasExplicitText = "text" in record;
-    if (!hasExplicitText && translateParts.length > 0) {
-      parts.push(translateParts.join(" "));
+    const translateKey = renderSubComponent(record["translate"], depth + 1);
+    const fallbackText =
+      "fallback" in record ? renderSubComponent(record["fallback"], depth + 1) : "";
+    const withRaw = unwrapNbt(record["with"]);
+    const argItems = Array.isArray(withRaw) ? withRaw : withRaw !== undefined ? [withRaw] : [];
+    const argStrings = argItems
+      .map((arg) => renderSubComponent(arg, depth + 1))
+      .filter((s) => s.length > 0);
+    const baseTemplate = fallbackText || translateKey;
+    if (!("text" in record) && baseTemplate) {
+      parts.push(formatTranslation(baseTemplate, argStrings));
+    } else if (argStrings.length > 0) {
+      parts.push(argStrings.join(" "));
     }
-    if ("with" in record) {
-      collectComponentPlainText(record["with"], parts, depth + 1);
+  }
+  if ("keybind" in record && !("text" in record)) {
+    const key = renderSubComponent(record["keybind"], depth + 1);
+    if (key) parts.push(key);
+  }
+  if ("selector" in record && !("text" in record)) {
+    const sel = renderSubComponent(record["selector"], depth + 1);
+    if (sel) parts.push(sel);
+  }
+  if ("score" in record && !("text" in record)) {
+    const scoreObj = unwrapNbt(record["score"]);
+    if (scoreObj && typeof scoreObj === "object") {
+      const val = renderSubComponent((scoreObj as Record<string, unknown>)["value"], depth + 1);
+      if (val) parts.push(val);
     }
   }
   if ("extra" in record) {
@@ -84,8 +137,8 @@ function collectComponentPlainText(node: unknown, parts: string[], depth: number
 
 /**
  * Extracts clean plain text from strings, JSON chat components, prismarine-chat objects, or
- * deeply nested Minecraft 1.21.4 NBT compound chat components. Returns `""` for whitespace-only
- * decorative components instead of leaking raw NBT JSON.
+ * deeply nested Minecraft 1.21.4 NBT compound chat components while preserving original sibling
+ * concatenation (preventing MiniMessage gradient text and `<Player>` tags from splitting apart).
  */
 export function extractComponentPlainText(raw: unknown): string {
   if (raw === null || raw === undefined) return "";
@@ -98,7 +151,7 @@ export function extractComponentPlainText(raw: unknown): string {
         const parsed = JSON.parse(trimmed) as unknown;
         const parts: string[] = [];
         collectComponentPlainText(parsed, parts, 0);
-        return parts.join(" ").replace(/\s+/g, " ").trim();
+        return parts.join("").replace(/\s+/g, " ").trim();
       } catch {
         return stripMinecraftFormatting(trimmed);
       }
@@ -121,7 +174,7 @@ export function extractComponentPlainText(raw: unknown): string {
 
   const parts: string[] = [];
   collectComponentPlainText(raw, parts, 0);
-  return parts.join(" ").replace(/\s+/g, " ").trim();
+  return parts.join("").replace(/\s+/g, " ").trim();
 }
 
 /**

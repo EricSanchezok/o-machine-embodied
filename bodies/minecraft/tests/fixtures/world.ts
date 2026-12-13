@@ -116,10 +116,18 @@ export function createFakeBot(overrides: Partial<Record<string, unknown>> = {}) 
       );
     },
     findBlock: (opts: {
-      matching: (b: { name: string; position: Vec3 | null }) => boolean;
+      matching: number | number[] | ((b: { name: string; position: Vec3 | null }) => boolean);
       useExtraInfo?: (b: { name: string; position: Vec3 }) => boolean;
       maxDistance?: number;
     }) => {
+      const matches = (blk: { name: string }) => {
+        if (typeof opts.matching === "function") {
+          return opts.matching({ name: blk.name, position: null });
+        }
+        const id = mcData.blocksByName[blk.name]?.id;
+        if (id === undefined) return false;
+        return Array.isArray(opts.matching) ? opts.matching.includes(id) : opts.matching === id;
+      };
       const maxD = opts.maxDistance ?? 24;
       let best: { name: string; position: Vec3 } | null = null;
       let bestD = Number.POSITIVE_INFINITY;
@@ -128,7 +136,7 @@ export function createFakeBot(overrides: Partial<Record<string, unknown>> = {}) 
         if (
           d <= maxD &&
           d < bestD &&
-          opts.matching({ name: blk.name, position: null }) &&
+          matches(blk) &&
           (!opts.useExtraInfo || opts.useExtraInfo(blk))
         ) {
           best = blk;
@@ -138,20 +146,25 @@ export function createFakeBot(overrides: Partial<Record<string, unknown>> = {}) 
       return best;
     },
     findBlocks: (opts: {
-      matching: (b: { name: string; position: Vec3 | null }) => boolean;
+      matching: number | number[] | ((b: { name: string; position: Vec3 | null }) => boolean);
       maxDistance?: number;
       count?: number;
     }) => {
+      const matches = (blk: { name: string }) => {
+        if (typeof opts.matching === "function") {
+          return opts.matching({ name: blk.name, position: null });
+        }
+        const id = mcData.blocksByName[blk.name]?.id;
+        if (id === undefined) return false;
+        return Array.isArray(opts.matching) ? opts.matching.includes(id) : opts.matching === id;
+      };
       const maxD = opts.maxDistance ?? 24;
       const limit = opts.count ?? 64;
       const out: Vec3[] = [];
       for (const blk of blocks.values()) {
         if (out.length >= limit) break;
         // Mirror real Mineflayer's section pre-filter where `position` is null inside `matching`!
-        if (
-          blk.position.distanceTo(botPos) <= maxD &&
-          opts.matching({ name: blk.name, position: null })
-        ) {
+        if (blk.position.distanceTo(botPos) <= maxD && matches(blk)) {
           out.push(blk.position.clone());
         }
       }

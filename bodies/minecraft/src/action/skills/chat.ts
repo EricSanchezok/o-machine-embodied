@@ -1,9 +1,9 @@
 /**
  * Action Skill (`action/skills/chat.ts`) — Outgoing Minecraft chat messages and slash-command
- * execution paired with `observation/ingest/chat.ts`'s capture hook.
+ * execution with token-isolated response capture and outgoing send rate-limiting.
  *
  * Responsibility: Transmit scrubbed chat messages or `/`-prefixed server commands through
- * Mineflayer and collect immediate server text responses via `ChatIngest.captureCommandResponse`.
+ * Mineflayer without tripping Paper chat-spam kicks, and capture immediate server responses.
  * Non-responsibility: Does NOT classify incoming messages (`observation/ingest/chat.ts`),
  * debounce Brain wakeups, or emit `om-body` events (`interface/reporting.ts`).
  */
@@ -12,14 +12,44 @@ import type { Bot } from "mineflayer";
 
 import type { ChatIngest } from "../../observation/ingest/chat.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
+import { delay } from "../../shared/timing.js";
+
+const MIN_SEND_GAP_MS = 350;
+const lastSentAtByBot = new WeakMap<Bot, number>();
+const sendQueueByBot = new WeakMap<Bot, Promise<void>>();
+
+async function enqueueRateLimitedSend(bot: Bot, payload: string): Promise<void> {
+  const previous = sendQueueByBot.get(bot) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  sendQueueByBot.set(bot, next);
+  await previous;
+  try {
+    const last = lastSentAtByBot.get(bot) ?? 0;
+    const waitMs = MIN_SEND_GAP_MS - (Date.now() - last);
+    if (waitMs > 0) await delay(waitMs);
+    lastSentAtByBot.set(bot, Date.now());
+    bot.chat(payload);
+  } finally {
+    release();
+  }
+}
 
 export function sendChatMessage(bot: Bot, message: string): void {
-  bot.chat(message);
+  const last = lastSentAtByBot.get(bot) ?? 0;
+  if (Date.now() - last >= MIN_SEND_GAP_MS) {
+    lastSentAtByBot.set(bot, Date.now());
+    bot.chat(message);
+    return;
+  }
+  void enqueueRateLimitedSend(bot, message);
 }
 
 /**
- * Sends a `/`-prefixed Minecraft command and captures immediate server response lines
- * through `chatIngest.captureCommandResponse(...)`.
+ * Sends a `/`-prefixed Minecraft command (rate-limited per bot) and captures immediate server
+ * response lines via token-isolated `chatIngest.captureCommandResponse(...)`.
  */
 export async function sendCommandAndCapture(
   bot: Bot | null,
@@ -59,10 +89,6 @@ export async function sendCommandAndCapture(
 
     const hardTimeout = setTimeout(finish, Math.max(150, maxWaitMs));
     releaseCapture = chatIngest.captureCommandResponse(onCapturedLine);
-    try {
-      bot.chat(command);
-    } catch {
-      finish();
-    }
+    enqueueRateLimitedSend(bot, command).catch(() => finish());
   });
 }

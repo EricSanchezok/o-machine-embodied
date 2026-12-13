@@ -5,11 +5,12 @@ import { readBodyVolume, readBreathing } from "../../observation/read/self.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import { projectReflexInput } from "../../projection/reflex.js";
 
-// Two local Paper worlds, ten loaded ascents. P95 cost 9 ticks + one 250 ms check.
-const CRITICAL_AIR_TICKS = 14;
-const MAX_SAMPLE_AGE_MS = 500;
+// ~2s oxygen margin before drowning damage starts, covering 1–8 block ascents and 1s drowning cadence.
+const CRITICAL_AIR_TICKS = 40;
+const MAX_SAMPLE_AGE_MS = 1_500;
 const NO_PROGRESS_MS = 500;
-const MAX_ASCENT_MS = 1_500;
+const MAX_ASCENT_MS = 4_000;
+const RETRY_COOLDOWN_MS = 1_500;
 
 interface Ascent {
   started: number;
@@ -18,10 +19,14 @@ interface Ascent {
   release: (outcome: string) => void;
 }
 
-/** One attempt per exposure. A blocked exit must reopen before another attempt. */
+/**
+ * Minimal System-0 breathing reflex: exclusively prevents avoidable drowning when vertically
+ * clear to surface air. Bounded cooldown after stalled ascent prevents infinite thruster fights
+ * without permanently locking out retry after transient knockback or current.
+ */
 export class BreathingReflex {
   private ascent: Ascent | null = null;
-  private attempted = false;
+  private retryBlockedUntilMs = 0;
   private correction: number;
   private waitingForAir: number | null = null;
 
@@ -39,7 +44,7 @@ export class BreathingReflex {
       this.correction = store.positionCorrection;
       this.ascent?.release("position_changed");
       this.ascent = null;
-      this.attempted = false;
+      this.retryBlockedUntilMs = 0;
       this.waitingForAir = null;
       return;
     }
@@ -61,15 +66,15 @@ export class BreathingReflex {
         this.waitingForAir = airTicks;
       }
       if (this.waitingForAir !== null && airTicks !== null && airTicks > this.waitingForAir) {
-        if (arbiter.lastInterruption?.outcome === "surfaced")
-          arbiter.lastInterruption.outcome = "recovered";
+        arbiter.markReflexRecovered();
         this.waitingForAir = null;
       }
-      this.attempted = false;
+      this.retryBlockedUntilMs = 0;
       return;
     }
-    if (!this.ascent && (airTicks === null || airTicks > CRITICAL_AIR_TICKS || !isSubmerged))
+    if (!this.ascent && (airTicks === null || airTicks > CRITICAL_AIR_TICKS || !isSubmerged)) {
       return;
+    }
 
     const volume = readBodyVolume(bot);
     const input = projectReflexInput(breathing, volume, store, now);
@@ -78,7 +83,7 @@ export class BreathingReflex {
     if (!fresh || !input.submerged || input.clearance !== "clear" || !volume) {
       this.ascent?.release(input.clearance === "blocked" ? "blocked" : "unknown");
       this.ascent = null;
-      if (input.clearance === "blocked") this.attempted = false;
+      if (input.clearance === "blocked") this.retryBlockedUntilMs = 0;
       return;
     }
     if (this.ascent) {
@@ -90,13 +95,18 @@ export class BreathingReflex {
       if (now - active.progress >= NO_PROGRESS_MS || now - active.started >= MAX_ASCENT_MS) {
         active.release("no_progress");
         this.ascent = null;
+        this.retryBlockedUntilMs = now + RETRY_COOLDOWN_MS;
       }
       return;
     }
-    if (this.attempted || !input.fallingAir || input.rising) return;
+    // When actively drowning (`airTicks <= 0`), air no longer decreases further (`0 -> 0`),
+    // so do not require `fallingAir === true` to trigger rescue.
+    const activelyDrowning = airTicks !== null && airTicks <= 0;
+    if (now < this.retryBlockedUntilMs || (!input.fallingAir && !activelyDrowning) || input.rising) {
+      return;
+    }
     const release = arbiter.startReflex(bot, "surface_air", () => startAscent(bot));
     if (release) {
-      this.attempted = true;
       this.waitingForAir = null;
       this.ascent = { release, started: now, progress: now, y: volume.y };
     }
