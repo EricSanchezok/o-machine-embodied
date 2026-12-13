@@ -5,13 +5,21 @@ import {
   isAirBlock,
   isContainerBlock,
   isFurnaceBlock,
+  isSignBlock,
 } from "../../knowledge/blocks.js";
+import { inferCategoryFromItems } from "../../knowledge/categories.js";
 import { detectBiomeName, readLight } from "./sensors.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { publicEvidence } from "../decode/evidence.js";
+import { readBlockSignText } from "../decode/signs.js";
 import type { ObservationStore } from "../record/store.js";
 import { readSight } from "./sight.js";
 import { pointToVec3, searchRegion, segmentEntry, type Region } from "./spatial.js";
+import {
+  findAttachedContainerLabels,
+  isChestLidBlocked,
+  resolveDoubleChestPair,
+} from "./warehouse.js";
 
 type Block = NonNullable<ReturnType<Bot["blockAt"]>>;
 interface BlockSearch extends Region {
@@ -33,29 +41,30 @@ const directions = [
 const maxScanCells = 65_536;
 const maxMatchBytes = 20 * 1024 * 1024;
 
-function containerDetails(block: Block, position: Vec3, store: ObservationStore) {
-  const last = store.worldRecord.getContainerAt(position);
-  const properties = block.getProperties?.();
-  const half = String(properties?.type ?? "single");
-  const facing = String(properties?.facing ?? "");
-  const delta: Record<string, [number, number]> = {
-    north: [1, 0],
-    south: [-1, 0],
-    west: [0, -1],
-    east: [0, 1],
-  };
-  const offset = delta[facing],
-    sign = half === "left" ? 1 : -1;
-  const otherHalf =
-    offset && (half === "left" || half === "right")
-      ? position.offset(sign * offset[0], 0, sign * offset[1])
-      : undefined;
+function containerDetails(bot: Bot, block: Block, position: Vec3, store: ObservationStore) {
+  const pair = resolveDoubleChestPair(bot, position);
+  const last =
+    store.worldRecord.getContainerAt(pair.canonicalPos) ??
+    (pair.otherHalfPos ? store.worldRecord.getContainerAt(pair.otherHalfPos) : undefined);
+  const lidBlocked = isChestLidBlocked(bot, pair.canonicalPos, pair.otherHalfPos);
+  const labels = findAttachedContainerLabels(bot, pair.canonicalPos, pair.otherHalfPos);
+  const inferredCategory =
+    !labels.explicitCategory && last ? inferCategoryFromItems(last.items) : null;
+  const effectiveCategory = labels.explicitCategory ?? inferredCategory;
   return {
     inspected: Boolean(last),
     known_items: last ? { ...last.items } : null,
     contents: last ? "last_observed" : "unknown",
     checked_at: last ? new Date(last.updatedAtMs).toISOString() : null,
-    other_half: otherHalf,
+    canonical_pos: { x: pair.canonicalPos.x, y: pair.canonicalPos.y, z: pair.canonicalPos.z },
+    other_half: pair.otherHalfPos,
+    is_double: pair.isDouble,
+    lid_blocked: lidBlocked,
+    ...(labels.signLines.length > 0 ? { sign_lines: labels.signLines } : {}),
+    ...(labels.framedItems.length > 0 ? { framed_items: labels.framedItems } : {}),
+    ...(labels.label ? { label: labels.label } : {}),
+    ...(effectiveCategory ? { warehouse_category: effectiveCategory } : {}),
+    ...(inferredCategory ? { inferred_category: inferredCategory } : {}),
     scope: block.name === "ender_chest" ? "player" : "block",
   };
 }
@@ -65,12 +74,14 @@ function blockDetails(bot: Bot, block: Block, position: Vec3, store: Observation
   const properties = block.getProperties?.();
   const { light, skyLight } = readLight(bot, store, position, block);
   const entity = (block as Block & { entity?: unknown }).entity;
+  const signDecoded = isSignBlock(block.name) ? readBlockSignText(block) : null;
   return {
     state_id: block.stateId,
     biome: column?.biomes ? detectBiomeName(bot, position, store) : null,
     light,
     sky_light: skyLight,
     block_entity: entity ? publicEvidence(entity, store.redactor) : null,
+    ...(signDecoded ? { sign_text: signDecoded.front, sign_back_text: signDecoded.back, sign_waxed: signDecoded.isWaxed } : {}),
     collision: block.shapes?.map((shape) => [...shape]) ?? null,
     bounding_box: block.boundingBox,
     fluid: properties?.waterlogged
@@ -221,6 +232,7 @@ export function scanRegion(
       start[axis] = Math.max(start[axis], min[axis]);
       stop[axis] = Math.min(stop[axis], max[axis]);
     }
+  const seenCanonicalContainers = containers ? new Set<string>() : undefined;
   const visitCell = (x: number, y: number, z: number): boolean => {
     cursor.set(x, y, z);
     if (examined++ >= maxScanCells) {
@@ -291,11 +303,24 @@ export function scanRegion(
     const category = classifyInteractableBlock(block.name);
     if (params.interactable_only && !category) return true;
     if (params.ref && ref !== params.ref) return true;
-    const container = containers ? containerDetails(block, cursor, store) : undefined;
+    const container = containers ? containerDetails(bot, block, cursor, store) : undefined;
+    if (containers && container?.canonical_pos) {
+      const cKey = `${container.canonical_pos.x},${container.canonical_pos.y},${container.canonical_pos.z}`;
+      if (seenCanonicalContainers!.has(cKey)) return true;
+      seenCanonicalContainers!.add(cKey);
+    }
     if (
       containers &&
       query &&
-      ![block.name, ...Object.keys(container?.known_items ?? {})].join(" ").includes(query)
+      ![
+        block.name,
+        container?.label ?? "",
+        container?.warehouse_category ?? "",
+        ...Object.keys(container?.known_items ?? {}),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(query)
     ) {
       return true;
     }

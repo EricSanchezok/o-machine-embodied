@@ -39,9 +39,29 @@ const coordinateSchema = {
 };
 
 const vector = { type: "array", items: { type: "integer" }, minItems: 3, maxItems: 3 };
+const phaseField = {
+  type: "integer",
+  minimum: 0,
+  maximum: 16,
+  description:
+    "Optional build phase order (0..16, default 0). Phase k finishes before phase k+1 starts — use phase 0 for solid containment, phase 1 for water, and phase 2 for lava.",
+};
+const signTextField = {
+  type: "array",
+  minItems: 1,
+  maxItems: 4,
+  items: { type: "string", maxLength: 45 },
+  description: "Optional 1 to 4 lines of text to write onto a sign block (*_sign or *_wall_sign).",
+};
 const blockFields = {
-  block: { type: "string" },
-  properties: { type: "object", additionalProperties: { type: ["string", "boolean", "integer"] } },
+  block: { type: "string", description: "Minecraft block ID (including 'water' or 'lava' for phased fluid contraptions)." },
+  properties: {
+    type: "object",
+    additionalProperties: { type: ["string", "boolean", "integer"] },
+    description: "Optional exact blockstate properties (e.g. facing, half, type).",
+  },
+  phase: phaseField,
+  sign_text: signTextField,
 };
 export function buildMinecraftDomainTools(): CapabilitySpec[] {
   return [
@@ -343,7 +363,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "design_blueprint",
       description:
-        "Compile and save a 3D build or demolition blueprint at an exact world origin { x, y, z }. Returns a 4-panel 3D isometric + elevation + top-plan PNG preview, ASCII plan/elevation, structural linter report (floating blocks, door clearance, lighting, collisions), and 4-way material readiness (inventory + chests + craftable + raw shortage). Supports high-level architectural primitives (foundation, walls, pitched_roof, cone, dome, arch, opening, staircase, box, shell, cylinder, ellipse, line + mirror/repeat), 2D ASCII floorplans (layers), individual voxel overrides, or a workspace-generated JSON file via blueprint_blob. Saving makes no world changes.",
+        "Compile and save a 3D build or demolition blueprint at an exact world origin { x, y, z }. Returns a 4-panel 3D isometric + elevation + top-plan PNG preview, ASCII plan/elevation, structural & physics linter report (floating blocks, door clearance, fluid containment, water-before-lava phase ordering, chest lid occlusion, lighting, collisions), and 4-way material readiness (inventory + chests + craftable + raw shortage). Supports high-level architectural primitives (foundation, walls, pitched_roof, cone, dome, arch, opening, staircase, box, shell, cylinder, ellipse, line + mirror/repeat), 2D ASCII floorplans (layers), construction phases (phase 0..16), native fluid voxels ('water'/'lava'), sign text (sign_text), individual voxel overrides, or a workspace-generated JSON file via blueprint_blob. Saving makes no world changes.",
       params_schema: {
         type: "object",
         required: ["name", "origin"],
@@ -451,7 +471,9 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
                 },
                 repeat: { type: "integer", minimum: 1, maximum: 4096 },
                 step: vector,
-                ...blockFields,
+                block: blockFields.block,
+                properties: blockFields.properties,
+                phase: phaseField,
               },
               additionalProperties: false,
             },
@@ -473,6 +495,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
                   maxItems: 2,
                   description: "Optional [dx, dz] top-left offset of grid (default [0, 0]).",
                 },
+                phase: phaseField,
                 grid: {
                   type: "array",
                   items: { type: "string", minLength: 1, maxLength: 256 },

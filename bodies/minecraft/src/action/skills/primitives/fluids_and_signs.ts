@@ -16,15 +16,21 @@ import {
   classifyInteractableBlock,
   isAirBlock,
   isFluidSourceBlock,
+  isSignBlock,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
+import {
+  readBlockSignText,
+  sanitizeSignLines,
+  signLinesMatch,
+} from "../../../observation/decode/signs.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
 import { findSafeFluidStandPos, scanFluidSources } from "../../../observation/read/resources.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import type { BlockActionOutcome } from "./blocks.js";
-import { navigateToGoal } from "./navigation.js";
+import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -231,9 +237,41 @@ export async function scoopFluidSource(
 }
 
 /**
+ * Discrete ray march verifying that a ray from `eye` to `aimPoint` (on `refBlockPos`'s inner
+ * face bordering `targetPos`) reaches `refBlockPos` or `targetPos` without being intercepted by
+ * any intervening solid wall block.
+ */
+function hasClearPourRay(
+  bot: Bot,
+  eye: Vec3,
+  targetPos: Vec3,
+  refBlockPos: Vec3,
+  aimPoint: Vec3,
+): boolean {
+  const delta = aimPoint.minus(eye);
+  const dist = delta.norm();
+  if (dist > 4.65 || dist < 0.25) return false;
+  const steps = Math.max(10, Math.ceil(dist * 10));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const sample = eye.plus(delta.scaled(t)).floored();
+    if (sample.equals(refBlockPos)) return true;
+    if (sample.equals(targetPos)) continue;
+    const blk = bot.blockAt(sample);
+    if (!blk) return false;
+    if (!isAirBlock(blk.name) && blk.boundingBox === "block") {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Safely pours `water`, `lava`, or `powder_snow` (from its carried bucket) into exact `targetPos`.
- * Chooses a non-waterloggable solid backing face, sneaks if the backing block is interactable
- * (chest/furnace/door/sign), maintains safe distance from lava, and confirms both block & bucket.
+ * Finds a verified `(standPos, refBlock, refFace)` tuple with clear line-of-sight into `targetPos`
+ * (including standing on a walled basin rim so basin walls never intercept the `use_item` raycast),
+ * prefers non-waterloggable solid faces, sneaks on interactable backing blocks, and confirms both
+ * block & bucket state.
  */
 export async function pourFluidAtPosition(
   bot: Bot,
@@ -267,25 +305,122 @@ export async function pourFluidAtPosition(
     return {
       ok: true,
       summary: `${fluidName} source already present at (${floored.x},${floored.y},${floored.z}).`,
-      data: { fluid: fluidName, pos: { x: floored.x, y: floored.y, z: floored.z }, already_present: true },
+      data: {
+        fluid: fluidName,
+        pos: { x: floored.x, y: floored.y, z: floored.z },
+        already_present: true,
+      },
     };
   }
-  if (current && !isAirBlock(current.name) && !REPLACEABLE_BLOCK_NAMES.has(current.name) && current.name !== fluidName) {
+  if (
+    current &&
+    !isAirBlock(current.name) &&
+    !REPLACEABLE_BLOCK_NAMES.has(current.name) &&
+    current.name !== fluidName
+  ) {
     return {
       ok: false,
       summary: `Target (${floored.x},${floored.y},${floored.z}) is occupied by '${current.name}'. Clear it before pouring ${fluidName}.`,
     };
   }
 
-  // Find a safe standing spot outside targetPos (especially critical for lava!).
-  const standPos = findSafeFluidStandPos(bot, floored);
+  const candidateFaces: Array<{ offset: Vec3; face: Vec3 }> = [
+    { offset: new Vec3(0, -1, 0), face: new Vec3(0, 1, 0) },
+    { offset: new Vec3(1, 0, 0), face: new Vec3(-1, 0, 0) },
+    { offset: new Vec3(-1, 0, 0), face: new Vec3(1, 0, 0) },
+    { offset: new Vec3(0, 0, 1), face: new Vec3(0, 0, -1) },
+    { offset: new Vec3(0, 0, -1), face: new Vec3(0, 0, 1) },
+    { offset: new Vec3(0, 1, 0), face: new Vec3(0, -1, 0) },
+  ];
+
+  const selectVisibleBackingFromEye = (eye: Vec3) => {
+    let fallbackWaterlog: {
+      refBlock: NonNullable<ReturnType<Bot["blockAt"]>>;
+      refFace: Vec3;
+      aimPoint: Vec3;
+    } | null = null;
+    for (const cand of candidateFaces) {
+      const nb = bot.blockAt(floored.plus(cand.offset));
+      if (!nb || nb.boundingBox !== "block") continue;
+      // For side inner walls, test upper inner lip (y+0.85) as well as center (y+0.5) so rays clear a 1-block rim.
+      const candidateAims =
+        cand.face.y === 0
+          ? [
+              nb.position.offset(0.5 + cand.face.x * 0.49, 0.85, 0.5 + cand.face.z * 0.49),
+              nb.position.offset(0.5 + cand.face.x * 0.49, 0.5, 0.5 + cand.face.z * 0.49),
+            ]
+          : [
+              nb.position.offset(
+                0.5 + cand.face.x * 0.49,
+                0.5 + cand.face.y * 0.49,
+                0.5 + cand.face.z * 0.49,
+              ),
+            ];
+      const aimPoint = candidateAims.find((pt) => hasClearPourRay(bot, eye, floored, nb.position, pt));
+      if (!aimPoint) continue;
+      const props = nb.getProperties?.();
+      const waterloggable = Boolean(
+        props && Object.prototype.hasOwnProperty.call(props, "waterlogged"),
+      );
+      if (fluidName === "water" && waterloggable) {
+        fallbackWaterlog ??= { refBlock: nb, refFace: cand.face, aimPoint };
+        continue;
+      }
+      return { refBlock: nb, refFace: cand.face, aimPoint };
+    }
+    return fallbackWaterlog;
+  };
+
+  // Search safe solid standing ledges around `floored` (including basin rim dy=+1) that have a
+  // verified unobstructed ray onto an inner backing face of `floored`.
+  const origin = bot.entity.position;
+  let bestPlan: {
+    standPos: Vec3;
+    refBlock: NonNullable<ReturnType<Bot["blockAt"]>>;
+    refFace: Vec3;
+    aimPoint: Vec3;
+    score: number;
+  } | null = null;
+
+  for (let dx = -3; dx <= 3; dx++) {
+    for (let dz = -3; dz <= 3; dz++) {
+      const horiz = Math.hypot(dx, dz);
+      if (horiz < 0.9 || horiz > 3.6) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const sp = floored.offset(dx, dy, dz);
+        if (sp.equals(floored)) continue;
+        const feet = bot.blockAt(sp);
+        const head = bot.blockAt(sp.offset(0, 1, 0));
+        const below = bot.blockAt(sp.offset(0, -1, 0));
+        if (!feet || !head || !below) continue;
+        if (feet.boundingBox !== "empty" || head.boundingBox !== "empty") continue;
+        if (below.boundingBox !== "block") continue;
+        if (feet.name === "lava" || feet.name === "water" || below.name === "lava") continue;
+        const eye = sp.offset(0.5, 1.62, 0.5);
+        const backing = selectVisibleBackingFromEye(eye);
+        if (!backing) continue;
+        // Strongly prefer ledges within 1-block jump height of current feet so pathfinder reaches them without scaffold.
+        const verticalPenalty = sp.y > origin.y + 1.1 ? 8 : 0;
+        const score =
+          verticalPenalty +
+          sp.distanceTo(origin) * 0.3 +
+          Math.abs(horiz - 1.6) +
+          (backing.refFace.y === 1 ? -0.8 : 0);
+        if (!bestPlan || score < bestPlan.score) {
+          bestPlan = { standPos: sp, ...backing, score };
+        }
+      }
+    }
+  }
+
+  const standPos = bestPlan?.standPos ?? findSafeFluidStandPos(bot, floored);
   if (!standPos) {
     return {
       ok: false,
-      summary: `No safe standing ledge near (${floored.x},${floored.y},${floored.z}) to pour ${fluidName}.`,
+      summary: `No safe standing ledge with clear line-of-sight near (${floored.x},${floored.y},${floored.z}) to pour ${fluidName}.`,
     };
   }
-  if (bot.entity.position.distanceTo(standPos.offset(0.5, 0, 0.5)) > 1.2) {
+  if (bot.entity.position.distanceTo(standPos.offset(0.5, 0, 0.5)) > 1.05) {
     await navigateToGoal(bot, new goals.GoalBlock(standPos.x, standPos.y, standPos.z), {
       timeoutMs: 9_000,
       isCancelled,
@@ -297,40 +432,16 @@ export async function pourFluidAtPosition(
     return { ok: false, summary: "Refused to pour lava onto your own feet." };
   }
 
-  // Pick a solid non-waterloggable backing neighbor (prefer floor directly underneath first).
-  const candidateFaces: Array<{ offset: Vec3; face: Vec3 }> = [
-    { offset: new Vec3(0, -1, 0), face: new Vec3(0, 1, 0) },
-    { offset: new Vec3(1, 0, 0), face: new Vec3(-1, 0, 0) },
-    { offset: new Vec3(-1, 0, 0), face: new Vec3(1, 0, 0) },
-    { offset: new Vec3(0, 0, 1), face: new Vec3(0, 0, -1) },
-    { offset: new Vec3(0, 0, -1), face: new Vec3(0, 0, 1) },
-    { offset: new Vec3(0, 1, 0), face: new Vec3(0, -1, 0) },
-  ];
-
-  let refBlock: NonNullable<ReturnType<Bot["blockAt"]>> | null = null;
-  let refFace: Vec3 | null = null;
-  for (const cand of candidateFaces) {
-    const nb = bot.blockAt(floored.plus(cand.offset));
-    if (!nb || nb.boundingBox !== "block") continue;
-    // Avoid waterlogging stairs/slabs/chests when pouring water if a full opaque block exists.
-    const props = nb.getProperties?.();
-    const waterloggable = props && Object.prototype.hasOwnProperty.call(props, "waterlogged");
-    if (fluidName === "water" && waterloggable && refBlock === null) {
-      refBlock = nb;
-      refFace = cand.face;
-      continue;
-    }
-    refBlock = nb;
-    refFace = cand.face;
-    if (!waterloggable) break;
-  }
-
-  if (!refBlock || !refFace) {
+  // Re-verify visible backing face from actual live eye coordinates!
+  const liveEye = bot.entity.position.offset(0, 1.62, 0);
+  const liveBacking = selectVisibleBackingFromEye(liveEye);
+  if (!liveBacking) {
     return {
       ok: false,
-      summary: `No solid adjacent backing surface at (${floored.x},${floored.y},${floored.z}) to pour ${fluidName}.`,
+      summary: `No unobstructed solid backing surface visible from (${bot.entity.position.x.toFixed(1)},${bot.entity.position.y.toFixed(1)},${bot.entity.position.z.toFixed(1)}) to pour ${fluidName} into (${floored.x},${floored.y},${floored.z}).`,
     };
   }
+  const { refBlock, refFace, aimPoint } = liveBacking;
 
   const freshBucket = readCarriedItems(bot).find((i) => i.name === bucketName);
   if (!freshBucket) return { ok: false, summary: `No '${bucketName}' left in inventory.` };
@@ -338,11 +449,6 @@ export async function pourFluidAtPosition(
   if (isCancelled()) return { ok: false, summary: "Fluid pour cancelled." };
 
   const needsSneak = classifyInteractableBlock(refBlock.name) !== null;
-  const aimPoint = refBlock.position.offset(
-    0.5 + refFace.x * 0.48,
-    0.5 + refFace.y * 0.48,
-    0.5 + refFace.z * 0.48,
-  );
   const bucketsBefore = countInventoryItem(bot, bucketName);
 
   if (needsSneak) bot.setControlState("sneak", true);
@@ -355,7 +461,7 @@ export async function pourFluidAtPosition(
     if (fluidName === "powder_snow") {
       await bot.placeBlock(refBlock, refFace).catch(() => {});
     } else {
-      // Java 1.21.4 uses `use_item` raycasting onto the backing face to place liquid into the adjacent cell.
+      // Java 1.21.4 uses `use_item` raycasting onto the verified visible backing face.
       bot.activateItem();
       await delay(80);
       bot.deactivateItem();
@@ -385,5 +491,253 @@ export async function pourFluidAtPosition(
     ok: true,
     summary: `Poured ${fluidName} at (${floored.x},${floored.y},${floored.z}).`,
     data: { fluid: fluidName, pos: { x: floored.x, y: floored.y, z: floored.z } },
+  };
+}
+
+export interface SignOpenWaiter {
+  /** Resolves `true` as soon as Paper sends `open_sign_entity` for `pos`, or `false` on timeout. */
+  wait: (timeoutMs?: number) => Promise<boolean>;
+  dispose: () => void;
+}
+
+/**
+ * Arms a lightweight listener on `open_sign_entity` for `pos` BEFORE placing or clicking a sign
+ * so the server's immediate sign-editor packet is never missed across async boundaries.
+ */
+export function createSignOpenWaiter(bot: Bot, pos: Vec3): SignOpenWaiter {
+  const target = pos.floored();
+  const client = bot._client;
+  let opened = false;
+  let disposed = false;
+  const resolvers: Array<(ok: boolean) => void> = [];
+
+  const onOpenSign = (packet: { location?: { x?: number; y?: number; z?: number } }) => {
+    const loc = packet?.location;
+    if (!loc) return;
+    if (loc.x === target.x && loc.y === target.y && loc.z === target.z) {
+      opened = true;
+      dispose();
+      for (const resolve of resolvers.splice(0)) resolve(true);
+    }
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    client?.off?.("open_sign_entity", onOpenSign);
+  };
+
+  client?.on?.("open_sign_entity", onOpenSign);
+
+  return {
+    wait: (timeoutMs = 600) => {
+      if (opened) return Promise.resolve(true);
+      if (disposed) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          dispose();
+          const idx = resolvers.indexOf(onResolved);
+          if (idx >= 0) resolvers.splice(idx, 1);
+          resolve(opened);
+        }, timeoutMs);
+        const onResolved = (ok: boolean) => {
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        resolvers.push(onResolved);
+      });
+    },
+    dispose,
+  };
+}
+
+function isSignEditInterferingItem(itemName: string): boolean {
+  return (
+    itemName.endsWith("_dye") ||
+    itemName === "honeycomb" ||
+    itemName === "ink_sac" ||
+    itemName === "glow_ink_sac" ||
+    isSignBlock(itemName)
+  );
+}
+
+/**
+ * Writes up to 4 sanitized lines (<= 45 chars each) onto a Java 1.21.4 sign block using
+ * `open_sign_entity` synchronization + `update_sign` packet + `tile_entity_data` verification.
+ */
+export async function writeSignText(
+  bot: Bot,
+  pos: Vec3,
+  lines: readonly string[],
+  options: {
+    back?: boolean;
+    openFirst?: boolean;
+    signOpenWaiter?: SignOpenWaiter;
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+  },
+): Promise<BlockActionOutcome> {
+  if (!bot.entity) return { ok: false, summary: "Not connected to server." };
+  const { isCancelled } = options;
+  const target = pos.floored();
+  const signBlock = bot.blockAt(target);
+  if (!signBlock || !isSignBlock(signBlock.name)) {
+    options.signOpenWaiter?.dispose();
+    return {
+      ok: false,
+      summary: `Block at (${target.x},${target.y},${target.z}) is '${signBlock?.name ?? "unloaded"}', not a sign.`,
+    };
+  }
+
+  const currentDecoded = readBlockSignText(signBlock);
+  if (currentDecoded.isWaxed) {
+    options.signOpenWaiter?.dispose();
+    return {
+      ok: false,
+      summary: `Sign at (${target.x},${target.y},${target.z}) is waxed and cannot be edited.`,
+    };
+  }
+
+  const sanitized = sanitizeSignLines(lines);
+  const currentSide = options.back ? currentDecoded.back : currentDecoded.front;
+  if (signLinesMatch(currentSide, sanitized)) {
+    options.signOpenWaiter?.dispose();
+    return {
+      ok: true,
+      summary: `Sign at (${target.x},${target.y},${target.z}) already displays the requested text.`,
+      data: {
+        pos: { x: target.x, y: target.y, z: target.z },
+        lines: sanitized,
+        already_matching: true,
+      },
+    };
+  }
+
+  let localWaiter = options.signOpenWaiter;
+  try {
+    if (options.openFirst) {
+      const reached = await approachBlockWithinReach(bot, target, {
+        walkThreshold: 3.4,
+        standDistance: 2.3,
+        maxReach: 4.5,
+        timeoutMs: 7_000,
+        isCancelled,
+      });
+      if (!reached || isCancelled() || !bot.entity) {
+        return {
+          ok: false,
+          summary: `Could not reach sign at (${target.x},${target.y},${target.z}) to edit it.`,
+        };
+      }
+      // Avoid applying dye/wax/ink or placing another sign when right-clicking to open the editor.
+      if (bot.heldItem && isSignEditInterferingItem(bot.heldItem.name)) {
+        const neutralSlot = bot.inventory.slots
+          .slice(36, 45)
+          .findIndex((it) => !it || !isSignEditInterferingItem(it.name));
+        if (neutralSlot >= 0) {
+          bot.setQuickBarSlot(neutralSlot);
+        } else {
+          await bot.unequip("hand").catch(() => {});
+        }
+      }
+      bot.setControlState("sneak", false);
+      localWaiter ??= createSignOpenWaiter(bot, target);
+      await aimImmediate(bot, target.offset(0.5, 0.5, 0.5));
+      await waitOnePhysicsTick(bot);
+      const freshBlock = bot.blockAt(target);
+      if (!freshBlock || !isSignBlock(freshBlock.name)) {
+        return { ok: false, summary: `Sign at (${target.x},${target.y},${target.z}) disappeared.` };
+      }
+      await bot.activateBlock(freshBlock).catch(() => {});
+      await localWaiter.wait(650);
+    } else if (localWaiter) {
+      await localWaiter.wait(600);
+    } else {
+      await delay(120);
+    }
+  } finally {
+    localWaiter?.dispose();
+  }
+
+  if (isCancelled() || !bot.entity) return { ok: false, summary: "Sign edit cancelled." };
+
+  const client = bot._client;
+  if (!client?.write) {
+    return { ok: false, summary: "Underlying protocol client unavailable to send update_sign." };
+  }
+
+  // Listen for the server's authoritative `tile_entity_data` echo so we confirm persistence.
+  let confirmed = false;
+  const confirmPromise = new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.off?.("tile_entity_data", onTileEntity);
+      resolve(ok);
+    };
+    const onTileEntity = (packet: { location?: { x?: number; y?: number; z?: number } }) => {
+      const loc = packet?.location;
+      if (loc && loc.x === target.x && loc.y === target.y && loc.z === target.z) {
+        // Yield 1 microtask so Mineflayer's own `tile_entity_data` handler updates `column`.
+        setImmediate(() => {
+          const updated = bot.blockAt(target);
+          const decoded = readBlockSignText(updated);
+          const sideLines = options.back ? decoded.back : decoded.front;
+          if (signLinesMatch(sideLines, sanitized)) {
+            confirmed = true;
+            finish(true);
+          }
+        });
+      }
+    };
+    const timer = setTimeout(() => {
+      const updated = bot.blockAt(target);
+      const decoded = readBlockSignText(updated);
+      const sideLines = options.back ? decoded.back : decoded.front;
+      confirmed = signLinesMatch(sideLines, sanitized);
+      finish(confirmed);
+    }, 800);
+    client.on?.("tile_entity_data", onTileEntity);
+  });
+
+  options.onSubmitted?.();
+  client.write("update_sign", {
+    location: { x: target.x, y: target.y, z: target.z },
+    isFrontText: !options.back,
+    text1: sanitized[0],
+    text2: sanitized[1],
+    text3: sanitized[2],
+    text4: sanitized[3],
+  });
+
+  await confirmPromise;
+  options.markProgress?.();
+
+  const finalDecoded = readBlockSignText(bot.blockAt(target));
+  const finalLines = options.back ? finalDecoded.back : finalDecoded.front;
+  const matched = confirmed || signLinesMatch(finalLines, sanitized);
+
+  if (!matched) {
+    return {
+      ok: false,
+      summary: `Sent sign text for (${target.x},${target.y},${target.z}) but server did not confirm update (observed: ${JSON.stringify(finalLines)}).`,
+      data: {
+        pos: { x: target.x, y: target.y, z: target.z },
+        expected: sanitized,
+        observed: finalLines,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    summary: `Wrote sign at (${target.x},${target.y},${target.z}): ${finalLines.filter(Boolean).join(" / ") || "(blank)"}.`,
+    data: {
+      pos: { x: target.x, y: target.y, z: target.z },
+      lines: finalLines,
+    },
   };
 }

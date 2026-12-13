@@ -12,7 +12,14 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { isBedBlock, isContainerBlock, isFluidBlock, isFluidSourceBlock, isFurnaceBlock } from "../knowledge/blocks.js";
+import {
+  isBedBlock,
+  isContainerBlock,
+  isFluidBlock,
+  isFluidSourceBlock,
+  isFurnaceBlock,
+  isSignBlock,
+} from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
 import { isBoatItemName } from "../knowledge/mobility.js";
 import { getMinecraftRegistry } from "../knowledge/registry.js";
@@ -31,6 +38,7 @@ import {
 } from "./skills/combat/survival.js";
 import { interactWithOpenWindow, transferContainerItems } from "./skills/logistics/containers.js";
 import { compressCarryInventory, craftRecipeBatches } from "./skills/logistics/crafting.js";
+import { farmRegeneratingCell } from "./skills/logistics/farm_cell.js";
 import { operateFurnace } from "./skills/logistics/furnace.js";
 import {
   chopWildTree,
@@ -45,6 +53,11 @@ import {
   giveItemToPlayer,
   useEquippedItem,
 } from "./skills/logistics/inventory_ops.js";
+import {
+  auditWarehouseContainers,
+  depositSortedToWarehouse,
+  restockGoalsFromWarehouse,
+} from "./skills/logistics/warehouse.js";
 import { escapeSuffocation } from "./skills/mobility/entrapment.js";
 import {
   elytraTravelToTarget,
@@ -58,7 +71,12 @@ import {
   mineTargetBlock,
   placeBlockAtPosition,
 } from "./skills/primitives/blocks.js";
-import { pourFluidAtPosition, scoopFluidSource } from "./skills/primitives/fluids_and_signs.js";
+import {
+  createSignOpenWaiter,
+  pourFluidAtPosition,
+  scoopFluidSource,
+  writeSignText,
+} from "./skills/primitives/fluids_and_signs.js";
 import { syncCombatEquipment } from "./skills/primitives/loadout.js";
 
 export interface AtomicActionContext {
@@ -77,6 +95,8 @@ export interface AtomicActionContext {
   ) => void;
   onTemporaryBlockPlaced?: (pos: Vec3) => void;
   allowContainerDemolition?: boolean;
+  reserve?: Record<string, number>;
+  blueprintMissing?: Record<string, number>;
   targetChanged?: () => boolean;
 }
 
@@ -494,6 +514,7 @@ async function dispatchWorldAndInventoryAction(
         pos: params.pos,
         mode: params.mode,
         item: params.held_item,
+        signText: params.sign_text,
         onSubmitted: context.onSubmitted,
         markProgress,
         worldRecord,
@@ -502,7 +523,45 @@ async function dispatchWorldAndInventoryAction(
         isCancelled,
       });
 
-    case "chest":
+    case "chest": {
+      const chestMode = (params.mode ?? "inspect").toLowerCase();
+      if (chestMode === "deposit_sorted") {
+        return depositSortedToWarehouse(bot, {
+          store,
+          worldRecord,
+          unreachable,
+          reserve: context.reserve,
+          onlyItem: params.target?.trim() || undefined,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
+      if (chestMode === "restock") {
+        const goals: Record<string, number> = params.items
+          ? { ...params.items }
+          : params.target?.trim()
+            ? { [params.target.trim()]: params.count ?? 64 }
+            : { ...(context.blueprintMissing ?? {}) };
+        return restockGoalsFromWarehouse(bot, {
+          goals,
+          store,
+          worldRecord,
+          unreachable,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
+      if (chestMode === "audit") {
+        return auditWarehouseContainers(bot, {
+          store,
+          worldRecord,
+          unreachable,
+          isCancelled,
+          markProgress,
+        });
+      }
       return transferContainerItems(bot, {
         mode: params.mode,
         targetChanged: context.targetChanged,
@@ -516,6 +575,7 @@ async function dispatchWorldAndInventoryAction(
         unreachable,
         isCancelled,
       });
+    }
 
     case "mine": {
       if (params.mode === "clear" && params.pos && !context.allowContainerDemolition) {
@@ -550,6 +610,17 @@ async function dispatchWorldAndInventoryAction(
           pos: params.pos,
           store,
           unreachable,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
+      if (params.mode === "farm_cell") {
+        return farmRegeneratingCell(bot, {
+          pos: params.pos,
+          count: params.count,
+          target: params.target,
+          store,
           isCancelled,
           onSubmitted: context.onSubmitted,
           markProgress,
@@ -650,33 +721,67 @@ async function dispatchWorldAndInventoryAction(
             "No clear supported space nearby. Inspect the site before choosing another location.",
         };
       }
-      const placed = await placeBlockAtPosition(
-        bot,
-        placedPosition,
-        itemName,
-        isCancelled,
-        context.onSubmitted,
-        params.properties,
-        markProgress,
-        params.expected_block,
-      );
+      const wantsSignWrite =
+        Boolean(params.sign_text && params.sign_text.length > 0) &&
+        (isSignBlock(itemName) || Boolean(params.expected_block && isSignBlock(params.expected_block)));
+      const signWaiter = wantsSignWrite ? createSignOpenWaiter(bot, placedPosition) : undefined;
+      let placed = false;
+      try {
+        placed = await placeBlockAtPosition(
+          bot,
+          placedPosition,
+          itemName,
+          isCancelled,
+          context.onSubmitted,
+          params.properties,
+          markProgress,
+          params.expected_block,
+        );
+      } catch (err) {
+        signWaiter?.dispose();
+        throw err;
+      }
       if (!placed) {
+        signWaiter?.dispose();
         return {
           ok: false,
           summary: `Could not confirm '${itemName}' at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z}). Check support, clearance, orientation and inventory before retrying.`,
         };
       }
+      let signSummary = "";
+      if (wantsSignWrite && params.sign_text) {
+        const signOutcome = await writeSignText(bot, placedPosition, params.sign_text, {
+          signOpenWaiter: signWaiter,
+          isCancelled,
+          markProgress,
+        });
+        if (!signOutcome.ok) {
+          return {
+            ok: false,
+            summary: `Placed ${itemName} at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z}), but writing sign text failed: ${signOutcome.summary}`,
+            data: {
+              item: itemName,
+              pos: { x: placedPosition.x, y: placedPosition.y, z: placedPosition.z },
+              sign_error: signOutcome.summary,
+            },
+          };
+        }
+        signSummary = ` with text "${params.sign_text.join(" / ")}"`;
+      } else {
+        signWaiter?.dispose();
+      }
       recordPlacedLandmark(worldRecord, itemName, placedPosition);
       context.onCue?.(
-        `Placed ${itemName} at (${placedPosition.x},${placedPosition.y},${placedPosition.z})`,
+        `Placed ${itemName} at (${placedPosition.x},${placedPosition.y},${placedPosition.z})${signSummary}`,
       );
       return {
         ok: true,
-        summary: `Placed ${itemName} at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z}).`,
+        summary: `Placed ${itemName} at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z})${signSummary}.`,
         data: {
           item: itemName,
           pos: { x: placedPosition.x, y: placedPosition.y, z: placedPosition.z },
           remaining: countInventoryItem(bot, itemName),
+          ...(wantsSignWrite ? { sign_text: params.sign_text } : {}),
         },
       };
     }

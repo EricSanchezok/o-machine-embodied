@@ -256,7 +256,9 @@ export function createMenuContext(
         operation.kind === "scaffold_clear" ||
         (params.allow_chest_restock !== false &&
           neededMaterials.size > 0 &&
-          (id.startsWith("inspect:") || id.startsWith("take:"))) ||
+          (id.startsWith("inspect:") ||
+            id.startsWith("take:") ||
+            id === "warehouse:restock")) ||
         (neededMaterials.size > 0 && id.startsWith("craft:")));
     if (allowed && !allowed.has(verb) && !isSurvivalOption && !isBuildSupportOption) {
       return;
@@ -290,12 +292,14 @@ export function createMenuContext(
       if (
         (action.target &&
           ["give", "drop", "equip", "use", "place", "smelt"].includes(action.action)) ||
-        (action.action === "chest" && action.mode === "store")
+        (action.action === "chest" && action.mode === "store" && action.target)
       ) {
         const name = action.target!;
         choice.required = { [name]: (action.count ?? 1) + (reserve[name] ?? 0) };
       }
-      if (action.action === "smelt" && action.mode === "collect") delete choice.required;
+      if (action.action === "smelt" && (action.mode === "collect" || action.mode === "collect_all")) {
+        delete choice.required;
+      }
       if (action.action === "smelt" && action.fuel) {
         const fuelReq = (choice.required?.[action.fuel] ?? 0) + 1;
         choice.required = {

@@ -1,22 +1,28 @@
 /**
- * Action Skill (`action/skills/blueprint_linter.ts`) — Fast deterministic pre-construction
- * architectural linter and 4-way material readiness evaluator.
+ * Action Skill (`action/skills/building/blueprint_linter.ts`) — Fast deterministic pre-construction
+ * architectural, fluid-physics, chest-lid, sign, and warehouse-aware supply-chain linter.
  *
- * Runs automatically on every `design_blueprint` save/edit (< 15ms) so the Brain detects floating
- * sections, blocked doors, cramped headroom, dark interiors, protected container collisions, and
- * chest/crafting readiness BEFORE placing a single block.
+ * Runs automatically on every `design_blueprint` save/edit (< 15ms) so the Brain catches:
+ * - Floating sections, blocked doors, dark interiors, and protected-block collisions;
+ * - Uncontained `water`/`lava` spills and dangerous water-before-lava phase ordering (e.g. cobble gens);
+ * - Opaque blocks occluding chest lids;
+ * - Unified warehouse-aware 4-way material readiness via `knowledge/materials.ts`.
  */
 
 import type { Bot } from "mineflayer";
 import {
   isAirBlock,
+  isChestLidOccludingBlock,
+  isFluidBlock,
   isProtectedClearBlock,
+  isSignBlock,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
 import { estimateMaterials } from "../../../knowledge/materials.js";
 import { blockToInventoryItemName } from "../../../knowledge/placement.js";
 import { searchAllRecipes } from "../../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { SIGN_MAX_LINE_LENGTH, SIGN_MAX_LINES } from "../../../observation/decode/signs.js";
 import { readInventory } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { BlueprintDefinition, VoxelSpec } from "./building_compiler.js";
@@ -77,6 +83,8 @@ export interface BlueprintLintReport {
     total_cells: number;
     solid_cells: number;
     air_cells: number;
+    fluid_cells: number;
+    phases: number;
     bounds: {
       min: [number, number, number];
       max: [number, number, number];
@@ -95,6 +103,7 @@ export interface BlueprintLintReport {
     in_known_chests: Record<string, number>;
     craftable_from_carried: Record<string, number>;
     raw_shortage: Record<string, number>;
+    reusable_buckets_note?: string;
   };
 }
 
@@ -106,6 +115,12 @@ const NEIGHBORS_6: readonly [number, number, number][] = [
   [0, -1, 0],
   [0, 0, 1],
   [0, 0, -1],
+];
+const CARDINALS_4: readonly [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
 ];
 
 function isLightSource(blockName: string): boolean {
@@ -123,7 +138,8 @@ function isNaturalTerrain(blockName: string): boolean {
 }
 
 /**
- * Runs structural, circulation, lighting, collision, and 4-way material readiness checks on `plan`.
+ * Runs structural, circulation, lighting, fluid-physics, chest-lid, sign, collision, and unified
+ * warehouse-aware 4-way material readiness checks on `plan`.
  */
 export function lintBlueprint(
   bot: Bot,
@@ -142,12 +158,16 @@ export function lintBlueprint(
   let maxZ = -Infinity;
   let solidCells = 0;
   let airCells = 0;
+  let fluidCells = 0;
   let doors = 0;
+  const distinctPhases = new Set<number>();
   const lightPositions: Array<[number, number, number]> = [];
   const neededItems: Record<string, number> = {};
+  const fluidVoxels: VoxelSpec[] = [];
 
   for (const v of plan.voxels) {
     cellMap.set(cellKey(v.dx, v.dy, v.dz), v);
+    distinctPhases.add(v.phase ?? 0);
     if (v.dx < minX) minX = v.dx;
     if (v.dy < minY) minY = v.dy;
     if (v.dz < minZ) minZ = v.dz;
@@ -159,6 +179,10 @@ export function lintBlueprint(
       airCells++;
     } else {
       solidCells++;
+      if (isFluidBlock(v.block)) {
+        fluidCells++;
+        fluidVoxels.push(v);
+      }
       if (isLightSource(v.block)) lightPositions.push([v.dx, v.dy, v.dz]);
       if (v.block.endsWith("_door") && v.properties?.half !== "upper") doors++;
       if (v.properties?.half !== "upper" && v.properties?.part !== "head") {
@@ -168,12 +192,33 @@ export function lintBlueprint(
     }
   }
 
+  const hasBlockAt = typeof bot.blockAt === "function";
+
+  /** Returns the effective block name at relative `(dx, dy, dz)` after blueprint placement. */
+  const effectiveBlockAt = (dx: number, dy: number, dz: number): string | null => {
+    const planned = cellMap.get(cellKey(dx, dy, dz));
+    if (planned) return planned.block;
+    if (!hasBlockAt) return null;
+    const live = bot.blockAt(plan.origin.offset(dx, dy, dz));
+    return live?.name ?? null;
+  };
+
+  /** True when relative `(dx, dy, dz)` will be a solid non-fluid containment block. */
+  const isSolidContainmentAt = (dx: number, dy: number, dz: number): boolean => {
+    const planned = cellMap.get(cellKey(dx, dy, dz));
+    if (planned) {
+      return !isAirBlock(planned.block) && !isFluidBlock(planned.block) && !REPLACEABLE_BLOCK_NAMES.has(planned.block);
+    }
+    if (!hasBlockAt) return false;
+    const live = bot.blockAt(plan.origin.offset(dx, dy, dz));
+    return Boolean(live && !isAirBlock(live.name) && !isFluidBlock(live.name) && !REPLACEABLE_BLOCK_NAMES.has(live.name));
+  };
+
   // 1. Live world collision check (natural terrain vs player structures vs protected containers).
   let terrainCollisions = 0;
   let structureCollisions = 0;
   let protectedCollisions = 0;
   const protectedExamples: string[] = [];
-  const hasBlockAt = typeof bot.blockAt === "function";
 
   if (hasBlockAt) {
     for (const v of plan.voxels) {
@@ -277,7 +322,12 @@ export function lintBlueprint(
       const foot = cellMap.get(cellKey(sx, v.dy, sz));
       const head = cellMap.get(cellKey(sx, v.dy + 1, sz));
       if (
-        (foot && !isAirBlock(foot.block) && !foot.block.endsWith("_stairs") && !foot.block.endsWith("_slab") && !foot.block.endsWith("_carpet") && !foot.block.endsWith("_pressure_plate")) ||
+        (foot &&
+          !isAirBlock(foot.block) &&
+          !foot.block.endsWith("_stairs") &&
+          !foot.block.endsWith("_slab") &&
+          !foot.block.endsWith("_carpet") &&
+          !foot.block.endsWith("_pressure_plate")) ||
         (head && !isAirBlock(head.block))
       ) {
         warnings.push(
@@ -287,7 +337,128 @@ export function lintBlueprint(
     }
   }
 
-  // 4. Enclosed interior darkness check (hostile spawn prevention).
+  // 4. Physical Fluid Containment & Water-Before-Lava Phasing Checks (prevents spills & obsidian bugs).
+  if (fluidVoxels.length > 0 && plan.mode === "build") {
+    const isWalledPitAt = (px: number, py: number, pz: number): boolean =>
+      isSolidContainmentAt(px, py - 2, pz) &&
+      CARDINALS_4.every(([dx, dz]) => isSolidContainmentAt(px + dx, py - 1, pz + dz));
+
+    /**
+     * Bounded Minecraft fluid-flow BFS from `(fv.dx, fv.dy, fv.dz)`: verifies that fluid spreads
+     * only inside solid walls + floors (or walled 1-block step-down pits) and never escapes the basin.
+     */
+    const checkFluidBasinContainment = (fv: VoxelSpec): string | null => {
+      const maxSpread = fv.block === "water" ? 7 : 3;
+      const visited = new Set<string>([cellKey(fv.dx, fv.dy, fv.dz)]);
+      const queue: Array<{ x: number; z: number; dist: number; fromDir?: string }> = [
+        { x: fv.dx, z: fv.dy === fv.dy ? fv.dz : fv.dz, dist: 0 },
+      ];
+      for (let head = 0; head < queue.length; head++) {
+        const cur = queue[head]!;
+        const hasFloor = isSolidContainmentAt(cur.x, fv.dy - 1, cur.z);
+        const hasPit = !hasFloor && isWalledPitAt(cur.x, fv.dy, cur.z);
+        if (!hasFloor && !hasPit) {
+          return `Fluid '${fv.block}' at rel (${fv.dx},${fv.dy},${fv.dz}) has no solid floor/walled pit at rel (${cur.x},${fv.dy - 1},${cur.z}); add containment first.`;
+        }
+        // Water entering a walled 1-block step-down pit stops flowing horizontally further at dy!
+        if (hasPit && cur.dist > 0) continue;
+
+        for (const [nx, nz] of CARDINALS_4) {
+          const sx = cur.x + nx;
+          const sz = cur.z + nz;
+          const sk = cellKey(sx, fv.dy, sz);
+          if (visited.has(sk)) continue;
+          if (isSolidContainmentAt(sx, fv.dy, sz)) {
+            const wallPlan = cellMap.get(sk);
+            if (cur.dist === 0 && wallPlan && (wallPlan.phase ?? 0) > (fv.phase ?? 0)) {
+              return `Fluid '${fv.block}' at rel (${fv.dx},${fv.dy},${fv.dz}) (phase ${fv.phase ?? 0}) precedes its containment wall at rel (${sx},${fv.dy},${sz}) (phase ${wallPlan.phase ?? 0}).`;
+            }
+            continue;
+          }
+          // Check whether this open neighbor belongs to the planned basin/channel.
+          const plannedHere = cellMap.has(sk);
+          const nextDist = cur.dist + 1;
+          if (!plannedHere || nextDist > maxSpread) {
+            return `Fluid '${fv.block}' at rel (${fv.dx},${fv.dy},${fv.dz}) is uncontained on side (${sx},${fv.dy},${sz}) and would spill; add a solid wall or contained basin.`;
+          }
+          visited.add(sk);
+          queue.push({ x: sx, z: sz, dist: nextDist });
+        }
+      }
+      return null;
+    };
+
+    for (const fv of fluidVoxels) {
+      const fPhase = fv.phase ?? 0;
+      const floorPlan = cellMap.get(cellKey(fv.dx, fv.dy - 1, fv.dz));
+      if (floorPlan && !isAirBlock(floorPlan.block) && (floorPlan.phase ?? 0) > fPhase) {
+        errors.push(
+          `Fluid '${fv.block}' at rel (${fv.dx},${fv.dy},${fv.dz}) (phase ${fPhase}) precedes its floor block (phase ${floorPlan.phase ?? 0}).`,
+        );
+      }
+      const containmentError = checkFluidBasinContainment(fv);
+      if (containmentError) errors.push(containmentError);
+    }
+
+    // Water-before-lava phase ordering check for nearby interacting fluids (cobble/stone/basalt gens).
+    const waterVoxels = fluidVoxels.filter((v) => v.block === "water");
+    const lavaVoxels = fluidVoxels.filter((v) => v.block === "lava");
+    for (const wv of waterVoxels) {
+      for (const lv of lavaVoxels) {
+        const horizDist = Math.abs(wv.dx - lv.dx) + Math.abs(wv.dz - lv.dz);
+        const vertDist = Math.abs(wv.dy - lv.dy);
+        if (horizDist <= 4 && vertDist <= 1) {
+          const wp = wv.phase ?? 0;
+          const lp = lv.phase ?? 0;
+          if (wp >= lp) {
+            errors.push(
+              `Fluid phase conflict: water at rel (${wv.dx},${wv.dy},${wv.dz}) (phase ${wp}) and lava at rel (${lv.dx},${lv.dy},${lv.dz}) (phase ${lp}) must use strict phasing: containment (phase 0) -> water (phase 1) -> lava (phase 2) so lava never turns into obsidian.`,
+            );
+          }
+          // Ensure surrounding walls finish in a strictly earlier phase than water.
+          for (const fv of [wv, lv]) {
+            const fp = fv.phase ?? 0;
+            for (const [nx, ny, nz] of NEIGHBORS_6) {
+              if (ny > 0) continue;
+              const nb = cellMap.get(cellKey(fv.dx + nx, fv.dy + ny, fv.dz + nz));
+              if (nb && !isAirBlock(nb.block) && !isFluidBlock(nb.block) && (nb.phase ?? 0) >= fp) {
+                errors.push(
+                  `Fluid '${fv.block}' at rel (${fv.dx},${fv.dy},${fv.dz}) (phase ${fp}) shares or precedes containment block '${nb.block}' (phase ${nb.phase ?? 0}); put containment in phase 0, water in phase 1, and lava in phase 2.`,
+                );
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Chest lid occlusion & sign text checks.
+  for (const v of plan.voxels) {
+    if (v.block === "chest" || v.block === "trapped_chest" || v.block === "ender_chest") {
+      const aboveName = effectiveBlockAt(v.dx, v.dy + 1, v.dz);
+      if (aboveName && isChestLidOccludingBlock(aboveName)) {
+        errors.push(
+          `Chest '${v.block}' at rel (${v.dx},${v.dy},${v.dz}) is blocked from opening by opaque '${aboveName}' directly above at dy=${v.dy + 1}; use air, glass, slabs, stairs, or another chest above it.`,
+        );
+      }
+    }
+    if (v.signText) {
+      if (!isSignBlock(v.block)) {
+        errors.push(`Cell at rel (${v.dx},${v.dy},${v.dz}) attaches sign_text to non-sign '${v.block}'.`);
+      } else if (
+        v.signText.length > SIGN_MAX_LINES ||
+        v.signText.some((line) => line.length > SIGN_MAX_LINE_LENGTH)
+      ) {
+        errors.push(
+          `Sign at rel (${v.dx},${v.dy},${v.dz}) exceeds ${SIGN_MAX_LINES} lines or ${SIGN_MAX_LINE_LENGTH} chars per line.`,
+        );
+      }
+    }
+  }
+
+  // 6. Enclosed interior darkness check (hostile spawn prevention).
   if (solidCells >= 24 && plan.mode === "build") {
     let darkFloorSamples = 0;
     for (const v of plan.voxels) {
@@ -295,7 +466,6 @@ export function lintBlueprint(
       const air1 = cellMap.get(cellKey(v.dx, v.dy + 1, v.dz));
       const air2 = cellMap.get(cellKey(v.dx, v.dy + 2, v.dz));
       if ((air1 && !isAirBlock(air1.block)) || (air2 && !isAirBlock(air2.block))) continue;
-      // Check whether there is a roof block somewhere above this floor cell inside the blueprint.
       let hasRoof = false;
       for (let ry = v.dy + 3; ry <= maxY; ry++) {
         const cap = cellMap.get(cellKey(v.dx, ry, v.dz));
@@ -321,7 +491,7 @@ export function lintBlueprint(
     }
   }
 
-  // 5. 4-way material readiness (inventory + known chests + craftable + raw shortage).
+  // 7. Unified warehouse-aware 4-way material readiness (delegates stock & craft math to `estimateMaterials`).
   const invTotals = store
     ? readInventory(bot, store.inventory, store.getServerItemRegistries()).totals
     : Object.fromEntries(
@@ -330,19 +500,11 @@ export function lintBlueprint(
           return acc;
         }, new Map()),
       );
-
-  const chestTotals: Record<string, number> = {};
-  if (store) {
-    for (const container of store.worldRecord.listKnownContainers()) {
-      for (const [name, qty] of Object.entries(container.items)) {
-        chestTotals[name] = (chestTotals[name] ?? 0) + qty;
-      }
-    }
-  }
+  const chestTotals = store ? store.worldRecord.getAggregateContainerStock() : {};
 
   const inInventory: Record<string, number> = {};
   const inKnownChests: Record<string, number> = {};
-  const stillNeededAfterInvAndChests: Record<string, number> = {};
+  const stillNeededAfterDirectStock: Record<string, number> = {};
   for (const [item, qty] of Object.entries(neededItems)) {
     const haveInv = invTotals[item] ?? 0;
     const haveChest = chestTotals[item] ?? 0;
@@ -352,24 +514,25 @@ export function lintBlueprint(
       inKnownChests[item] = Math.min(remAfterInv, haveChest);
     }
     const remTotal = Math.max(0, remAfterInv - haveChest);
-    if (remTotal > 0) stillNeededAfterInvAndChests[item] = remTotal;
+    if (remTotal > 0) stillNeededAfterDirectStock[item] = remTotal;
   }
 
   const craftableFromCarried: Record<string, number> = {};
-  let rawShortage: Record<string, number> = { ...stillNeededAfterInvAndChests };
+  let rawShortage: Record<string, number> = { ...stillNeededAfterDirectStock };
 
-  if (Object.keys(stillNeededAfterInvAndChests).length > 0) {
+  if (Object.keys(stillNeededAfterDirectStock).length > 0) {
     try {
-      const combinedStock: Record<string, number> = { ...invTotals };
-      for (const [item, qty] of Object.entries(chestTotals)) {
-        combinedStock[item] = (combinedStock[item] ?? 0) + qty;
-      }
-      // Subtract items already allocated directly to blueprint cells.
+      const remInv: Record<string, number> = { ...invTotals };
+      const remWh: Record<string, number> = { ...chestTotals };
       for (const [item, used] of Object.entries(inInventory)) {
-        combinedStock[item] = Math.max(0, (combinedStock[item] ?? 0) - used);
+        remInv[item] = Math.max(0, (remInv[item] ?? 0) - used);
       }
       for (const [item, used] of Object.entries(inKnownChests)) {
-        combinedStock[item] = Math.max(0, (combinedStock[item] ?? 0) - used);
+        remWh[item] = Math.max(0, (remWh[item] ?? 0) - used);
+      }
+      const combinedStock: Record<string, number> = { ...remInv };
+      for (const [item, qty] of Object.entries(remWh)) {
+        combinedStock[item] = (combinedStock[item] ?? 0) + qty;
       }
       const { results } = searchAllRecipes(bot, store?.serverRecipes.list() ?? [], {
         inventoryCounts: combinedStock,
@@ -379,57 +542,50 @@ export function lintBlueprint(
         itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
       });
       const est = estimateMaterials(
-        stillNeededAfterInvAndChests,
-        combinedStock,
+        stillNeededAfterDirectStock,
+        remInv,
         {},
         results,
         new Map(),
         [],
+        { warehouseStock: remWh },
       );
       rawShortage = est.missing;
-      const hasAnyExtraStock = Object.values(combinedStock).some((n) => n > 0);
-      if (hasAnyExtraStock) {
-        for (const [targetItem, targetQty] of Object.entries(stillNeededAfterInvAndChests)) {
-          const fullCheck = estimateMaterials(
-            { [targetItem]: targetQty },
-            combinedStock,
-            {},
-            results,
-            new Map(),
-            [],
-          );
-          if (Object.keys(fullCheck.missing).length === 0) {
-            craftableFromCarried[targetItem] = targetQty;
-          } else {
-            // Check how many units (1..targetQty) can be crafted strictly from current stock.
-            let lo = 1;
-            let hi = targetQty - 1;
-            let best = 0;
-            while (lo <= hi) {
-              const mid = (lo + hi) >> 1;
-              const check = estimateMaterials(
-                { [targetItem]: mid },
-                combinedStock,
-                {},
-                results,
-                new Map(),
-                [],
-              );
-              if (Object.keys(check.missing).length === 0) {
-                best = mid;
-                lo = mid + 1;
-              } else {
-                hi = mid - 1;
-              }
+      if (Object.values(combinedStock).some((n) => n > 0)) {
+        for (const [targetItem, targetQty] of Object.entries(stillNeededAfterDirectStock)) {
+          let lo = 1;
+          let hi = targetQty;
+          let best = 0;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const check = estimateMaterials(
+              { [targetItem]: mid },
+              remInv,
+              {},
+              results,
+              new Map(),
+              [],
+              { warehouseStock: remWh },
+            );
+            if (Object.keys(check.missing).length === 0) {
+              best = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
             }
-            if (best > 0) craftableFromCarried[targetItem] = best;
           }
+          if (best > 0) craftableFromCarried[targetItem] = best;
         }
       }
     } catch {
       // Keep direct shortage on very large recipe graphs.
     }
   }
+
+  const reusableBucketsNote =
+    (neededItems.water_bucket ?? 0) > 1 || (neededItems.lava_bucket ?? 0) > 1
+      ? "Buckets are reusable: pouring one fluid source returns an empty bucket that can be refilled."
+      : undefined;
 
   const boundsMin: [number, number, number] =
     Number.isFinite(minX) ? [minX, minY, minZ] : [0, 0, 0];
@@ -450,6 +606,8 @@ export function lintBlueprint(
       total_cells: plan.voxels.length,
       solid_cells: solidCells,
       air_cells: airCells,
+      fluid_cells: fluidCells,
+      phases: Math.max(1, distinctPhases.size),
       bounds: { min: boundsMin, max: boundsMax, size: boundsSize },
       doors,
       light_sources: lightPositions.length,
@@ -464,6 +622,7 @@ export function lintBlueprint(
       in_known_chests: inKnownChests,
       craftable_from_carried: craftableFromCarried,
       raw_shortage: rawShortage,
+      ...(reusableBucketsNote ? { reusable_buckets_note: reusableBucketsNote } : {}),
     },
   };
 }

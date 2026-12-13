@@ -104,6 +104,19 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
         target,
       );
       localWorkOffered++;
+    } else if (cell.state === "sign_text" && cell.signText && cell.signText.length > 0) {
+      act(
+        "sign_text:" + coordinate(pos),
+        `Write sign text for ${building.name} @${coordinate(pos)}: ${cell.signText.join(" / ")}`,
+        {
+          action: "interact",
+          target: cell.expectedBlock,
+          pos,
+          sign_text: cell.signText,
+        },
+        target,
+      );
+      localWorkOffered++;
     } else if (
       cell.state === "empty" &&
       cell.supported &&
@@ -120,6 +133,7 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
           expected_block: cell.expectedBlock,
           pos,
           properties: cell.properties,
+          ...(cell.signText ? { sign_text: cell.signText } : {}),
         },
         target,
       );
@@ -184,6 +198,10 @@ export function offerRuns(ctx: MenuBuilderContext): void {
     if (
       !["mine", "place"].includes(a.action) ||
       a.replant ||
+      (a.sign_text && a.sign_text.length > 0) ||
+      a.target === "water_bucket" ||
+      a.target === "lava_bucket" ||
+      a.target === "powder_snow_bucket" ||
       (a.action === "place" && choice.target.pos.equals(view.position.floored()))
     ) {
       continue;
@@ -273,6 +291,10 @@ export function offerRuns(ctx: MenuBuilderContext): void {
       !choice.id.startsWith("place:") ||
       choice.operation.kind !== "act" ||
       choice.operation.params.action !== "place" ||
+      (choice.operation.params.sign_text && choice.operation.params.sign_text.length > 0) ||
+      choice.operation.params.target === "water_bucket" ||
+      choice.operation.params.target === "lava_bucket" ||
+      choice.operation.params.target === "powder_snow_bucket" ||
       !choice.target
     ) {
       continue;

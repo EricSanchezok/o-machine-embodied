@@ -507,6 +507,7 @@ export async function craftRecipeBatches(
   const width = useTable ? 3 : 2;
 
   checkCraftingActive(isCancelled);
+  if (useTable) bot.clearControlStates();
   const window = useTable ? await bot.openBlock(useTable) : bot.inventory;
   if (useTable) {
     if (window.type !== "minecraft:crafting") {

@@ -62,6 +62,9 @@ const BLOCK_TO_ITEM_MAP: Record<string, string> = {
   cocoa: "cocoa_beans",
   pumpkin_stem: "pumpkin_seeds",
   melon_stem: "melon_seeds",
+  water: "water_bucket",
+  lava: "lava_bucket",
+  powder_snow: "powder_snow_bucket",
 };
 
 /** Maps wall-variant / crop / wire block IDs to the actual inventory item needed to place them. */

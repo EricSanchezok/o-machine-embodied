@@ -17,6 +17,7 @@ import {
   CROP_REPLANT_SEED,
   isAirBlock,
   isLogBlock,
+  isSignBlock,
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
@@ -420,6 +421,7 @@ export async function placeBlockAtPosition(
     const liveEyeY = bot.entity.position.y + 1.62;
     const isThinOrInteractable = (name: string): boolean =>
       classifyInteractableBlock(name) !== null ||
+      isSignBlock(name) ||
       name.endsWith("_pane") ||
       name.endsWith("_fence") ||
       name.endsWith("_wall") ||
@@ -444,7 +446,9 @@ export async function placeBlockAtPosition(
         if (requireVisible && !isVisibleNow(face)) return false;
         const neighbor = bot.blockAt(floored.offset(dx, dy, dz));
         if (!neighbor || REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) return false;
-        if (requireFullCube && isThinOrInteractable(neighbor.name)) return false;
+        if (requireFullCube && (neighbor.boundingBox !== "block" || isThinOrInteractable(neighbor.name))) {
+          return false;
+        }
         return true;
       });
     const refreshed =
@@ -487,7 +491,9 @@ export async function placeBlockAtPosition(
     }
   }
 
-  const requiresSneak = !upgradingDoubleSlab && classifyInteractableBlock(referenceBlock.name) !== null;
+  const requiresSneak =
+    !upgradingDoubleSlab &&
+    (classifyInteractableBlock(referenceBlock.name) !== null || isSignBlock(referenceBlock.name));
   if (requiresSneak) bot.setControlState("sneak", true);
 
   // Validate state & orient BEFORE calling `onSubmitted` (never inside the swallowed try/catch!).
@@ -500,6 +506,9 @@ export async function placeBlockAtPosition(
     if (lookAngles) {
       // 1-tick programmatic-precision placement orientation + 1-tick flush to Paper 1.21.4.
       await aimAnglesImmediate(bot, lookAngles.yaw, lookAngles.pitch);
+      await waitOnePhysicsTick(bot);
+    } else if (requiresSneak) {
+      // Flush `start_sneaking` entity_action to Paper 1.21.4 BEFORE clicking an interactable/sign face!
       await waitOnePhysicsTick(bot);
     }
     const secondBlockNow = second ? bot.blockAt(second) : null;

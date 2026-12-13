@@ -444,7 +444,6 @@ export function isChestLidOccludingBlock(
     blockName === "lantern" ||
     blockName === "soul_lantern" ||
     blockName === "glowstone" ||
-    blockName === "sea_lantern" ||
     blockName === "beacon" ||
     blockName === "hopper" ||
     blockName === "enchanting_table" ||

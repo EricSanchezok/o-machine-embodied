@@ -12,10 +12,16 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
 import { isContainerBlock } from "../../../knowledge/blocks.js";
+import { inferCategoryFromItems } from "../../../knowledge/categories.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { extractItemRichInfo } from "../../../observation/decode/items.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
 import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import {
+  findAttachedContainerLabels,
+  isChestLidBlocked,
+  resolveDoubleChestPair,
+} from "../../../observation/read/warehouse.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
@@ -74,6 +80,23 @@ export async function transferContainerItems(
   }
   if (!containerBlock || !isContainerBlock(containerBlock.name)) {
     return { ok: false, summary: "No reachable container found within 24m." };
+  }
+
+  // Resolve double-chest canonical pair & pre-check lid occlusion before walking/opening (prevents 10s hang!).
+  const pair = resolveDoubleChestPair(bot, containerBlock.position);
+  if (isChestLidBlocked(bot, pair.canonicalPos, pair.otherHalfPos)) {
+    return {
+      ok: false,
+      summary: `Cannot open ${containerBlock.name} at (${pair.canonicalPos.x},${pair.canonicalPos.y},${pair.canonicalPos.z}): an opaque block directly above blocks its lid.`,
+      data: {
+        lid_blocked: true,
+        block: containerBlock.name,
+        canonical_pos: { x: pair.canonicalPos.x, y: pair.canonicalPos.y, z: pair.canonicalPos.z },
+        ...(pair.otherHalfPos
+          ? { other_half: { x: pair.otherHalfPos.x, y: pair.otherHalfPos.y, z: pair.otherHalfPos.z } }
+          : {}),
+      },
+    };
   }
 
   const reached = await approachBlockWithinReach(bot, containerBlock.position, {
@@ -184,15 +207,22 @@ export async function transferContainerItems(
     }
     // Never write private per-player ender_chest contents into shared spatial WorldRecord.
     if (containerBlock.name !== "ender_chest") {
-      worldRecord.recordContainerContents(containerBlock.position, snapshotTotals);
+      const labels = findAttachedContainerLabels(bot, pair.canonicalPos, pair.otherHalfPos);
+      const effectiveCategory = labels.explicitCategory ?? inferCategoryFromItems(snapshotTotals);
+      worldRecord.recordContainerContents(pair.canonicalPos, snapshotTotals, {
+        otherHalfPos: pair.otherHalfPos,
+        signLines: labels.signLines.length > 0 ? labels.signLines : undefined,
+        label: labels.label || undefined,
+        category: effectiveCategory ?? undefined,
+      });
     }
     const totalSlots = openContainer.inventoryStart ?? 27;
     const emptySlots = Math.max(0, totalSlots - openContainer.containerItems().length);
 
     const positionPayload = {
-      x: containerBlock.position.x,
-      y: containerBlock.position.y,
-      z: containerBlock.position.z,
+      x: pair.canonicalPos.x,
+      y: pair.canonicalPos.y,
+      z: pair.canonicalPos.z,
     };
     const contentsSummary =
       Object.entries(snapshotTotals)

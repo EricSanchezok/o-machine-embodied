@@ -244,7 +244,34 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
         total_matched: exact,
         lower_bound: exact === null ? rows.length : undefined,
       };
-      if (kind === "containers") headers.inspected = rows.filter((row) => row.inspected).length;
+      if (kind === "containers") {
+        headers.inspected = rows.filter((row) => row.inspected).length;
+        const byCategory: Record<string, number> = {};
+        let lidBlockedCount = 0;
+        let doubleChests = 0;
+        for (const row of rows) {
+          const cat = typeof row.warehouse_category === "string" ? row.warehouse_category : "unlabeled";
+          byCategory[cat] = (byCategory[cat] ?? 0) + 1;
+          if (row.lid_blocked === true) lidBlockedCount++;
+          if (row.is_double === true) doubleChests++;
+        }
+        headers.warehouse_summary = {
+          by_category: byCategory,
+          double_chests: doubleChests,
+          lid_blocked: lidBlockedCount,
+        };
+        const activeFurnaces = store.worldRecord.listActiveFurnaces();
+        if (activeFurnaces.length > 0) {
+          headers.active_furnaces = activeFurnaces.map((f) => ({
+            pos: { x: f.pos.x, y: f.pos.y, z: f.pos.z },
+            station: f.station,
+            input: f.input,
+            output: f.output,
+            remaining_input: f.remainingInput,
+            eta_s: Math.max(0, Math.round((f.estimatedReadyAtMs - now) / 1000)),
+          }));
+        }
+      }
       return page(kind, rows, headers, "terrain");
     }
     case "resources": {

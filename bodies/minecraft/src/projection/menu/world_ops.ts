@@ -8,6 +8,23 @@ import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../..
 import { COMPRESSIBLE_STORAGE_RECIPES } from "../../knowledge/resources.js";
 import { blockCenter, coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
 
+const UTILITY_PLACEABLE_ITEMS = new Set([
+  "torch",
+  "soul_torch",
+  "lantern",
+  "soul_lantern",
+  "crafting_table",
+  "furnace",
+  "blast_furnace",
+  "smoker",
+  "chest",
+  "barrel",
+]);
+
+function isUtilityPlaceable(name: string): boolean {
+  return UTILITY_PLACEABLE_ITEMS.has(name) || name.endsWith("_bed");
+}
+
 const HELD_USABLE_ITEMS = new Set([
   "water_bucket",
   "lava_bucket",
@@ -49,6 +66,76 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     move,
   } = ctx;
 
+  const containerEntries = view.interactables.filter((e) => e.category === "container");
+  const isWarehouseScale = containerEntries.length >= 4 && !site;
+
+  // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam!
+  if (containerEntries.length > 0) {
+    const nearestContainer = containerEntries[0]!;
+    const nearestPos = point(nearestContainer.pos);
+    const nearestTarget: Target = {
+      ref: nearestContainer.ref,
+      pos: nearestPos,
+      block: nearestContainer.target,
+    };
+
+    const hasDepositableInventory = Object.keys(view.inventoryCounts).some((n) => available(n) > 0);
+    const wantWarehouseDeposit =
+      hasDepositableInventory &&
+      (view.freeSlots <= 6 ||
+        Boolean(allowed?.has("chest")) ||
+        Boolean(site) ||
+        (!isActiveBuild && !item));
+    if (wantWarehouseDeposit) {
+      act(
+        "warehouse:deposit_sorted",
+        `Auto-sort carried loot into nearby Warehouse (${containerEntries.length} chest(s), ${view.freeSlots} free slot(s))`,
+        { action: "chest", mode: "deposit_sorted" },
+        nearestTarget,
+      );
+    }
+
+    const restockItems: Record<string, number> = {};
+    if (neededMaterials.size > 0 && params.allow_chest_restock !== false) {
+      const aggregateKnown: Record<string, number> = {};
+      for (const c of view.containers) {
+        for (const [mat, qty] of Object.entries(c.items)) {
+          aggregateKnown[mat] = (aggregateKnown[mat] ?? 0) + qty;
+        }
+      }
+      for (const [mat, neededQty] of neededMaterials.entries()) {
+        const stockHere = aggregateKnown[mat] ?? 0;
+        if (stockHere > 0 && neededQty > 0) {
+          restockItems[mat] = Math.min(neededQty, stockHere);
+        }
+      }
+    }
+    if (Object.keys(restockItems).length > 0) {
+      const summary = Object.entries(restockItems)
+        .slice(0, 4)
+        .map(([k, v]) => `${k}×${v}`)
+        .join(", ");
+      act(
+        "warehouse:restock",
+        `Restock missing materials from Warehouse (${summary})`,
+        { action: "chest", mode: "restock", items: restockItems },
+        nearestTarget,
+      );
+    }
+
+    const hasUninspectedContainer = containerEntries.some(
+      (e) => !view.containers.some((c) => point(e.pos).equals(c.pos)),
+    );
+    if (isWarehouseScale && hasUninspectedContainer && !isActiveBuild) {
+      act(
+        "warehouse:audit",
+        `Audit uninspected Warehouse chests (${containerEntries.length} nearby)`,
+        { action: "chest", mode: "audit" },
+        nearestTarget,
+      );
+    }
+  }
+
   for (const entry of view.interactables) {
     const pos = point(entry.pos);
     const target: Target = {
@@ -61,6 +148,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
     if (
       entry.distance_m > 3 &&
+      (!isWarehouseScale || entry.category !== "container") &&
       (!isActiveBuild || entry.kind === "entity" || (atSite(pos) && site)) &&
       (!dense || (atSite(pos) && site) || entry.kind === "entity")
     ) {
@@ -72,29 +160,20 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     if (entry.category === "container") {
       act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
       const remembered = view.containers.find((c) => pos.equals(c.pos));
-      const inventoryNames = Object.keys(view.inventoryCounts);
-      const allowBulkStore =
-        Boolean(item) ||
-        Boolean(allowed?.has("chest")) ||
-        Boolean(site) ||
-        view.freeSlots <= 4 ||
-        (!isActiveBuild && !dense && entry.distance_m <= 5 && inventoryNames.length <= 8);
-      if (allowBulkStore) {
-        for (const material of inventoryNames) {
-          if (dense && !site && entry.distance_m > 4 && !remembered && material !== item) {
-            continue;
-          }
-          if ((item && material !== item) || available(material) < count) continue;
-          act(
-            `store:${key}:${material}`,
-            `Put ${count} ${material} in ${what}`,
-            { action: "chest", mode: "store", pos, target: material, count },
-            target,
-          );
-        }
+      // Targeted single-chest store ONLY when directive pins a specific item + exact site (zero M x N spam!).
+      if (item && site && atSite(pos) && available(item) >= count) {
+        act(
+          `store:${key}:${item}`,
+          `Put ${count} ${item} in ${what}`,
+          { action: "chest", mode: "store", pos, target: item, count },
+          target,
+        );
       }
       const allowChestRestock = params.allow_chest_restock !== false;
-      if (allowChestRestock || allowed?.has("chest") || Boolean(item) || !isActiveBuild) {
+      if (
+        (!isWarehouseScale || Boolean(item) || Boolean(site)) &&
+        (allowChestRestock || allowed?.has("chest") || Boolean(item) || !isActiveBuild)
+      ) {
         for (const [material, total] of Object.entries(remembered?.items ?? {})) {
           if (item && material !== item) continue;
           if (isActiveBuild && !allowed?.has("chest") && !item && !neededMaterials.has(material)) {
@@ -123,12 +202,14 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         continue;
       }
       if (entry.category === "furnace") {
-        act(
-          "check:" + key,
-          "Inspect furnace at " + key,
-          { action: "smelt", mode: "check", pos },
-          target,
-        );
+        if (!isWarehouseScale || Boolean(site)) {
+          act(
+            "check:" + key,
+            "Inspect furnace at " + key,
+            { action: "smelt", mode: "check", pos },
+            target,
+          );
+        }
         act(
           "collect_all_furnaces",
           item
@@ -155,8 +236,11 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       const location = entry.kind === "entity" ? { entity_id: entry.entity_id } : { pos };
       const actionVerb =
         mode === "closed" ? "Close" : mode === "open" ? "Open" : "Interact with";
-      // `craft:*` uses nearby crafting tables directly without manual GUI interaction.
-      if (!(isActiveBuild && entry.target === "crafting_table" && !site)) {
+      // `craft:*` uses nearby crafting tables directly; furnaces use `batch_smelt`/`collect_all`.
+      if (
+        !(isActiveBuild && entry.target === "crafting_table" && !site) &&
+        !(isWarehouseScale && entry.category === "furnace" && !site)
+      ) {
         act(
           `interact:${entry.target}:${key}`,
           `${actionVerb} ${what}`,
@@ -182,6 +266,21 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
 
   // During active construction, still allow harvesting whenever blueprint materials are short.
   if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
+
+  // High-leverage regenerating contraption farming when directive targets an exact farm cell.
+  if (site && (item === "cobblestone" || item === "stone" || item === "basalt" || ctx.neededMaterials.has("cobblestone"))) {
+    const farmQty = Math.min(64, Math.max(8, ctx.neededMaterials.get(item ?? "cobblestone") ?? 16));
+    act(
+      `farm_cell:${coordinate(site)}`,
+      `Farm regenerating ${item ?? "cobblestone"} cell @${coordinate(site)} (up to ${farmQty})`,
+      { action: "mine", mode: "farm_cell", pos: site, target: item ?? undefined, count: farmQty },
+      { ref: null, pos: site, block: item ?? "cobblestone" },
+    );
+  }
+
+  // High-leverage ore-vein / tree / mob-drop options when directive has active inventory goals.
+  const offeredVeinTargets = new Set<string>();
+  const offeredTreeTargets = new Set<string>();
   const perMaterial = new Map<string, number>();
   for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
     const { name, pos, ref } = resource;
@@ -200,6 +299,23 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
+    if (name.endsWith("_ore") && !offeredVeinTargets.has(name)) {
+      offeredVeinTargets.add(name);
+      act(
+        `mine_vein:${name}:${coordinate(pos)}`,
+        `Mine entire connected ${name} vein safely @${coordinate(pos)}`,
+        { action: "mine", mode: "vein", target: name, pos, count: 16 },
+        { ref, pos, block: name },
+      );
+    } else if (name.endsWith("_log") && !offeredTreeTargets.has(name)) {
+      offeredTreeTargets.add(name);
+      act(
+        `chop_tree:${name}:${coordinate(pos)}`,
+        `Fell full wild ${name} tree @${coordinate(pos)}`,
+        { action: "mine", mode: "tree", target: name, pos },
+        { ref, pos, block: name },
+      );
+    }
     const seen = perMaterial.get(name) ?? 0;
     if (seen >= 4 && name !== item && !site && !Object.hasOwn(MATURE_CROP_MAX_AGE, name)) {
       continue;
@@ -211,6 +327,21 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       { action: "mine", target: name, pos, count: 1, replant: params.replant === true },
       { ref, pos, block: name },
     );
+  }
+
+  // Offer active hunting (`hunt`) for nearby hostile/mob-drop goals when requested by directive.
+  if (ctx.neededMaterials.size > 0 || ctx.allowed?.has("hunt")) {
+    const seenHuntTargets = new Set<string>();
+    for (const h of view.hostiles) {
+      if (seenHuntTargets.has(h.name) || h.distance > 28) continue;
+      seenHuntTargets.add(h.name);
+      act(
+        `hunt:${h.name}:${h.id}`,
+        `Hunt ${h.name} (id=${h.id}, ${h.distance.toFixed(0)}m) for drops`,
+        { action: "hunt", target: h.name, entity_id: h.id },
+        { ref: h.ref ?? null, pos: point(h.pos), entity: h.id },
+      );
+    }
   }
 }
 
@@ -279,7 +410,16 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
+    // Avoid O(placeable_items x airSpaces) Cartesian menu explosion when carrying bulk mined blocks:
+    // outside explicit `material`/`site` directives, only offer free-form placement for utility
+    // stations, lighting, and beds (capped to the closest clear cells).
+    const explicitFreePlace = Boolean(item) || Boolean(site);
+    if (!explicitFreePlace && !isUtilityPlaceable(name)) {
+      continue;
+    }
+    let offeredFreePlaces = 0;
     for (const { pos, ref } of view.airSpaces) {
+      if (!explicitFreePlace && offeredFreePlaces >= 2) break;
       const center = blockCenter(pos);
       if (
         !mutable(pos) ||
@@ -289,6 +429,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
       ) {
         continue;
       }
+      offeredFreePlaces++;
       act(
         `place:${name}:${coordinate(pos)}`,
         pos.equals(view.position.floored())

@@ -28,6 +28,7 @@ import {
   handleEntityDestroyPacket,
   handlePositionPacket,
   handleSetPassengersPacket,
+  handleTileEntityDataPacket,
   handleWorldTransitionPacket,
   recordPluginMessage,
 } from "./packet_world.js";
@@ -191,6 +192,9 @@ export function attachPacketIngest(
         store.serverRecipes.ingestPacket(kind, packet, getMinecraftRegistry(bot));
       }
       if (handleChunkOrLightPacket(bot, store, kind, packet)) return;
+      if (kind === "tile_entity_data") {
+        handleTileEntityDataPacket(store);
+      }
       if (kind === "custom_payload") {
         recordPluginMessage(store, packet);
         return;

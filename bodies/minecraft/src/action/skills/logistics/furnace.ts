@@ -438,7 +438,7 @@ async function executeParallelBatchSmelt(
   };
 }
 
-/** Collects ready smelted outputs from every reachable nearby furnace in one sweep. */
+/** Collects ready smelted outputs from every reachable nearby or WorldRecord-tracked active furnace. */
 async function collectAllNearbyFurnaces(
   bot: Bot,
   targetOutput: string | undefined,
@@ -450,9 +450,29 @@ async function collectAllNearbyFurnaces(
     worldRecord?: WorldRecord;
   },
 ): Promise<BlockActionOutcome> {
-  const stations = findNearbyFurnaces(bot, 18);
+  const seenKeys = new Set<string>();
+  const stations: Array<NonNullable<ReturnType<Bot["blockAt"]>>> = [];
+  for (const st of findNearbyFurnaces(bot, 24)) {
+    const k = `${st.position.x},${st.position.y},${st.position.z}`;
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      stations.push(st);
+    }
+  }
+  if (context.worldRecord && bot.entity) {
+    for (const active of context.worldRecord.listActiveFurnaces()) {
+      if (active.pos.distanceTo(bot.entity.position) > 48) continue;
+      const k = `${active.pos.x},${active.pos.y},${active.pos.z}`;
+      if (seenKeys.has(k)) continue;
+      const blk = bot.blockAt(active.pos);
+      if (blk && isFurnaceBlock(blk.name)) {
+        seenKeys.add(k);
+        stations.push(blk);
+      }
+    }
+  }
   if (stations.length === 0) {
-    return { ok: false, summary: "No reachable furnace within 18m." };
+    return { ok: false, summary: "No reachable or active tracked furnace found within 48m." };
   }
 
   const collectedTotals: Record<string, number> = {};

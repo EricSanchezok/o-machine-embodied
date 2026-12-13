@@ -339,6 +339,8 @@ export interface BlueprintProgress {
   conflicts: number;
   missing: Record<string, number>;
   activeLayerY: number | null;
+  activePhase?: number;
+  totalPhases?: number;
   nearestActionableCell: Vec3 | null;
   nearestUnloadedCell: Vec3 | null;
   needsScaffoldAt: Vec3 | null;
@@ -352,8 +354,10 @@ export interface BlueprintProgress {
     expected: string;
     expectedBlock: string;
     properties?: Record<string, string | boolean | number>;
+    phase?: number;
+    signText?: string[];
     actual: string | null;
-    state: "empty" | "conflict" | "unknown" | "clear";
+    state: "empty" | "conflict" | "unknown" | "clear" | "sign_text";
     supported: boolean;
   }>;
   pctDone: number;

@@ -242,6 +242,12 @@ export function handleChunkOrLightPacket(
   return false;
 }
 
+/** Refreshes block/warehouse observation caches whenever the server updates a block entity (e.g. sign text). */
+export function handleTileEntityDataPacket(store: ObservationStore): void {
+  store.blockVersion++;
+  store.neighborhoodCache = null;
+}
+
 export function applyScoreboardPacket(
   store: ObservationStore,
   kind: string,

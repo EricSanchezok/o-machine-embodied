@@ -19,6 +19,7 @@ import {
   isContainerBlock,
   isDoorLikeBlock,
   isHandOpenableDoorLike,
+  isSignBlock,
 } from "../../../knowledge/blocks.js";
 import { isVehicleOrMount } from "../../../knowledge/entities.js";
 import { summarizeOpenWindow } from "../../../observation/read/scans.js";
@@ -30,6 +31,7 @@ import { syncInventoryWithServer } from "../../inventory_resync.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { mountVehicle } from "../mobility/vehicles.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
+import { writeSignText } from "../primitives/fluids_and_signs.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { transferContainerItems } from "./containers.js";
 
@@ -47,6 +49,7 @@ export async function interactWithWorldTarget(
     pos?: { x: number; y: number; z: number };
     mode?: string;
     item?: string;
+    signText?: string[];
     worldRecord: WorldRecord;
     store?: ObservationStore;
     unreachable: UnreachableBlocks;
@@ -206,7 +209,17 @@ export async function interactWithWorldTarget(
     return { ok: false, summary: "Target block changed or is no longer loaded." };
   }
 
-  // 2a. Container -> inspect contents.
+  // 2a. Sign editing via Java 1.21.4 `open_sign_entity` -> `update_sign`.
+  if (isSignBlock(freshBlock.name) && options.signText && options.signText.length > 0) {
+    return writeSignText(bot, freshBlock.position, options.signText, {
+      openFirst: true,
+      isCancelled,
+      onSubmitted: options.onSubmitted,
+      markProgress: options.markProgress,
+    });
+  }
+
+  // 2b. Container -> inspect contents.
   if (isContainerBlock(freshBlock.name) && freshBlock.name !== "ender_chest") {
     return transferContainerItems(bot, {
       mode: "inspect",

@@ -682,6 +682,10 @@ async function handleAtomicActTool(
           worldRecord: observed.worldRecord,
           unreachable: host.getUnreachableBlocks(),
           store: observed,
+          blueprintMissing:
+            action === "chest" && actionParams.mode === "restock" && !actionParams.items
+              ? host.getBlueprints().evaluateProgress(bot, observed)?.missing
+              : undefined,
           markProgress,
           onSubmitted: () => {
             receipt ??= host.project.submit(bot, actionParams);

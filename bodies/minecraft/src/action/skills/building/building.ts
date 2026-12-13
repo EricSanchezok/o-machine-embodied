@@ -9,12 +9,19 @@
 
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import {
+  isAirBlock,
+  isFluidBlock,
+  isFluidSourceBlock,
+  isSignBlock,
+  REPLACEABLE_BLOCK_NAMES,
+} from "../../../knowledge/blocks.js";
 import {
   blockToInventoryItemName,
   matchesExpectedBlockState,
   selectPlacementFace,
 } from "../../../knowledge/placement.js";
+import { readBlockSignText, signLinesMatch } from "../../../observation/decode/signs.js";
 import { countInventoryItem } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { BlueprintProgress } from "../../../shared/actions.js";
@@ -107,7 +114,15 @@ export class BlueprintBuilder {
       originX: origin.x,
       originY: origin.y,
       originZ: origin.z,
-      voxels,
+      voxels: voxels.map((v) => ({
+        dx: v.dx,
+        dy: v.dy,
+        dz: v.dz,
+        block: v.block,
+        ...(v.properties ? { properties: v.properties } : {}),
+        ...(v.phase !== undefined ? { phase: v.phase } : {}),
+        ...(v.signText ? { sign_text: v.signText } : {}),
+      })),
       name,
       material,
       mode,
@@ -207,7 +222,16 @@ export class BlueprintBuilder {
     let nearestUnloadedDist = Infinity;
     let needsScaffoldAt: Vec3 | null = null;
     let nearestScaffoldDist = Infinity;
-    const local: Array<{ index: number; distance: number; worldY: number }> = [];
+    const distinctPhases = new Set<number>();
+    let activePhase = Infinity;
+    const unmatched: Array<{
+      index: number;
+      distance: number;
+      worldY: number;
+      phase: number;
+      needsSignTextOnly: boolean;
+      loaded: boolean;
+    }> = [];
     const total = plan.voxels.length;
 
     const isSolidSupportAt = (worldPos: Vec3) => (dx: number, dy: number, dz: number): boolean => {
@@ -215,8 +239,29 @@ export class BlueprintBuilder {
       return Boolean(neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name));
     };
 
+    // Detect phased fluid contraptions (e.g. cobblestone/stone/basalt generators) so flowing fluid
+    // inside carved channel `air` cells — and post-pour reaction products (`cobblestone`/`stone`/
+    // `basalt`) once both water & lava sources are placed — never regress `activePhase` back to 0!
+    const hasFluidVoxels = plan.voxels.some((v) => isFluidBlock(v.block));
+    let placedWaterSources = 0;
+    let placedLavaSources = 0;
+    if (hasFluidVoxels) {
+      for (const v of plan.voxels) {
+        if (!isFluidBlock(v.block)) continue;
+        const blk = bot.blockAt(plan.origin.offset(v.dx, v.dy, v.dz));
+        if (blk && blk.name === v.block && isFluidSourceBlock(blk)) {
+          if (v.block === "water") placedWaterSources++;
+          if (v.block === "lava") placedLavaSources++;
+        }
+      }
+    }
+    const FLUID_REACTION_PRODUCTS = new Set(["cobblestone", "stone", "basalt"]);
+    const fluidReactionActive = placedWaterSources > 0 && placedLavaSources > 0;
+
     for (let index = 0; index < total; index++) {
       const v = plan.voxels[index]!;
+      const vPhase = v.phase ?? 0;
+      distinctPhases.add(vPhase);
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
       const coordStr = `${pos.x},${pos.y},${pos.z}`;
       const dist = here.distanceTo(pos);
@@ -225,29 +270,55 @@ export class BlueprintBuilder {
 
       const block = bot.blockAt(pos);
       const isAir = Boolean(block && isAirBlock(block.name));
+      const isFluidTarget = isFluidBlock(v.block);
       const isPlaceableSpace = Boolean(
-        block && (isAir || (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name))),
-      );
-      const matches = Boolean(
         block &&
-          matchesExpectedBlockState(
-            block.name,
-            block.getProperties() as Record<string, unknown>,
-            v.block,
-            v.properties,
-          ),
+          (isAir ||
+            (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name)) ||
+            (isFluidTarget && block.name === v.block && !isFluidSourceBlock(block))),
       );
-      if (matches) {
+      const isFlowingFluidInChannel = Boolean(
+        hasFluidVoxels &&
+          v.block === "air" &&
+          block &&
+          isFluidBlock(block.name) &&
+          !isFluidSourceBlock(block),
+      );
+      const isFluidReactionCell = Boolean(
+        fluidReactionActive &&
+          v.block === "air" &&
+          block &&
+          FLUID_REACTION_PRODUCTS.has(block.name),
+      );
+      const blockMatches = Boolean(
+        block &&
+          (isFluidTarget
+            ? block.name === v.block && isFluidSourceBlock(block)
+            : isFlowingFluidInChannel ||
+              isFluidReactionCell ||
+              matchesExpectedBlockState(
+                block.name,
+                block.getProperties() as Record<string, unknown>,
+                v.block,
+                v.properties,
+              )),
+      );
+      const signTextMatches =
+        !v.signText ||
+        !blockMatches ||
+        (isSignBlock(v.block) && signLinesMatch(readBlockSignText(block).front, v.signText));
+      const needsSignTextOnly = blockMatches && !signTextMatches;
+      if (blockMatches && signTextMatches) {
         placed++;
         continue;
       }
 
+      if (vPhase < activePhase) activePhase = vPhase;
+
       if (!block) {
         unknown++;
-        if (dist < nearestUnloadedDist) {
-          nearestUnloadedDist = dist;
-          nearestUnloadedCell = pos;
-        }
+      } else if (needsSignTextOnly) {
+        // Sign block is already placed with right facing; only its text needs writing.
       } else if (v.block === "air") {
         clear++;
       } else if (!isPlaceableSpace) {
@@ -256,6 +327,7 @@ export class BlueprintBuilder {
 
       if (
         block &&
+        !needsSignTextOnly &&
         v.block !== "air" &&
         v.properties?.half !== "upper" &&
         v.properties?.part !== "head"
@@ -264,24 +336,49 @@ export class BlueprintBuilder {
         missing[itemName] = (missing[itemName] ?? 0) + 1;
       }
 
-      if (block) {
+      unmatched.push({
+        index,
+        distance: dist,
+        worldY: pos.y,
+        phase: vPhase,
+        needsSignTextOnly,
+        loaded: Boolean(block),
+      });
+    }
+
+    const resolvedActivePhase = Number.isFinite(activePhase) ? activePhase : 0;
+    const local: Array<{ index: number; distance: number; worldY: number; needsSignTextOnly: boolean }> = [];
+    for (const item of unmatched) {
+      const v = plan.voxels[item.index]!;
+      const pos = plan.origin.offset(v.dx, v.dy, v.dz);
+      if (!page && item.phase !== resolvedActivePhase) continue;
+      if (!item.loaded) {
+        if (item.distance < nearestUnloadedDist) {
+          nearestUnloadedDist = item.distance;
+          nearestUnloadedCell = pos;
+        }
+      } else {
         if (plan.mode === "demolish") {
           activeLayerY = activeLayerY === null ? pos.y : Math.max(activeLayerY, pos.y);
         } else {
           activeLayerY = activeLayerY === null ? pos.y : Math.min(activeLayerY, pos.y);
         }
-        if (dist < nearestActionableDist) {
-          nearestActionableDist = dist;
+        if (item.distance < nearestActionableDist) {
+          nearestActionableDist = item.distance;
           nearestActionableCell = pos;
         }
       }
-
       if (page) {
-        if (index >= page.offset && index < page.offset + page.limit) {
-          local.push({ index, distance: 0, worldY: pos.y });
+        if (item.index >= page.offset && item.index < page.offset + page.limit) {
+          local.push({ index: item.index, distance: 0, worldY: pos.y, needsSignTextOnly: item.needsSignTextOnly });
         }
-      } else if (block && dist <= 24) {
-        local.push({ index, distance: dist, worldY: pos.y });
+      } else if (item.loaded && item.distance <= 24) {
+        local.push({
+          index: item.index,
+          distance: item.distance,
+          worldY: pos.y,
+          needsSignTextOnly: item.needsSignTextOnly,
+        });
       }
     }
 
@@ -301,7 +398,7 @@ export class BlueprintBuilder {
     let hasReachableActionNow = false;
     const bandMinY = activeLayerY ?? feet.y;
     const bandMaxY = activeLayerY !== null ? activeLayerY + 3 : feet.y + 4;
-    for (const { index } of local) {
+    for (const { index, needsSignTextOnly } of local) {
       const v = plan.voxels[index]!;
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
       // Enforce strict bottom-up (build) / top-down (demolish) vertical band gating so Cerebellum
@@ -313,42 +410,54 @@ export class BlueprintBuilder {
       }
       const block = bot.blockAt(pos);
       const isAir = Boolean(block && isAirBlock(block.name));
+      const isFluidTarget = isFluidBlock(v.block);
       const isPlaceableSpace = Boolean(
-        block && (isAir || (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name))),
+        block &&
+          (isAir ||
+            (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name)) ||
+            (isFluidTarget && block.name === v.block && !isFluidSourceBlock(block))),
       );
-      const state = !block
+      const state: BlueprintProgress["cells"][number]["state"] = !block
         ? "unknown"
-        : v.block === "air"
-          ? "clear"
-          : isPlaceableSpace
-            ? "empty"
-            : "conflict";
-      // Single-source support validation matching `placeBlockAtPosition` 1:1.
+        : needsSignTextOnly
+          ? "sign_text"
+          : v.block === "air"
+            ? "clear"
+            : isPlaceableSpace
+              ? "empty"
+              : "conflict";
+      // Single-source support validation matching `placeBlockAtPosition` / `pourFluidAtPosition` 1:1.
       const faceRecord =
         state === "empty"
           ? selectPlacementFace(v.block, v.properties ?? {}, isSolidSupportAt(pos))
           : null;
-      const supported = faceRecord !== null;
+      const supported = state === "sign_text" || faceRecord !== null;
       const itemName = blockToInventoryItemName(v.block);
       const buildable =
-        supported &&
-        v.properties?.half !== "upper" &&
-        v.properties?.part !== "head" &&
-        countInventoryItem(bot, itemName) > 0;
+        state === "sign_text" ||
+        (supported &&
+          v.properties?.half !== "upper" &&
+          v.properties?.part !== "head" &&
+          countInventoryItem(bot, itemName) > 0);
       const actionable = buildable || state === "clear" || state === "conflict";
       ready ||= buildable;
 
       // Determine whether a side/bottom support face exists (visible from below up to +4y) vs
       // top-face-only support (requires eyes above `pos.y`, i.e., `pos.y <= feet.y + 1`).
       const hasNonTopSupport =
-        state === "empty" &&
-        selectPlacementFace(
-          v.block,
-          v.properties ?? {},
-          (dx, dy, dz) => dy !== -1 && isSolidSupportAt(pos)(dx, dy, dz),
-        ) !== null;
+        state === "sign_text" ||
+        (state === "empty" &&
+          selectPlacementFace(
+            v.block,
+            v.properties ?? {},
+            (dx, dy, dz) => dy !== -1 && isSolidSupportAt(pos)(dx, dy, dz),
+          ) !== null);
       const maxReachableY =
-        state === "empty" && !hasNonTopSupport ? feet.y + 1 : feet.y + 4;
+        state === "empty" && isFluidTarget
+          ? feet.y
+          : state === "empty" && !hasNonTopSupport
+            ? feet.y + 1
+            : feet.y + 4;
       const verticallyReachable = pos.y <= maxReachableY;
 
       if (actionable) {
@@ -377,6 +486,8 @@ export class BlueprintBuilder {
           expected: itemName,
           expectedBlock: v.block,
           properties: v.properties,
+          ...(v.phase !== undefined ? { phase: v.phase } : {}),
+          ...(v.signText ? { signText: v.signText } : {}),
           actual: block?.name ?? null,
           actualProperties: v.properties && block ? block.getProperties() : undefined,
           state,
@@ -421,6 +532,8 @@ export class BlueprintBuilder {
       clear,
       missing,
       activeLayerY,
+      activePhase: resolvedActivePhase,
+      totalPhases: Math.max(1, distinctPhases.size),
       nearestActionableCell,
       nearestUnloadedCell,
       needsScaffoldAt,
