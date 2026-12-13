@@ -10,7 +10,7 @@
  * menus (`projection/cerebellum_menu.ts`).
  */
 
-import { type DiscreteOption, type ProjectionContext, unixNowMs } from "@omachine/body-sdk";
+import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
 import type { BlueprintProgress } from "../../shared/actions.js";
@@ -59,7 +59,7 @@ export class OptionHistory {
   }
 
   finishIfObserved(
-    params: ProjectionContext["params"],
+    params: BodyProjectionContext["params"],
     snapshot: ConnectedWorldSnapshot,
     plan: BlueprintProgress | null,
   ): string | undefined {

@@ -6,13 +6,17 @@ Mirrors `o-machine/extensions/embodied/src/contract/mod.rs` and
 
 from __future__ import annotations
 
+import base64
+import json
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 BODY_PROTOCOL_VERSION = "om-body/0-beta"
 MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024
+MAX_TOOL_BLOB_INPUT_BYTES = 8 * 1024 * 1024
+INTERFACE_CONTRACT_PATTERN = r"^[a-z0-9-]+@[0-9]+\.[0-9]+$"
 
 
 class ActionMode(str, Enum):
@@ -107,25 +111,62 @@ class MediaStreamSpec(BaseModel):
     max_rate_hz: int = 5
 
 
+class ReadOnlyEffect(BaseModel):
+    type: Literal["read_only"] = "read_only"
+    reads: list[str] = Field(default_factory=list)
+
+
+class DeferrableEffect(BaseModel):
+    type: Literal["deferrable"] = "deferrable"
+    reads: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+
+
+class ImmediateEffect(BaseModel):
+    type: Literal["immediate"] = "immediate"
+    reads: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+
+
+CapabilityEffect = Annotated[
+    ReadOnlyEffect | DeferrableEffect | ImmediateEffect,
+    Field(discriminator="type"),
+]
+
+
 class CapabilitySpec(BaseModel):
-    effect: dict[str, Any] | None = None
     name: str
     description: str
     params_schema: dict[str, Any]
-    locks: list[str] = Field(default_factory=list)
     interrupt_policy: InterruptPolicy = InterruptPolicy.CANCEL
+    effect: CapabilityEffect | None = None
 
 
-class SkillRequirement(BaseModel):
-    interface: str = Field(pattern=r"^[a-z0-9-]+@[0-9]+[.][0-9]+$")
+class InterfaceRequirement(BaseModel):
+    interface: str = Field(pattern=INTERFACE_CONTRACT_PATTERN)
     operations: list[str] = Field(min_length=1, max_length=64)
 
 
+class ToolBlobInputSpec(BaseModel):
+    tool_name: str = Field(min_length=1)
+    arg_name: str = Field(min_length=1)
+    max_bytes: int | None = Field(default=None, ge=1, le=MAX_TOOL_BLOB_INPUT_BYTES)
+    allowed_mimes: list[str] = Field(default_factory=list)
+
+
+class BodyBlobAttachment(BaseModel):
+    blob_id: str = Field(min_length=1)
+    mime: str = Field(min_length=1)
+    name: str | None = None
+    size_bytes: int = Field(ge=0)
+    data_base64: str
+
+
 class BodySkillSpec(BaseModel):
-    requires: list[SkillRequirement] = Field(default_factory=list, max_length=32)
     name: str
     description: str
     content: str
+    requires: list[InterfaceRequirement] = Field(default_factory=list, max_length=32)
 
 
 class HysteresisHint(BaseModel):
@@ -133,11 +174,12 @@ class HysteresisHint(BaseModel):
     min_commit_ms: int | None = None
 
 
-class ProjectionContext(BaseModel):
+class BodyProjectionContext(BaseModel):
     directive_revision: int = Field(ge=0)
     intent: str = Field(min_length=1)
     rules: list[str] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
+    created_at_ms: int
     expires_at_ms: int | None = None
 
 
@@ -145,16 +187,19 @@ class BodyProjection(BaseModel):
     directive_revision: int = Field(ge=0)
     decision_axes: list[DecisionAxisSpec] = Field(default_factory=list)
     topics: dict[str, str] = Field(default_factory=dict)
+    suppress_confidence_escalation: bool = False
 
 
 class BodyHandshake(BaseModel):
-    default_activity: str | None = None
     protocol_version: str = BODY_PROTOCOL_VERSION
     body_id: str
     display_name: str
     kind_label: str | None = None
     description: str | None = None
+    domain_interface: str | None = Field(default=None, pattern=INTERFACE_CONTRACT_PATTERN)
     supported_action_modes: list[ActionMode]
+    supports_projection_context: bool = False
+    default_activity: str | None = None
     observation_schema: dict[str, Any] | None = None
     action_space_spec: ActionSpaceSpec | None = None
     directive_params_schema: dict[str, Any] | None = None
@@ -162,6 +207,7 @@ class BodyHandshake(BaseModel):
     decision_axes: list[DecisionAxisSpec] = Field(default_factory=list)
     escalation_codes: list[str] = Field(default_factory=list)
     domain_tools: list[CapabilitySpec] = Field(default_factory=list)
+    tool_blob_inputs: list[ToolBlobInputSpec] = Field(default_factory=list)
     skills: list[BodySkillSpec] = Field(default_factory=list)
     disconnect_policy: Literal["stop", "local_protection"] = "stop"
     require_safety_unlock: bool = False
@@ -192,9 +238,8 @@ class MediaFrameRef(BaseModel):
 
 
 class BodyPerceptionFrame(BaseModel):
-    projection: BodyProjection | None = None
-    control_revision: int = Field(ge=0)
     sequence: int
+    control_revision: int = Field(ge=0)
     timestamp_ms: int
     summary_text: str
     state: dict[str, Any] = Field(default_factory=dict)
@@ -203,6 +248,7 @@ class BodyPerceptionFrame(BaseModel):
     cues: list[SensoryCue] = Field(default_factory=list)
     active_execution: ActiveExecution | None = None
     options: list[DiscreteOption] = Field(default_factory=list)
+    projection: BodyProjection | None = None
 
     def to_wire_dict(self) -> dict[str, Any]:
         data = self.model_dump(mode="json", exclude_none=True)
@@ -262,7 +308,26 @@ class BodyInvokeToolCommand(BaseModel):
     call_id: str
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)
+    blobs: dict[str, BodyBlobAttachment] = Field(default_factory=dict)
     timeout_ms: int = 60_000
+
+
+def read_tool_blob_bytes(cmd: BodyInvokeToolCommand, blob_id: str) -> bytes:
+    att = cmd.blobs.get(blob_id)
+    if att is None:
+        raise ValueError(f"Missing resolved blob attachment for '{blob_id}'.")
+    return base64.b64decode(att.data_base64)
+
+
+def read_tool_blob_text(cmd: BodyInvokeToolCommand, blob_id: str) -> str:
+    return read_tool_blob_bytes(cmd, blob_id).decode("utf-8")
+
+
+def read_tool_blob_json(cmd: BodyInvokeToolCommand, blob_id: str) -> Any:
+    try:
+        return json.loads(read_tool_blob_text(cmd, blob_id))
+    except json.JSONDecodeError as err:
+        raise ValueError(f"Attachment '{blob_id}' is not valid JSON: {err}") from err
 
 
 class BodyToolCancelCommand(BaseModel):
@@ -308,9 +373,6 @@ class Utterance(BaseModel):
 
 
 class BodyEvent(BaseModel):
-    batch_id: str | None = None
-    lines: list[Utterance] | None = None
-    pending: bool | None = None
     event_kind: Literal[
         "dialogue",
         "emergency",
@@ -319,8 +381,11 @@ class BodyEvent(BaseModel):
         "human_takeover",
         "safety_lock_changed",
     ]
+    batch_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,64}$")
+    lines: list[Utterance] | None = None
+    pending: bool | None = None
     code: str | None = None
-    urgency: Literal["low", "normal", "high", "urgent"] | None = None
+    urgency: Literal["normal", "high", "urgent"] | None = None
     halt_cerebellum: bool | None = None
     summary: str | None = None
     frame_id: str | None = None

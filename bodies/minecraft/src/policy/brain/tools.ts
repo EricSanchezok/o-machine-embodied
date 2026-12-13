@@ -14,6 +14,7 @@ import {
   type BodySessionHandle,
   type BodyToolResult,
   jsonPart,
+  readToolBlobJson,
   textPart,
   type ToolCancelToken,
 } from "@omachine/body-sdk";
@@ -395,14 +396,23 @@ export async function dispatchMinecraftTool(
         const bot = requireConnectedBot(host);
         const origin = parseCoordinateArgument(args.origin);
         if (!origin) throw new Error("Provide an exact origin.");
-        if (args.json_blob && (args.shapes || args.voxels))
+        const blobId =
+          typeof args.blueprint_blob === "string" && args.blueprint_blob.trim()
+            ? args.blueprint_blob.trim()
+            : null;
+        if (blobId && (args.shapes || args.voxels))
           throw new Error("Use either one attachment or inline geometry.");
-        const geometry = (args.json_blob ?? args) as Record<string, unknown>;
-        if (
-          args.json_blob &&
-          Object.keys(geometry).some((key) => key !== "shapes" && key !== "voxels")
-        )
-          throw new Error("The attachment may contain only shapes and voxels.");
+        let geometry: Record<string, unknown> = args;
+        if (blobId) {
+          const decoded = readToolBlobJson<unknown>(command, blobId);
+          if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+            throw new Error("The blueprint attachment must be a JSON object.");
+          }
+          geometry = decoded as Record<string, unknown>;
+          if (Object.keys(geometry).some((key) => key !== "shapes" && key !== "voxels")) {
+            throw new Error("The attachment may contain only shapes and voxels.");
+          }
+        }
         const builder = host.getBlueprints();
         const plan = builder.registerBlueprint(bot, {
           name: args.name,

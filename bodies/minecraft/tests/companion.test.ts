@@ -42,11 +42,23 @@ function world(overrides: Parameters<typeof createFakeBot>[0] = {}) {
       blueprintProgress: plan.evaluateProgress(bot, store),
       controlRevision: 0,
       activeExecution: null,
-      assignment: { directive_revision: 1, intent: "Explore", rules: [], params },
+      assignment: {
+        directive_revision: 1,
+        intent: "Explore",
+        rules: [],
+        params,
+        created_at_ms: 0,
+      },
       redactor: new SecretRedactor(),
     });
   const menu = (params: Record<string, unknown> = {}) =>
-    buildDecisionMenu(view(), { directive_revision: 1, intent: "Explore", rules: [], params });
+    buildDecisionMenu(view(), {
+      directive_revision: 1,
+      intent: "Explore",
+      rules: [],
+      params,
+      created_at_ms: 0,
+    });
   return { bot, store, plan, menu, frame, view, snapshot };
 }
 
@@ -70,7 +82,13 @@ async function issued() {
   const adapter = new MinecraftBodyAdapter({ enableVision: false, logger: () => {} });
   const bot = createFakeBot();
   vi.spyOn(MinecraftSession.prototype, "getBot").mockReturnValue(bot);
-  const activity = { directive_revision: 1, intent: "Explore", params: {}, rules: [] };
+  const activity = {
+    directive_revision: 1,
+    intent: "Explore",
+    params: {},
+    rules: [],
+    created_at_ms: 0,
+  };
   await adapter.onProjectionContext(activity);
   const emitPerception = vi.fn(
     async (_frame: import("@omachine/body-sdk").BodyPerceptionFrame) => {},

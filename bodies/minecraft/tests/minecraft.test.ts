@@ -977,4 +977,102 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(relay.isFinal).toBe(false);
     expect(Math.hypot(relay.x - 64, relay.z - -446)).toBeCloseTo(38, 0);
   });
+
+  it("loads design_blueprint geometry from command.blobs without mutating args and rejects conflicts or extra keys", async () => {
+    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
+    const fakeBot = createFakeBot({ pos: new Vec3(0, 64, 0) });
+    (adapter.getSession() as unknown as { bot: Bot }).bot = fakeBot;
+    const fakeSession = { emitToolProgress: async () => {} } as unknown as Parameters<
+      typeof dispatchMinecraftTool
+    >[2];
+    const noCancel = { isCancelled: false } as Parameters<typeof dispatchMinecraftTool>[3];
+
+    const geometryJson = JSON.stringify({
+      shapes: [{ shape: "box", from: [0, 0, 0], to: [1, 1, 1], block: "oak_planks" }],
+    });
+    const blobId = "blob_bp_01";
+    const blobBytes = Buffer.from(geometryJson, "utf8");
+    const args = { name: "hut", origin: { x: 4, y: 64, z: 4 }, blueprint_blob: blobId };
+    const ok = await dispatchMinecraftTool(
+      {
+        control_revision: 0,
+        call_id: "bp-ok",
+        tool_name: "design_blueprint",
+        args,
+        blobs: {
+          [blobId]: {
+            blob_id: blobId,
+            mime: "application/json",
+            size_bytes: blobBytes.length,
+            data_base64: blobBytes.toString("base64"),
+          },
+        },
+        timeout_ms: 60_000,
+      },
+      adapter,
+      fakeSession,
+      noCancel,
+    );
+    const textPart = (result: Awaited<ReturnType<typeof dispatchMinecraftTool>>): string =>
+      (result.parts ?? [])
+        .filter((p): p is { kind: "text"; text: string } => p.kind === "text")
+        .map((p) => p.text)
+        .join("\n");
+
+    expect(ok.is_error).toBe(false);
+    expect(textPart(ok)).toContain("Saved hut, revision 1. 8 cells.");
+    expect(args.blueprint_blob).toBe(blobId);
+
+    const conflict = await dispatchMinecraftTool(
+      {
+        control_revision: 0,
+        call_id: "bp-conflict",
+        tool_name: "design_blueprint",
+        args: {
+          name: "hut2",
+          origin: { x: 4, y: 64, z: 4 },
+          blueprint_blob: blobId,
+          shapes: [{ shape: "box", from: [0, 0, 0], to: [0, 0, 0], block: "stone" }],
+        },
+        blobs: {
+          [blobId]: {
+            blob_id: blobId,
+            mime: "application/json",
+            size_bytes: blobBytes.length,
+            data_base64: blobBytes.toString("base64"),
+          },
+        },
+        timeout_ms: 60_000,
+      },
+      adapter,
+      fakeSession,
+      noCancel,
+    );
+    expect(conflict.is_error).toBe(true);
+    expect(textPart(conflict)).toContain("either one attachment or inline geometry");
+
+    const badPayload = Buffer.from(JSON.stringify({ shapes: [], unexpected: true }), "utf8");
+    const extraKey = await dispatchMinecraftTool(
+      {
+        control_revision: 0,
+        call_id: "bp-extra",
+        tool_name: "design_blueprint",
+        args: { name: "hut3", origin: { x: 4, y: 64, z: 4 }, blueprint_blob: "blob_bad" },
+        blobs: {
+          blob_bad: {
+            blob_id: "blob_bad",
+            mime: "application/json",
+            size_bytes: badPayload.length,
+            data_base64: badPayload.toString("base64"),
+          },
+        },
+        timeout_ms: 60_000,
+      },
+      adapter,
+      fakeSession,
+      noCancel,
+    );
+    expect(extraKey.is_error).toBe(true);
+    expect(textPart(extraKey)).toContain("only shapes and voxels");
+  });
 });

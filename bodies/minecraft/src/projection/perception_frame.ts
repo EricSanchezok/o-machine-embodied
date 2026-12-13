@@ -52,7 +52,7 @@ export interface ProjectedOutcomeRecord {
 }
 
 export interface ProjectionContext {
-  assignment?: import("@omachine/body-sdk").ProjectionContext;
+  assignment?: import("@omachine/body-sdk").BodyProjectionContext;
   onMenu?: (menu: DecisionMenu) => void;
   movement?: unknown;
   pendingEffects?: readonly { optionId: string; detail: string; submittedAtMs: number }[];
@@ -393,6 +393,7 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
       directive_revision: context.assignment.directive_revision,
       decision_axes: menu.axes,
       topics: menu.topics,
+      suppress_confidence_escalation: true,
     };
   return frame;
 }

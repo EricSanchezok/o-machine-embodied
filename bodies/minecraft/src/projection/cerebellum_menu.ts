@@ -1,5 +1,5 @@
 /** Ground selectable operations in one observation. Only labels and ids cross the wire. */
-import type { DecisionAxisSpec, DiscreteOption, ProjectionContext } from "@omachine/body-sdk";
+import type { BodyProjectionContext, DecisionAxisSpec, DiscreteOption } from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
 import {
   COMPASS_DIRECTIONS,
@@ -79,7 +79,7 @@ function coordinate(pos: Vec3) {
 
 export function buildDecisionMenu(
   view: ProjectedWorldView,
-  assignment?: ProjectionContext,
+  assignment?: BodyProjectionContext,
 ): DecisionMenu {
   const actions = new Map<string, ActionChoice>();
   const options: DiscreteOption[] = [];

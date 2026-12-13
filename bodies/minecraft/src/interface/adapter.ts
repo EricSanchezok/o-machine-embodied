@@ -14,7 +14,7 @@ import {
   type BinaryMediaAttachment,
   BodyAdapter,
   type BodyExecuteAck,
-  type ProjectionContext,
+  type BodyProjectionContext,
   type BodyExecuteCommand,
   type BodyHandshake,
   type BodyHandshakeAck,
@@ -87,7 +87,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly redactor = new SecretRedactor();
   private readonly observationStore: ObservationStore;
   private readonly arbiter = new BodyArbiter(this.control);
-  private assignment?: ProjectionContext;
+  private assignment?: BodyProjectionContext;
   private projectedWorld?: number;
   private readonly menus = new Map<number, DecisionMenu>();
   private readonly optionHistory = new OptionHistory();
@@ -296,7 +296,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.observationStore.eventLog.push(text, isPlayerChat);
   }
 
-  async onProjectionContext(context: ProjectionContext): Promise<void> {
+  async onProjectionContext(context: BodyProjectionContext): Promise<void> {
     const status = this.cerebellum.advanceDirectiveRevision(
       context.directive_revision,
       this.unreachableBlocks,

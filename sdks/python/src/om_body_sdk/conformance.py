@@ -74,6 +74,28 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
                 "'additionalProperties': false"
             )
 
+    if handshake.default_activity is not None and not handshake.default_activity.strip():
+        errors.append("default_activity must not be blank when supplied")
+
+    seen_blob_inputs: set[tuple[str, str]] = set()
+    for spec in handshake.tool_blob_inputs:
+        matching_tool = next((t for t in handshake.domain_tools if t.name == spec.tool_name), None)
+        if matching_tool is None:
+            errors.append(f"tool_blob_inputs references unknown domain_tool '{spec.tool_name}'")
+            continue
+        pair = (spec.tool_name, spec.arg_name)
+        if pair in seen_blob_inputs:
+            errors.append(
+                f"duplicate tool_blob_inputs binding for '{spec.tool_name}.{spec.arg_name}'"
+            )
+        seen_blob_inputs.add(pair)
+        props = matching_tool.params_schema.get("properties")
+        prop = props.get(spec.arg_name) if isinstance(props, dict) else None
+        if not isinstance(prop, dict) or prop.get("type") != "string":
+            errors.append(
+                f"tool_blob_inputs '{spec.tool_name}.{spec.arg_name}' must match a string property"
+            )
+
     seen_skills: set[str] = set()
     for skill in handshake.skills:
         if not _SKILL_NAME_RE.match(skill.name):
@@ -87,6 +109,18 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
             errors.append(f"skill '{skill.name}' description exceeds 1024 chars")
         if not skill.content.strip():
             errors.append(f"skill '{skill.name}' content must not be empty")
+        for req in skill.requires:
+            seen_ops: set[str] = set()
+            for op in req.operations:
+                if not _TOOL_NAME_RE.match(op):
+                    errors.append(
+                        f"skill '{skill.name}' requirement '{req.interface}' has invalid op '{op}'"
+                    )
+                if op in seen_ops:
+                    errors.append(
+                        f"skill '{skill.name}' requirement '{req.interface}' duplicates op '{op}'"
+                    )
+                seen_ops.add(op)
 
     seen_axes: set[str] = set()
     for axis in handshake.decision_axes:

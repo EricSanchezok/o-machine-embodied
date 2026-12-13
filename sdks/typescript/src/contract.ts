@@ -104,21 +104,64 @@ export const MediaStreamSpecSchema = z.object({
 });
 export type MediaStreamSpec = z.infer<typeof MediaStreamSpecSchema>;
 
+export const INTERFACE_CONTRACT_RE = /^[a-z0-9-]+@[0-9]+\.[0-9]+$/;
+export const MAX_TOOL_BLOB_INPUT_BYTES = 8 * 1024 * 1024;
+
+export const CapabilityEffectSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("read_only"),
+    reads: z.array(z.string()).optional(),
+  }),
+  z.object({
+    type: z.literal("deferrable"),
+    reads: z.array(z.string()).optional(),
+    writes: z.array(z.string()).optional(),
+  }),
+  z.object({
+    type: z.literal("immediate"),
+    reads: z.array(z.string()).optional(),
+    writes: z.array(z.string()).optional(),
+  }),
+]);
+export type CapabilityEffect = z.infer<typeof CapabilityEffectSchema>;
+
 export const CapabilitySpecSchema = z.object({
-  effect: z.object({type: z.literal("read_only"), reads: z.array(z.string()).optional()}).optional(),
   name: z.string().min(1),
   description: z.string().min(1),
   params_schema: z.record(z.string(), z.unknown()),
-  locks: z.array(z.string()).optional(),
   interrupt_policy: InterruptPolicySchema.default("cancel"),
+  effect: CapabilityEffectSchema.optional(),
 });
 export type CapabilitySpec = z.infer<typeof CapabilitySpecSchema>;
 
+export const InterfaceRequirementSchema = z.object({
+  interface: z.string().regex(INTERFACE_CONTRACT_RE),
+  operations: z.array(z.string().min(1)).min(1).max(64),
+});
+export type InterfaceRequirement = z.infer<typeof InterfaceRequirementSchema>;
+
+export const ToolBlobInputSpecSchema = z.object({
+  tool_name: z.string().min(1),
+  arg_name: z.string().min(1),
+  max_bytes: z.number().int().min(1).max(MAX_TOOL_BLOB_INPUT_BYTES).optional(),
+  allowed_mimes: z.array(z.string().min(1)).optional(),
+});
+export type ToolBlobInputSpec = z.infer<typeof ToolBlobInputSpecSchema>;
+
+export const BodyBlobAttachmentSchema = z.object({
+  blob_id: z.string().min(1),
+  mime: z.string().min(1),
+  name: z.string().optional(),
+  size_bytes: z.number().int().nonnegative(),
+  data_base64: z.string(),
+});
+export type BodyBlobAttachment = z.infer<typeof BodyBlobAttachmentSchema>;
+
 export const BodySkillSpecSchema = z.object({
-  requires: z.array(z.object({interface:z.string().regex(/^[a-z0-9-]+@[0-9]+[.][0-9]+$/),operations:z.array(z.string().min(1)).min(1).max(64)})).max(32).optional(),
   name: z.string().min(1),
   description: z.string().min(1),
   content: z.string().min(1),
+  requires: z.array(InterfaceRequirementSchema).max(32).optional(),
 });
 export type BodySkillSpec = z.infer<typeof BodySkillSpecSchema>;
 
@@ -128,23 +171,34 @@ export const HysteresisHintSchema = z.object({
 });
 export type HysteresisHint = z.infer<typeof HysteresisHintSchema>;
 
-export const ProjectionContextSchema = z.object({
+export const BodyProjectionContextSchema = z.object({
   directive_revision: z.number().int().nonnegative(),
   intent: z.string().trim().min(1),
   rules: z.array(z.string()).default([]),
   params: z.record(z.string(), z.unknown()).default({}),
+  created_at_ms: z.number().int(),
   expires_at_ms: z.number().int().optional(),
 });
-export type ProjectionContext = z.infer<typeof ProjectionContextSchema>;
+export type BodyProjectionContext = z.infer<typeof BodyProjectionContextSchema>;
+
+export const BodyProjectionSchema = z.object({
+  directive_revision: z.number().int().nonnegative(),
+  decision_axes: z.array(DecisionAxisSpecSchema).default([]),
+  topics: z.record(z.string(), z.string()).default({}),
+  suppress_confidence_escalation: z.boolean().default(false),
+});
+export type BodyProjection = z.input<typeof BodyProjectionSchema>;
 
 export const BodyHandshakeSchema = z.object({
-  default_activity: z.string().trim().min(1).optional(),
   protocol_version: z.string().default(BODY_PROTOCOL_VERSION),
   body_id: z.string().min(1),
   display_name: z.string().min(1),
   kind_label: z.string().optional(),
   description: z.string().optional(),
+  domain_interface: z.string().regex(INTERFACE_CONTRACT_RE).optional(),
   supported_action_modes: z.array(ActionModeSchema).min(1),
+  supports_projection_context: z.boolean().default(false),
+  default_activity: z.string().trim().min(1).optional(),
   observation_schema: z.record(z.string(), z.unknown()).optional(),
   action_space_spec: ActionSpaceSpecSchema.optional(),
   directive_params_schema: z.record(z.string(), z.unknown()).optional(),
@@ -152,6 +206,7 @@ export const BodyHandshakeSchema = z.object({
   decision_axes: z.array(DecisionAxisSpecSchema).default([]),
   escalation_codes: z.array(z.string()).default([]),
   domain_tools: z.array(CapabilitySpecSchema).default([]),
+  tool_blob_inputs: z.array(ToolBlobInputSpecSchema).default([]),
   skills: z.array(BodySkillSpecSchema).default([]),
   disconnect_policy: z.enum(["stop", "local_protection"]).default("stop"),
   require_safety_unlock: z.boolean().default(false),
@@ -182,13 +237,8 @@ export const MediaFrameRefSchema = z.object({
 export type MediaFrameRef = z.infer<typeof MediaFrameRefSchema>;
 
 export const BodyPerceptionFrameSchema = z.object({
-  projection: z.object({
-    directive_revision: z.number().int().nonnegative(),
-    decision_axes: z.array(DecisionAxisSpecSchema),
-    topics: z.record(z.string(), z.string()),
-  }).optional(),
-  control_revision: z.number().int().nonnegative(),
   sequence: z.number().int().nonnegative(),
+  control_revision: z.number().int().nonnegative(),
   timestamp_ms: z.number().int(),
   summary_text: z.string(),
   state: z.unknown().default({}),
@@ -197,6 +247,7 @@ export const BodyPerceptionFrameSchema = z.object({
   cues: z.array(SensoryCueSchema).default([]),
   active_execution: ActiveExecutionSchema.optional(),
   options: z.array(DiscreteOptionSchema).default([]),
+  projection: BodyProjectionSchema.optional(),
 });
 export type BodyPerceptionFrame = z.input<typeof BodyPerceptionFrameSchema>;
 export type ParsedBodyPerceptionFrame = z.infer<typeof BodyPerceptionFrameSchema>;
@@ -257,9 +308,42 @@ export const BodyInvokeToolCommandSchema = z.object({
   call_id: z.string().min(1),
   tool_name: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
+  blobs: z.record(z.string(), BodyBlobAttachmentSchema).default({}),
   timeout_ms: z.number().int().positive().default(60_000),
 });
 export type BodyInvokeToolCommand = z.infer<typeof BodyInvokeToolCommandSchema>;
+
+export function readToolBlobBytes(
+  command: Pick<BodyInvokeToolCommand, "blobs">,
+  blobId: string,
+): Buffer {
+  const att = command.blobs?.[blobId];
+  if (!att) {
+    throw new Error(`Missing resolved blob attachment for '${blobId}'.`);
+  }
+  return Buffer.from(att.data_base64, "base64");
+}
+
+export function readToolBlobText(
+  command: Pick<BodyInvokeToolCommand, "blobs">,
+  blobId: string,
+): string {
+  return readToolBlobBytes(command, blobId).toString("utf8");
+}
+
+export function readToolBlobJson<T = unknown>(
+  command: Pick<BodyInvokeToolCommand, "blobs">,
+  blobId: string,
+): T {
+  const raw = readToolBlobText(command, blobId);
+  try {
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    throw new Error(
+      `Attachment '${blobId}' is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
 
 export const BodyToolCancelCommandSchema = z.object({
   call_id: z.string().min(1),
@@ -287,8 +371,12 @@ export const UtteranceSchema = z.object({
 });
 export type Utterance = z.infer<typeof UtteranceSchema>;
 export const BodyEventSchema = z.discriminatedUnion("event_kind", [
-  z.object({event_kind:z.literal("dialogue"), batch_id:z.string().regex(/^[a-zA-Z0-9-]{1,64}$/),
-    lines:z.array(UtteranceSchema).min(1).max(12),pending:z.boolean()}),
+  z.object({
+    event_kind: z.literal("dialogue"),
+    batch_id: z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/),
+    lines: z.array(UtteranceSchema).min(1).max(12),
+    pending: z.boolean(),
+  }),
   z.object({
     event_kind: z.literal("emergency"),
     code: z.string().min(1),
@@ -435,6 +523,24 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     }
   }
 
+  const seenBlobInputs = new Set<string>();
+  for (const spec of hs.tool_blob_inputs) {
+    const tool = hs.domain_tools.find((t) => t.name === spec.tool_name);
+    if (!tool) {
+      errors.push(`tool_blob_inputs references unknown domain_tool '${spec.tool_name}'`);
+      continue;
+    }
+    const key = `${spec.tool_name}.${spec.arg_name}`;
+    if (seenBlobInputs.has(key)) {
+      errors.push(`duplicate tool_blob_inputs binding for '${key}'`);
+    }
+    seenBlobInputs.add(key);
+    const props = tool.params_schema["properties"] as Record<string, Record<string, unknown>> | undefined;
+    if (props?.[spec.arg_name]?.["type"] !== "string") {
+      errors.push(`tool_blob_inputs '${key}' must match a string property in params_schema`);
+    }
+  }
+
   const seenSkills = new Set<string>();
   for (const skill of hs.skills) {
     if (!SKILL_NAME_RE.test(skill.name)) {
@@ -449,6 +555,18 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     }
     if (!skill.content.trim()) {
       errors.push(`skill '${skill.name}' content must not be empty`);
+    }
+    for (const req of skill.requires ?? []) {
+      const seenOps = new Set<string>();
+      for (const op of req.operations) {
+        if (!TOOL_NAME_RE.test(op)) {
+          errors.push(`skill '${skill.name}' requirement '${req.interface}' has invalid operation '${op}'`);
+        }
+        if (seenOps.has(op)) {
+          errors.push(`skill '${skill.name}' requirement '${req.interface}' lists duplicate operation '${op}'`);
+        }
+        seenOps.add(op);
+      }
     }
   }
 

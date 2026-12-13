@@ -204,7 +204,8 @@
       "path": "docs/decisions/README.md",
       "sha256": "de5ce846dd5b2fa46525f60a439f427b8df33ed5cf6571ee7158d5f2db4b2746",
       "category": "docs",
-      "capability": "decisions"
+      "capability": "decisions",
+      "userModified": true
     },
     {
       "path": "docs/decisions/0000-use-markdown-architectural-decision-records.md",

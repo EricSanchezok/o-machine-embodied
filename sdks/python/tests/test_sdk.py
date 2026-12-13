@@ -10,6 +10,7 @@ import httpx
 import pytest
 import websockets
 from PIL import Image
+from pydantic import ValidationError
 from websockets.asyncio.server import ServerConnection
 
 from om_body_sdk import (
@@ -511,7 +512,9 @@ async def test_projection_context_rejects_superseded_assignment():
 
     class Companion(_DummyBody):
         async def on_projection_context(self, context):
-            installed.append((context.directive_revision, context.params["partner"]))
+            installed.append(
+                (context.directive_revision, context.params["partner"], context.created_at_ms)
+            )
 
     adapter = Companion()
     session = BodySessionHandle(supports_binary=False)
@@ -524,6 +527,41 @@ async def test_projection_context_rejects_superseded_assignment():
                 "directive_revision": revision,
                 "intent": "Walk together",
                 "params": {"partner": "Eric"},
+                "created_at_ms": 1_797_095_708_000,
             },
         )
-    assert installed == [(3, "Eric")]
+    assert installed == [(3, "Eric", 1_797_095_708_000)]
+
+
+def test_tool_blob_helpers_and_strict_event_urgency():
+    import base64
+    import json
+
+    from om_body_sdk import (
+        BodyBlobAttachment,
+        BodyEvent,
+        BodyInvokeToolCommand,
+        read_tool_blob_json,
+    )
+
+    payload = {"shapes": [{"shape": "box"}]}
+    raw = json.dumps(payload).encode("utf-8")
+    cmd = BodyInvokeToolCommand(
+        control_revision=1,
+        call_id="call_1",
+        tool_name="design_blueprint",
+        args={"name": "tower", "blueprint_blob": "sha256:abc"},
+        blobs={
+            "sha256:abc": BodyBlobAttachment(
+                blob_id="sha256:abc",
+                mime="application/json",
+                size_bytes=len(raw),
+                data_base64=base64.b64encode(raw).decode("ascii"),
+            )
+        },
+    )
+    assert cmd.args["blueprint_blob"] == "sha256:abc"
+    assert read_tool_blob_json(cmd, cmd.args["blueprint_blob"]) == payload
+
+    with pytest.raises(ValidationError):
+        BodyEvent(event_kind="alert", code="x", urgency="low", summary="invalid")

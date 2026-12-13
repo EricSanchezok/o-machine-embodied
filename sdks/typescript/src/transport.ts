@@ -21,7 +21,7 @@ import {
   BodyPerceptionFrameSchema,
   BodySenseRequestSchema,
   BodyControlCommandSchema,
-  ProjectionContextSchema,
+  BodyProjectionContextSchema,
   BodyToolCancelCommandSchema,
   type BodyEvent,
   type BodyHandshakeAck,
@@ -193,7 +193,7 @@ class SessionController implements BodySessionHandle {
       }
 
       case "body.projection_context": {
-        const context = ProjectionContextSchema.parse(msg);
+        const context = BodyProjectionContextSchema.parse(msg);
         if (context.directive_revision < this.directiveRevision || this.adapter.control.held) return;
         if (!this.adapter.onProjectionContext) throw new Error("Unexpected projection context");
         this.directiveRevision = context.directive_revision;

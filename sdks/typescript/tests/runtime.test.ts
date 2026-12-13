@@ -422,20 +422,54 @@ it("never resumes interrupted work or overrides a local interlock on release", (
 it("installs the latest projection context and ignores stale updates", async () => {
   const input = new PassThrough();
   const output = new PassThrough();
-  const received: number[] = [];
+  const received: Array<{ rev: number; createdAt: number }> = [];
   class Companion extends DummyBody {
-    override async onProjectionContext(context: import("../src/contract.js").ProjectionContext) {
-      received.push(context.directive_revision);
+    override async onProjectionContext(
+      context: import("../src/contract.js").BodyProjectionContext,
+    ) {
+      received.push({ rev: context.directive_revision, createdAt: context.created_at_ms });
     }
   }
   const run = new StdioTransport(new Companion(), { input, output }).run();
   const send = (payload: object) => input.write(JSON.stringify(payload) + "\n");
-  send({type:"body.handshake_ack", protocol_version:"om-body/0-beta", body_id:"dummy_ts_body",
-    negotiated_media_streams:[], negotiated_max_rate_hz:5, heartbeat_ms:5000});
-  for (const revision of [3,2]) {
-    send({ type:"body.projection_context", directive_revision:revision, intent:"Walk together" });
+  send({
+    type: "body.handshake_ack",
+    protocol_version: "om-body/0-beta",
+    body_id: "dummy_ts_body",
+    negotiated_media_streams: [],
+    negotiated_max_rate_hz: 5,
+    heartbeat_ms: 5000,
+  });
+  for (const revision of [3, 2]) {
+    send({
+      type: "body.projection_context",
+      directive_revision: revision,
+      intent: "Walk together",
+      created_at_ms: 1_797_095_708_000,
+    });
   }
   input.end();
   await run;
-  expect(received).toEqual([3]);
+  expect(received).toEqual([{ rev: 3, createdAt: 1_797_095_708_000 }]);
+});
+
+it("decodes out-of-band tool blob attachments without mutating args", async () => {
+  const { BodyInvokeToolCommandSchema, readToolBlobJson } = await import("../src/contract.js");
+  const payload = { shapes: [{ shape: "box" }] };
+  const cmd = BodyInvokeToolCommandSchema.parse({
+    control_revision: 1,
+    call_id: "call_1",
+    tool_name: "design_blueprint",
+    args: { name: "tower", blueprint_blob: "sha256:abc" },
+    blobs: {
+      "sha256:abc": {
+        blob_id: "sha256:abc",
+        mime: "application/json",
+        size_bytes: Buffer.byteLength(JSON.stringify(payload)),
+        data_base64: Buffer.from(JSON.stringify(payload)).toString("base64"),
+      },
+    },
+  });
+  expect(cmd.args["blueprint_blob"]).toBe("sha256:abc");
+  expect(readToolBlobJson(cmd, String(cmd.args["blueprint_blob"]))).toEqual(payload);
 });

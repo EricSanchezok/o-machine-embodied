@@ -350,7 +350,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
               additionalProperties: false,
             },
           },
-          json_blob: {
+          blueprint_blob: {
             type: "string",
             description:
               "Optional JSON attachment ID with shapes and/or voxels instead of inline geometry. Up to 2 MiB.",
@@ -411,7 +411,9 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     kind_label: "game_avatar",
     description:
       "Play Minecraft alongside people. Explore the world, chat, inspect surroundings and inventory, handle items, craft and build.",
+    domain_interface: "minecraft@1.0",
     supported_action_modes: ["discrete_choice"],
+    supports_projection_context: true,
     media_streams: [
       {
         stream_id: "pov_first_person",
@@ -567,30 +569,38 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     decision_axes: [],
     escalation_codes: [],
     domain_tools: buildMinecraftDomainTools(),
+    tool_blob_inputs: [
+      {
+        tool_name: "design_blueprint",
+        arg_name: "blueprint_blob",
+        max_bytes: 2 * 1024 * 1024,
+        allowed_mimes: ["application/json"],
+      },
+    ],
     skills: [
       {
         name: "minecraft-ops",
         description:
           "Playing alongside others, choosing between ongoing and precise actions, and verifying results.",
         content: loadSkillContent(),
-        requires: [{ interface: "body@1.0", operations: ["query", "act", "server_status"] }],
+        requires: [{ interface: "minecraft@1.0", operations: ["query", "act", "server_status"] }],
       },
       {
         name: "minecraft-design",
         description: "Use a workspace for large, precise or repeating designs.",
         requires: [
-          { interface: "body@1.0", operations: ["design_blueprint", "inspect_blueprint"] },
+          { interface: "minecraft@1.0", operations: ["design_blueprint", "inspect_blueprint"] },
           { interface: "workspace@1.0", operations: ["exec", "push_blob"] },
         ],
         content:
-          "Use the workspace to prepare and check files. Return to the conversation while ongoing activity runs. Avoid sleeping or polling in a command. Write and run a local generator for a design you have chosen. Check bounds, access, clearance, symmetry and material counts. Export one JSON object with shapes and/or voxels matching the design fields. Upload the file and use its attachment ID in json_blob with the name and surveyed origin. Inspect the saved revision before starting work. Keep a copy of your source for revisions. Files contain data only.",
+          "Use the workspace to prepare and check files. Return to the conversation while ongoing activity runs. Avoid sleeping or polling in a command. Write and run a local generator for a design you have chosen. Check bounds, access, clearance, symmetry and material counts. Export one JSON object with shapes and/or voxels matching the design fields. Upload the file and use its attachment ID in blueprint_blob with the name and surveyed origin. Inspect the saved revision before starting work. Keep a copy of your source for revisions. Files contain data only.",
       },
       {
         name: "minecraft-reference",
         description:
           "Look up visual references when the player wants inspiration or a particular architectural style.",
         requires: [
-          { interface: "body@1.0", operations: ["design_blueprint"] },
+          { interface: "minecraft@1.0", operations: ["design_blueprint"] },
           { interface: "browser@1.0", operations: ["open", "snapshot"] },
         ],
         content:

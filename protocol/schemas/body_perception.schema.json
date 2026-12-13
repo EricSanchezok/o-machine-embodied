@@ -81,6 +81,34 @@
           "estimated_duration_ms": { "type": "integer", "minimum": 0 }
         }
       }
+    },
+    "projection": {
+      "type": "object",
+      "required": ["directive_revision"],
+      "properties": {
+        "directive_revision": { "type": "integer", "minimum": 0 },
+        "decision_axes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "instructions", "choices"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "instructions": { "type": "string", "minLength": 1 },
+              "choices": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": { "type": "string" }
+              }
+            }
+          }
+        },
+        "topics": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "suppress_confidence_escalation": { "type": "boolean", "default": false }
+      }
     }
   }
 }
