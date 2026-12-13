@@ -149,7 +149,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     {
       name: "chat",
       description:
-        "Send a public message on the connected server. Use plain text only. Keep private information private.",
+        "Send one plain-text message on the connected server. Omit whisper_to for public chat, or set whisper_to to an online player's username to reply privately. Never reveal private whisper contents in public chat.",
       params_schema: {
         type: "object",
         required: ["message"],
@@ -158,7 +158,19 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "string",
             minLength: 1,
             maxLength: 200,
-            description: "Public single-line chat.",
+            description: "Single-line plain text message (never starts with '/').",
+          },
+          whisper_to: {
+            type: "string",
+            minLength: 1,
+            maxLength: 32,
+            description:
+              "Optional exact online player username to receive this message as a private whisper.",
+          },
+          confirm_public: {
+            type: "boolean",
+            description:
+              "Set true only when intentionally addressing public chat immediately after an unread private whisper without revealing private content.",
           },
         },
         additionalProperties: false,

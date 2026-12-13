@@ -47,6 +47,49 @@ export function sendChatMessage(bot: Bot, message: string): void {
   void enqueueRateLimitedSend(bot, message);
 }
 
+const WHISPER_COMMAND_PREFERENCE = [
+  "msg",
+  "tell",
+  "w",
+  "whisper",
+  "minecraft:msg",
+  "minecraft:tell",
+  "minecraft:w",
+] as const;
+
+/**
+ * Selects the server's preferred private whisper command root (`msg` > `tell` > `w` > `whisper`,
+ * then namespaced `minecraft:msg` / `minecraft:tell` / `minecraft:w` when a plugin like EssentialsX
+ * overrides bare `/msg` without granting permission), falling back to `msg` when unadvertised.
+ */
+export function resolveWhisperCommand(advertisedCommands: readonly string[]): string {
+  const roots = new Set(
+    advertisedCommands
+      .map((cmd) => cmd.trim().split(/\s+/)[0]?.replace(/^\//, "").toLowerCase() ?? "")
+      .filter(Boolean),
+  );
+  for (const preferred of WHISPER_COMMAND_PREFERENCE) {
+    if (roots.has(preferred)) return preferred;
+  }
+  return "msg";
+}
+
+/**
+ * Transmits a single-line private whisper to `target` using the server's advertised whisper
+ * command (rate-limited per bot to prevent Paper chat-spam kicks).
+ */
+export function sendWhisperMessage(
+  bot: Bot,
+  target: string,
+  message: string,
+  advertisedCommands: readonly string[] = [],
+): string {
+  const cmd = resolveWhisperCommand(advertisedCommands);
+  const payload = `/${cmd} ${target} ${message}`;
+  sendChatMessage(bot, payload);
+  return cmd;
+}
+
 /**
  * Sends a `/`-prefixed Minecraft command (rate-limited per bot) and captures immediate server
  * response lines via token-isolated `chatIngest.captureCommandResponse(...)`.

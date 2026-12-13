@@ -2,9 +2,10 @@
  * `observation/decode/commands.ts` — Pure Brigadier `declare_commands` tree decoder and
  * server system-message classifier.
  *
- * Boundary: `observation/decode` only. Imports ONLY `./text.js`.
+ * Boundary: `observation/decode` only. Imports ONLY `./chat.js` and `./text.js`.
  */
 
+import { isAnyWhisperLine } from "./chat.js";
 import { stripMinecraftFormatting } from "./text.js";
 
 export interface RawCommandNode {
@@ -50,7 +51,6 @@ const MAX_COMMAND_ENTRIES = 2_000;
 const MAX_COMMAND_DEPTH = 14;
 
 const PLAYER_CHAT_LINE_PATTERN = /^(?:\[Not Secure\]\s*)?<[^>\n]{1,32}>\s+/i;
-const VANILLA_WHISPER_LINE_PATTERN = /^[A-Za-z0-9_]{1,32}\s+whispers to you:/i;
 
 const RESPAWN_SET_PATTERN = /respawn point set|重生点已设置|已设置重生点/i;
 const AUTH_OR_BLOCKED_PATTERN =
@@ -142,10 +142,7 @@ export function classifySystemMessage(
   const cleanedText = stripMinecraftFormatting(rawMessage);
   if (!cleanedText) return null;
 
-  if (
-    PLAYER_CHAT_LINE_PATTERN.test(cleanedText) ||
-    VANILLA_WHISPER_LINE_PATTERN.test(cleanedText)
-  ) {
+  if (PLAYER_CHAT_LINE_PATTERN.test(cleanedText) || isAnyWhisperLine(cleanedText, botUsername)) {
     return null;
   }
   if (botUsername && cleanedText.startsWith(`<${botUsername}>`)) {

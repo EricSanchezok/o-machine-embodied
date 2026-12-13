@@ -321,6 +321,7 @@ export const BodyInvokeToolCommandSchema = z.object({
   tool_name: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
   blobs: z.record(z.string(), BodyBlobAttachmentSchema).default({}),
+  dialogue_watermark: z.number().int().nonnegative().optional(),
   timeout_ms: z.number().int().positive().default(60_000),
 });
 export type BodyInvokeToolCommand = z.infer<typeof BodyInvokeToolCommandSchema>;
@@ -374,17 +375,24 @@ export const BodyToolResultSchema = z.object({
   call_id: z.string().min(1),
   parts: z.array(BodyToolPartSchema).default([]),
   is_error: z.boolean().default(false),
+  dialogue_watermark: z.number().int().nonnegative().optional(),
 });
 export type BodyToolResult = z.input<typeof BodyToolResultSchema>;
+
+export const DialogueChannelSchema = z.enum(["public", "whisper"]);
+export type DialogueChannel = z.infer<typeof DialogueChannelSchema>;
 
 export const UtteranceSchema = z.object({
   sequence: z.number().int().positive(),
   received_at_ms: z.number().int(),
+  channel: DialogueChannelSchema.default("public"),
+  peer: z.string().min(1).optional(),
   speaker: z.string().min(1),
   text: z.string().min(1),
+  relevant: z.boolean().default(true),
   scene: z.record(z.unknown()),
 });
-export type Utterance = z.infer<typeof UtteranceSchema>;
+export type Utterance = z.input<typeof UtteranceSchema>;
 export const BodyEventSchema = z.discriminatedUnion("event_kind", [
   z.object({
     event_kind: z.literal("dialogue"),

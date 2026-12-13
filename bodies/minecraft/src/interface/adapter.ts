@@ -167,7 +167,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     };
     this.chatIngest = new ChatIngest(this.observationStore, this.redactor, {
       isAuthHandshakeInProgress: () => this.session.isAuthHandshakeInProgress(),
-      onPrivateNotice: () => this.reporter.reportPrivateNotice(),
+      getActivePartner: () =>
+        typeof this.assignment?.params?.partner === "string"
+          ? this.assignment.params.partner
+          : null,
       onPlayerMessage: (line) => {
         this.reporter.queuePlayerChat(line);
         void this.emitPerceptionIfReady();
@@ -301,6 +304,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.observationStore.eventLog.prunePlayerChat();
   }
 
+  flushPendingDialogue(): Promise<void> {
+    return this.reporter.flushPlayerChatNow();
+  }
+
   sendCommandAndCapture(command: string, maxWaitMs = 650): Promise<string[]> {
     return sendCommandAndCapture(
       this.session.getBot(),
@@ -377,7 +384,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
     const menu = this.menus.get(command.source_perception_sequence);
     const assignment = this.assignment;
-    // Note: casual public chat MUST NOT invalidate an in-flight menu or action (no chatRevision drop!).
     if (
       !menu ||
       !assignment ||
@@ -643,6 +649,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.assignment = undefined;
     this.menus.clear();
     this.cerebellum.resetDirectiveRevision();
+    this.observationStore.dialogue.resetSession();
     this.reporter.clearPendingTimers();
     if (!this.arbiter.isReflexActive() || !this.control.allowsLocalProtection) {
       this.cerebellum.stop(this.session.getBot());

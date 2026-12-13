@@ -584,6 +584,47 @@ def test_tool_blob_helpers_and_strict_event_urgency():
     )
     assert proj.topics["danger"].halt_cerebellum is True
 
+    from om_body_sdk import BodyDialogueEvent, BodyToolResult, DialogueChannel, Utterance
+
+    pub_ev = BodyEventAdapter.validate_python(
+        {
+            "event_kind": "dialogue",
+            "batch_id": "b_pub",
+            "pending": False,
+            "lines": [
+                {
+                    "sequence": 1,
+                    "received_at_ms": 100,
+                    "speaker": "Eric",
+                    "text": "Hi",
+                    "scene": {},
+                }
+            ],
+        }
+    )
+    assert isinstance(pub_ev, BodyDialogueEvent)
+    assert pub_ev.lines[0].channel == DialogueChannel.PUBLIC
+    assert pub_ev.lines[0].relevant is True
+    assert pub_ev.lines[0].peer is None
+
+    whisper = Utterance(
+        sequence=2,
+        received_at_ms=200,
+        channel=DialogueChannel.WHISPER,
+        peer="Eric",
+        speaker="Eric",
+        text="Secret",
+        relevant=True,
+        scene={},
+    )
+    assert whisper.channel == DialogueChannel.WHISPER
+    cmd_wm = BodyInvokeToolCommand(
+        control_revision=1, call_id="c2", tool_name="act", args={}, dialogue_watermark=2
+    )
+    assert cmd_wm.dialogue_watermark == 2
+    res_wm = BodyToolResult(call_id="c2", is_error=True, dialogue_watermark=3)
+    assert res_wm.to_wire_dict()["dialogue_watermark"] == 3
+
 
 @pytest.mark.asyncio
 async def test_stdio_inlines_tool_and_event_media_and_interlock_blocks_projection_context():

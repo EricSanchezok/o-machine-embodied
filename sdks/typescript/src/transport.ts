@@ -347,6 +347,9 @@ class SessionController implements BodySessionHandle {
               call_id: cmd.call_id,
               parts: finalParts,
               is_error: result.is_error ?? false,
+              ...(result.dialogue_watermark !== undefined
+                ? { dialogue_watermark: result.dialogue_watermark }
+                : {}),
             });
             await this.enqueueWrite(async () => {
               await this.writeAttachments(attachments);

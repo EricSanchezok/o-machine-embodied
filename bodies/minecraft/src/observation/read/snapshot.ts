@@ -68,7 +68,6 @@ export interface ConnectedWorldSnapshot {
   landmarks: LandmarkRecord[];
   containers: ContainerRecord[];
   events: ObservedEvent[];
-  chatRevision: number;
   compassBlocks: ReturnType<typeof readCompassBlocks>;
   terrain: ReturnType<typeof readLocalTerrain>;
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
@@ -340,7 +339,6 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     containers: input.store.worldRecord
       .listKnownContainers()
       .map((row) => ({ ...row, pos: row.pos.clone(), items: { ...row.items } })),
-    chatRevision: input.store.eventLog.chatRevision,
     events: input.store.eventLog.list().map((event) => ({ ...event })),
     compassBlocks: readCompassBlocks(bot),
     terrain: readLocalTerrain(bot),

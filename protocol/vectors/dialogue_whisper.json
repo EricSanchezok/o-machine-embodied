@@ -1,0 +1,18 @@
+{
+  "type": "body.event",
+  "event_kind": "dialogue",
+  "batch_id": "example-whisper-1",
+  "pending": false,
+  "lines": [
+    {
+      "sequence": 2,
+      "received_at_ms": 2,
+      "channel": "whisper",
+      "peer": "Kai",
+      "speaker": "Kai",
+      "text": "Keep the diamond chest secret",
+      "relevant": true,
+      "scene": {}
+    }
+  ]
+}

@@ -25,7 +25,7 @@ import { Vec3 } from "vec3";
 import type { BodyArbiter } from "../../action/arbiter.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building.js";
-import { sendChatMessage } from "../../action/skills/chat.js";
+import { sendChatMessage, sendWhisperMessage } from "../../action/skills/chat.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { getReverseSmeltingMap } from "../../knowledge/items.js";
 import { estimateMaterials } from "../../knowledge/materials.js";
@@ -72,6 +72,7 @@ export interface MinecraftToolHost {
   isVisionReady(): boolean;
   getLastDisconnectReason(): string | null;
   sendCommandAndCapture(command: string, maxWaitMs?: number): Promise<string[]>;
+  flushPendingDialogue(): Promise<void>;
   prunePlayerChatCues(): void;
   pushCue(text: string): void;
   notifyGiftTossed(): void;
@@ -100,8 +101,83 @@ const VALID_ACTION_NAMES = new Set<AtomicActionName>([
   "defend",
 ]);
 
+/**
+ * World- and inventory-mutating `act` sub-actions subject to pre-commit `checkAction` dialogue
+ * gating. Survival (`defend`), positioning (`move_to`, `look`, `equip`, `dismount`), read-only
+ * tools, and `chat` are explicitly exempt so fleeing or defending is never interrupted by speech.
+ */
+const GATED_ACT_ACTIONS = new Set<AtomicActionName>([
+  "mine",
+  "place",
+  "craft",
+  "smelt",
+  "chest",
+  "give",
+  "drop",
+  "interact",
+  "use",
+  "window",
+]);
+
+const VALID_WHISPER_TARGET_PATTERN = /^[A-Za-z0-9_]{1,32}$/;
+
 const SENSITIVE_COMMAND_PATTERN =
   /^\/(?:\w+:)?(?:login|l|register|reg|changepassword|cp|password|authme|unregister|email)\b/i;
+
+function formatUtcIso(ms: number): string {
+  try {
+    return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  } catch {
+    return String(ms);
+  }
+}
+
+/**
+ * Single authoritative pre-commit `checkAction` dialogue watermark gate.
+ * Covers Body debounce buffer, WS in-flight transit, and upstream LLM thinking windows in one
+ * check because every utterance originates at the Body first.
+ */
+async function checkActionDialogueGate(
+  command: BodyInvokeToolCommand,
+  actionLabel: string,
+  host: MinecraftToolHost,
+): Promise<BodyToolResult | null> {
+  if (typeof command.dialogue_watermark !== "number") return null;
+  const dialogue = host.getObservationStore().dialogue;
+  if (dialogue.latestRelevantSeq <= command.dialogue_watermark) return null;
+
+  await host.flushPendingDialogue().catch(() => {});
+  const redactor = host.getRedactor();
+  const newer = dialogue.relevantSince(command.dialogue_watermark);
+  const hasWhisper = newer.some((u) => u.channel === "whisper");
+  const lines = newer.map((u) => {
+    const utc = formatUtcIso(u.received_at_ms);
+    const text = redactor.scrub(u.text);
+    if (u.channel === "whisper") {
+      const peer = u.peer ?? u.speaker;
+      return `- [${utc} #${u.sequence} PRIVATE WHISPER from ${peer}] ${text}`;
+    }
+    return `- [${utc} #${u.sequence}] ${u.speaker}: ${text}`;
+  });
+  const detail =
+    lines.length > 0
+      ? `\n${lines.join("\n")}\n`
+      : "\n(New relevant player dialogue arrived; check recent conversation.)\n";
+  const privacyReminder = hasWhisper
+    ? " Keep private whisper content out of public chat and reply privately with whisper_to."
+    : "";
+
+  return {
+    call_id: command.call_id,
+    is_error: true,
+    dialogue_watermark: dialogue.latestRelevantSeq,
+    parts: [
+      textPart(
+        `[dialogue_interrupted] ${actionLabel} was NOT executed because newer relevant dialogue arrived after you began this step:${detail}Review the new message above before deciding whether to revise, cancel, or retry.${privacyReminder}`,
+      ),
+    ],
+  };
+}
 
 function okToolResult(
   callId: string,
@@ -368,6 +444,8 @@ export async function dispatchMinecraftTool(
         ) {
           throw new Error("Provide one non-sensitive server command.");
         }
+        const interrupted = await checkActionDialogueGate(command, `Command '${line}'`, host);
+        if (interrupted) return interrupted;
         const replies = await host.sendCommandAndCapture(line, 650);
         return okToolResult(
           command.call_id,
@@ -386,10 +464,65 @@ export async function dispatchMinecraftTool(
         if (safeMessage.startsWith("/") || /[\r\n]/.test(safeMessage)) {
           throw new Error("Use plain single-line chat. Server commands need a separate request.");
         }
+        const dialogue = host.getObservationStore().dialogue;
+        const rawWhisperTo =
+          typeof args["whisper_to"] === "string" ? args["whisper_to"].trim() : "";
+
+        if (rawWhisperTo) {
+          if (!VALID_WHISPER_TARGET_PATTERN.test(rawWhisperTo)) {
+            return errorToolResult(
+              command.call_id,
+              "whisper_to must be a single valid player username (letters, digits, underscores; no spaces).",
+            );
+          }
+          if (bot.username && rawWhisperTo.toLowerCase() === bot.username.toLowerCase()) {
+            return errorToolResult(command.call_id, "Cannot send a private whisper to yourself.");
+          }
+          const online = host.getOnlinePlayers();
+          const matchedPlayer = online.find(
+            (player) => player.toLowerCase() === rawWhisperTo.toLowerCase(),
+          );
+          if (online.length > 0 && !matchedPlayer) {
+            return errorToolResult(
+              command.call_id,
+              `Cannot whisper '${rawWhisperTo}': player is not currently online. Online players: ${online.join(", ")}.`,
+            );
+          }
+          const targetPlayer = matchedPlayer ?? rawWhisperTo;
+          const advertised = host.getObservationStore().getAvailableCommands().commands;
+          const whisperCmd = sendWhisperMessage(bot, targetPlayer, safeMessage, advertised);
+          dialogue.markWhisperReplied();
+          return okToolResult(
+            command.call_id,
+            `Sent private whisper to ${targetPlayer}: ${safeMessage}`,
+            {
+              sent: safeMessage,
+              channel: "whisper",
+              peer: targetPlayer,
+              command: whisperCmd,
+              is_command: false,
+            },
+          );
+        }
+
+        const leakGuard = dialogue.checkWhisperLeakGuard();
+        const confirmPublic = args["confirm_public"] === true;
+        if (leakGuard.blocked && !confirmPublic) {
+          const peer = leakGuard.peer ?? "the player";
+          return errorToolResult(
+            command.call_id,
+            `[whisper_privacy_guard] Public chat was NOT sent because the latest unread conversation is a private whisper from '${peer}'. Reply privately with whisper_to='${peer}', or pass confirm_public=true only if you intentionally want to address public chat without revealing private details.`,
+          );
+        }
+        if (leakGuard.blocked && confirmPublic) {
+          dialogue.acknowledgePublicAfterWhisper();
+        }
+
         sendChatMessage(bot, safeMessage);
         host.prunePlayerChatCues();
-        return okToolResult(command.call_id, `Sent chat message: ${safeMessage}`, {
+        return okToolResult(command.call_id, `Sent public chat message: ${safeMessage}`, {
           sent: safeMessage,
+          channel: "public",
           is_command: false,
         });
       }
@@ -450,6 +583,11 @@ export async function dispatchMinecraftTool(
           pitch: typeof args["pitch"] === "number" ? args["pitch"] : undefined,
         };
 
+        if (GATED_ACT_ACTIONS.has(action)) {
+          const interrupted = await checkActionDialogueGate(command, `Action '${action}'`, host);
+          if (interrupted) return interrupted;
+        }
+
         const observed = host.getObservationStore();
         const world = observed.world;
         const health = bot.health;
@@ -457,7 +595,6 @@ export async function dispatchMinecraftTool(
         let receiptSettled = false;
         let outcome: Awaited<ReturnType<typeof executeAtomicAction>>;
         try {
-          // Deliberately do NOT abort Brain `act` calls on casual public chat (`chatRevision`).
           outcome = await host.getArbiter().runBrainAction(
             bot,
             `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,

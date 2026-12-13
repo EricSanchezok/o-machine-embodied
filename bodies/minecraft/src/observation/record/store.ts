@@ -18,6 +18,7 @@ import { publicEvidence } from "../decode/evidence.js";
 import type { ServerItemRegistries } from "../decode/items.js";
 import { QueryPages } from "./pages.js";
 import { ChangeHistory } from "./changes.js";
+import { DialogueTracker } from "./dialogue.js";
 import { InventoryRecord } from "./inventory.js";
 import { EventLog } from "./event_log.js";
 import { DynamicRecipeRegistry } from "./server_recipes.js";
@@ -366,6 +367,7 @@ export class ObservationStore {
   readonly worldRecord: WorldRecord;
   readonly serverRecipes: DynamicRecipeRegistry;
   readonly eventLog: EventLog;
+  readonly dialogue = new DialogueTracker();
 
   private availableCommands: string[] = [];
   private totalCommandCount = 0;
@@ -420,6 +422,7 @@ export class ObservationStore {
     this.objectives.clear();
     this.sidebar = null;
     this.eventLog.clear();
+    this.dialogue.resetWorld();
     this.server.clear();
     this.maps.clear();
     this.recentCollects.length = 0;

@@ -80,3 +80,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0010 — Separate design revisions from permission to work](0010-minecraft-designs.md)
 - [0011 — Separate high-frequency human kinematics and event-driven attention from discrete System-1 policy](0011-kinematic-attention-and-elastic-companionship.md)
 - [0012 — Use a general read-only spatial EQS and zero-write Smart Objects for human-like companion presence](0012-spatial-eqs-and-zero-write-smart-objects.md)
+- [0013 — Structured Minecraft whisper channel and single-point pre-commit `checkAction` guard](0013-minecraft-whisper-channel-and-check-action-guard.md)

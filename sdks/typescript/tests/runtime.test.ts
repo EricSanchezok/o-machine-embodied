@@ -474,6 +474,120 @@ it("decodes out-of-band tool blob attachments without mutating args", async () =
   expect(readToolBlobJson(cmd, String(cmd.args["blueprint_blob"]))).toEqual(payload);
 });
 
+it("validates Utterance channel/peer/relevant defaults and dialogue_watermark on tool commands", async () => {
+  const { BodyEventSchema, BodyInvokeToolCommandSchema, BodyToolResultSchema } = await import(
+    "../src/contract.js"
+  );
+  const pubEvent = BodyEventSchema.parse({
+    event_kind: "dialogue",
+    batch_id: "b_pub",
+    pending: false,
+    lines: [{ sequence: 1, received_at_ms: 1000, speaker: "Eric", text: "Hi", scene: {} }],
+  });
+  expect(pubEvent.event_kind).toBe("dialogue");
+  if (pubEvent.event_kind === "dialogue") {
+    expect(pubEvent.lines[0]?.channel).toBe("public");
+    expect(pubEvent.lines[0]?.relevant).toBe(true);
+    expect(pubEvent.lines[0]?.peer).toBeUndefined();
+  }
+
+  const whisperEvent = BodyEventSchema.parse({
+    event_kind: "dialogue",
+    batch_id: "b_priv",
+    pending: false,
+    lines: [
+      {
+        sequence: 2,
+        received_at_ms: 2000,
+        channel: "whisper",
+        peer: "Eric",
+        speaker: "Eric",
+        text: "Secret",
+        relevant: true,
+        scene: {},
+      },
+    ],
+  });
+  if (whisperEvent.event_kind === "dialogue") {
+    expect(whisperEvent.lines[0]?.channel).toBe("whisper");
+    expect(whisperEvent.lines[0]?.peer).toBe("Eric");
+  }
+
+  const cmd = BodyInvokeToolCommandSchema.parse({
+    control_revision: 1,
+    call_id: "c_wm",
+    tool_name: "act",
+    args: { action: "mine" },
+    dialogue_watermark: 4,
+  });
+  expect(cmd.dialogue_watermark).toBe(4);
+  const res = BodyToolResultSchema.parse({
+    call_id: "c_wm",
+    is_error: true,
+    dialogue_watermark: 5,
+    parts: [{ kind: "text", text: "interrupted" }],
+  });
+  expect(res.dialogue_watermark).toBe(5);
+
+  // Verify StdioTransport preserves `dialogue_watermark` on both invoke_tool and tool_result wire frames
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const emitted: Record<string, unknown>[] = [];
+  let buf = "";
+  output.on("data", (chunk: Buffer) => {
+    buf += chunk.toString("utf8");
+    let nl = buf.indexOf("\n");
+    while (nl >= 0) {
+      const s = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (s) emitted.push(JSON.parse(s) as Record<string, unknown>);
+      nl = buf.indexOf("\n");
+    }
+  });
+  let seenWatermark: number | undefined;
+  class WatermarkBody extends DummyBody {
+    override async onInvokeTool(toolCmd: BodyInvokeToolCommand) {
+      seenWatermark = toolCmd.dialogue_watermark;
+      return {
+        result: {
+          call_id: toolCmd.call_id,
+          is_error: true,
+          dialogue_watermark: 9,
+          parts: [{ kind: "text" as const, text: "[dialogue_interrupted]" }],
+        },
+      };
+    }
+  }
+  const run = new StdioTransport(new WatermarkBody(), { input, output, logger: () => {} }).run();
+  input.write(
+    `${JSON.stringify({
+      type: "body.handshake_ack",
+      protocol_version: "om-body/0-beta",
+      body_id: "dummy_ts_body",
+      negotiated_media_streams: [],
+      negotiated_max_rate_hz: 5,
+      heartbeat_ms: 15_000,
+    })}\n`,
+  );
+  input.write(
+    `${JSON.stringify({
+      type: "body.invoke_tool",
+      control_revision: 0,
+      call_id: "wm_call_1",
+      tool_name: "act",
+      args: { action: "mine" },
+      dialogue_watermark: 4,
+      timeout_ms: 5000,
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  input.end();
+  await run;
+  expect(seenWatermark).toBe(4);
+  const toolResWire = emitted.find((m) => m["type"] === "body.tool_result");
+  expect(toolResWire?.["dialogue_watermark"]).toBe(9);
+});
+
 it("calls buildHandshake once per connection and inlines event media on stdio", async () => {
   const input = new PassThrough();
   const output = new PassThrough();

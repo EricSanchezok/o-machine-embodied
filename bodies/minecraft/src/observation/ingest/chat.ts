@@ -1,18 +1,27 @@
 /**
- * Observation Ingest (`observation/ingest/chat.ts`) — Incoming chat, whisper, and server system
- * message ingestion into `ObservationStore`, plus token-isolated slash-command response capture.
+ * Observation Ingest (`observation/ingest/chat.ts`) — Incoming public chat, private whisper,
+ * and server system message ingestion into `ObservationStore`, plus token-isolated slash-command
+ * response capture.
  *
- * Responsibility: Scrub, format, and classify incoming player/system messages; support Paper /
- * plugin prefixed chat formats; keep plugin private messages out of public channels & command
- * capture; route lines to active command-capture listeners safely.
+ * Responsibility: Scrub, parse, deduplicate, and classify incoming player/system messages;
+ * compute social/spatial dialogue relevance once for pre-commit `checkAction` gating; keep
+ * private whispers strictly isolated from public `eventLog` and command capture while emitting
+ * a text-free social glance stimulus when the whispering player is nearby.
  * Non-responsibility: Does NOT send chat messages (`action/skills/chat.ts`), debounce Brain
  * wakeups, or emit `om-body` `body.event` alerts (`interface/reporting.ts`).
  */
 
-import { unixNowMs } from "@omachine/body-sdk";
+import { type Utterance, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
 import type { SecretRedactor } from "../../shared/redaction.js";
+import {
+  isAnyWhisperLine,
+  isOutgoingWhisperEcho,
+  isSelfWhisperToken,
+  parsePluginPublicChat,
+  parsePluginWhisper,
+} from "../decode/chat.js";
 import { classifySystemMessage, type SystemMessageKind } from "../decode/commands.js";
 import { stripMinecraftFormatting } from "../decode/text.js";
 import { readLookCandidates } from "../read/sight.js";
@@ -21,27 +30,58 @@ import type { ObservationStore, SalientStimulus } from "../record/store.js";
 const AUTHME_SYSTEM_NOISE_PATTERN =
   /please,?\s*(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
 
-/** Matches common Paper/Essentials/CMI private whisper lines so private text never leaks into public chat or command capture. */
-const PLUGIN_PRIVATE_MESSAGE_PATTERN =
-  /^(?:\[(?:msg|pm|whisper|tell|私聊|密语)\]|\[[^\]]+\s*->\s*(?:me|you|我)\]|[A-Za-z0-9_]{1,32}\s*(?:->|»|悄悄对你说|whispers to you))/i;
-
-/** Matches common Paper/Vault/LuckPerms prefixed public chat lines like `[VIP] Eric: hello` or `[World] <Eric> hi`. */
-const PLUGIN_PUBLIC_CHAT_PATTERN =
-  /^(?:\[[^\]\n]{1,32}\]\s+){1,3}(?:<([A-Za-z0-9_]{1,32})>|([A-Za-z0-9_]{1,32}))\s*[:»>]\s+(.+)$/;
+const NEARBY_RELEVANCE_RADIUS_M = 24;
+const WHISPER_DEDUP_WINDOW_MS = 250;
 
 export interface ChatIngestCallbacks {
   isAuthHandshakeInProgress?: () => boolean;
-  onPlayerMessage?: (line: import("@omachine/body-sdk").Utterance) => void;
-  onPrivateNotice?: () => void;
+  getActivePartner?: () => string | null;
+  onPlayerMessage?: (line: Utterance) => void;
   onSystemNotice?: (event: { kind: SystemMessageKind; text: string }) => void;
   onObservedChange?: () => void;
   onSalientStimulus?: (stimulus: SalientStimulus) => void;
 }
 
+function computeDialogueRelevance(params: {
+  channel: "public" | "whisper";
+  speaker: string;
+  text: string;
+  bot: Bot | null;
+  activePartner: string | null;
+}): boolean {
+  if (params.channel === "whisper") return true;
+  if (
+    params.activePartner &&
+    params.speaker.toLowerCase() === params.activePartner.trim().toLowerCase()
+  ) {
+    return true;
+  }
+
+  const selfName = params.bot?.username?.trim();
+  if (selfName && params.text.toLowerCase().includes(selfName.toLowerCase())) {
+    return true;
+  }
+
+  const bot = params.bot;
+  if (!bot?.entity?.position) return true;
+
+  const otherPlayers = Object.keys(bot.players ?? {}).filter(
+    (name) => name.toLowerCase() !== (selfName ?? "").toLowerCase(),
+  );
+  // On an intimate 2-player session (just the user and the bot), every player line is relevant.
+  if (otherPlayers.length <= 1) return true;
+
+  const speakerEntity = bot.players[params.speaker]?.entity;
+  if (speakerEntity?.position) {
+    return speakerEntity.position.distanceTo(bot.entity.position) <= NEARBY_RELEVANCE_RADIUS_M;
+  }
+  return false;
+}
+
 export class ChatIngest {
-  private sequence = 0;
   private readonly commandCaptures = new Map<number, (line: string) => void>();
   private nextCaptureId = 1;
+  private lastWhisperDedup: { key: string; atMs: number } | null = null;
 
   constructor(
     private readonly store: ObservationStore,
@@ -62,12 +102,35 @@ export class ChatIngest {
   }
 
   attach(bot: Bot): () => void {
-    const onChat = (username: string, message: string) => {
+    const onChat = (
+      username: string,
+      message: string,
+      _translate?: string | null,
+      jsonMsg?: { toString?: () => string } | null,
+    ) => {
       if (username === bot.username) return;
+      // Mineflayer's built-in `LEGACY_VANILLA_CHAT_REGEX` mis-matches EssentialsX/plugin whispers
+      // (`[Eric -> me] secret`, `[me -> Eric] reply`) as public `chat` events! Drop them here.
+      const rawLine =
+        typeof jsonMsg?.toString === "function"
+          ? stripMinecraftFormatting(jsonMsg.toString())
+          : "";
+      if (rawLine && isAnyWhisperLine(rawLine, bot.username)) return;
+      if (isSelfWhisperToken(username, bot.username)) return;
       this.handleIncomingPlayerChat(bot, username, message, "chat");
     };
-    const onWhisper = (username: string, message: string) => {
-      if (username === bot.username) return;
+    const onWhisper = (
+      username: string,
+      message: string,
+      _translate?: string | null,
+      jsonMsg?: { toString?: () => string } | null,
+    ) => {
+      const rawLine =
+        typeof jsonMsg?.toString === "function"
+          ? stripMinecraftFormatting(jsonMsg.toString())
+          : "";
+      if (rawLine && isOutgoingWhisperEcho(rawLine, bot.username)) return;
+      if (isSelfWhisperToken(username, bot.username)) return;
       this.handleIncomingPlayerChat(bot, username, message, "whisper");
     };
     const onMessageStr = (message: string, messagePosition?: string) => {
@@ -100,12 +163,23 @@ export class ChatIngest {
       return;
     }
 
-    // Public and private replies share the same Bot history. Withhold private content.
-    if (channel === "whisper") {
-      this.callbacks.onPrivateNotice?.();
-      return;
+    const nowMs = Date.now();
+    const wireChannel = channel === "whisper" ? "whisper" : "public";
+
+    if (wireChannel === "whisper") {
+      if (isSelfWhisperToken(username, bot?.username)) return;
+      const dedupKey = `${username.toLowerCase()}\0${scrubbedMessage}`;
+      if (
+        this.lastWhisperDedup &&
+        this.lastWhisperDedup.key === dedupKey &&
+        nowMs - this.lastWhisperDedup.atMs <= WHISPER_DEDUP_WINDOW_MS
+      ) {
+        return;
+      }
+      this.lastWhisperDedup = { key: dedupKey, atMs: nowMs };
     }
-    const player = bot?.players[username];
+
+    const player = bot?.players?.[username];
     const entity = player?.entity;
     const lookingAtCandidates =
       bot && entity?.position && typeof entity.yaw === "number" && typeof entity.pitch === "number"
@@ -118,7 +192,7 @@ export class ChatIngest {
             { excludeEntityId: entity.id, maxDistance: 14, limit: 3 },
           )
         : [];
-    const scene = {
+    const scene: Record<string, unknown> = {
       dimension: bot?.game?.dimension,
       world: this.store.world,
       revision: this.store.revision,
@@ -130,24 +204,54 @@ export class ChatIngest {
       held: (entity as { heldItem?: { name?: string } } | undefined)?.heldItem?.name,
       ...(lookingAtCandidates.length > 0 ? { looking_at_candidates: lookingAtCandidates } : {}),
     };
-    const stimulus = this.store.recordStimulus({
-      kind: "player_speech",
-      urgency: "social",
-      label: `${username} spoke`,
-      pos: entity?.position ? entity.position.clone() : null,
-      entityId: entity?.id,
-      entityRef: entity ? this.store.entityRef(entity.id, player?.uuid) : null,
-      speaker: username,
-    });
-    if (stimulus) this.callbacks.onSalientStimulus?.(stimulus);
-    this.store.eventLog.push(`<${username}> ${scrubbedMessage}`, true);
-    this.callbacks.onPlayerMessage?.({
-      sequence: ++this.sequence,
+
+    const relevant = computeDialogueRelevance({
+      channel: wireChannel,
       speaker: username,
       text: scrubbedMessage,
-      received_at_ms: Date.now(),
+      bot,
+      activePartner: this.callbacks.getActivePartner?.() ?? null,
+    });
+
+    if (wireChannel === "whisper") {
+      // Never write private whisper content to `eventLog` (which feeds S1 cues & public summaries).
+      // Emit only a text-free social glance stimulus when the speaker is physically visible nearby.
+      if (entity?.position) {
+        const stimulus = this.store.recordStimulus({
+          kind: "player_speech",
+          urgency: "social",
+          label: `${username} whispered`,
+          pos: entity.position.clone(),
+          entityId: entity.id,
+          entityRef: this.store.entityRef(entity.id, player?.uuid),
+          speaker: username,
+        });
+        if (stimulus) this.callbacks.onSalientStimulus?.(stimulus);
+      }
+    } else {
+      const stimulus = this.store.recordStimulus({
+        kind: "player_speech",
+        urgency: "social",
+        label: `${username} spoke`,
+        pos: entity?.position ? entity.position.clone() : null,
+        entityId: entity?.id,
+        entityRef: entity ? this.store.entityRef(entity.id, player?.uuid) : null,
+        speaker: username,
+      });
+      if (stimulus) this.callbacks.onSalientStimulus?.(stimulus);
+      this.store.eventLog.push(`<${username}> ${scrubbedMessage}`, true);
+    }
+
+    const utterance = this.store.dialogue.recordIncoming({
+      received_at_ms: nowMs,
+      channel: wireChannel,
+      ...(wireChannel === "whisper" ? { peer: username } : {}),
+      speaker: username,
+      text: scrubbedMessage,
+      relevant,
       scene,
     });
+    this.callbacks.onPlayerMessage?.(utterance);
   }
 
   handleIncomingSystemMessage(bot: Bot | null, rawMessage: string, messagePosition?: string): void {
@@ -162,21 +266,23 @@ export class ChatIngest {
     const cleaned = stripMinecraftFormatting(scrubbed);
     if (!cleaned) return;
 
-    // Withhold plugin private whispers from both command capture and public system notices.
-    if (PLUGIN_PRIVATE_MESSAGE_PATTERN.test(cleaned)) {
-      this.callbacks.onPrivateNotice?.();
+    // Ignore outgoing whisper echoes cleanly so we never capture them as commands or self-messages.
+    if (isOutgoingWhisperEcho(cleaned, bot?.username)) {
+      return;
+    }
+
+    // Route Paper/EssentialsX/CMI/localized private whispers directly to the isolated whisper channel.
+    const pluginWhisper = parsePluginWhisper(cleaned, bot?.username);
+    if (pluginWhisper) {
+      this.handleIncomingPlayerChat(bot, pluginWhisper.speaker, pluginWhisper.text, "whisper");
       return;
     }
 
     // Route Paper/plugin-formatted public chat (when Mineflayer's vanilla chat regex didn't match) to player chat.
-    const pluginChatMatch = PLUGIN_PUBLIC_CHAT_PATTERN.exec(cleaned);
-    if (pluginChatMatch) {
-      const speaker = pluginChatMatch[1] ?? pluginChatMatch[2];
-      const body = pluginChatMatch[3];
-      if (speaker && body && speaker !== bot?.username && bot?.players?.[speaker]) {
-        this.handleIncomingPlayerChat(bot, speaker, body, "chat");
-        return;
-      }
+    const pluginChat = parsePluginPublicChat(cleaned);
+    if (pluginChat && pluginChat.speaker !== bot?.username && bot?.players?.[pluginChat.speaker]) {
+      this.handleIncomingPlayerChat(bot, pluginChat.speaker, pluginChat.text, "chat");
+      return;
     }
 
     const classified = classifySystemMessage(scrubbed, bot?.username);

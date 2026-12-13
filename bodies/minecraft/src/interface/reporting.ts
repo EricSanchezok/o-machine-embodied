@@ -2,10 +2,10 @@
  * Interface (`interface/reporting.ts`) — Single `om-body/0-beta` `body.event` reporter for
  * `@omachine/body-minecraft`.
  *
- * Responsibility: Debounce and emit ordered public conversations (with mutex + bounded offline
- * buffer), server system notices (fixed `server_notice` code + automatic batch rescheduling),
- * low-health warnings, dedicated `avatar_died` alerts, and factual unexpected disconnect alerts
- * in full compliance with Spec 0001.
+ * Responsibility: Debounce and emit ordered channel-pure conversations (public vs private whisper,
+ * with mutex + bounded offline buffer + immediate pre-commit flush), server system notices (fixed
+ * `server_notice` code + automatic batch rescheduling), low-health warnings, dedicated `avatar_died`
+ * alerts, and factual unexpected disconnect alerts in full compliance with Spec 0001.
  * Non-responsibility: Does NOT decode/classify raw Mineflayer messages (`observation/ingest/chat.ts`)
  * or send outgoing Minecraft commands (`action/skills/chat.ts`).
  */
@@ -92,15 +92,16 @@ export class BodyReporter {
     }, delayMs);
   }
 
-  reportPrivateNotice(): void {
-    this.emitEventSafely({
-      event_kind: "alert",
-      code: "private_notice",
-      urgency: "normal",
-      halt_cerebellum: false,
-      summary:
-        "A private message is waiting. There is no isolated reply channel. Leave it private.",
-    });
+  /**
+   * Immediately cancels any pending debounce timer and flushes queued player dialogue to
+   * `oms-ext-embodied` (called when `checkAction` intercepts a tool call on buffered dialogue).
+   */
+  async flushPlayerChatNow(): Promise<void> {
+    if (this.playerFlushTimer) {
+      clearTimeout(this.playerFlushTimer);
+      this.playerFlushTimer = null;
+    }
+    await this.flushPendingPlayerChat();
   }
 
   queueSystemNotice(kind: SystemMessageKind, text: string): void {
@@ -182,7 +183,16 @@ export class BodyReporter {
 
     this.flushingChat = true;
     const batch_id = this.batchId;
-    const lines = this.pendingPlayerLines.slice(0, 12);
+    const firstChannel = this.pendingPlayerLines[0]?.channel ?? "public";
+    let sliceLen = 0;
+    while (
+      sliceLen < this.pendingPlayerLines.length &&
+      sliceLen < 12 &&
+      (this.pendingPlayerLines[sliceLen]?.channel ?? "public") === firstChannel
+    ) {
+      sliceLen++;
+    }
+    const lines = this.pendingPlayerLines.slice(0, sliceLen);
     try {
       await session.emitEvent({
         event_kind: "dialogue",

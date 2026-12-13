@@ -757,7 +757,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(res.commands[124]).toBe("cmd_124");
   });
 
-  it("keeps private chat and server notices separate without prescribing follow-up actions", async () => {
+  it("routes private whispers on an isolated whisper dialogue channel without leaking into eventLog or server notices", async () => {
     vi.useFakeTimers();
     const emitEvent = vi.fn();
     const reporter = new BodyReporter({
@@ -766,9 +766,9 @@ describe("@omachine/body-minecraft v0.5", () => {
       getActiveOptionId: () => null,
       log: vi.fn(),
     });
-    const chatIngest = new ChatIngest(new ObservationStore(), new SecretRedactor(), {
+    const store = new ObservationStore();
+    const chatIngest = new ChatIngest(store, new SecretRedactor(), {
       isAuthHandshakeInProgress: () => false,
-      onPrivateNotice: () => reporter.reportPrivateNotice(),
       onPlayerMessage: (line) => reporter.queuePlayerChat(line),
       onSystemNotice: ({ kind, text }) => reporter.queueSystemNotice(kind, text),
     });
@@ -778,13 +778,21 @@ describe("@omachine/body-minecraft v0.5", () => {
       chatIngest.handleIncomingSystemMessage(null, notice);
       await vi.advanceTimersByTimeAsync(3000);
       const events = emitEvent.mock.calls.map(([event]) => event);
-      expect(JSON.stringify(events)).not.toContain("等我一下");
+      expect(store.eventLog.list().map((e) => e.text).join("\n")).not.toContain("等我一下");
       expect(events).toHaveLength(2);
       expect(events).toContainEqual(
         expect.objectContaining({
-          code: "private_notice",
-          urgency: "normal",
-          halt_cerebellum: false,
+          event_kind: "dialogue",
+          pending: false,
+          lines: [
+            expect.objectContaining({
+              channel: "whisper",
+              peer: "Eric",
+              speaker: "Eric",
+              text: "等我一下",
+              relevant: true,
+            }),
+          ],
         }),
       );
       expect(events).toContainEqual(

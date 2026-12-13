@@ -319,6 +319,7 @@ class BodyInvokeToolCommand(BaseModel):
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)
     blobs: dict[str, BodyBlobAttachment] = Field(default_factory=dict)
+    dialogue_watermark: int | None = Field(default=None, ge=0)
     timeout_ms: int = 60_000
 
 
@@ -368,17 +369,26 @@ class BodyToolResult(BaseModel):
     call_id: str
     parts: list[BodyToolPart] = Field(default_factory=list)
     is_error: bool = False
+    dialogue_watermark: int | None = Field(default=None, ge=0)
 
     def to_wire_dict(self) -> dict[str, Any]:
         data = self.model_dump(mode="json", exclude_none=True)
         return {"type": "body.tool_result", **data}
 
 
+class DialogueChannel(str, Enum):
+    PUBLIC = "public"
+    WHISPER = "whisper"
+
+
 class Utterance(BaseModel):
     sequence: int = Field(ge=1)
     received_at_ms: int
+    channel: DialogueChannel = DialogueChannel.PUBLIC
+    peer: str | None = Field(default=None, min_length=1)
     speaker: str = Field(min_length=1)
     text: str = Field(min_length=1)
+    relevant: bool = True
     scene: dict[str, object]
 
 

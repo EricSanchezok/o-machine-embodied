@@ -7,8 +7,10 @@
     {
       "sequence": 1,
       "received_at_ms": 1,
+      "channel": "public",
       "speaker": "Kai",
       "text": "Look here",
+      "relevant": true,
       "scene": {}
     }
   ]

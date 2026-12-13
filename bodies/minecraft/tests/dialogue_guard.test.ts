@@ -1,0 +1,540 @@
+import { BodyControl, type BodySessionHandle, type ToolCancelToken } from "@omachine/body-sdk";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { describe, expect, it, vi } from "vitest";
+
+import { BodyArbiter } from "../src/action/arbiter.js";
+import { UnreachableBlocks } from "../src/action/reachability.js";
+import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { resolveWhisperCommand } from "../src/action/skills/chat.js";
+import { BodyReporter } from "../src/interface/reporting.js";
+import {
+  isAnyWhisperLine,
+  isOutgoingWhisperEcho,
+  parsePluginPublicChat,
+  parsePluginWhisper,
+} from "../src/observation/decode/chat.js";
+import { classifySystemMessage } from "../src/observation/decode/commands.js";
+import { ChatIngest } from "../src/observation/ingest/chat.js";
+import { ObservationStore } from "../src/observation/record/store.js";
+import { dispatchMinecraftTool, type MinecraftToolHost } from "../src/policy/brain/tools.js";
+import { SecretRedactor } from "../src/shared/redaction.js";
+
+function makeFakeBot(options: {
+  username?: string;
+  position?: Vec3;
+  players?: Record<string, { username: string; uuid?: string; entity?: { id: number; position: Vec3; yaw?: number; pitch?: number } }>;
+  chatSpy?: ReturnType<typeof vi.fn>;
+} = {}): Bot {
+  const username = options.username ?? "Emily";
+  const pos = options.position ?? new Vec3(0, 64, 0);
+  const chat = options.chatSpy ?? vi.fn();
+  const players = options.players ?? {
+    [username]: { username, entity: { id: 1, position: pos } },
+    Eric: { username: "Eric", uuid: "uuid-eric", entity: { id: 2, position: new Vec3(4, 64, 0), yaw: 0, pitch: 0 } },
+  };
+  return {
+    username,
+    version: "1.21.4",
+    health: 20,
+    food: 20,
+    entity: {
+      id: 1,
+      position: pos,
+      yaw: 0,
+      pitch: 0,
+      onGround: true,
+      velocity: new Vec3(0, 0, 0),
+    },
+    players,
+    entities: {},
+    inventory: { items: () => [], slots: [] },
+    game: { dimension: "overworld", time: { timeOfDay: 1000 } },
+    chat,
+    look: vi.fn(async () => {}),
+    setControlState: vi.fn(),
+    clearControlStates: vi.fn(),
+    blockAt: vi.fn(() => null),
+  } as unknown as Bot;
+}
+
+function makeToolHost(bot: Bot, store: ObservationStore, options: {
+  flushPendingDialogue?: ReturnType<typeof vi.fn>;
+  sendCommandAndCapture?: ReturnType<typeof vi.fn>;
+  redactor?: SecretRedactor;
+} = {}): MinecraftToolHost {
+  const redactor = options.redactor ?? new SecretRedactor();
+  const arbiter = new BodyArbiter(new BodyControl());
+  return {
+    project: {
+      summary: () => ({}),
+      update: vi.fn(),
+      submit: vi.fn(() => vi.fn()),
+      saveDesign: vi.fn(),
+      remember: vi.fn(),
+    },
+    getBot: () => bot,
+    getServerLabel: () => "test-mc:25565",
+    getObservationStore: () => store,
+    getArbiter: () => arbiter,
+    getUnreachableBlocks: () => new UnreachableBlocks(),
+    getBlueprints: () => new BlueprintBuilder(),
+    listSavedProfiles: () => [],
+    getRedactor: () => redactor,
+    getOnlinePlayers: () => Object.keys(bot.players).filter((p) => p !== bot.username),
+    isVisionReady: () => false,
+    getLastDisconnectReason: () => null,
+    sendCommandAndCapture: options.sendCommandAndCapture ?? vi.fn(async () => ["ok"]),
+    flushPendingDialogue: options.flushPendingDialogue ?? vi.fn(async () => {}),
+    prunePlayerChatCues: () => store.eventLog.prunePlayerChat(),
+    pushCue: (text) => store.eventLog.push(text),
+    notifyGiftTossed: vi.fn(),
+    joinServer: vi.fn(async () => ({})),
+    leaveServer: vi.fn(async () => "left"),
+  };
+}
+
+const dummySession = {} as BodySessionHandle;
+const dummyCancel: ToolCancelToken = { isCancelled: false, onCancel: () => () => {} };
+
+describe("Private whisper decoding and echo rejection", () => {
+  it("parses Vanilla, Paper/EssentialsX, CJK, and tagged plugin whispers accurately", () => {
+    expect(parsePluginWhisper("Eric whispers to you: keep the diamonds safe", "Emily")).toEqual({
+      speaker: "Eric",
+      text: "keep the diamonds safe",
+    });
+    expect(parsePluginWhisper("[Eric -> me] 秘密坐标 x=100", "Emily")).toEqual({
+      speaker: "Eric",
+      text: "秘密坐标 x=100",
+    });
+    expect(parsePluginWhisper("[Eric -> Emily] meet at cave", "Emily")).toEqual({
+      speaker: "Eric",
+      text: "meet at cave",
+    });
+    expect(parsePluginWhisper("Eric 悄悄对你说：别告诉别人", "Emily")).toEqual({
+      speaker: "Eric",
+      text: "别告诉别人",
+    });
+    expect(parsePluginWhisper("[私聊] Eric: 帮我留五个铁", "Emily")).toEqual({
+      speaker: "Eric",
+      text: "帮我留五个铁",
+    });
+    expect(parsePluginPublicChat("[VIP] Eric: hello everyone")).toEqual({
+      speaker: "Eric",
+      text: "hello everyone",
+    });
+  });
+
+  it("strictly rejects outgoing whisper echoes and excludes whispers from system notices", () => {
+    expect(isOutgoingWhisperEcho("[me -> Eric] 收到暗号", "Emily")).toBe(true);
+    expect(isOutgoingWhisperEcho("[我 -> Eric] 收到暗号", "Emily")).toBe(true);
+    expect(isOutgoingWhisperEcho("You whisper to Eric: got it", "Emily")).toBe(true);
+    expect(isOutgoingWhisperEcho("你悄悄对 Eric 说：收到", "Emily")).toBe(true);
+    expect(isOutgoingWhisperEcho("[Emily -> Eric] got it", "Emily")).toBe(true);
+
+    expect(parsePluginWhisper("[me -> Eric] 收到暗号", "Emily")).toBeNull();
+    expect(parsePluginWhisper("You whisper to Eric: got it", "Emily")).toBeNull();
+    expect(parsePluginWhisper("[Emily -> Eric] got it", "Emily")).toBeNull();
+
+    expect(isAnyWhisperLine("[Eric -> me] hello", "Emily")).toBe(true);
+    expect(isAnyWhisperLine("[me -> Eric] hello", "Emily")).toBe(true);
+    expect(classifySystemMessage("[Eric -> me] hello", "Emily")).toBeNull();
+    expect(classifySystemMessage("[me -> Eric] hello", "Emily")).toBeNull();
+  });
+
+  it("resolves preferred server whisper command root cleanly", () => {
+    expect(resolveWhisperCommand(["help", "tell <target>", "w <target>"])).toBe("tell");
+    expect(resolveWhisperCommand(["msg <target>", "tell <target>"])).toBe("msg");
+    expect(resolveWhisperCommand(["minecraft:msg <targets> <message>", "help"])).toBe(
+      "minecraft:msg",
+    );
+    expect(resolveWhisperCommand([])).toBe("msg");
+  });
+});
+
+describe("Whisper isolation, dedup, channel-pure batching, and zero leakage", () => {
+  it("keeps whispers out of eventLog and commandCaptures, deduplicates hybrid events, and splits public/whisper batches", async () => {
+    vi.useFakeTimers();
+    const emitEvent = vi.fn();
+    const store = new ObservationStore();
+    const redactor = new SecretRedactor();
+    redactor.register("SuperSecretPwd99");
+    const stimuli: Array<{ label: string }> = [];
+    const reporter = new BodyReporter({
+      getBot: () => null,
+      getActiveSession: () => ({ emitEvent }),
+      getActiveOptionId: () => null,
+      log: vi.fn(),
+    });
+    const bot = makeFakeBot();
+    const capturedCmdLines: string[] = [];
+    const chatIngest = new ChatIngest(store, redactor, {
+      onPlayerMessage: (line) => reporter.queuePlayerChat(line),
+      onSalientStimulus: (s) => stimuli.push({ label: s.label }),
+    });
+    const releaseCapture = chatIngest.captureCommandResponse((line) => capturedCmdLines.push(line));
+
+    try {
+      // Public message #1
+      chatIngest.handleIncomingPlayerChat(bot, "Eric", "大家好", "chat");
+      // Whisper #2 via plugin format + duplicate native whisper within 250ms (must dedup!)
+      chatIngest.handleIncomingSystemMessage(bot, "[Eric -> me] 密码是 SuperSecretPwd99 和 暗号A");
+      chatIngest.handleIncomingPlayerChat(bot, "Eric", "密码是 SuperSecretPwd99 和 暗号A", "whisper");
+      // Outgoing echo must be completely ignored (both raw messagestr and Mineflayer's buggy whisper("me", ...) event)!
+      chatIngest.handleIncomingSystemMessage(bot, "[me -> Eric] 收到暗号A");
+      chatIngest.handleIncomingPlayerChat(bot, "me", "收到暗号A", "whisper");
+      // Public message #3 right after whisper
+      chatIngest.handleIncomingPlayerChat(bot, "Eric", "走吧", "chat");
+
+      await vi.advanceTimersByTimeAsync(1000);
+      releaseCapture();
+
+      // Zero whisper leakage into eventLog, command capture, or stimulus label!
+      const eventTexts = store.eventLog.list().map((e) => e.text).join("\n");
+      expect(eventTexts).toContain("<Eric> 大家好");
+      expect(eventTexts).toContain("<Eric> 走吧");
+      expect(eventTexts).not.toContain("暗号A");
+      expect(eventTexts).not.toContain("SuperSecretPwd99");
+      expect(capturedCmdLines).toEqual([]);
+      expect(stimuli.some((s) => s.label === "Eric whispered")).toBe(true);
+      expect(stimuli.map((s) => s.label).join("\n")).not.toContain("暗号A");
+
+      // Channel-pure batching: Batch 1 = public(#1, pending=true), Batch 2 = whisper(#2, pending=true), Batch 3 = public(#3, pending=false)
+      const events = emitEvent.mock.calls.map(([e]) => e);
+      expect(events).toHaveLength(3);
+      expect(events[0]).toMatchObject({
+        event_kind: "dialogue",
+        pending: true,
+        lines: [{ sequence: 1, channel: "public", speaker: "Eric", text: "大家好" }],
+      });
+      expect(events[1]).toMatchObject({
+        event_kind: "dialogue",
+        pending: true,
+        lines: [{ sequence: 2, channel: "whisper", peer: "Eric", speaker: "Eric", relevant: true }],
+      });
+      expect(events[1].lines[0].text).toContain("暗号A");
+      expect(events[1].lines[0].text).not.toContain("SuperSecretPwd99");
+      expect(events[2]).toMatchObject({
+        event_kind: "dialogue",
+        pending: false,
+        lines: [{ sequence: 3, channel: "public", speaker: "Eric", text: "走吧" }],
+      });
+    } finally {
+      reporter.clearPendingTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("blocks Mineflayer LEGACY_VANILLA_CHAT_REGEX from mis-emitting EssentialsX whispers as public chat", () => {
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const fakeEventBot = {
+      ...makeFakeBot(),
+      on: (ev: string, fn: (...args: unknown[]) => void) => listeners.set(ev, fn),
+      off: (ev: string) => listeners.delete(ev),
+      once: vi.fn(),
+    } as unknown as Bot;
+    const store = new ObservationStore();
+    const received: Array<{ channel: string; text: string }> = [];
+    const chatIngest = new ChatIngest(store, new SecretRedactor(), {
+      onPlayerMessage: (line) => received.push({ channel: line.channel ?? "public", text: line.text }),
+    });
+    chatIngest.attach(fakeEventBot);
+
+    const rawIncoming = { toString: () => "[Eric -> me] 秘密暗号-ALPHA-9" };
+    const rawOutgoing = { toString: () => "[me -> Eric] 收到暗号-BETA-7" };
+
+    // Simulate Mineflayer firing whisper + bogus public chat + messagestr(system) for one EssentialsX whisper
+    listeners.get("whisper")?.("Eric", "秘密暗号-ALPHA-9", null, rawIncoming);
+    listeners.get("chat")?.("Eric", "me] 秘密暗号-ALPHA-9", null, rawIncoming);
+    listeners.get("messagestr")?.("[Eric -> me] 秘密暗号-ALPHA-9", "system");
+
+    // Simulate Mineflayer firing bogus whisper("me") + bogus chat("me") + messagestr for outgoing echo
+    listeners.get("whisper")?.("me", "收到暗号-BETA-7", null, rawOutgoing);
+    listeners.get("chat")?.("me", "Eric] 收到暗号-BETA-7", null, rawOutgoing);
+    listeners.get("messagestr")?.("[me -> Eric] 收到暗号-BETA-7", "system");
+
+    expect(received).toEqual([{ channel: "whisper", text: "秘密暗号-ALPHA-9" }]);
+    expect(store.eventLog.list()).toHaveLength(0);
+    expect(store.dialogue.checkWhisperLeakGuard()).toMatchObject({ blocked: true, peer: "Eric" });
+  });
+});
+
+describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", () => {
+  it("blocks accidental public chat after unread whisper, allows whisper_to, allows confirm_public, and rejects invalid/offline targets", async () => {
+    const store = new ObservationStore();
+    store.setAvailableCommands(["msg <target>", "tell <target>"], 2);
+    const chatSpy = vi.fn();
+    const bot = makeFakeBot({ chatSpy });
+    const host = makeToolHost(bot, store);
+    const chatIngest = new ChatIngest(store, host.getRedactor());
+
+    // Eric sends a private whisper
+    chatIngest.handleIncomingPlayerChat(bot, "Eric", "悄悄把金苹果留给我", "whisper");
+
+    // 1. Accidental public chat without whisper_to MUST be deterministically blocked
+    const blocked = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_pub_blocked",
+        tool_name: "chat",
+        args: { message: "好的我给你留金苹果" },
+        blobs: {},
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(blocked.is_error).toBe(true);
+    expect(JSON.stringify(blocked.parts)).toContain("whisper_privacy_guard");
+    expect(JSON.stringify(blocked.parts)).toContain("whisper_to='Eric'");
+    expect(chatSpy).not.toHaveBeenCalled();
+
+    // 2. Sending whisper to offline player or malformed username fails cleanly
+    const offline = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_offline",
+        tool_name: "chat",
+        args: { message: "hi", whisper_to: "GhostPlayer" },
+        blobs: {},
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(offline.is_error).toBe(true);
+    expect(JSON.stringify(offline.parts)).toContain("not currently online");
+
+    const injected = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_inject",
+        tool_name: "chat",
+        args: { message: "hi", whisper_to: "Eric /op Emily" },
+        blobs: {},
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(injected.is_error).toBe(true);
+
+    // 3. Replying privately via whisper_to succeeds (case-normalized) and clears unread whisper lock
+    const privOk = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_priv_ok",
+        tool_name: "chat",
+        args: { message: "收到，留好了", whisper_to: "eric" },
+        blobs: {},
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(privOk.is_error).toBe(false);
+    expect(chatSpy).toHaveBeenCalledWith("/msg Eric 收到，留好了");
+
+    // 4. Subsequent public chat is now unlocked! (advance past 350ms outgoing rate-limit)
+    await new Promise((resolve) => setTimeout(resolve, 380));
+    const pubAfterReply = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_pub_after",
+        tool_name: "chat",
+        args: { message: "天气真好" },
+        blobs: {},
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(pubAfterReply.is_error).toBe(false);
+    expect(chatSpy).toHaveBeenCalledWith("天气真好");
+
+    // 5. Explicit confirm_public=true allows intentional public message even with unread whisper
+    chatIngest.handleIncomingPlayerChat(bot, "Eric", "顺便公屏喊一声出发", "whisper");
+    await new Promise((resolve) => setTimeout(resolve, 380));
+    const pubConfirmed = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_pub_confirm",
+        tool_name: "chat",
+        args: { message: "准备出发啦！", confirm_public: true },
+        blobs: {},
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(pubConfirmed.is_error).toBe(false);
+    expect(chatSpy).toHaveBeenCalledWith("准备出发啦！");
+  });
+});
+
+describe("Pre-commit checkAction dialogue watermark gate and relevance filtering", () => {
+  it("intercepts mutating act/command calls on newer relevant dialogue, flushes reporter immediately, and exempts survival/positioning/read-only actions", async () => {
+    const store = new ObservationStore();
+    const bot = makeFakeBot({
+      players: {
+        Emily: { username: "Emily", entity: { id: 1, position: new Vec3(0, 64, 0) } },
+        Eric: { username: "Eric", entity: { id: 2, position: new Vec3(5, 64, 0) } },
+        Stranger: { username: "Stranger", entity: { id: 3, position: new Vec3(80, 64, 0) } },
+      },
+    });
+    const flushSpy = vi.fn(async () => {});
+    const sendCmdSpy = vi.fn(async () => ["ok"]);
+    const host = makeToolHost(bot, store, {
+      flushPendingDialogue: flushSpy,
+      sendCommandAndCapture: sendCmdSpy,
+    });
+    const chatIngest = new ChatIngest(store, host.getRedactor(), {
+      getActivePartner: () => "Eric",
+    });
+
+    // Distant stranger (>24m on 3-player server, not partner, no name mention) -> relevant = false!
+    chatIngest.handleIncomingPlayerChat(bot, "Stranger", "今天天气不错", "chat");
+    expect(store.dialogue.latestSeq).toBe(1);
+    expect(store.dialogue.latestRelevantSeq).toBe(0);
+
+    // Mutating command with watermark=0 MUST NOT be blocked by distant unrelated chatter!
+    const cmdAllowed = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_cmd_ok",
+        tool_name: "command",
+        args: { command: "/list" },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(cmdAllowed.is_error).toBe(false);
+    expect(sendCmdSpy).toHaveBeenCalledWith("/list", 650);
+
+    // Now partner Eric yells "停！别拆了！" (#2, relevant = true!)
+    chatIngest.handleIncomingPlayerChat(bot, "Eric", "停！别拆了！", "chat");
+    expect(store.dialogue.latestRelevantSeq).toBe(2);
+
+    // 1. Mutating act(mine) with stale watermark=0 MUST be intercepted BEFORE touching world!
+    const mineBlocked = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_mine_block",
+        tool_name: "act",
+        args: { action: "mine", pos: { x: 1, y: 64, z: 0 } },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(mineBlocked.is_error).toBe(true);
+    expect(mineBlocked.dialogue_watermark).toBe(2);
+    expect(flushSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mineBlocked.parts)).toContain("[dialogue_interrupted]");
+    expect(JSON.stringify(mineBlocked.parts)).toContain("停！别拆了！");
+
+    // 2. Command with stale watermark=0 MUST also be intercepted!
+    sendCmdSpy.mockClear();
+    const cmdBlocked = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_cmd_block",
+        tool_name: "command",
+        args: { command: "/home" },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(cmdBlocked.is_error).toBe(true);
+    expect(cmdBlocked.dialogue_watermark).toBe(2);
+    expect(sendCmdSpy).not.toHaveBeenCalled();
+
+    // 3. Survival/positioning actions (`look`, `defend`) & read-only tools (`server_status`)
+    //    MUST NOT be intercepted even when Eric just shouted "跑快点！" (#3)!
+    chatIngest.handleIncomingPlayerChat(bot, "Eric", "跑快点！", "chat");
+    expect(store.dialogue.latestRelevantSeq).toBe(3);
+
+    const lookAllowed = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_look_exempt",
+        tool_name: "act",
+        args: { action: "look", yaw: 0.5, pitch: 0 },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(lookAllowed.is_error).toBe(false);
+
+    const defendAllowed = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_defend_exempt",
+        tool_name: "act",
+        args: { action: "defend" },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    // `defend` may report "no hostile nearby" as a normal domain outcome, NEVER `[dialogue_interrupted]`!
+    expect(JSON.stringify(defendAllowed.parts)).not.toContain("[dialogue_interrupted]");
+
+    // 4. Distant stranger mentioning "Emily" IS relevant -> triggers checkAction!
+    chatIngest.handleIncomingPlayerChat(bot, "Stranger", "Emily 等等别放方块", "chat");
+    expect(store.dialogue.latestRelevantSeq).toBe(4);
+    const placeBlocked = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_place_mention",
+        tool_name: "act",
+        args: { action: "place", target: "cobblestone", pos: { x: 1, y: 64, z: 0 } },
+        blobs: {},
+        dialogue_watermark: 3,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(placeBlocked.is_error).toBe(true);
+    expect(placeBlocked.dialogue_watermark).toBe(4);
+    expect(JSON.stringify(placeBlocked.parts)).toContain("Emily 等等别放方块");
+
+    // 5. Intimate 2-player server: even >40m away without name mention, Eric is relevant!
+    const twoPlayerStore = new ObservationStore();
+    const twoPlayerBot = makeFakeBot({
+      players: {
+        Emily: { username: "Emily", entity: { id: 1, position: new Vec3(0, 64, 0) } },
+        Eric: { username: "Eric", entity: { id: 2, position: new Vec3(90, 64, 0) } },
+      },
+    });
+    const twoPlayerIngest = new ChatIngest(twoPlayerStore, new SecretRedactor());
+    twoPlayerIngest.handleIncomingPlayerChat(twoPlayerBot, "Eric", "先别拆", "chat");
+    expect(twoPlayerStore.dialogue.latestRelevantSeq).toBe(1);
+  });
+});

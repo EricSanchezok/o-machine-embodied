@@ -78,7 +78,6 @@ export interface DecisionMenu {
   options: DiscreteOption[];
   world: number;
   connection: number;
-  chatRevision: number;
   issuedAt: number;
 }
 
@@ -354,7 +353,6 @@ export function buildDecisionMenu(
     topics,
     world: view.world,
     connection: view.connection,
-    chatRevision: view.chatRevision,
     issuedAt: view.nowMs,
   };
 
