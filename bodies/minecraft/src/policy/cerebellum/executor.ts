@@ -1,6 +1,7 @@
 /** Execute only the concrete operation selected from the originating perception. */
 import type { Bot } from "mineflayer";
 import { BodyArbiter } from "../../action/arbiter.js";
+import { AmbientPresenceController } from "../../action/ambient.js";
 import { AttentionController, type ExplicitGazeTarget } from "../../action/attention.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import { engageHostileBurst } from "../../action/skills/combat.js";
@@ -46,6 +47,9 @@ export class CerebellumExecutor {
   readonly arbiter: BodyArbiter;
   readonly history: OptionHistory;
   readonly attention: AttentionController;
+  readonly ambient: AmbientPresenceController;
+  private allowAmbientDrift = false;
+  private hasDanger = false;
   private gazeSince = 0;
   private active?: ActionChoice;
   private changes: Array<{
@@ -62,10 +66,21 @@ export class CerebellumExecutor {
     arbiter = new BodyArbiter(),
     history = new OptionHistory(),
     attention = new AttentionController(),
+    ambient = new AmbientPresenceController(),
   ) {
     this.arbiter = arbiter;
     this.history = history;
     this.attention = attention;
+    this.ambient = ambient;
+  }
+
+  setAmbientContext(context: { allowAmbientDrift: boolean; hasDanger: boolean }): void {
+    this.allowAmbientDrift = context.allowAmbientDrift;
+    this.hasDanger = context.hasDanger;
+    if (context.hasDanger || !context.allowAmbientDrift) {
+      this.ambient.clearActive();
+      if (context.hasDanger) this.attention.clearAmbientTarget();
+    }
   }
 
   getDirectiveRevision(): number {
@@ -81,6 +96,8 @@ export class CerebellumExecutor {
     }
     if (revision > this.directiveRevision) {
       this.history.beginAssignment();
+      this.ambient.clearActive();
+      this.attention.clearAmbientTarget();
       unreachable?.clear();
       this.directiveRevision = revision;
       return "advanced";
@@ -92,6 +109,11 @@ export class CerebellumExecutor {
     if (revision > this.directiveRevision) {
       this.directiveRevision = revision;
     }
+  }
+
+  /** Resets directive revision epoch when the O-Machine transport disconnects (server restart/reload). */
+  resetDirectiveRevision(): void {
+    this.directiveRevision = 0;
   }
 
   isActing(): boolean {
@@ -115,6 +137,7 @@ export class CerebellumExecutor {
     this.active = undefined;
     this.axisChoices = {};
     this.changes = [];
+    this.ambient.reset();
     this.attention.reset();
     this.arbiter.stopAll(bot, { closeWindow: true });
   }
@@ -147,8 +170,15 @@ export class CerebellumExecutor {
   }
 
   private motion(): MotionControls {
-    const { gait = "walk", spacing = "loose" } = this.axisChoices;
-    return { gait, spacing, attention: this.attention };
+    const { gait = "walk", spacing = "loose", gaze = "natural" } = this.axisChoices;
+    return {
+      gait,
+      spacing,
+      attention: this.attention,
+      ambient: this.ambient,
+      allowAmbientDrift: this.allowAmbientDrift && gaze === "natural" && !this.hasDanger,
+      hasDanger: this.hasDanger,
+    };
   }
 
   executeOption(
@@ -237,7 +267,20 @@ export class CerebellumExecutor {
                     ? bot.entities[target.entity]
                     : null;
                 return entity
-                  ? { pos: entity.position, yaw: entity.yaw, name: target?.player }
+                  ? {
+                      pos: entity.position,
+                      yaw: entity.yaw,
+                      pitch: entity.pitch,
+                      name: target?.player,
+                      isSneaking: Boolean(
+                        (entity as { crouching?: boolean }).crouching ||
+                          ((entity as { metadata?: unknown[] }).metadata?.[0] as
+                            | number
+                            | undefined) === 0x02,
+                      ),
+                      heldItem:
+                        (entity as { heldItem?: { name?: string } }).heldItem?.name ?? null,
+                    }
                   : { pos: target?.pos ?? bot.entity.position, name: target?.player };
               },
               () => this.motion(),

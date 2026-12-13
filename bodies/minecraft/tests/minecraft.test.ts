@@ -1078,4 +1078,25 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(extraKey.is_error).toBe(true);
     expect(textPart(extraKey)).toContain("only shapes and voxels");
   });
+
+  it("resets directive_revision on transport disconnect so fresh OMS restarts starting at rev 1 are accepted", async () => {
+    const adapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
+    await adapter.onProjectionContext({
+      directive_revision: 11,
+      intent: "Old session directive",
+      rules: [],
+      params: {},
+    });
+    await adapter.onDisconnected("ws closed: code=1005");
+    await adapter.onProjectionContext({
+      directive_revision: 1,
+      intent: "Fresh restarted OMS directive",
+      rules: [],
+      params: { partner: "Eric" },
+    });
+    const active = (adapter as unknown as { assignment?: { directive_revision: number; intent: string } })
+      .assignment;
+    expect(active?.directive_revision).toBe(1);
+    expect(active?.intent).toBe("Fresh restarted OMS directive");
+  });
 });

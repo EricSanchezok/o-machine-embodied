@@ -52,12 +52,20 @@ export interface AttentionFrameContext {
   nowMs?: number;
 }
 
+export interface AmbientLookTarget {
+  reason: string;
+  pos?: Vec3 | null;
+  entityId?: number;
+  direction?: { yaw: number; pitch: number };
+  expiresAtMs: number;
+}
+
 export interface ResolvedHeadTarget {
   yaw: number;
   pitch: number;
   speed: HeadSpeed;
   idleMicroSway: boolean;
-  source: "explicit" | "glance" | "travel" | "rest";
+  source: "explicit" | "glance" | "travel" | "ambient" | "rest";
 }
 
 const SPEECH_LISTENING_BEAT_MS = 650;
@@ -72,6 +80,7 @@ export class AttentionController {
   private explicitGaze: ExplicitGazeTarget = { kind: "natural" };
   private explicitSinceMs = 0;
   private transientGlance: TransientGlance | null = null;
+  private ambientTarget: AmbientLookTarget | null = null;
   private readonly refractoryUntilMs = new Map<string, number>();
   private lastSpeechAtMs = 0;
   private lastSpeechSpeaker: string | null = null;
@@ -82,6 +91,7 @@ export class AttentionController {
     this.explicitGaze = { kind: "natural" };
     this.explicitSinceMs = 0;
     this.transientGlance = null;
+    this.ambientTarget = null;
     this.refractoryUntilMs.clear();
     this.lastSpeechAtMs = 0;
     this.lastSpeechSpeaker = null;
@@ -105,7 +115,26 @@ export class AttentionController {
     this.explicitSinceMs = nowMs;
     if (target.kind !== "natural") {
       this.transientGlance = null;
+      this.ambientTarget = null;
     }
+  }
+
+  /** Sets a low-priority Tier 3c ambient Smart-Object look target (strictly preempted by Tiers 1–3b). */
+  setAmbientTarget(target: AmbientLookTarget | null): void {
+    if (this.explicitGaze.kind !== "natural") {
+      this.ambientTarget = null;
+      return;
+    }
+    this.ambientTarget = target;
+  }
+
+  clearAmbientTarget(): void {
+    this.ambientTarget = null;
+  }
+
+  getAmbientTarget(nowMs = Date.now()): AmbientLookTarget | null {
+    if (!this.ambientTarget || nowMs >= this.ambientTarget.expiresAtMs) return null;
+    return this.ambientTarget;
   }
 
   getExplicitGaze(): ExplicitGazeTarget {
@@ -350,7 +379,45 @@ export class AttentionController {
       };
     }
 
-    // Tier 3c: Stationary natural rest — hold comfortable angle, gently level extreme pitch.
+    // Tier 3c: Ambient Smart-Object gentle observation (strictly below explicit gaze, stimuli & walking).
+    if (this.ambientTarget) {
+      if (nowMs >= this.ambientTarget.expiresAtMs) {
+        this.ambientTarget = null;
+      } else if (this.ambientTarget.entityId !== undefined) {
+        const entity = bot.entities?.[this.ambientTarget.entityId];
+        if (entity?.position && entity.position.distanceTo(eyePos) <= 12) {
+          const angles = lookAnglesToward(
+            eyePos,
+            entity.position.offset(0, (entity.height ?? 1.4) * 0.72, 0),
+          );
+          return {
+            ...angles,
+            speed: "relaxed",
+            idleMicroSway: true,
+            source: "ambient",
+          };
+        }
+        this.ambientTarget = null;
+      } else if (this.ambientTarget.pos) {
+        const angles = lookAnglesToward(eyePos, this.ambientTarget.pos);
+        return {
+          ...angles,
+          speed: "relaxed",
+          idleMicroSway: true,
+          source: "ambient",
+        };
+      } else if (this.ambientTarget.direction) {
+        return {
+          yaw: this.ambientTarget.direction.yaw,
+          pitch: clampPitch(this.ambientTarget.direction.pitch),
+          speed: "relaxed",
+          idleMicroSway: true,
+          source: "ambient",
+        };
+      }
+    }
+
+    // Tier 3d: Stationary natural rest — hold comfortable angle, gently level extreme pitch.
     const restingPitch =
       Math.abs(currentPitch) > 0.35 ? currentPitch * 0.85 : Math.max(-0.18, Math.min(0.14, currentPitch));
     return {

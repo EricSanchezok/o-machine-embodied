@@ -30,6 +30,7 @@ import {
 import type { Bot } from "mineflayer";
 
 import { BodyArbiter } from "../action/arbiter.js";
+import { AmbientPresenceController } from "../action/ambient.js";
 import { AttentionController } from "../action/attention.js";
 import { UnreachableBlocks } from "../action/reachability.js";
 import { BlueprintBuilder } from "../action/skills/building.js";
@@ -91,6 +92,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly observationStore: ObservationStore;
   private readonly arbiter = new BodyArbiter(this.control);
   private readonly attention = new AttentionController();
+  private readonly ambient = new AmbientPresenceController();
   private assignment?: BodyProjectionContext;
   private projectedWorld?: number;
   private readonly menus = new Map<number, DecisionMenu>();
@@ -126,7 +128,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     super();
     this.bodyId = options.bodyId ?? "minecraft";
     this.observationStore = new ObservationStore({ redactor: this.redactor });
-    this.cerebellum = new CerebellumExecutor(this.arbiter, this.optionHistory, this.attention);
+    this.cerebellum = new CerebellumExecutor(
+      this.arbiter,
+      this.optionHistory,
+      this.attention,
+      this.ambient,
+    );
     this.viewerPort = options.viewerPort;
     this.defaultCamera =
       options.defaultCamera ?? (options.firstPerson ? "first_person" : "overview");
@@ -606,6 +613,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const locksHead = command.tool_name === "act";
     if (locksHead) {
       this.stopIdleGlanceStepper();
+      this.ambient.clearActive();
+      this.attention.clearAmbientTarget();
       this.attention.setActionLock(true);
     }
     let result: Awaited<ReturnType<typeof dispatchMinecraftTool>>;
@@ -633,6 +642,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.activeSession = null;
     this.assignment = undefined;
     this.menus.clear();
+    this.cerebellum.resetDirectiveRevision();
     this.reporter.clearPendingTimers();
     if (!this.arbiter.isReflexActive() || !this.control.allowsLocalProtection) {
       this.cerebellum.stop(this.session.getBot());
@@ -759,6 +769,23 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       bot,
       serverLabel: this.session.getServerLabel(),
       store: this.observationStore,
+    });
+    const assignmentParams = (this.assignment?.params ?? {}) as Record<string, unknown>;
+    const allowedList = Array.isArray(assignmentParams["allowed"])
+      ? (assignmentParams["allowed"] as string[])
+      : null;
+    const isPinnedHold =
+      Boolean(assignmentParams["once"]) ||
+      assignmentParams["build_revision"] !== undefined ||
+      assignmentParams["destination"] !== undefined ||
+      (allowedList !== null && allowedList.length > 0 && allowedList.every((k) => k === "hold"));
+    const hasDanger =
+      snapshot.connected &&
+      (snapshot.hostiles.some((h) => !h.is_neutral && h.distance <= 14) ||
+        snapshot.hazards.some((h) => h !== "in_water" && h !== "dark_area_needs_torch"));
+    this.cerebellum.setAmbientContext({
+      allowAmbientDrift: !isPinnedHold && !hasDanger,
+      hasDanger,
     });
     const agreement = this.assignment;
     if (

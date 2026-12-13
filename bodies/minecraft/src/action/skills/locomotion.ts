@@ -18,7 +18,15 @@ import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { delay } from "../../shared/timing.js";
+import type { AmbientPresenceController } from "../ambient.js";
 import { AttentionController } from "../attention.js";
+import {
+  evaluateCompanionEqs,
+  isConfinedSpace,
+  isNearDoorwayOrChoke,
+  isPredictiveCollisionImminent,
+  type PartnerSpatialState,
+} from "../eqs.js";
 import { normalizeAngle } from "../kinematics.js";
 import {
   buildDoorAwareMovements,
@@ -30,6 +38,9 @@ export interface MotionControls {
   gait: string;
   spacing: string;
   attention: AttentionController;
+  ambient?: AmbientPresenceController;
+  allowAmbientDrift?: boolean;
+  hasDanger?: boolean;
 }
 
 const MOVEMENT_HAZARDS = new Set<string>([...HAZARD_BLOCK_NAMES, "farmland"]);
@@ -50,23 +61,34 @@ export function companionOffset(yaw: number, spacing: string): Vec3 {
   );
 }
 
-/** Detects whether the bot is currently in a confined/indoor/cave space so spacing tightens naturally. */
-function isConfinedSpace(bot: Bot, pos: Vec3): boolean {
-  if (typeof bot.blockAt !== "function") return false;
-  const cell = pos.floored();
-  let solidSides = 0;
-  for (const [dx, dz] of [
-    [2, 0],
-    [-2, 0],
-    [0, 2],
-    [0, -2],
-  ] as const) {
-    const wall = bot.blockAt(cell.offset(dx, 1, dz));
-    if (wall && wall.boundingBox === "block") solidSides++;
+/** Finds the closest nearby non-self player for idle social mirroring and crosshair courtesy. */
+function findNearestPartnerState(bot: Bot): PartnerSpatialState | null {
+  if (!bot.entity) return null;
+  const here = bot.entity.position;
+  let best: { state: PartnerSpatialState; dist: number } | null = null;
+  for (const [name, player] of Object.entries(bot.players ?? {})) {
+    if (name === bot.username || !player?.entity?.position) continue;
+    const ent = player.entity;
+    const dist = ent.position.distanceTo(here);
+    if (dist > 12) continue;
+    if (!best || dist < best.dist) {
+      best = {
+        dist,
+        state: {
+          pos: ent.position,
+          yaw: Number.isFinite(ent.yaw) ? ent.yaw : 0,
+          pitch: Number.isFinite(ent.pitch) ? ent.pitch : 0,
+          isMoving: false,
+          isSneaking: Boolean(
+            (ent as { crouching?: boolean }).crouching ||
+              ((ent as { metadata?: unknown[] }).metadata?.[0] as number | undefined) === 0x02,
+          ),
+          heldItem: (ent as { heldItem?: { name?: string } }).heldItem?.name ?? null,
+        },
+      };
+    }
   }
-  const ceiling = bot.blockAt(cell.offset(0, 3, 0));
-  const hasLowRoof = Boolean(ceiling && ceiling.boundingBox === "block");
-  return hasLowRoof || solidSides >= 2;
+  return best?.state ?? null;
 }
 
 /** Checks whether the bot can safely perform a natural sprint-jump straight ahead on open ground. */
@@ -216,6 +238,7 @@ function applyMovementControls(
   companion: { pos: Vec3; yaw?: number; name?: string } | null,
   lastSprintJumpMs: { value: number },
   now: number,
+  ambientCrouchHold = false,
 ): void {
   const isMoving = Boolean(step && Math.hypot(step.x, step.z) > 0.05);
   const heading = isMoving ? Math.atan2(-step!.x, -step!.z) : bot.entity.yaw;
@@ -248,7 +271,7 @@ function applyMovementControls(
     Math.abs(relative) < 0.38 &&
     (bot.food ?? 20) > 6;
   bot.setControlState("sprint", shouldSprint);
-  bot.setControlState("sneak", controls.gait === "sneak" && !swim);
+  bot.setControlState("sneak", (controls.gait === "sneak" || ambientCrouchHold) && !swim);
 
   let jump = swim || (canStep && step!.y > 0.55);
   if (!jump && shouldSprint && step && canSprintJump(bot, step, heading, lastSprintJumpMs.value, now)) {
@@ -261,7 +284,14 @@ function applyMovementControls(
 export async function moveContinuously(
   bot: Bot,
   mode: "hold" | "exit" | "follow" | "travel" | "approach" | "away" | "surface" | "collect",
-  locate: () => { pos: Vec3; yaw?: number; name?: string } | null,
+  locate: () => {
+    pos: Vec3;
+    yaw?: number;
+    pitch?: number;
+    name?: string;
+    isSneaking?: boolean;
+    heldItem?: string | null;
+  } | null,
   controls: () => MotionControls,
   cancelled: () => boolean,
 ) {
@@ -274,9 +304,14 @@ export async function moveContinuously(
   let smoothedVel = new Vec3(0, 0, 0);
   let heading: number | undefined;
   let movingUntil = 0;
+  let partnerStoppedSinceMs = started;
   let crowdSinceMs = 0;
+  let eqsCommittedSpot: Vec3 | null = null;
+  let politeShiftActive = false;
+  let nextEqsAtMs = 0;
   let lastProgress = started;
   let previous = bot.entity.position.clone();
+  let holdAnchor = bot.entity.position.clone();
   let movements: ReturnType<typeof buildDoorAwareMovements> | undefined;
   const lastSprintJumpMs = { value: 0 };
 
@@ -286,17 +321,52 @@ export async function moveContinuously(
       const here = bot.entity.position;
       const inWater = Boolean((bot.entity as { isInWater?: boolean }).isInWater);
       const settings = controls();
+      // Reset anchors & stale EQS/ambient state immediately after any server teleport (/tp, /tpa, /home).
+      if (here.distanceTo(previous) > 4.0) {
+        holdAnchor = here.clone();
+        previous = here.clone();
+        eqsCommittedSpot = null;
+        politeShiftActive = false;
+        nextEqsAtMs = 0;
+        settings.ambient?.clearActive();
+        settings.attention.clearAmbientTarget();
+      }
       const destination = locate();
       if (!destination) return { ok: false, detail: "The selected instance is no longer visible." };
       let delta = destination.pos.minus(here);
       const horizontal = Math.hypot(delta.x, delta.z);
       let effectiveGait = settings.gait;
+      let ambientCrouchHold = false;
+      let allowHoldStep = false;
 
       if (mode === "surface" && !inWater) return { ok: true, detail: "Left water." };
       if (mode === "surface" && now - started > 3_500)
         return { ok: false, detail: "Still in water. Check air and nearby exits." };
 
-      if (mode === "follow") {
+      if (mode === "hold") {
+        if (settings.ambient) {
+          const ambientOut = settings.ambient.update({
+            bot,
+            mode: "hold",
+            anchorPos: holdAnchor,
+            partner: findNearestPartnerState(bot),
+            allowAmbientDrift: Boolean(settings.allowAmbientDrift),
+            hasDanger: Boolean(settings.hasDanger),
+            gazeIsNatural: settings.attention.getExplicitGaze().kind === "natural",
+            nowMs: now,
+          });
+          settings.attention.setAmbientTarget(ambientOut.lookTarget);
+          ambientCrouchHold = ambientOut.crouchHold;
+          if (ambientOut.moveTo) {
+            delta = ambientOut.moveTo.minus(here);
+            allowHoldStep = Math.hypot(delta.x, delta.z) > 0.7;
+          } else {
+            delta = new Vec3(0, 0, 0);
+          }
+        } else {
+          delta = new Vec3(0, 0, 0);
+        }
+      } else if (mode === "follow") {
         if (!leader) {
           leader = destination.pos.clone();
           leaderAtMs = now;
@@ -310,10 +380,12 @@ export async function moveContinuously(
           const direction = Math.atan2(-change.x, -change.z);
           heading = heading === undefined ? direction : heading + normalizeAngle(direction - heading) * 0.3;
           movingUntil = now + 450;
+          partnerStoppedSinceMs = 0;
           leader = destination.pos.clone();
           leaderAtMs = now;
         } else if (now - leaderAtMs > 250) {
           smoothedVel = smoothedVel.scaled(0.6);
+          if (partnerStoppedSinceMs === 0) partnerStoppedSinceMs = now;
         }
         heading ??= destination.yaw ?? 0;
 
@@ -323,9 +395,50 @@ export async function moveContinuously(
         const comfortMax = loose ? (confined ? 4.8 : 9.5) : confined ? 3.4 : 4.6;
         const comfortMin = 1.15;
 
+        const partnerState: PartnerSpatialState = {
+          pos: destination.pos,
+          yaw: destination.yaw ?? heading,
+          pitch: destination.pitch ?? 0,
+          velocity: smoothedVel,
+          isMoving: partnerMoving,
+          isSneaking: destination.isSneaking,
+          heldItem: destination.heldItem,
+        };
+        const collision = isPredictiveCollisionImminent(here, destination.pos, smoothedVel);
+        const hereInDoorway = isNearDoorwayOrChoke(bot, here.floored());
+        const bRain = bot as unknown as { isRaining?: boolean; rainState?: number; thunderState?: number };
+        const isRaining = Boolean(bRain.isRaining || (bRain.rainState ?? 0) > 0 || (bRain.thunderState ?? 0) > 0);
+        const dimName = String((bot.game as { dimension?: string } | undefined)?.dimension ?? "overworld").toLowerCase();
+        const isOverworld = !dimName.includes("nether") && !dimName.includes("end");
+
+        let eqsResult = null;
+        if (now >= nextEqsAtMs || collision.imminent || hereInDoorway || !eqsCommittedSpot) {
+          eqsResult = evaluateCompanionEqs(bot, {
+            partner: partnerState,
+            spacing: settings.spacing,
+            committedSpot: eqsCommittedSpot,
+            isRaining,
+            isOverworld,
+          });
+          if (eqsResult) {
+            eqsCommittedSpot = eqsResult.pos;
+            if (eqsResult.currentBlocked && eqsCommittedSpot.distanceTo(here) > 0.8) {
+              politeShiftActive = true;
+            } else if (eqsCommittedSpot.distanceTo(here) <= 0.8) {
+              politeShiftActive = false;
+            }
+          }
+          nextEqsAtMs = now + 350;
+        }
+        if (politeShiftActive && (!eqsCommittedSpot || eqsCommittedSpot.distanceTo(here) <= 0.8)) {
+          politeShiftActive = false;
+        }
+
         // Graceful personal space: NEVER bounce backward like repelling magnets at 1.2–1.5m.
         // Only yield gently sideways if crowded inside < 1.05m for > 350ms.
-        if (horizontal < 1.05 && Math.abs(delta.y) < 1.5) {
+        if (horizontal < 1.05 && Math.abs(delta.y) < 1.5 && !collision.imminent) {
+          settings.ambient?.clearActive();
+          settings.attention.clearAmbientTarget();
           if (crowdSinceMs === 0) crowdSinceMs = now;
           if (now - crowdSinceMs > 350) {
             const sideDir = heading + Math.PI / 2;
@@ -339,21 +452,65 @@ export async function moveContinuously(
           crowdSinceMs = 0;
           const listeningBeat =
             !partnerMoving && settings.attention.isInSpeechListeningBeat(now) && horizontal <= comfortMax + 2;
-          if (
-            listeningBeat ||
-            (!partnerMoving &&
-              horizontal >= comfortMin &&
-              horizontal <= comfortMax &&
-              Math.abs(delta.y) < 1.6) ||
-            (loose && partnerMoving && horizontal >= 3.0 && horizontal <= comfortMax * 0.72 && Math.abs(delta.y) < 1.6)
+
+          if ((collision.imminent || hereInDoorway) && eqsCommittedSpot) {
+            // Proactive EQS courtesy: yield laterally 1.5–2.2m early or step clear of doorway choke.
+            settings.ambient?.clearActive();
+            settings.attention.clearAmbientTarget();
+            delta = eqsCommittedSpot.minus(here);
+          } else if (listeningBeat) {
+            settings.ambient?.clearActive();
+            settings.attention.clearAmbientTarget();
+            delta = new Vec3(0, 0, 0);
+          } else if (
+            !partnerMoving &&
+            horizontal >= comfortMin &&
+            horizontal <= comfortMax &&
+            Math.abs(delta.y) < 1.6
           ) {
+            // If current spot occludes partner crosshair or doorway, finish walking smoothly to EQS spot.
+            if (politeShiftActive && eqsCommittedSpot) {
+              settings.ambient?.clearActive();
+              settings.attention.clearAmbientTarget();
+              delta = eqsCommittedSpot.minus(here);
+            } else if (
+              settings.ambient &&
+              ((partnerStoppedSinceMs > 0 && now - partnerStoppedSinceMs >= 3_500) || isRaining)
+            ) {
+              const ambientOut = settings.ambient.update({
+                bot,
+                mode: "follow",
+                anchorPos: destination.pos,
+                partner: partnerState,
+                allowAmbientDrift: Boolean(settings.allowAmbientDrift),
+                hasDanger: Boolean(settings.hasDanger),
+                gazeIsNatural: settings.attention.getExplicitGaze().kind === "natural",
+                nowMs: now,
+              });
+              settings.attention.setAmbientTarget(ambientOut.lookTarget);
+              ambientCrouchHold = ambientOut.crouchHold;
+              delta = ambientOut.moveTo ? ambientOut.moveTo.minus(here) : new Vec3(0, 0, 0);
+            } else {
+              delta = new Vec3(0, 0, 0);
+            }
+          } else if (
+            loose &&
+            partnerMoving &&
+            horizontal >= 3.0 &&
+            horizontal <= comfortMax * 0.72 &&
+            Math.abs(delta.y) < 1.6
+          ) {
+            settings.ambient?.clearActive();
+            settings.attention.clearAmbientTarget();
             delta = new Vec3(0, 0, 0);
           } else {
-            // Velocity-predictive parallel targeting so the bot walks *alongside* the companion.
+            settings.ambient?.clearActive();
+            settings.attention.clearAmbientTarget();
             const leadPos = partnerMoving
               ? destination.pos.plus(smoothedVel.scaled(0.6))
               : destination.pos;
-            const targetPoint = leadPos.plus(companionOffset(heading, settings.spacing));
+            const targetPoint =
+              eqsCommittedSpot ?? leadPos.plus(companionOffset(heading, settings.spacing));
             delta = targetPoint.minus(here);
             // Smooth catch-up pace if far behind an adventuring partner, easing back once close.
             if (horizontal > 10.5 && effectiveGait === "walk") {
@@ -394,6 +551,7 @@ export async function moveContinuously(
                 : 1.05;
       stepping =
         mode === "exit" ||
+        (mode === "hold" && allowHoldStep) ||
         (mode !== "hold" && mode !== "surface" && (distance > stop || Math.abs(delta.y) > 1.6));
       if (!stepping && !["hold", "follow", "surface"].includes(mode))
         return {
@@ -477,11 +635,15 @@ export async function moveContinuously(
         mode === "follow" ? destination : null,
         lastSprintJumpMs,
         now,
+        ambientCrouchHold,
       );
       await delay(50);
     }
     return { ok: false, detail: "Interrupted." };
   } finally {
+    const finalSettings = controls();
+    finalSettings.attention.clearAmbientTarget();
+    finalSettings.ambient?.clearActive();
     if (!cancelled()) bot.clearControlStates();
   }
 }
