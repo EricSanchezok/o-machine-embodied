@@ -17,6 +17,7 @@
 
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { getWeatherState } from "../shared/mineflayer_ext.js";
 
 import {
   type AffordanceKind,
@@ -115,8 +116,8 @@ function isOverworldDimension(bot: Bot): boolean {
 }
 
 function isBotRaining(bot: Bot): boolean {
-  const b = bot as unknown as { isRaining?: boolean; rainState?: number; thunderState?: number };
-  return Boolean(b.isRaining || (b.rainState ?? 0) > 0 || (b.thunderState ?? 0) > 0);
+  const weather = getWeatherState(bot);
+  return weather.isRaining || weather.rainState > 0 || weather.thunderState > 0;
 }
 
 function isUndergroundDark(bot: Bot, pos: Vec3): boolean {

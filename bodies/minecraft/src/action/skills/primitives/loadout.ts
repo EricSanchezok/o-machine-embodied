@@ -14,9 +14,9 @@ import {
   scoreMeleeWeapon,
   scoreRangedWeapon,
   type ArmorSlotKind,
-} from "../../knowledge/combat.js";
-import { ARROW_ITEM_NAMES } from "../../knowledge/items.js";
-import { readCarriedItems } from "../../observation/read/inventory.js";
+} from "../../../knowledge/combat.js";
+import { ARROW_ITEM_NAMES } from "../../../knowledge/items.js";
+import { readCarriedItems } from "../../../observation/read/inventory.js";
 
 const ARMOR_SLOTS: ReadonlyArray<{ slotIndex: number; kind: ArmorSlotKind }> = [
   { slotIndex: 5, kind: "head" },

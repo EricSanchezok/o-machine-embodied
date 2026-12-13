@@ -3,6 +3,7 @@ import { type ActiveExecution, BodyControl, unixNowMs } from "@omachine/body-sdk
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { isNonInterruptibleOptionId } from "../shared/actions.js";
+import { getPathfinderEx } from "../shared/mineflayer_ext.js";
 
 interface Execution {
   owner: "reflex" | "brain" | "cerebellum";
@@ -23,10 +24,7 @@ function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
   try {
     // Only call `setGoal(null)` — calling `pathfinder.stop()` after `setGoal(null)` permanently
     // latches Mineflayer pathfinder's internal `stopPathing = true` until a non-null path completes!
-    const pathfinder = (
-      bot as unknown as { pathfinder?: { setGoal: (goal: unknown) => void } }
-    ).pathfinder;
-    pathfinder?.setGoal(null);
+    getPathfinderEx(bot)?.setGoal?.(null);
   } catch {
     // Ignore stop errors during disconnect.
   }

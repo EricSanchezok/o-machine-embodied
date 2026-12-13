@@ -18,10 +18,15 @@ import {
   isDoorLikeBlock,
   isHandOpenableDoorLike,
   isHandOpenableTrapdoor,
-} from "../../knowledge/blocks.js";
-import { CLIMBABLE_BLOCK_NAMES } from "../../knowledge/mobility.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { delay } from "../../shared/timing.js";
+} from "../../../knowledge/blocks.js";
+import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import {
+  getBlockProperties,
+  getBlockShapes,
+  getPathfinderEx,
+} from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
 
 const { Movements, goals } = pathfinderPkg;
 
@@ -168,9 +173,7 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
 
     const blockBelow = bot.blockAt(new Vec3(floorX, floorY - 1, floorZ));
     if (blockBelow && isDoorLikeBlock(blockBelow.name)) {
-      const [offsetX, offsetZ] = computeDoorClearCenter(
-        (blockBelow as unknown as { shapes?: number[][] }).shapes,
-      );
+      const [offsetX, offsetZ] = computeDoorClearCenter(getBlockShapes(blockBelow));
       node.x = floorX + offsetX;
       node.y = floorY - 1;
       node.z = floorZ + offsetZ;
@@ -179,9 +182,7 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
 
     const blockAtNode = bot.blockAt(new Vec3(floorX, floorY, floorZ));
     if (blockAtNode && isDoorLikeBlock(blockAtNode.name)) {
-      const [offsetX, offsetZ] = computeDoorClearCenter(
-        (blockAtNode as unknown as { shapes?: number[][] }).shapes,
-      );
+      const [offsetX, offsetZ] = computeDoorClearCenter(getBlockShapes(blockAtNode));
       node.x = floorX + offsetX;
       node.z = floorZ + offsetZ;
     }
@@ -210,14 +211,7 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
 
   const onPhysicsTick = () => {
     if (!bot.entity || openingInFlight || latestPath.length === 0) return;
-    const pathfinder = (
-      bot as unknown as {
-        pathfinder?: {
-          isMoving?: () => boolean;
-          movements?: Partial<DoorAwareMovementInstance>;
-        };
-      }
-    ).pathfinder;
+    const pathfinder = getPathfinderEx(bot);
     if (!pathfinder?.isMoving?.()) return;
     if (!pathfinder.movements?.allowOpenClosedDoors) return;
 
@@ -250,9 +244,7 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
           continue;
         }
       }
-      const properties =
-        (block as unknown as { getProperties?: () => Record<string, unknown> }).getProperties?.() ??
-        {};
+      const properties = getBlockProperties(block);
       if (properties["open"]) continue;
 
       const doorKey = `${cell.x},${cell.y},${cell.z}`;
@@ -303,16 +295,10 @@ export async function navigateToGoal(
     isCancelled?: () => boolean;
   } = {},
 ): Promise<boolean> {
-  const pathfinder = (
-    bot as unknown as {
-      pathfinder?: {
-        setMovements: (movements: unknown) => void;
-        setGoal: (goal: unknown, dynamic?: boolean) => void;
-        goto: (goal: unknown) => Promise<void>;
-      };
-    }
-  ).pathfinder;
-  if (!pathfinder || options.isCancelled?.()) return false;
+  const pathfinder = getPathfinderEx(bot);
+  if (!pathfinder?.setMovements || !pathfinder.setGoal || !pathfinder.goto || options.isCancelled?.()) {
+    return false;
+  }
 
   pathfinder.setMovements(
     buildDoorAwareMovements(bot, options.pace ?? "normal", {
@@ -336,7 +322,7 @@ export async function navigateToGoal(
         settled = true;
         cleanup();
         try {
-          pathfinder.setGoal(null);
+          pathfinder.setGoal?.(null);
         } catch {
           // Ignore pathfinder stop errors after disconnect.
         }
@@ -366,7 +352,7 @@ export async function navigateToGoal(
       }, 50);
 
       bot.on("path_update", onPathUpdate as (...args: unknown[]) => void);
-      pathfinder.goto(goal).then(succeed, (error) =>
+      pathfinder.goto!(goal).then(succeed, (error) =>
         fail(error instanceof Error ? error : new Error(String(error))),
       );
     });

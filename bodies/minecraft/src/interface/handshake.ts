@@ -9,6 +9,7 @@
  */
 
 import { querySchema } from "../observation/read/query_params.js";
+import { ATOMIC_ACTION_NAMES, DIRECTIVE_ALLOWED_VERBS } from "../shared/actions.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -195,32 +196,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
         properties: {
           action: {
             type: "string",
-            enum: [
-              "interact",
-              "mount",
-              "dismount",
-              "mine",
-              "place",
-              "craft",
-              "smelt",
-              "chest",
-              "give",
-              "drop",
-              "equip",
-              "use",
-              "move_to",
-              "pearl",
-              "glide",
-              "portal",
-              "window",
-              "look",
-              "defend",
-              "extinguish",
-              "consume",
-              "equip_gear",
-              "recover_corpse",
-              "aid_heal",
-            ],
+            enum: [...ATOMIC_ACTION_NAMES],
             description:
               "Atomic physical action to execute. Includes combat/survival actions ('defend', 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal') and 3D mobility/vehicle/dimension actions: 'mount' (board a nearby boat/raft, minecart, or tamed saddled mount), 'dismount' (clean 1.21.4 sneak dismount, optional reclaim_boat=true), 'pearl' (ballistic Ender Pearl throw onto exact pos), 'glide' (Elytra + safe non-explosive firework flight to pos with chestplate restore), and 'portal' (ignite obsidian frame if unlit and traverse Overworld/Nether/End portal).",
           },
@@ -649,32 +625,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
           uniqueItems: true,
           items: {
             type: "string",
-            enum: [
-              "hold",
-              "follow",
-              "approach",
-              "away",
-              "travel",
-              "collect",
-              "nod",
-              "defend",
-              "interact",
-              "mount",
-              "dismount",
-              "pearl",
-              "glide",
-              "portal",
-              "mine",
-              "place",
-              "craft",
-              "smelt",
-              "chest",
-              "give",
-              "drop",
-              "equip",
-              "use",
-              "window",
-            ],
+            enum: [...DIRECTIVE_ALLOWED_VERBS],
           },
           description:
             "Optional allowlist to restrict actions (e.g. ['hold'] to stand still, or ['follow','approach','away','nod'] for a pure walk). Omit allowed for normal building, gathering, or exploration. Survival actions always remain active.",

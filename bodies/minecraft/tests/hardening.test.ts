@@ -12,10 +12,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
-import { interactWithWorldTarget } from "../src/action/skills/interaction.js";
-import { companionOffset } from "../src/action/skills/locomotion.js";
-import { escapeLava } from "../src/action/skills/survival.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { escapeLava } from "../src/action/skills/combat/survival.js";
+import { interactWithWorldTarget } from "../src/action/skills/logistics/interaction.js";
+import { companionOffset } from "../src/action/skills/mobility/locomotion.js";
 import { performAuthMeHandshake } from "../src/connection/authme.js";
 import { ProfileStore } from "../src/connection/profiles.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";

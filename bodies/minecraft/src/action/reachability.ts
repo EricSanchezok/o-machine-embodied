@@ -10,11 +10,7 @@
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
-
-function formatBlockKey(position: Vec3): string {
-  const floored = position.floored();
-  return `${floored.x},${floored.y},${floored.z}`;
-}
+import { formatBlockKey } from "../shared/coords.js";
 
 export class UnreachableBlocks {
   private readonly expiresByKey = new Map<string, number>();

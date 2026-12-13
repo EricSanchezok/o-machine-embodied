@@ -33,11 +33,7 @@ export const PROJECTILE_PHYSICS_1_21_4: Readonly<Record<string, ProjectilePhysic
   potion: { initialSpeed: 0.5, drag: 0.99, gravity: 0.05, maxTicks: 40 },
 };
 
-/** Java 1.21.4 shield activation delay (5 ticks = 250ms) and axe shield disable (100 ticks = 5s). */
-export const SHIELD_WARMUP_MS = 250;
-export const SHIELD_AXE_DISABLE_MS = 5_000;
-/** Java 1.21.4 creeper fuse duration (30 ticks = 1.5s) and safe fuse-reset radius (>7 blocks). */
-export const CREEPER_FUSE_MS = 1_500;
+/** Java 1.21.4 creeper safe fuse-reset radius (>7 blocks). */
 export const CREEPER_DEFUSE_DISTANCE = 7.4;
 
 export interface BallisticSolution {
@@ -362,7 +358,7 @@ export interface EnchantmentInfo {
  * Extracts normalized enchantment names/levels from either a Mineflayer Item (`item.enchants`),
  * a `readInventory` stack (`enchants: string[]` like `"sharpness 4"`), or raw 1.21.4 component data.
  */
-export function parseItemEnchants(item: {
+function parseItemEnchants(item: {
   enchants?: ReadonlyArray<{ name: string; lvl?: number; level?: number } | string>;
 }): EnchantmentInfo[] {
   const raw = item?.enchants;

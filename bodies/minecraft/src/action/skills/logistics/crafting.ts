@@ -11,23 +11,17 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-import { estimateMaterials } from "../../knowledge/materials.js";
-import { searchAllRecipes, type ServerRecipeRecord } from "../../knowledge/recipes.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { readCarriedItems } from "../../observation/read/inventory.js";
-import { delay } from "../../shared/timing.js";
-import { syncInventoryWithServer, waitForWindowSlotSync } from "../inventory_resync.js";
-import { findNearbyPlacement, placeBlockAtPosition } from "./blocks.js";
-import { approachBlockWithinReach } from "./navigation.js";
+import { estimateMaterials } from "../../../knowledge/materials.js";
+import { searchAllRecipes, type ServerRecipeRecord } from "../../../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
+import { delay } from "../../../shared/timing.js";
+import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
+import { findNearbyPlacement, placeBlockAtPosition } from "../primitives/blocks.js";
+import { approachBlockWithinReach } from "../primitives/navigation.js";
 
 function checkCraftingActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check the inventory before retrying.");
-}
-
-function countItemInWindowPlayerSlots(bot: Bot, itemName: string): number {
-  return readCarriedItems(bot)
-    .filter((item) => item.name === itemName)
-    .reduce((sum, item) => sum + item.count, 0);
 }
 
 /**
@@ -481,7 +475,7 @@ export async function craftRecipeBatches(
     );
   }
 
-  const countBefore = countItemInWindowPlayerSlots(bot, itemName);
+  const countBefore = countInventoryItem(bot, itemName);
   const targetBatches = Math.max(1, batches);
   const useTable = plan.requiresTable ? craftingTableBlock : null;
   const width = useTable ? 3 : 2;
@@ -516,7 +510,7 @@ export async function craftRecipeBatches(
     }
   }
 
-  const countAfter = countItemInWindowPlayerSlots(bot, itemName);
+  const countAfter = countInventoryItem(bot, itemName);
   const delta = Math.max(0, countAfter - countBefore);
   if (craftedBatches > 0 && delta === 0) {
     throw new Error(

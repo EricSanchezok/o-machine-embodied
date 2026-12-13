@@ -1,0 +1,100 @@
+/**
+ * Projection Menu (`projection/menu/mobility.ts`) — Compass exploration, curated gaze targets,
+ * destination travel/driving, boat reclaim, cross-dimension portals, and landmark visits.
+ */
+
+import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta } from "../../shared/coords.js";
+import { coordinate, point, type MenuBuilderContext } from "./context.js";
+
+export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
+  const { view, site, destination, gaze, gazeChoices, act, move } = ctx;
+
+  for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
+    const pos = view.position.offset(dx * 8, 0, dz * 8);
+    move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
+      ref: null,
+      pos,
+    });
+    const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
+    gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
+    // Store pure directional angles for compass gaze so walking past 8 m never triggers a 180° whip.
+    gaze.set(name, { direction: { yaw: Math.atan2(-dx, -dz), pitch: 0 } });
+  }
+  const sights = new Set<string>();
+  for (const { name, pos, ref, distance_m } of view.harvestableResources) {
+    if (distance_m < 2 || sights.has(name) || sights.size >= 8) continue;
+    sights.add(name);
+    const bearing = getCompassDirectionFromDelta(pos.x - view.position.x, pos.z - view.position.z);
+    const id = "see:" + coordinate(pos);
+    gaze.set(id, { pos, ref, block: name });
+    gazeChoices[id] = `Look at the ${name} to the ${bearing}, ${distance_m}m away`;
+  }
+  // Curated salient sights: active stimuli, signs/labels, and explicit directive targets
+  // (never dumping 180 static nearby blocks into every 2Hz gaze choice).
+  for (const stimulus of view.recentStimuli.slice(-3)) {
+    if (!stimulus.pos) continue;
+    const pos = stimulus.pos.floored();
+    const id = "see:stim:" + coordinate(pos);
+    if (gaze.has(id)) continue;
+    gaze.set(id, { pos, ref: null });
+    gazeChoices[id] =
+      `Look toward ${stimulus.label}${stimulus.bearing ? " (" + stimulus.bearing + ")" : ""}${stimulus.distance_m !== null ? " " + stimulus.distance_m + "m" : ""}`;
+  }
+  for (const label of view.worldLabels.slice(0, 3)) {
+    const pos = point(label.pos);
+    const id = "see:label:" + coordinate(pos);
+    if (gaze.has(id)) continue;
+    gaze.set(id, { pos, ref: null });
+    gazeChoices[id] = `Look at sign/label "${label.text.slice(0, 40)}" (${label.distance_m}m)`;
+  }
+  if (site) {
+    const targetPos = point(site);
+    const id = "see:" + coordinate(targetPos);
+    if (!gaze.has(id)) {
+      gaze.set(id, { pos: targetPos, ref: null });
+      gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
+    }
+  }
+  if (destination) {
+    if (view.mobility?.mounted) {
+      act(
+        "drive:" + coordinate(point(destination)),
+        `Drive ${view.mobility.mounted.name} toward ${coordinate(point(destination))}`,
+        { action: "move_to", pos: destination },
+        { pos: point(destination), ref: null },
+      );
+    } else {
+      move(
+        "travel",
+        "visit:" + coordinate(point(destination)),
+        "Go to " + coordinate(point(destination)),
+        { pos: point(destination), ref: null },
+      );
+    }
+  }
+  if (view.mobility?.mounted?.kind === "boat") {
+    act(
+      "dismount:reclaim",
+      `Exit ${view.mobility.mounted.name} and reclaim boat into inventory`,
+      { action: "dismount", reclaim_boat: true },
+    );
+  }
+  for (const portal of view.nearbyPortals ?? []) {
+    const pCoord = coordinate(portal.pos);
+    act(
+      `portal:${pCoord}`,
+      portal.kind === "unlit_nether_frame"
+        ? `Ignite and enter obsidian portal frame @${pCoord} (${portal.distance_m}m)`
+        : `Traverse ${portal.kind} @${pCoord} (${portal.distance_m}m)`,
+      { action: "portal", pos: { x: portal.pos.x, y: portal.pos.y, z: portal.pos.z } },
+      { ref: null, pos: portal.pos },
+    );
+  }
+  for (const landmark of view.landmarks) {
+    if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
+    move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
+      ref: null,
+      pos: landmark.pos,
+    });
+  }
+}

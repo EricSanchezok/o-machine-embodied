@@ -3,7 +3,7 @@ import { Vec3 } from "vec3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AttentionController } from "../src/action/attention.js";
-import { moveContinuously } from "../src/action/skills/locomotion.js";
+import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
 
 afterEach(() => {
   vi.useRealTimers();

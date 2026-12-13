@@ -1,30 +1,253 @@
 import type { Vec3 } from "vec3";
 
-export type AtomicActionName =
-  | "interact"
-  | "dismount"
-  | "mine"
-  | "place"
-  | "craft"
-  | "smelt"
-  | "chest"
-  | "give"
-  | "drop"
-  | "equip"
-  | "use"
-  | "move_to"
-  | "window"
-  | "look"
-  | "defend"
-  | "extinguish"
-  | "consume"
-  | "equip_gear"
-  | "recover_corpse"
-  | "aid_heal"
-  | "mount"
-  | "pearl"
-  | "glide"
-  | "portal";
+/**
+ * Declarative policy specification for one atomic Brain/Cerebellum physical action.
+ * Every downstream list (`handshake.ts` enum, `tools.ts` validation/gating/damage-cancel,
+ * `project.ts` non-locking set, `adapter.ts` respawn survival, `projection/menu/` survival verbs)
+ * derives mechanically from `ATOMIC_ACTION_SPEC` — eliminating multi-file shotgun surgery.
+ */
+export interface AtomicActionSpec {
+  /** Safe to retry immediately without a duplicate-submission reconciliation lock in `WorldProject`. */
+  readonly nonLocking: boolean;
+  /** Whether taking 1 tick of scratch damage cancels an in-flight Brain `act()` call. */
+  readonly cancelOnDamage: boolean;
+  /** Whether pre-commit `checkAction` dialogue watermark gating applies before executing. */
+  readonly dialogueGated: boolean;
+  /** Whether this action is exempt from `params.allowed` stripping and always offered under danger. */
+  readonly survivalAlways: boolean;
+  /** Whether this action intentionally triggers a cross-dimension `respawn` (must survive world transitions). */
+  readonly survivesWorldTransition?: boolean;
+  /**
+   * Optional sort rank inside `set_directive.params.allowed` enum (omit for actions that are
+   * always-on survival verbs or Brain-only atomic utilities like `move_to`/`look`).
+   */
+  readonly directiveAllowedRank?: number;
+}
+
+/**
+ * Single authoritative registry of all atomic `act` verbs.
+ * Key declaration order defines the canonical `act.action` JSON Schema enum order.
+ */
+export const ATOMIC_ACTION_SPEC = {
+  interact: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 20,
+  },
+  mount: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 30,
+  },
+  dismount: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 40,
+  },
+  mine: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 80,
+  },
+  place: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 90,
+  },
+  craft: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 100,
+  },
+  smelt: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 110,
+  },
+  chest: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 120,
+  },
+  give: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 130,
+  },
+  drop: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 140,
+  },
+  equip: {
+    nonLocking: true,
+    cancelOnDamage: true,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 150,
+  },
+  use: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 160,
+  },
+  move_to: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+  },
+  pearl: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 50,
+  },
+  glide: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 60,
+  },
+  portal: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    survivesWorldTransition: true,
+    directiveAllowedRank: 70,
+  },
+  window: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 170,
+  },
+  look: {
+    nonLocking: true,
+    cancelOnDamage: true,
+    dialogueGated: false,
+    survivalAlways: false,
+  },
+  defend: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
+    directiveAllowedRank: 10,
+  },
+  extinguish: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
+  },
+  consume: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
+  },
+  equip_gear: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
+  },
+  recover_corpse: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
+  },
+  aid_heal: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
+  },
+} as const satisfies Record<string, AtomicActionSpec>;
+
+export type AtomicActionName = keyof typeof ATOMIC_ACTION_SPEC;
+
+const ACTION_SPEC_TABLE: Readonly<Record<AtomicActionName, AtomicActionSpec>> = ATOMIC_ACTION_SPEC;
+
+export const ATOMIC_ACTION_NAMES = Object.keys(ATOMIC_ACTION_SPEC) as AtomicActionName[];
+
+export const VALID_ATOMIC_ACTION_SET: ReadonlySet<AtomicActionName> = new Set(ATOMIC_ACTION_NAMES);
+
+export const NON_LOCKING_ACTION_SET: ReadonlySet<string> = new Set(
+  ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].nonLocking),
+);
+
+export const CANCEL_ON_DAMAGE_ACTION_SET: ReadonlySet<AtomicActionName> = new Set(
+  ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].cancelOnDamage),
+);
+
+export const DIALOGUE_GATED_ACTION_SET: ReadonlySet<AtomicActionName> = new Set(
+  ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].dialogueGated),
+);
+
+export const SURVIVES_WORLD_TRANSITION_SET: ReadonlySet<AtomicActionName> = new Set(
+  ATOMIC_ACTION_NAMES.filter((name) => Boolean(ACTION_SPEC_TABLE[name].survivesWorldTransition)),
+);
+
+const CONTINUOUS_DIRECTIVE_VERBS = [
+  "hold",
+  "follow",
+  "approach",
+  "away",
+  "travel",
+  "collect",
+  "nod",
+] as const;
+
+/** Canonical `set_directive.params.allowed` enum derived from continuous modes + `ATOMIC_ACTION_SPEC`. */
+export const DIRECTIVE_ALLOWED_VERBS: readonly string[] = [
+  ...CONTINUOUS_DIRECTIVE_VERBS,
+  ...ATOMIC_ACTION_NAMES.filter(
+    (name) => ACTION_SPEC_TABLE[name].directiveAllowedRank !== undefined,
+  ).sort(
+    (a, b) =>
+      (ACTION_SPEC_TABLE[a].directiveAllowedRank ?? 999) -
+      (ACTION_SPEC_TABLE[b].directiveAllowedRank ?? 999),
+  ),
+];
+
+/** All survival/safety verbs exempt from `params.allowed` stripping in `projection/menu/`. */
+export const SURVIVAL_ACTION_VERBS: ReadonlySet<string> = new Set([
+  "hold",
+  "escape",
+  "surface",
+  "evade",
+  "exit",
+  ...ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].survivalAlways),
+]);
 
 /** Priority tiers enforced by `projection/cerebellum_menu.ts` (Survival > Aid > Assignment > Ambient). */
 export type OptionPriorityTier =

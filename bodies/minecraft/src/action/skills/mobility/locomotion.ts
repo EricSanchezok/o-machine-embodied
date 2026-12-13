@@ -16,24 +16,26 @@ import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
-import { planMacroTerrainRoute } from "../../observation/read/terrain_graph.js";
-import { delay } from "../../shared/timing.js";
-import type { AmbientPresenceController } from "../ambient.js";
-import { AttentionController } from "../attention.js";
+import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import { planMacroTerrainRoute } from "../../../observation/read/terrain_graph.js";
+import { getPathfinderEx, getWeatherState } from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import type { AmbientPresenceController } from "../../ambient.js";
+import { AttentionController } from "../../attention.js";
 import {
   evaluateCompanionEqs,
   isConfinedSpace,
   isNearDoorwayOrChoke,
   isPredictiveCollisionImminent,
   type PartnerSpatialState,
-} from "../eqs.js";
-import { normalizeAngle } from "../kinematics.js";
+} from "../../eqs.js";
+import { normalizeAngle } from "../../kinematics.js";
 import {
   buildDoorAwareMovements,
   normalizeDoorWaypoints,
-} from "./navigation.js";
-import { escapeSuffocation, planRetreatWaypoint } from "./traversal.js";
+} from "../primitives/navigation.js";
+import { planRetreatWaypoint } from "../primitives/traversal_primitives.js";
+import { escapeSuffocation } from "./entrapment.js";
 
 export interface MotionControls {
   gait: string;
@@ -371,8 +373,8 @@ export async function moveContinuously(
         };
         const collision = isPredictiveCollisionImminent(here, destination.pos, smoothedVel);
         const hereInDoorway = isNearDoorwayOrChoke(bot, here.floored());
-        const bRain = bot as unknown as { isRaining?: boolean; rainState?: number; thunderState?: number };
-        const isRaining = Boolean(bRain.isRaining || (bRain.rainState ?? 0) > 0 || (bRain.thunderState ?? 0) > 0);
+        const weather = getWeatherState(bot);
+        const isRaining = weather.isRaining || weather.rainState > 0 || weather.thunderState > 0;
         const dimName = String((bot.game as { dimension?: string } | undefined)?.dimension ?? "overworld").toLowerCase();
         const isOverworld = !dimName.includes("nether") && !dimName.includes("end");
 
@@ -567,13 +569,14 @@ export async function moveContinuously(
               desiredDistance: safeAwayDistance,
             });
             if (retreatTarget) {
-              const route = bot.pathfinder.getPathTo(
-                movements as unknown as pathfinder.Movements,
+              const route = getPathfinderEx(bot)?.getPathTo?.(
+                movements,
                 new pathfinder.goals.GoalNear(retreatTarget.x, retreatTarget.y, retreatTarget.z, 1),
                 20,
               );
-              normalizeDoorWaypoints(bot, route.path);
-              waypoint = pickLookaheadWaypoint(bot, here, route.path) ?? retreatTarget;
+              const path = route?.path ?? [];
+              normalizeDoorWaypoints(bot, path);
+              waypoint = pickLookaheadWaypoint(bot, here, path) ?? retreatTarget;
             } else {
               waypoint = null;
             }
@@ -586,13 +589,14 @@ export async function moveContinuously(
                     allowBridge: false,
                   }).nextRelay
                 : end;
-            const route = bot.pathfinder.getPathTo(
-              movements as unknown as pathfinder.Movements,
+            const route = getPathfinderEx(bot)?.getPathTo?.(
+              movements,
               new pathfinder.goals.GoalNear(goal.x, goal.y, goal.z, 1),
               20,
             );
-            normalizeDoorWaypoints(bot, route.path);
-            waypoint = pickLookaheadWaypoint(bot, here, route.path);
+            const path = route?.path ?? [];
+            normalizeDoorWaypoints(bot, path);
+            waypoint = pickLookaheadWaypoint(bot, here, path);
           }
           replanAt = now + 250;
         }

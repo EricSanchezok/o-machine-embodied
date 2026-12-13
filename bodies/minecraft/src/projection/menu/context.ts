@@ -1,0 +1,363 @@
+/**
+ * Projection Menu Context (`projection/menu/context.ts`) — Shared domain types, builder state,
+ * survival/build-support filtering, and option registration helpers for `projection/menu/*`.
+ */
+
+import type {
+  BodyProjectionContext,
+  BodyProjectionTopic,
+  DecisionAxisSpec,
+  DiscreteOption,
+} from "@omachine/body-sdk";
+import { Vec3 } from "vec3";
+
+import type { NearbyInteractable } from "../../observation/read/sensors.js";
+import {
+  evaluateActiveDanger,
+  type ConnectedWorldSnapshot,
+} from "../../observation/read/snapshot.js";
+import {
+  isNonInterruptibleOptionId,
+  isSurvivalOptionId,
+  SURVIVAL_ACTION_VERBS,
+  type AtomicActionParams,
+  type BlueprintProgress,
+  type OptionPriorityTier,
+} from "../../shared/actions.js";
+import type { NearbyPlayerInfo } from "../salience.js";
+
+export interface ProjectedWorldView
+  extends Omit<ConnectedWorldSnapshot, "players" | "interactables"> {
+  players: NearbyPlayerInfo[];
+  interactables: NearbyInteractable[];
+  recentKeywords: string[];
+  harvestableResources: ConnectedWorldSnapshot["harvestableBlocks"];
+  headings: Record<string, string>;
+  craftableNow: Array<{ item: string; needsTable: boolean; haveCount: number }>;
+  smeltableNow: Array<{ input: string; output: string; haveInput: number }>;
+  blueprintProgress: BlueprintProgress | null;
+  skyMood: string;
+  vantage: string;
+  lastGiftTossAtMs?: number;
+}
+
+export type Target = {
+  ref: string | null;
+  pos: Vec3;
+  block?: string;
+  entity?: number;
+  player?: string;
+};
+
+export type GazeTarget = Target | { direction: { yaw: number; pitch: number } };
+
+export type Operation =
+  | {
+      kind: "move";
+      mode: "exit" | "follow" | "approach" | "away" | "collect" | "travel";
+      target: Target;
+    }
+  | { kind: "hold" | "surface" | "escape" | "evade" | "nod" | "wave" }
+  | { kind: "scaffold_up"; target: Vec3 }
+  | { kind: "scaffold_clear"; target: Vec3 }
+  | { kind: "act"; params: AtomicActionParams };
+
+export const TIER_ORDER: Readonly<Record<OptionPriorityTier, number>> = {
+  survival: 0,
+  aid: 1,
+  assignment_support: 2,
+  assignment_primary: 3,
+  ambient: 4,
+};
+
+export interface ActionChoice {
+  id: string;
+  operation: Operation;
+  target?: Target;
+  urgent: boolean;
+  window?: number;
+  slotItem?: string;
+  blueprintRevision?: number;
+  continuation?: ActionChoice[];
+  once?: boolean;
+  finishAssignment?: boolean;
+  required?: Record<string, number>;
+}
+
+export interface DecisionMenu {
+  actions: Map<string, ActionChoice>;
+  gaze: Map<string, GazeTarget>;
+  axes: DecisionAxisSpec[];
+  topics: Record<string, BodyProjectionTopic>;
+  options: DiscreteOption[];
+  world: number;
+  connection: number;
+  issuedAt: number;
+}
+
+export function point({ x, y, z }: { x: number; y: number; z: number }): Vec3 {
+  return new Vec3(x, y, z);
+}
+
+export function blockCenter(pos: Vec3): Vec3 {
+  return pos.offset(0.5, 0.5, 0.5);
+}
+
+export function coordinate(pos: Vec3): string {
+  return pos.toArray().join(",");
+}
+
+export function makeTopic(
+  summary: string,
+  urgency: BodyProjectionTopic["urgency"] = "normal",
+  haltCerebellum = false,
+): BodyProjectionTopic {
+  return {
+    summary,
+    urgency,
+    halt_cerebellum: haltCerebellum,
+  };
+}
+
+export interface MenuBuilderContext {
+  readonly view: ProjectedWorldView;
+  readonly params: Record<string, unknown>;
+  readonly actions: Map<string, ActionChoice>;
+  readonly options: DiscreteOption[];
+  readonly topics: Record<string, BodyProjectionTopic>;
+  readonly gaze: Map<string, GazeTarget>;
+  readonly gazeChoices: Record<string, string>;
+  readonly optionTiers: Map<string, OptionPriorityTier>;
+  readonly item: string | null;
+  readonly count: number;
+  readonly reserve: Record<string, number>;
+  readonly site: Vec3 | undefined;
+  readonly destination: Vec3 | undefined;
+  readonly allowed: Set<unknown> | null;
+  readonly building: BlueprintProgress | null;
+  readonly dense: boolean;
+  readonly danger: ReturnType<typeof evaluateActiveDanger>;
+  readonly hasDanger: boolean;
+  readonly hasBlueprintMaterialGap: boolean;
+  readonly isActiveBuild: boolean;
+  readonly neededMaterials: Map<string, number>;
+  available(name: string): number;
+  atSite(pos: Vec3): boolean;
+  mutable(pos: Vec3): boolean;
+  add(
+    family: string,
+    id: string,
+    label: string,
+    operation: Operation,
+    target?: Target,
+    urgent?: boolean,
+    tier?: OptionPriorityTier,
+  ): void;
+  act(
+    id: string,
+    label: string,
+    params: AtomicActionParams,
+    target?: Target,
+    urgent?: boolean,
+    tier?: OptionPriorityTier,
+  ): void;
+  move(
+    mode: Extract<Operation, { kind: "move" }>["mode"],
+    id: string,
+    label: string,
+    target: Target,
+    urgent?: boolean,
+    tier?: OptionPriorityTier,
+  ): void;
+}
+
+export function createMenuContext(
+  view: ProjectedWorldView,
+  assignment: BodyProjectionContext | undefined,
+  gazeChoices: Record<string, string>,
+): MenuBuilderContext {
+  const actions = new Map<string, ActionChoice>();
+  const options: DiscreteOption[] = [];
+  const topics: Record<string, BodyProjectionTopic> = {};
+  const gaze = new Map<string, GazeTarget>();
+  const optionTiers = new Map<string, OptionPriorityTier>();
+  const params = (assignment?.params ?? {}) as Record<string, unknown>;
+  const item = typeof params.material === "string" ? params.material : null;
+  const count = typeof params.count === "number" ? params.count : 1;
+  const reserve = (params.reserve ?? {}) as Record<string, number>;
+  const available = (name: string) => (view.inventoryCounts[name] ?? 0) - (reserve[name] ?? 0);
+  const site = params.target as Vec3 | undefined;
+  const destination = (params.destination ?? site) as Vec3 | undefined;
+  const atSite = (pos: Vec3) => !site || pos.equals(site);
+  const protectedCells = (params.protected ?? []) as Vec3[];
+  const mutable = (pos: Vec3) => atSite(pos) && !protectedCells.some((cell) => pos.equals(cell));
+  const allowed = Array.isArray(params.allowed) ? new Set(params.allowed) : null;
+  const building = view.blueprintProgress;
+  const dense = view.interactables.length > 24;
+
+  const danger = evaluateActiveDanger(view);
+  const hasDanger = danger.hasDanger;
+
+  const hasBlueprintMaterialGap = Boolean(
+    building &&
+      Object.entries(building.missing).some(([mat, needed]) => available(mat) < needed),
+  );
+  const isActiveBuild = Boolean(
+    building && params.build_revision !== undefined && params.build_revision === building.revision,
+  );
+  const neededMaterials = new Map<string, number>();
+  if (isActiveBuild && building) {
+    for (const [mat, needed] of Object.entries(building.missing)) {
+      const gap = needed - Math.max(0, available(mat));
+      if (gap > 0) neededMaterials.set(mat, Math.max(neededMaterials.get(mat) ?? 0, gap));
+    }
+  }
+  const untilInventory = (params.until as { inventory?: Record<string, number> } | undefined)
+    ?.inventory;
+  if (untilInventory) {
+    for (const [mat, targetQty] of Object.entries(untilInventory)) {
+      const gap = targetQty - (view.inventoryCounts[mat] ?? 0);
+      if (gap > 0) neededMaterials.set(mat, Math.max(neededMaterials.get(mat) ?? 0, gap));
+    }
+  }
+  if (item) {
+    neededMaterials.set(item, Math.max(neededMaterials.get(item) ?? 0, count));
+  }
+
+  const add: MenuBuilderContext["add"] = (
+    family,
+    id,
+    label,
+    operation,
+    target,
+    urgent = false,
+    tier,
+  ) => {
+    if (actions.has(id)) return;
+    const verb =
+      operation.kind === "act"
+        ? operation.params.action
+        : operation.kind === "move"
+          ? operation.mode
+          : operation.kind === "scaffold_up" || operation.kind === "scaffold_clear"
+            ? "place"
+            : operation.kind;
+    // Survival & immediate-aid options are NEVER stripped by `params.allowed` or `isActiveBuild`.
+    const isSurvivalOption =
+      isSurvivalOptionId(id) ||
+      (id === "dismount" && hasDanger) ||
+      SURVIVAL_ACTION_VERBS.has(verb);
+    // Construction mobility, self-scaffold cleanup, and supply restock/craft remain available
+    // during an active build revision unless explicitly disabled.
+    const isBuildSupportOption =
+      isActiveBuild &&
+      (id.startsWith("build_move:") ||
+        operation.kind === "scaffold_up" ||
+        operation.kind === "scaffold_clear" ||
+        (params.allow_chest_restock !== false &&
+          neededMaterials.size > 0 &&
+          (id.startsWith("inspect:") || id.startsWith("take:"))) ||
+        (neededMaterials.size > 0 && id.startsWith("craft:")));
+    if (allowed && !allowed.has(verb) && !isSurvivalOption && !isBuildSupportOption) {
+      return;
+    }
+    const resolvedTier: OptionPriorityTier =
+      tier ??
+      (isSurvivalOption &&
+      id !== "hold_position" &&
+      id !== "recover_corpse" &&
+      !id.startsWith("aid_heal:")
+        ? "survival"
+        : id.startsWith("aid_heal:") || id === "recover_corpse"
+          ? "aid"
+          : isBuildSupportOption
+            ? "assignment_support"
+            : family === "social" || family === "rest" || id.startsWith("explore:")
+              ? "ambient"
+              : "assignment_primary");
+    optionTiers.set(id, resolvedTier);
+    const choice: ActionChoice = { id, operation, target, urgent };
+    if (operation.kind === "act") {
+      const action = operation.params;
+      if (action.action === "window") {
+        choice.window = view.window?.id;
+        choice.slotItem = view.window?.slots.find((slot) => slot.slot === action.slot)?.item;
+      }
+      choice.finishAssignment = params.once === true && !isSurvivalOption;
+      choice.once =
+        (params.once === true && !isSurvivalOption) ||
+        ["drop", "chest", "window"].includes(action.action);
+      if (
+        (action.target &&
+          ["give", "drop", "equip", "use", "place", "smelt"].includes(action.action)) ||
+        (action.action === "chest" && action.mode === "store")
+      ) {
+        const name = action.target!;
+        choice.required = { [name]: (action.count ?? 1) + (reserve[name] ?? 0) };
+      }
+      if (action.action === "smelt" && action.mode === "collect") delete choice.required;
+      if (action.action === "smelt" && action.fuel) {
+        const fuelReq = (choice.required?.[action.fuel] ?? 0) + 1;
+        choice.required = {
+          ...(choice.required ?? {}),
+          [action.fuel]: Math.max(fuelReq, (reserve[action.fuel] ?? 0) + 1),
+        };
+      }
+      if (action.action === "craft" && action.ingredients) {
+        const req: Record<string, number> = {};
+        for (const [ing, qty] of Object.entries(action.ingredients)) {
+          req[ing] = qty * (action.count ?? 1) + (reserve[ing] ?? 0);
+        }
+        choice.required = req;
+      }
+      if (building && ["place", "mine", "craft"].includes(action.action)) {
+        choice.blueprintRevision = building.revision;
+      }
+    }
+    actions.set(id, choice);
+    options.push({
+      id,
+      label,
+      tags: [family],
+      target_ref: target?.ref ?? undefined,
+      interruptible: !isNonInterruptibleOptionId(id),
+      preempt_hysteresis: urgent,
+    });
+  };
+
+  const act: MenuBuilderContext["act"] = (id, label, actionParams, target, urgent = false, tier) =>
+    add(actionParams.action, id, label, { kind: "act", params: actionParams }, target, urgent, tier);
+
+  const move: MenuBuilderContext["move"] = (mode, id, label, target, urgent = false, tier) =>
+    add("movement", id, label, { kind: "move", mode, target }, target, urgent, tier);
+
+  return {
+    view,
+    params,
+    actions,
+    options,
+    topics,
+    gaze,
+    gazeChoices,
+    optionTiers,
+    item,
+    count,
+    reserve,
+    site,
+    destination,
+    allowed,
+    building,
+    dense,
+    danger,
+    hasDanger,
+    hasBlueprintMaterialGap,
+    isActiveBuild,
+    neededMaterials,
+    available,
+    atSite,
+    mutable,
+    add,
+    act,
+    move,
+  };
+}

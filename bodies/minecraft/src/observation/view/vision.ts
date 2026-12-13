@@ -18,7 +18,7 @@ import WebSocket from "ws";
 
 import { delay } from "../../shared/timing.js";
 import { eyeHeight } from "../read/self.js";
-import { getCompassDirectionFromDelta } from "../read/sensors.js";
+import { getCompassDirectionFromDelta } from "../../shared/coords.js";
 import {
   computeThirdPersonPose,
   type ViewerHandle,

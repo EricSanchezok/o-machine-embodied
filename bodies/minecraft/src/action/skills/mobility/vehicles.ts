@@ -14,8 +14,8 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
-import { isVehicleOrMount } from "../../knowledge/entities.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
+import { isVehicleOrMount } from "../../../knowledge/entities.js";
 import {
   decodeMountMetadataFlags,
   getVehicleControlProfile,
@@ -23,15 +23,26 @@ import {
   isBoatEntityName,
   isBoatItemName,
   isMinecartEntityName,
-} from "../../knowledge/mobility.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { readCarriedItems } from "../../observation/read/inventory.js";
-import { findNearbyDrops } from "../../observation/read/sensors.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import { delay } from "../../shared/timing.js";
-import { aimAnglesImmediate, aimImmediate, normalizeAngle, waitOnePhysicsTick } from "../kinematics.js";
-import type { BlockActionOutcome } from "./blocks.js";
-import { navigateToGoal } from "./navigation.js";
+} from "../../../knowledge/mobility.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { readCarriedItems } from "../../../observation/read/inventory.js";
+import { findNearbyDrops } from "../../../observation/read/sensors.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import {
+  getEntityPhysicsFlags,
+  getMountedVehicle,
+  getRawClient,
+  writeRawPacket,
+} from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import {
+  aimAnglesImmediate,
+  aimImmediate,
+  normalizeAngle,
+  waitOnePhysicsTick,
+} from "../../kinematics.js";
+import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { navigateToGoal } from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -51,13 +62,9 @@ function toNotchianYawDeg(radYaw: number): number {
   return deg > 180 ? deg - 360 : deg;
 }
 
-function getClient(bot: Bot): { write?: (name: string, payload: unknown) => void } | undefined {
-  return (bot as unknown as { _client?: { write?: (name: string, payload: unknown) => void } })._client;
-}
-
 /** Sends exact Java 1.21.4 `player_input` bitflags (with legacy `steer_vehicle` fallback for pre-1.21.2). */
 export function writePlayerInput1214(bot: Bot, inputs: PlayerInput1214): void {
-  const client = getClient(bot);
+  const client = getRawClient(bot);
   if (!client?.write) return;
   const supportsNewInput =
     typeof (bot as { supportFeature?: (f: string) => boolean }).supportFeature === "function"
@@ -97,9 +104,7 @@ export async function dismountVehicle(
     markProgress?: () => void;
   } = {},
 ): Promise<BlockActionOutcome> {
-  const mounted = (bot as unknown as {
-    vehicle?: { id: number; name?: string; position: Vec3; isValid?: boolean } | null;
-  }).vehicle;
+  const mounted = getMountedVehicle(bot);
   if (!mounted) {
     return { ok: true, summary: "Not currently mounted on any vehicle or animal." };
   }
@@ -111,9 +116,6 @@ export async function dismountVehicle(
   // Send exact Java 1.21.4 sneak-dismount pulse: emit BOTH `player_input { shift: true }` (1.21.2+)
   // AND `entity_action { actionId: 0 }` (`start_sneaking`, required by 1.21.4 Paper servers alongside
   // `player_input`) + `bot.setControlState("sneak", true)` so physics ticks never overwrite shift=false!
-  const client = (bot as unknown as {
-    _client?: { write?: (name: string, params: Record<string, unknown>) => void };
-  })._client;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (options.isCancelled?.()) return { ok: false, summary: "Dismount cancelled." };
     try {
@@ -124,7 +126,7 @@ export async function dismountVehicle(
     writePlayerInput1214(bot, { shift: true });
     if (bot.entity) {
       try {
-        client?.write?.("entity_action", {
+        writeRawPacket(bot, "entity_action", {
           entityId: bot.entity.id,
           actionId: 0, // start_sneaking
           jumpBoost: 0,
@@ -142,7 +144,7 @@ export async function dismountVehicle(
     writePlayerInput1214(bot, { shift: false });
     if (bot.entity) {
       try {
-        client?.write?.("entity_action", {
+        writeRawPacket(bot, "entity_action", {
           entityId: bot.entity.id,
           actionId: 1, // stop_sneaking
           jumpBoost: 0,
@@ -152,17 +154,13 @@ export async function dismountVehicle(
       }
     }
     const deadline = Date.now() + 700;
-    while (
-      !options.isCancelled?.() &&
-      Boolean((bot as unknown as { vehicle?: unknown }).vehicle) &&
-      Date.now() < deadline
-    ) {
+    while (!options.isCancelled?.() && Boolean(getMountedVehicle(bot)) && Date.now() < deadline) {
       await delay(40);
     }
-    if (!(bot as unknown as { vehicle?: unknown }).vehicle) break;
+    if (!getMountedVehicle(bot)) break;
   }
 
-  if ((bot as unknown as { vehicle?: unknown }).vehicle) {
+  if (getMountedVehicle(bot)) {
     return {
       ok: false,
       summary: `Sent 1.21.4 shift-dismount for ${mountedName}, but still attached to vehicle.`,
@@ -199,7 +197,6 @@ export async function dismountVehicle(
     await delay(260);
 
     // Collect the dropped boat item back into inventory (swim directly toward floating water drops!).
-    const dropStore = options.store ?? ({ entityRef: () => null } as unknown as ObservationStore);
     const collectDeadline = Date.now() + 2_200;
     try {
       while (!options.isCancelled?.() && Date.now() < collectDeadline && bot.entity) {
@@ -207,13 +204,13 @@ export async function dismountVehicle(
           .filter((i) => isBoatItemName(i.name))
           .reduce((s, i) => s + i.count, 0);
         if (currentBoats > boatsBefore) break;
-        const drops = findNearbyDrops(bot, dropStore, 8).filter(
+        const drops = findNearbyDrops(bot, options.store, 8).filter(
           (d) => !d.item_name || isBoatItemName(d.item_name),
         );
         if (drops.length === 0) break;
         await aimImmediate(bot, drops[0]!.pos.offset(0, 0.2, 0));
         bot.setControlState("forward", true);
-        bot.setControlState("jump", Boolean((bot.entity as { isInWater?: boolean }).isInWater));
+        bot.setControlState("jump", getEntityPhysicsFlags(bot.entity).isInWater);
         await delay(120);
       }
     } finally {
@@ -256,7 +253,7 @@ export async function mountVehicle(
   if (!bot.entity || options.isCancelled()) {
     return { ok: false, summary: "Mount cancelled." };
   }
-  const currentVehicle = (bot as unknown as { vehicle?: { id: number; name?: string } | null }).vehicle;
+  const currentVehicle = getMountedVehicle(bot);
   if (currentVehicle) {
     return {
       ok: true,
@@ -327,14 +324,10 @@ export async function mountVehicle(
   options.onSubmitted?.();
   bot.mount(liveEntity);
   const mountDeadline = Date.now() + 700;
-  while (
-    !options.isCancelled() &&
-    !(bot as unknown as { vehicle?: unknown }).vehicle &&
-    Date.now() < mountDeadline
-  ) {
+  while (!options.isCancelled() && !getMountedVehicle(bot) && Date.now() < mountDeadline) {
     await delay(40);
   }
-  const attached = Boolean((bot as unknown as { vehicle?: unknown }).vehicle);
+  const attached = Boolean(getMountedVehicle(bot));
   options.markProgress?.();
   return attached
     ? {
@@ -539,10 +532,8 @@ export async function driveBoatToTarget(
     markProgress?: () => void;
   },
 ): Promise<BlockActionOutcome> {
-  const client = getClient(bot);
-  const startVehicle = (bot as unknown as {
-    vehicle?: { id: number; name?: string; position: Vec3; yaw?: number } | null;
-  }).vehicle;
+  const client = getRawClient(bot);
+  const startVehicle = getMountedVehicle(bot);
   if (!startVehicle || !isBoatEntityName(startVehicle.name)) {
     return { ok: false, summary: "Not mounted in a boat or raft." };
   }
@@ -561,9 +552,7 @@ export async function driveBoatToTarget(
 
   try {
     while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
-      const vehicle = (bot as unknown as {
-        vehicle?: { id: number; name?: string; position: Vec3; yaw?: number } | null;
-      }).vehicle;
+      const vehicle = getMountedVehicle(bot);
       if (!vehicle) {
         return { ok: false, summary: "Exited boat unexpectedly while crossing." };
       }
@@ -745,10 +734,8 @@ export async function rideMountToTarget(
     markProgress?: () => void;
   },
 ): Promise<BlockActionOutcome> {
-  const client = getClient(bot);
-  const startVehicle = (bot as unknown as {
-    vehicle?: { id: number; name?: string; position: Vec3 } | null;
-  }).vehicle;
+  const client = getRawClient(bot);
+  const startVehicle = getMountedVehicle(bot);
   if (!startVehicle) {
     return { ok: false, summary: "Not currently mounted on a rideable animal or minecart." };
   }
@@ -773,7 +760,7 @@ export async function rideMountToTarget(
     let stalledSinceMs = Date.now();
     try {
       while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
-        const vehicle = (bot as unknown as { vehicle?: { position: Vec3 } | null }).vehicle;
+        const vehicle = getMountedVehicle(bot);
         if (!vehicle) return { ok: true, summary: "Exited minecart." };
         const dist = vehicle.position.distanceTo(destination);
         if (dist <= 3.0) break;
@@ -835,7 +822,7 @@ export async function rideMountToTarget(
 
   try {
     while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
-      const vehicle = (bot as unknown as { vehicle?: { position: Vec3 } | null }).vehicle;
+      const vehicle = getMountedVehicle(bot);
       if (!vehicle) return { ok: false, summary: `Dismounted ${name} unexpectedly.` };
 
       const dx = destination.x + 0.5 - curX;

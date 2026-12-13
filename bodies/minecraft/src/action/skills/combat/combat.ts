@@ -12,25 +12,26 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import {
   CREEPER_DEFUSE_DISTANCE,
   getMobCombatProfile,
   getWeaponAttackCooldownMs,
   solveBallisticLead,
-} from "../../knowledge/combat.js";
-import { findIncomingProjectiles, findNearestHostiles } from "../../observation/read/sensors.js";
-import { readSight } from "../../observation/read/sight.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import { delay } from "../../shared/timing.js";
-import { aimAnglesImmediate, aimImmediate } from "../kinematics.js";
+} from "../../../knowledge/combat.js";
+import { readSight } from "../../../observation/read/sight.js";
+import { findIncomingProjectiles, findNearestHostiles } from "../../../observation/read/threats.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import { getPathfinderEx } from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import { aimAnglesImmediate, aimImmediate } from "../../kinematics.js";
 import {
   equipBestMeleeWeapon,
   equipBestRangedWeapon,
   syncCombatEquipment,
-} from "./loadout.js";
-import { buildDoorAwareMovements } from "./navigation.js";
-import { planRetreatWaypoint, safeDescend } from "./traversal.js";
+} from "../primitives/loadout.js";
+import { buildDoorAwareMovements } from "../primitives/navigation.js";
+import { planRetreatWaypoint, safeDescend } from "../primitives/traversal_primitives.js";
 
 const { goals } = pathfinderPkg;
 
@@ -60,7 +61,7 @@ function getNearbySwellingCreeper(
     if (!e || !e.isValid || e.name !== "creeper") continue;
     const dist = e.position.distanceTo(origin);
     if (dist > radius) continue;
-    const meta = store?.getEntityCombatMeta(e.id);
+    const meta = store?.combat.getEntityCombatMeta(e.id);
     const swelling = (meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited === true;
     if (!swelling && dist > 3.6) continue;
     const elapsed = meta?.creeperSwellSinceMs ? Math.max(0, nowMs - meta.creeperSwellSinceMs) : 0;
@@ -164,14 +165,7 @@ export async function engageHostileBurst(
   },
 ): Promise<boolean> {
   const { entityId, mobName, store, isCancelled, callbacks } = options;
-  const pathfinder = (
-    bot as unknown as {
-      pathfinder?: {
-        setMovements?: (movements: unknown) => void;
-        setGoal: (goal: unknown, dynamic?: boolean) => void;
-      };
-    }
-  ).pathfinder;
+  const pathfinder = getPathfinderEx(bot);
 
   // 1. Immediate fireball deflection reflex (ghast fireballs within melee range).
   if (bot.entity && !isCancelled()) {
@@ -254,7 +248,7 @@ export async function engageHostileBurst(
             if (
               liveProj &&
               bot.inventory.slots[45]?.name === "shield" &&
-              (store?.getItemCooldownRemainingMs("shield") ?? 0) === 0
+              (store?.combat.getItemCooldownRemainingMs("shield") ?? 0) === 0
             ) {
               abortToMelee = true;
               break;
@@ -330,6 +324,7 @@ export async function engageHostileBurst(
     await safeDescend(bot, {
       targetY: Math.floor(targetEntity.position.y),
       preferNear: targetEntity.position,
+      store,
       isCancelled,
       markProgress: callbacks?.markProgress,
     });
@@ -347,7 +342,7 @@ export async function engageHostileBurst(
   const canUseShieldNow = () =>
     !profile.axeBreaksShield &&
     bot.inventory.slots[45]?.name === "shield" &&
-    (store?.getItemCooldownRemainingMs("shield") ?? 0) === 0;
+    (store?.combat.getItemCooldownRemainingMs("shield") ?? 0) === 0;
 
   const setShield = (raise: boolean) => {
     if (raise && !canUseShieldNow()) return;
@@ -375,13 +370,13 @@ export async function engageHostileBurst(
   let followGoalActive = false;
   const ensureFollowGoal = (entity: NonNullable<Bot["entities"][number]>) => {
     if (!followGoalActive) {
-      pathfinder?.setGoal(new goals.GoalFollow(entity, 1.8), true);
+      pathfinder?.setGoal?.(new goals.GoalFollow(entity, 1.8), true);
       followGoalActive = true;
     }
   };
   const clearFollowGoal = () => {
     if (followGoalActive) {
-      pathfinder?.setGoal(null);
+      pathfinder?.setGoal?.(null);
       followGoalActive = false;
     }
   };
@@ -443,7 +438,7 @@ export async function engageHostileBurst(
         bot.setControlState("sprint", true);
         if (retreat) {
           followGoalActive = false;
-          pathfinder?.setGoal(new goals.GoalNear(retreat.x, retreat.y, retreat.z, 1.5), true);
+          pathfinder?.setGoal?.(new goals.GoalNear(retreat.x, retreat.y, retreat.z, 1.5), true);
         }
         creeperHitAndRunRetreatUntilMs = nowMs + 950;
         engagedAnyAction = true;
@@ -458,7 +453,7 @@ export async function engageHostileBurst(
       }
 
       // B. Dynamic 5-tick-aware shield blocking against drawing ranged mobs or inbound projectiles.
-      const meta = store?.getEntityCombatMeta(entityId);
+      const meta = store?.combat.getEntityCombatMeta(entityId);
       const mobDrawingShot = Boolean(
         profile.shieldAgainstAttacks &&
           (meta?.pillagerCharging ||
@@ -562,7 +557,7 @@ export async function engageHostileBurst(
               followGoalActive = false;
               bot.setControlState("forward", false);
               bot.setControlState("sprint", true);
-              pathfinder?.setGoal(new goals.GoalNear(retreat.x, retreat.y, retreat.z, 1.5), true);
+              pathfinder?.setGoal?.(new goals.GoalNear(retreat.x, retreat.y, retreat.z, 1.5), true);
               creeperHitAndRunRetreatUntilMs = Date.now() + 850;
             }
           }
@@ -612,7 +607,7 @@ export async function engageHostileBurst(
       bot.setControlState("right", false);
       bot.setControlState("sprint", false);
       bot.setControlState("jump", false);
-      pathfinder?.setGoal(null);
+      pathfinder?.setGoal?.(null);
     } catch {
       // Ignore disconnect errors.
     }

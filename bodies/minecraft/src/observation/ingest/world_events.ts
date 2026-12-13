@@ -16,7 +16,8 @@ import { isContainerBlock } from "../../knowledge/blocks.js";
 import { getArmorSlotKind } from "../../knowledge/combat.js";
 import { PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
 import { readInventory } from "../read/inventory.js";
-import { detectBiomeName, findNearestHostiles } from "../read/sensors.js";
+import { detectBiomeName } from "../read/sensors.js";
+import { findNearestHostiles } from "../read/threats.js";
 import type { ObservationStore, SalientStimulus } from "../record/store.js";
 
 export interface WorldEventIngestCallbacks {
@@ -56,7 +57,7 @@ export function attachWorldEventIngest(
     const nowMs = unixNowMs();
     const attackerName = source?.name ?? source?.username ?? null;
     if (source && typeof source.id === "number" && source.id !== bot.entity.id) {
-      store.recordCompanionAttack({
+      store.combat.recordCompanionAttack({
         playerUsername: username,
         attackerEntityId: source.id,
         attackerName,
@@ -64,7 +65,7 @@ export function attachWorldEventIngest(
         playerPos: entity.position.clone(),
       });
       if (attackerName && PROVOKABLE_NEUTRAL_MOBS.has(attackerName)) {
-        store.markProvokedNeutral(source.id, 35_000, nowMs);
+        store.combat.markProvokedNeutral(source.id, 35_000, nowMs);
       }
     }
     const lastCue = lastTeammateHurtByPlayerMs.get(username) ?? 0;
@@ -196,7 +197,7 @@ export function attachWorldEventIngest(
     const snap = captureLoadoutSnapshot();
     const total = Object.values(snap.inventory).reduce((acc, n) => acc + n, 0);
     if (total > 0) {
-      store.recordAliveLoadout({ atMs: Date.now(), total, ...snap });
+      store.combat.recordAliveLoadout({ atMs: Date.now(), total, ...snap });
     }
   };
 
@@ -230,7 +231,7 @@ export function attachWorldEventIngest(
       // Paper 1.21.4 and grave plugins (e.g. AxGraves) can send `set_slot` clearing armor/inventory
       // 1-2 packets BEFORE `update_health(0)` fires `death`; picking the 2.5s peak alive loadout
       // preserves all 4 armor slots + offhand + carried items cleanly.
-      const peak = store.getPeakRecentAliveLoadout(nowMs, 2_500);
+      const peak = store.combat.getPeakRecentAliveLoadout(nowMs, 2_500);
       const snap = peak && peak.total > liveTotal ? peak : liveSnap;
       const deathPos = bot.entity.position.floored();
       store.lastDeath = {

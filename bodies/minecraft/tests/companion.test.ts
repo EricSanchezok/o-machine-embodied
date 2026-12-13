@@ -2,13 +2,13 @@
  * Server effects and model preferences require separate live acceptance. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
-import { placeBlockAtPosition, mineTargetBlock } from "../src/action/skills/blocks.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { mineTargetBlock, placeBlockAtPosition } from "../src/action/skills/primitives/blocks.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { companionOffset } from "../src/action/skills/locomotion.js";
-import { transferContainerItems } from "../src/action/skills/containers.js";
+import { transferContainerItems } from "../src/action/skills/logistics/containers.js";
+import { companionOffset } from "../src/action/skills/mobility/locomotion.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
 import { MinecraftSession } from "../src/connection/session.js";
 import { ObservationStore } from "../src/observation/record/store.js";

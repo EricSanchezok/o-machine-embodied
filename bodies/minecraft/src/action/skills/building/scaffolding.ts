@@ -18,13 +18,14 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
-import { isGravityBlock, PREFERRED_SCAFFOLD_MATERIALS } from "../../knowledge/placement.js";
-import { readCarriedItems } from "../../observation/read/inventory.js";
-import type { UnreachableBlocks } from "../reachability.js";
-import { mineTargetBlock, type BlockActionOutcome } from "./blocks.js";
-import { navigateToGoal } from "./navigation.js";
-import { pillarUp, safeDescend } from "./traversal.js";
+import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import { isGravityBlock, PREFERRED_SCAFFOLD_MATERIALS } from "../../../knowledge/placement.js";
+import { readCarriedItems } from "../../../observation/read/inventory.js";
+import { getToolPlugin } from "../../../shared/mineflayer_ext.js";
+import type { UnreachableBlocks } from "../../reachability.js";
+import { mineTargetBlock, type BlockActionOutcome } from "../primitives/blocks.js";
+import { navigateToGoal } from "../primitives/navigation.js";
+import { pillarUp, safeDescend } from "../primitives/traversal_primitives.js";
 
 const { goals } = pathfinderPkg;
 
@@ -325,7 +326,7 @@ export async function executeScaffoldClear(
         if (!steppedOff) continue;
       } else {
         // Safe 1-block controlled descent directly down our own scaffold tower!
-        const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } }).tool;
+        const toolPlugin = getToolPlugin(bot);
         await toolPlugin?.equipForBlock(live).catch(() => {});
         if (options.isCancelled()) break;
         try {

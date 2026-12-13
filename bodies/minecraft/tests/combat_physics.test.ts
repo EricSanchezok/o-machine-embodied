@@ -14,7 +14,7 @@ import {
 } from "../src/knowledge/combat.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
-import { findIncomingProjectiles, findNearestHostiles } from "../src/observation/read/sensors.js";
+import { findIncomingProjectiles, findNearestHostiles } from "../src/observation/read/threats.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
@@ -184,9 +184,9 @@ describe("1.21.4 combat physics, ballistics, gear scoring & packet attribution",
       { entityId: 2, sourceTypeId: 1, sourceCauseId: 11, sourceDirectId: 11 }, // 1-indexed entityId 10 -> 11
       { name: "damage_event", state: "play" },
     );
-    expect(store.isNeutralProvoked(10)).toBe(true);
-    expect(store.getActiveCompanionAttacks()[0]?.playerUsername).toBe("Eric");
-    expect(store.getActiveCompanionAttacks()[0]?.attackerEntityId).toBe(10);
+    expect(store.combat.isNeutralProvoked(10)).toBe(true);
+    expect(store.combat.getActiveCompanionAttacks()[0]?.playerUsername).toBe("Eric");
+    expect(store.combat.getActiveCompanionAttacks()[0]?.attackerEntityId).toBe(10);
 
     // 2. Java 1.21.4 set_cooldown disables shield for 100 ticks (5s).
     client.emit(
@@ -194,7 +194,7 @@ describe("1.21.4 combat physics, ballistics, gear scoring & packet attribution",
       { cooldownGroup: "minecraft:shield", cooldownTicks: 100 },
       { name: "set_cooldown", state: "play" },
     );
-    expect(store.getItemCooldownRemainingMs("shield")).toBeGreaterThan(4_000);
+    expect(store.combat.getItemCooldownRemainingMs("shield")).toBeGreaterThan(4_000);
 
     // 3. Creeper swell_dir metadata dynamically decoded from 1.21.4 registry metadataKeys.
     const swellKey = (registry.entitiesByName.creeper as any).metadataKeys.indexOf("swell_dir");

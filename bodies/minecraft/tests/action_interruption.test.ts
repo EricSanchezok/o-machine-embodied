@@ -2,9 +2,9 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { syncCombatEquipment } from "../src/action/skills/loadout.js";
-import { escapeLava } from "../src/action/skills/survival.js";
-import { friendlyCrouchNod } from "../src/action/skills/social.js";
+import { escapeLava } from "../src/action/skills/combat/survival.js";
+import { syncCombatEquipment } from "../src/action/skills/primitives/loadout.js";
+import { friendlyCrouchNod } from "../src/action/skills/social/social.js";
 
 describe("interrupted motor work", () => {
   it.each([friendlyCrouchNod])("an old timer cannot release a new owner's keys", async (skill) => {

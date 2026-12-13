@@ -40,7 +40,7 @@ export interface SelectedPlacementFace extends PlacementFaceCandidate {
   half?: "top" | "bottom";
 }
 
-export const ALL_PLACEMENT_FACES: readonly PlacementFaceCandidate[] = [
+const ALL_PLACEMENT_FACES: readonly PlacementFaceCandidate[] = [
   { offset: [0, -1, 0], face: [0, 1, 0] },
   { offset: [1, 0, 0], face: [-1, 0, 0] },
   { offset: [-1, 0, 0], face: [1, 0, 0] },
@@ -165,7 +165,7 @@ export type PlacementFamily =
   | "half_oriented"
   | "generic";
 
-export function isWallAttachedBlock(
+function isWallAttachedBlock(
   blockName: string,
   properties: BlockStateProperties = {},
 ): boolean {
@@ -189,7 +189,7 @@ export function isWallAttachedBlock(
   return false;
 }
 
-export function isCeilingAttachedBlock(
+function isCeilingAttachedBlock(
   blockName: string,
   properties: BlockStateProperties = {},
 ): boolean {
@@ -208,7 +208,7 @@ export function isCeilingAttachedBlock(
   return blockName === "spore_blossom" || blockName === "hanging_roots";
 }
 
-export function isFloorRequiredBlock(
+function isFloorRequiredBlock(
   blockName: string,
   properties: BlockStateProperties = {},
 ): boolean {
@@ -243,7 +243,7 @@ export function isGravityBlock(blockName: string): boolean {
   return GRAVITY_BLOCKS_EXACT.has(blockName) || blockName.endsWith("_concrete_powder");
 }
 
-export function isAxisOrientedBlock(blockName: string): boolean {
+function isAxisOrientedBlock(blockName: string): boolean {
   return (
     AXIS_ORIENTED_EXACT.has(blockName) ||
     blockName.endsWith("_log") ||
@@ -253,7 +253,7 @@ export function isAxisOrientedBlock(blockName: string): boolean {
   );
 }
 
-export function isHalfOrientedBlock(blockName: string): boolean {
+function isHalfOrientedBlock(blockName: string): boolean {
   return (
     blockName.endsWith("_stairs") ||
     blockName.endsWith("_slab") ||

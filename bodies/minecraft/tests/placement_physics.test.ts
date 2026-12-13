@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
-import { placeBlockAtPosition } from "../src/action/skills/blocks.js";
+import { placeBlockAtPosition } from "../src/action/skills/primitives/blocks.js";
 import {
   blockToInventoryItemName,
   classifyPlacementFamily,

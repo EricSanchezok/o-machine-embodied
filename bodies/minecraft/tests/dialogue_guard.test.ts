@@ -5,8 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
-import { resolveWhisperCommand } from "../src/action/skills/chat.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { resolveWhisperCommand } from "../src/action/skills/social/chat.js";
 import { BodyReporter } from "../src/interface/reporting.js";
 import {
   isAnyWhisperLine,

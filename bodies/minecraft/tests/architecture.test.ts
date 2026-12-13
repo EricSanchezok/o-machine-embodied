@@ -1,5 +1,5 @@
 /**
- * Automated POMDP architecture boundary & acyclicity gate for `@omachine/body-minecraft`.
+ * Automated POMDP architecture boundary, acyclicity & anti-rot gate for `@omachine/body-minecraft`.
  *
  * Enforces:
  * 1. Every `.ts` file in `src/` lives strictly inside an approved POMDP directory or root entrypoint.
@@ -7,8 +7,13 @@
  * 3. Intra-module isolation rules:
  *    - `observation/decode/*` cannot import `observation/{ingest,record,read,view}/*`.
  *    - `action/skills/*` cannot import `action/arbiter.ts`.
+ *    - `action/skills/primitives/*` (strict Tier-0) cannot import Tier-1/Tier-2 skill subdirs.
  *    - `policy/reflex/*`, `policy/cerebellum/*`, and `policy/brain/*` cannot import each other.
  * 4. Zero circular dependencies across the full source graph.
+ * 5. Zero live world queries inside static `knowledge/*`.
+ * 6. Zero hidden `.__*` monkey-patches on runtime objects in business code.
+ * 7. Business module size ceiling (<= 960 lines; standalone HTML/Three.js viewer bundles exempted).
+ * 8. Single-source `ATOMIC_ACTION_SPEC` stays 1:1 synchronized with `buildHandshake()` enums.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -16,12 +21,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { buildHandshake } from "../src/interface/handshake.js";
+import { ATOMIC_ACTION_NAMES, DIRECTIVE_ALLOWED_VERBS } from "../src/shared/actions.js";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.resolve(__dirname, "../src");
 
 const ALLOWED_ROOT_FILES = new Set(["index.ts", "main.ts"]);
 
 // Exact whitelist of allowed directory prefixes (relative to `src/`).
+// Loose flat files directly under `action/skills` are forbidden — every skill belongs to a domain subdir.
 const ALLOWED_DIRECTORIES = new Set([
   "shared",
   "knowledge",
@@ -32,12 +41,32 @@ const ALLOWED_DIRECTORIES = new Set([
   "observation/read",
   "observation/view",
   "projection",
+  "projection/menu",
   "action",
-  "action/skills",
+  "action/skills/primitives",
+  "action/skills/mobility",
+  "action/skills/combat",
+  "action/skills/building",
+  "action/skills/logistics",
+  "action/skills/social",
   "policy/reflex",
   "policy/cerebellum",
   "policy/brain",
   "interface",
+]);
+
+const HIGHER_TIER_SKILL_PREFIXES = [
+  "action/skills/mobility/",
+  "action/skills/combat/",
+  "action/skills/building/",
+  "action/skills/logistics/",
+  "action/skills/social/",
+];
+
+const BUSINESS_MODULE_LINE_CEILING = 960;
+const VIEWER_BUNDLE_EXEMPTIONS = new Set([
+  "observation/view/viewer.ts",
+  "observation/view/viewer_client_script.ts",
 ]);
 
 // POMDP module dependency matrix (allowed target top-level modules per source top-level module).
@@ -105,7 +134,7 @@ function extractInternalImports(filePath: string): string[] {
   return [...new Set(imports)].sort();
 }
 
-describe("Minecraft Body POMDP architecture boundaries", () => {
+describe("Minecraft Body POMDP architecture boundaries & anti-rot gates", () => {
   const allFiles = collectTypeScriptFiles(SRC_ROOT);
   const importGraph = new Map<string, string[]>();
   for (const file of allFiles) {
@@ -125,7 +154,7 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
     expect(misplaced).toEqual([]);
   });
 
-  it("enforces the POMDP dependency matrix and intra-module boundaries", () => {
+  it("enforces the POMDP dependency matrix, Tier-0 unidirectionality, and intra-module boundaries", () => {
     const violations: string[] = [];
     for (const [sourceFile, targets] of importGraph.entries()) {
       const sourceMod = getTopModule(sourceFile);
@@ -167,6 +196,15 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
               `${sourceFile} -> ${targetFile} (policy/${sourcePolicy} cannot import policy/${targetPolicy})`,
             );
           }
+        }
+        // Rule 4: strict Tier-0 unidirectionality (`action/skills/primitives/*` never imports Tier-1/Tier-2 skills).
+        if (
+          sourceFile.startsWith("action/skills/primitives/") &&
+          HIGHER_TIER_SKILL_PREFIXES.some((prefix) => targetFile.startsWith(prefix))
+        ) {
+          violations.push(
+            `${sourceFile} -> ${targetFile} (Tier-0 primitives cannot import higher-tier skills)`,
+          );
         }
       }
     }
@@ -213,5 +251,56 @@ describe("Minecraft Body POMDP architecture boundaries", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it("forbids hidden ad-hoc monkey-patch properties (.__*) on runtime objects in business code", () => {
+    const violations: string[] = [];
+    const monkeyPatchPattern = /\.__[A-Za-z][A-Za-z0-9_]*/g;
+    for (const file of allFiles) {
+      const relPath = getRelativeSourcePath(file);
+      // Browser-injected Three.js DOM hooks in `viewer_client_script.ts` & `vision.ts` are page globals, not bot state.
+      if (
+        relPath === "observation/view/viewer_client_script.ts" ||
+        relPath === "observation/view/vision.ts"
+      ) {
+        continue;
+      }
+      const source = readFileSync(file, "utf8");
+      const matches = source.match(monkeyPatchPattern);
+      if (matches && matches.length > 0) {
+        violations.push(`${relPath}: ${[...new Set(matches)].join(", ")}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it(`keeps every business source module within the ${BUSINESS_MODULE_LINE_CEILING}-line complexity ceiling`, () => {
+    const oversized: string[] = [];
+    for (const file of allFiles) {
+      const relPath = getRelativeSourcePath(file);
+      if (VIEWER_BUNDLE_EXEMPTIONS.has(relPath)) continue;
+      const lines = readFileSync(file, "utf8").split("\n").length;
+      if (lines > BUSINESS_MODULE_LINE_CEILING) {
+        oversized.push(`${relPath} (${lines} lines > ${BUSINESS_MODULE_LINE_CEILING})`);
+      }
+    }
+    expect(oversized).toEqual([]);
+  });
+
+  it("keeps ATOMIC_ACTION_SPEC 1:1 synchronized with buildHandshake() tool & directive enums", () => {
+    const handshake = buildHandshake("minecraft");
+    const actTool = handshake.domain_tools.find((tool) => tool.name === "act");
+    expect(actTool).toBeDefined();
+    const actActionProp = (
+      actTool!.params_schema as { properties?: { action?: { enum?: string[] } } }
+    ).properties?.action;
+    expect(actActionProp?.enum).toEqual([...ATOMIC_ACTION_NAMES]);
+
+    const directiveAllowedEnum = (
+      handshake.directive_params_schema as {
+        properties?: { allowed?: { items?: { enum?: string[] } } };
+      }
+    )?.properties?.allowed?.items?.enum;
+    expect(directiveAllowedEnum).toEqual([...DIRECTIVE_ALLOWED_VERBS]);
   });
 });

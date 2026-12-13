@@ -9,15 +9,15 @@
 
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import {
   blockToInventoryItemName,
   matchesExpectedBlockState,
   selectPlacementFace,
-} from "../../knowledge/placement.js";
-import { countInventoryItem } from "../../observation/read/sensors.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import type { BlueprintProgress } from "../../shared/actions.js";
+} from "../../../knowledge/placement.js";
+import { countInventoryItem } from "../../../observation/read/inventory.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import type { BlueprintProgress } from "../../../shared/actions.js";
 import { lintBlueprint, type BlueprintLintReport } from "./blueprint_linter.js";
 import {
   compileBlueprintDesign,
@@ -27,7 +27,7 @@ import {
 } from "./building_compiler.js";
 import { parseScaffoldCoordKey, scaffoldCoordKey } from "./scaffolding.js";
 
-export { blockToInventoryItemName } from "../../knowledge/placement.js";
+export { blockToInventoryItemName } from "../../../knowledge/placement.js";
 export type { BlueprintLintReport } from "./blueprint_linter.js";
 export type { BlueprintDefinition, DesignInput, VoxelSpec } from "./building_compiler.js";
 

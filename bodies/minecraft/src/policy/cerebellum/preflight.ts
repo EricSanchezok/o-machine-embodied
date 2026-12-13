@@ -9,7 +9,7 @@
 
 import type { BodyProjectionContext } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
-import type { BlueprintBuilder } from "../../action/skills/building.js";
+import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { ActionChoice } from "../../projection/cerebellum_menu.js";

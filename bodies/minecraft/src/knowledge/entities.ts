@@ -38,21 +38,15 @@ export const PROVOKABLE_NEUTRAL_MOBS = new Set([
   "cave_spider",
 ]);
 
-/** Backward-aligned alias for non-spider neutral mobs skipped until provoked. */
-export const NEUTRAL_MOB_NAMES = new Set([
-  "enderman",
-  "zombified_piglin",
-  "piglin",
-  "iron_golem",
-  "wolf",
-  "bee",
-  "polar_bear",
-  "panda",
-  "dolphin",
-  "llama",
-  "trader_llama",
-  "goat",
-]);
+const NOCTURNAL_SPIDER_MOBS = new Set(["spider", "cave_spider"]);
+
+/**
+ * Returns true for neutral mobs that remain peaceful until provoked (excluding nocturnal spiders
+ * which turn hostile in low light on their own). Derived directly from `PROVOKABLE_NEUTRAL_MOBS`.
+ */
+export function isPassivelyNeutralMob(entityName: string): boolean {
+  return PROVOKABLE_NEUTRAL_MOBS.has(entityName) && !NOCTURNAL_SPIDER_MOBS.has(entityName);
+}
 
 /** Airborne hostile / combat projectile entity names tracked in 360° observation. */
 export const PROJECTILE_ENTITY_NAMES = new Set([
@@ -71,7 +65,7 @@ export const PROJECTILE_ENTITY_NAMES = new Set([
 ]);
 
 /** Non-mob hazardous transient entities (primed TNT, evoker fangs, lingering clouds). */
-export const HAZARD_ENTITY_NAMES = new Set(["tnt", "evoker_fangs", "area_effect_cloud"]);
+const HAZARD_ENTITY_NAMES = new Set(["tnt", "evoker_fangs", "area_effect_cloud"]);
 
 /** Hostile mobs with ranged, beam, trident, or sonic attacks requiring shield/cover tactics. */
 export const RANGED_HOSTILE_NAMES = new Set([
@@ -104,7 +98,7 @@ const RIDEABLE_ANIMAL_NAMES = new Set([
   "happy_ghast",
 ]);
 
-export const ANIMAL_BREEDING_ITEMS: Readonly<Record<string, readonly string[]>> = {
+const ANIMAL_BREEDING_ITEMS: Readonly<Record<string, readonly string[]>> = {
   cow: ["wheat"],
   mooshroom: ["wheat"],
   sheep: ["wheat"],

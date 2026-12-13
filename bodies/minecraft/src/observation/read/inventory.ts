@@ -1,3 +1,6 @@
+import type { Bot } from "mineflayer";
+
+import { scoreMeleeWeapon } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import {
   extractItemRichInfo,
@@ -5,7 +8,6 @@ import {
   type ServerItemRegistries,
 } from "../decode/items.js";
 import type { InventoryRecord } from "../record/inventory.js";
-import type { Bot } from "mineflayer";
 
 /** A container's last 36 player slots map to inventory slots 9–44. Do not count both copies. */
 export function readPlayerSlots(bot: Bot) {
@@ -46,6 +48,44 @@ export function readCarriedItems(bot: Bot) {
   return readPlayerSlots(bot)
     .slice(9, 45)
     .filter((item): item is NonNullable<typeof item> => item != null);
+}
+
+/** Counts carried items of `itemName` cleanly whether a container window is open or closed. */
+export function countInventoryItem(bot: Bot, itemName: string): number {
+  return readCarriedItems(bot)
+    .filter((item) => item.name === itemName)
+    .reduce((total, item) => total + item.count, 0);
+}
+
+export function findBestWeaponName(
+  bot: Bot,
+  inventoryItems: readonly {
+    name: string;
+    enchants?: ReadonlyArray<{ name: string; lvl?: number; level?: number } | string>;
+  }[] = readCarriedItems(bot),
+  targetMobName?: string,
+): string | null {
+  let best: { name: string; score: number } | null = null;
+  for (const item of inventoryItems) {
+    const score = scoreMeleeWeapon(item, targetMobName);
+    if (score > 0 && (!best || score > best.score)) {
+      best = { name: item.name, score };
+    }
+  }
+  return best?.name ?? null;
+}
+
+export function findBestPickaxeInfo(
+  inventoryItems: readonly ItemRichInfo[],
+): { name: string; durabilityPct: number | null } | null {
+  const materialTiers = ["netherite", "diamond", "iron", "stone", "golden", "wooden"];
+  for (const tier of materialTiers) {
+    const pickaxe = inventoryItems.find((item) => item.name === `${tier}_pickaxe`);
+    if (pickaxe) {
+      return { name: pickaxe.name, durabilityPct: pickaxe.durability_pct ?? null };
+    }
+  }
+  return null;
 }
 
 /** An accepted slot update takes precedence over predictions in Mineflayer's open window. */

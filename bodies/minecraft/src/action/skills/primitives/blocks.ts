@@ -19,20 +19,21 @@ import {
   isLogBlock,
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
-} from "../../knowledge/blocks.js";
+} from "../../../knowledge/blocks.js";
 import {
   blockToInventoryItemName,
   computePlacementLookAngles,
   HORIZONTAL_DIRECTIONS,
   matchesExpectedBlockState,
   selectPlacementFace,
-} from "../../knowledge/placement.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { isWildTreeLog } from "../../observation/read/sensors.js";
-import { delay } from "../../shared/timing.js";
-import { syncInventoryWithServer } from "../inventory_resync.js";
-import { aimAnglesImmediate, waitOnePhysicsTick } from "../kinematics.js";
-import type { UnreachableBlocks } from "../reachability.js";
+} from "../../../knowledge/placement.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { isWildTreeLog } from "../../../observation/read/sensors.js";
+import { getPathfinderEx, getToolPlugin } from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import { syncInventoryWithServer } from "../../inventory_resync.js";
+import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
+import type { UnreachableBlocks } from "../../reachability.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
@@ -537,15 +538,12 @@ export async function equipBestToolForBlock(
   bot: Bot,
   block: NonNullable<ReturnType<Bot["blockAt"]>>,
 ): Promise<void> {
-  const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } })
-    .tool;
+  const toolPlugin = getToolPlugin(bot);
   if (toolPlugin) {
     await toolPlugin.equipForBlock(block).catch(() => {});
     return;
   }
-  const best = (
-    bot.pathfinder as unknown as { bestHarvestTool?: (b: unknown) => unknown } | undefined
-  )?.bestHarvestTool?.(block);
+  const best = getPathfinderEx(bot)?.bestHarvestTool?.(block);
   if (best) {
     await bot.equip(best as Parameters<Bot["equip"]>[0], "hand").catch(() => {});
   }
@@ -567,8 +565,7 @@ export async function mineTargetBlock(
   const { isCancelled, unreachable } = options;
   const targetName = options.target?.trim();
   const shouldReplant = options.replant === true;
-  const toolPlugin = (bot as unknown as { tool?: { equipForBlock: (b: unknown) => Promise<void> } })
-    .tool;
+  const toolPlugin = getToolPlugin(bot);
 
   const missing = {
     ok: false,

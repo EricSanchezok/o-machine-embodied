@@ -64,7 +64,7 @@ function blockDetails(bot: Bot, block: Block, position: Vec3, store: Observation
   const column = store.columns.get(Math.floor(position.x / 16) + "," + Math.floor(position.z / 16));
   const properties = block.getProperties?.();
   const { light, skyLight } = readLight(bot, store, position, block);
-  const entity = (block as unknown as { entity?: unknown }).entity;
+  const entity = (block as Block & { entity?: unknown }).entity;
   return {
     state_id: block.stateId,
     biome: column?.biomes ? detectBiomeName(bot, position, store) : null,

@@ -12,30 +12,24 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { isFurnaceBlock } from "../../knowledge/blocks.js";
+import { isFurnaceBlock } from "../../../knowledge/blocks.js";
 import {
   getFuelBurnItems,
   getSmeltOutput,
   isSmeltableInFurnaceType,
   pickBestFuelInInventory,
-} from "../../knowledge/items.js";
-import type { ServerRecipeRecord } from "../../knowledge/recipes.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { readCarriedItems } from "../../observation/read/inventory.js";
-import type { AtomicActionParams } from "../../shared/actions.js";
-import { delay } from "../../shared/timing.js";
-import { waitForWindowSlotSync } from "../inventory_resync.js";
-import type { BlockActionOutcome } from "./blocks.js";
-import { approachBlockWithinReach } from "./navigation.js";
+} from "../../../knowledge/items.js";
+import type { ServerRecipeRecord } from "../../../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
+import type { AtomicActionParams } from "../../../shared/actions.js";
+import { delay } from "../../../shared/timing.js";
+import { waitForWindowSlotSync } from "../../inventory_resync.js";
+import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { approachBlockWithinReach } from "../primitives/navigation.js";
 
 function checkFurnaceActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check the furnace before retrying.");
-}
-
-function countOpenPlayerItem(bot: Bot, itemName: string): number {
-  return readCarriedItems(bot)
-    .filter((item) => item.name === itemName)
-    .reduce((sum, item) => sum + item.count, 0);
 }
 
 /**
@@ -123,14 +117,14 @@ export async function operateFurnace(
         };
       }
       const outputName = output.name;
-      const before = countOpenPlayerItem(bot, outputName);
+      const before = countInventoryItem(bot, outputName);
       const expectedMin = output.count;
       onSubmitted?.();
       await furnace.takeOutput();
       await waitForWindowSlotSync(bot, furnace.id, 220);
       checkFurnaceActive(isCancelled);
       markProgress?.();
-      const received = countOpenPlayerItem(bot, outputName) - before;
+      const received = countInventoryItem(bot, outputName) - before;
       // An active furnace can finish +1 item mid-take; accept received >= expectedMin cleanly.
       const ok = received >= expectedMin;
       return {
@@ -161,7 +155,7 @@ export async function operateFurnace(
     const carried = readCarriedItems(bot);
     const fuel = pickBestFuelInInventory(bot, params.fuel, carried);
     const source = registry.itemsByName[target];
-    if (!source || countOpenPlayerItem(bot, target) < count) {
+    if (!source || countInventoryItem(bot, target) < count) {
       throw new Error("Insufficient input.");
     }
     if (!snapshot.fuel && !snapshot.burning) {
@@ -171,7 +165,7 @@ export async function operateFurnace(
       const burnItemsPerFuel = getFuelBurnItems(fuel);
       if (burnItemsPerFuel <= 0) throw new Error(`'${fuel}' is not valid furnace fuel.`);
       const fuelNeeded = Math.ceil(count / burnItemsPerFuel);
-      if (countOpenPlayerItem(bot, fuel) < fuelNeeded + (fuel === target ? count : 0)) {
+      if (countInventoryItem(bot, fuel) < fuelNeeded + (fuel === target ? count : 0)) {
         throw new Error("Insufficient fuel.");
       }
       onSubmitted?.();

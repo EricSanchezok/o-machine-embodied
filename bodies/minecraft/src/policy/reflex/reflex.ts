@@ -4,7 +4,7 @@ import {
   executeMlgFallSave,
   startAscent,
   startImminentShieldBrace,
-} from "../../action/skills/survival.js";
+} from "../../action/skills/combat/survival.js";
 import { readBodyVolume, readBreathing } from "../../observation/read/self.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import {
@@ -12,6 +12,7 @@ import {
   projectImminentImpactBraceInput,
   projectReflexInput,
 } from "../../projection/reflex.js";
+import { getEntityPhysicsFlags, getMountedVehicle } from "../../shared/mineflayer_ext.js";
 
 // ~2s oxygen margin before drowning damage starts, covering 1–8 block ascents and 1s drowning cadence.
 const CRITICAL_AIR_TICKS = 40;
@@ -65,7 +66,7 @@ export class BreathingReflex {
     }
     if (
       !arbiter.control.allowsLocalProtection ||
-      (bot as Bot & { vehicle?: unknown }).vehicle ||
+      getMountedVehicle(bot) ||
       bot.isSleeping
     ) {
       this.ascent?.release("cancelled");
@@ -157,7 +158,7 @@ export class LocalProtectionCoordinator {
     const entity = bot.entity;
 
     // Track airborne fall apex cleanly for exact drop-height estimation.
-    if (!entity || entity.onGround || (entity as { isInWater?: boolean }).isInWater || bot.health <= 0) {
+    if (!entity || entity.onGround || getEntityPhysicsFlags(entity).isInWater || bot.health <= 0) {
       this.fallPeakY = null;
     } else {
       const y = entity.position.y;
@@ -187,7 +188,7 @@ export class LocalProtectionCoordinator {
 
     // 1. Lethal High-Fall MLG Cushion Reflex (highest urgency).
     if (!this.fallSaveInFlight && !arbiter.isReflexActive() && now >= this.fallCushionCooldownUntilMs) {
-      const fallInput = projectFallCushionInput(bot, this.fallPeakY);
+      const fallInput = projectFallCushionInput(bot, this.fallPeakY, store);
       if (fallInput.triggered && fallInput.landingGroundPos) {
         let cancelled = false;
         const release = arbiter.startReflex(bot, "mlg_fall_cushion", () => () => {

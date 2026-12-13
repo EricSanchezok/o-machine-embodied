@@ -7,8 +7,8 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { syncCombatEquipment } from "../src/action/skills/loadout.js";
-import { consumeSurvivalItem, extinguishSelf, recoverCorpse } from "../src/action/skills/survival.js";
+import { consumeSurvivalItem, extinguishSelf, recoverCorpse } from "../src/action/skills/combat/survival.js";
+import { syncCombatEquipment } from "../src/action/skills/primitives/loadout.js";
 import { WorldProject } from "../src/interface/project.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { attachWorldEventIngest } from "../src/observation/ingest/world_events.js";
@@ -122,7 +122,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
       position: new Vec3(0, 64, -3.5),
       velocity: new Vec3(0, 0, 0),
     };
-    store.updateEntityCombatMeta(99, { creeperSwellDir: 1, creeperSwellSinceMs: 1_000 }, 1_000);
+    store.combat.updateEntityCombatMeta(99, { creeperSwellDir: 1, creeperSwellSinceMs: 1_000 }, 1_000);
 
     const coordinator = new LocalProtectionCoordinator(arbiter, store);
     coordinator.update(bot, 1_100);
@@ -344,8 +344,8 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
 
     // Emit alive health tick so peak alive loadout ring caches the full equipped gear.
     (bot as unknown as EventEmitter).emit("health");
-    expect(store.getPeakRecentAliveLoadout()?.armor.head?.name).toBe("diamond_helmet");
-    expect(store.getPeakRecentAliveLoadout()?.offhand?.name).toBe("shield");
+    expect(store.combat.getPeakRecentAliveLoadout()?.armor.head?.name).toBe("diamond_helmet");
+    expect(store.combat.getPeakRecentAliveLoadout()?.offhand?.name).toBe("shield");
 
     // Simulate Paper 1.21.4 + AxGraves sending `set_slot` clearing slots 5..44 WHILE `health` is still 20!
     for (let i = 0; i < 45; i++) bot.inventory.slots[i] = null;

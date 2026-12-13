@@ -11,26 +11,20 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { isContainerBlock } from "../../knowledge/blocks.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { extractItemRichInfo } from "../../observation/decode/items.js";
-import { readCarriedItems } from "../../observation/read/inventory.js";
-import { summarizeOpenWindow } from "../../observation/read/scans.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import type { WorldRecord } from "../../observation/record/world_record.js";
-import { syncInventoryWithServer, waitForWindowSlotSync } from "../inventory_resync.js";
-import type { UnreachableBlocks } from "../reachability.js";
-import { type BlockActionOutcome, findReachableBlocks } from "./blocks.js";
-import { approachBlockWithinReach } from "./navigation.js";
+import { isContainerBlock } from "../../../knowledge/blocks.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { extractItemRichInfo } from "../../../observation/decode/items.js";
+import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
+import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import type { WorldRecord } from "../../../observation/record/world_record.js";
+import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
+import type { UnreachableBlocks } from "../../reachability.js";
+import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
+import { approachBlockWithinReach } from "../primitives/navigation.js";
 
 function checkContainerActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check the container before retrying.");
-}
-
-function countOpenPlayerItem(bot: Bot, itemName: string): number {
-  return readCarriedItems(bot)
-    .filter((item) => item.name === itemName)
-    .reduce((sum, item) => sum + item.count, 0);
 }
 
 /**
@@ -121,7 +115,7 @@ export async function transferContainerItems(
     let movedCount = 0;
     if (mode !== "inspect") {
       if (!itemName) throw new Error("Choose an item to store or take.");
-      const inventoryBefore = countOpenPlayerItem(bot, itemName);
+      const inventoryBefore = countInventoryItem(bot, itemName);
       const containerBefore = openContainer
         .containerItems()
         .filter((it) => it.name === itemName)
@@ -141,7 +135,7 @@ export async function transferContainerItems(
       else await openContainer.withdraw(stack.type, null, amount);
       const expected = depositing ? amount : -amount;
       const readDeltas = () => ({
-        inventoryChange: countOpenPlayerItem(bot, itemName) - inventoryBefore,
+        inventoryChange: countInventoryItem(bot, itemName) - inventoryBefore,
         containerChange:
           openContainer
             .containerItems()
@@ -274,7 +268,7 @@ export async function interactWithOpenWindow(
     return {
       ok: true,
       summary: `Open window '${windowSummary.title}' (${windowSummary.slots.length} non-empty slot(s)).`,
-      data: windowSummary as unknown as Record<string, unknown>,
+      data: { ...windowSummary },
     };
   }
   if (["click", "right_click", "quick_move"].includes(mode)) {

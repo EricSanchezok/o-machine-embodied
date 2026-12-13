@@ -11,6 +11,7 @@
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
+import { formatBlockKey } from "../../shared/coords.js";
 
 const MAX_PLAYER_LANDMARKS = 64;
 
@@ -36,11 +37,6 @@ export interface ContainerRecord {
   pos: Vec3;
   items: Record<string, number>;
   updatedAtMs: number;
-}
-
-function formatBlockKey(position: Vec3): string {
-  const floored = position.floored();
-  return `${floored.x},${floored.y},${floored.z}`;
 }
 
 export class WorldRecord {

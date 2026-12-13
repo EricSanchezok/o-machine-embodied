@@ -12,13 +12,13 @@ import {
   isAirBlock,
   isProtectedClearBlock,
   REPLACEABLE_BLOCK_NAMES,
-} from "../../knowledge/blocks.js";
-import { estimateMaterials } from "../../knowledge/materials.js";
-import { blockToInventoryItemName } from "../../knowledge/placement.js";
-import { searchAllRecipes } from "../../knowledge/recipes.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import { readInventory } from "../../observation/read/inventory.js";
-import type { ObservationStore } from "../../observation/record/store.js";
+} from "../../../knowledge/blocks.js";
+import { estimateMaterials } from "../../../knowledge/materials.js";
+import { blockToInventoryItemName } from "../../../knowledge/placement.js";
+import { searchAllRecipes } from "../../../knowledge/recipes.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { readInventory } from "../../../observation/read/inventory.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
 import type { BlueprintDefinition, VoxelSpec } from "./building_compiler.js";
 
 const LIGHT_SOURCE_BLOCKS = new Set([

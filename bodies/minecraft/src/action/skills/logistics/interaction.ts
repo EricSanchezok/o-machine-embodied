@@ -19,18 +19,19 @@ import {
   isContainerBlock,
   isDoorLikeBlock,
   isHandOpenableDoorLike,
-} from "../../knowledge/blocks.js";
-import { isVehicleOrMount } from "../../knowledge/entities.js";
-import { summarizeOpenWindow } from "../../observation/read/scans.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import type { WorldRecord } from "../../observation/record/world_record.js";
-import { delay } from "../../shared/timing.js";
-import { syncInventoryWithServer } from "../inventory_resync.js";
-import type { UnreachableBlocks } from "../reachability.js";
-import { type BlockActionOutcome, findReachableBlocks } from "./blocks.js";
+} from "../../../knowledge/blocks.js";
+import { isVehicleOrMount } from "../../../knowledge/entities.js";
+import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import type { WorldRecord } from "../../../observation/record/world_record.js";
+import { getBlockProperties } from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import { syncInventoryWithServer } from "../../inventory_resync.js";
+import type { UnreachableBlocks } from "../../reachability.js";
+import { mountVehicle } from "../mobility/vehicles.js";
+import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
+import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { transferContainerItems } from "./containers.js";
-import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
-import { mountVehicle } from "./vehicles.js";
 
 const { goals } = pathfinderPkg;
 
@@ -276,10 +277,7 @@ export async function interactWithWorldTarget(
         data: { block: freshBlock.name, hand_openable: false, pos: freshBlock.position },
       };
     }
-    const propertiesBefore =
-      (
-        freshBlock as unknown as { getProperties?: () => Record<string, unknown> }
-      ).getProperties?.() ?? {};
+    const propertiesBefore = getBlockProperties(freshBlock);
     const wasOpen = Boolean(propertiesBefore["open"]);
     const desiredMode = (options.mode ?? "toggle").toLowerCase();
     if (desiredMode === "open" && wasOpen) {
@@ -301,10 +299,7 @@ export async function interactWithWorldTarget(
     await delay(160);
     options.markProgress?.();
     const updatedBlock = bot.blockAt(freshBlock.position);
-    const propertiesAfter =
-      (
-        updatedBlock as unknown as { getProperties?: () => Record<string, unknown> } | null
-      )?.getProperties?.() ?? {};
+    const propertiesAfter = getBlockProperties(updatedBlock);
     const nowOpen = Boolean(propertiesAfter["open"]);
     if (
       updatedBlock?.name !== freshBlock.name ||

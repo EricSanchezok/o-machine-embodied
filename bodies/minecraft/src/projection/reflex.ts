@@ -8,6 +8,7 @@ import {
 import { PROJECTILE_ENTITY_NAMES } from "../knowledge/entities.js";
 import type { readBodyVolume, readBreathing } from "../observation/read/self.js";
 import type { ObservationStore } from "../observation/record/store.js";
+import { getEntityPhysicsFlags, getMountedVehicle } from "../shared/mineflayer_ext.js";
 
 type Volume = ReturnType<typeof readBodyVolume>;
 type Breathing = ReturnType<typeof readBreathing>;
@@ -112,22 +113,19 @@ export interface FallCushionReflexInput {
 export function projectFallCushionInput(
   bot: Bot,
   fallPeakY: number | null,
+  store?: ObservationStore,
 ): FallCushionReflexInput {
-  const entity = bot.entity as (Bot["entity"] & {
-    isInWater?: boolean;
-    isInLava?: boolean;
-    vehicle?: unknown;
-    elytraFlying?: boolean;
-  }) | null;
+  const entity = bot.entity;
+  const physics = getEntityPhysicsFlags(entity);
   const wearingElytra = bot.inventory?.slots?.[6]?.name === "elytra";
-  const intentionalMlg = Boolean((bot as unknown as { __intentionalMlgDrop?: boolean }).__intentionalMlgDrop);
+  const intentionalMlg = Boolean(store?.mobility.intentionalMlgDropActive);
   if (
     !entity ||
     entity.onGround ||
-    entity.isInWater ||
-    entity.isInLava ||
-    entity.vehicle ||
-    entity.elytraFlying ||
+    physics.isInWater ||
+    physics.isInLava ||
+    getMountedVehicle(bot) ||
+    physics.elytraFlying ||
     wearingElytra ||
     intentionalMlg ||
     bot.isSleeping
@@ -209,13 +207,13 @@ export function projectImminentImpactBraceInput(
   store: ObservationStore,
   nowMs = Date.now(),
 ): ImminentImpactBraceInput {
-  const entity = bot.entity as (Bot["entity"] & { elytraFlying?: boolean }) | null;
-  if (!entity || bot.isSleeping || bot.usingHeldItem || entity.elytraFlying) {
+  const entity = bot.entity;
+  if (!entity || bot.isSleeping || bot.usingHeldItem || getEntityPhysicsFlags(entity).elytraFlying) {
     return { triggered: false };
   }
   const offhand = bot.inventory?.slots?.[45];
   if (!offhand || offhand.name !== "shield") return { triggered: false };
-  if (store.getItemCooldownRemainingMs("shield", nowMs) > 0) return { triggered: false };
+  if (store.combat.getItemCooldownRemainingMs("shield", nowMs) > 0) return { triggered: false };
 
   const selfPos = entity.position;
 
@@ -224,7 +222,7 @@ export function projectImminentImpactBraceInput(
     if (!other || other === entity || other.name !== "creeper") continue;
     const dist = other.position.distanceTo(selfPos);
     if (dist > 4.6) continue;
-    const meta = store.getEntityCombatMeta(other.id);
+    const meta = store.combat.getEntityCombatMeta(other.id);
     const swelling = (meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited === true;
     if (swelling) {
       return {
@@ -239,7 +237,7 @@ export function projectImminentImpactBraceInput(
   // 2. Check airborne projectiles directly intersecting bot hitbox within 350ms.
   for (const other of Object.values(bot.entities ?? {})) {
     if (!other || !other.name || !PROJECTILE_ENTITY_NAMES.has(other.name)) continue;
-    if (store.getEntityCombatMeta(other.id)?.arrowInGround) continue;
+    if (store.combat.getEntityCombatMeta(other.id)?.arrowInGround) continue;
     const vel = other.velocity;
     if (!vel || Math.hypot(vel.x, vel.y, vel.z) < 0.2) continue;
     if (other.position.distanceTo(selfPos) > 18) continue;

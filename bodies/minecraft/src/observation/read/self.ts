@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { getEntityPhysicsFlags, getMountedVehicle } from "../../shared/mineflayer_ext.js";
 import {
   decodeMountMetadataFlags,
   getElytraRemainingDurability,
@@ -200,9 +201,11 @@ export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
   const absorption = absorptionIdx >= 0 ? Number(meta[absorptionIdx] ?? 0) : 0;
   const ticksFrozen = frozenIdx >= 0 ? Number(meta[frozenIdx] ?? 0) : 0;
 
-  const effectsRegistry = (bot.registry as unknown as {
-    effects?: Record<number, { name?: string } | undefined>;
-  })?.effects;
+  const effectsRegistry = (
+    bot.registry as {
+      effects?: Record<number, { name?: string } | undefined>;
+    }
+  )?.effects;
   const rawEffects = (entity?.effects ?? {}) as Record<
     string,
     { id?: number; amplifier?: number; duration?: number } | undefined
@@ -266,9 +269,7 @@ export interface SelfMobilityState {
  */
 export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMobilityState {
   const inv = readInventory(bot, store.inventory, store.getServerItemRegistries());
-  const rawVehicle = (bot as unknown as {
-    vehicle?: { id?: number; name?: string; metadata?: unknown[] } | null;
-  }).vehicle;
+  const rawVehicle = getMountedVehicle(bot);
 
   let mounted: SelfMobilityState["mounted"] = null;
   if (rawVehicle && typeof rawVehicle.id === "number") {
@@ -291,12 +292,11 @@ export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMo
   const torsoItem = inv.slots[6] ?? null;
   const carriedElytra = inv.carried.find((i) => i.name === "elytra") ?? null;
   const bestElytra = torsoItem?.name === "elytra" ? torsoItem : carriedElytra;
-  const rawEntity = bot.entity as (Bot["entity"] & { elytraFlying?: boolean }) | null;
   const elytra = {
     equipped: torsoItem?.name === "elytra",
     in_inventory: torsoItem?.name === "elytra" || carriedElytra !== null,
     remaining_durability: getElytraRemainingDurability(bestElytra),
-    flying: Boolean(rawEntity?.elytraFlying),
+    flying: getEntityPhysicsFlags(bot.entity).elytraFlying,
   };
 
   let safeFireworksCount = 0;
@@ -342,7 +342,7 @@ export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMo
     elytra,
     safe_fireworks_count: safeFireworksCount,
     ender_pearls_count: enderPearlsCount,
-    ender_pearl_cooldown_ms: store.getItemCooldownRemainingMs("ender_pearl"),
+    ender_pearl_cooldown_ms: store.combat.getItemCooldownRemainingMs("ender_pearl"),
     carried_boats: [...carriedBoatsSet],
     suffocating_or_trapped: {
       blocked,

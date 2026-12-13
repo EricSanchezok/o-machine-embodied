@@ -38,18 +38,12 @@ import {
   type SelfMobilityState,
 } from "./self.js";
 import { findNearbyPortals, type NearbyPortalInfo } from "./terrain_graph.js";
-import { readInventory } from "./inventory.js";
+import { findBestPickaxeInfo, findBestWeaponName, readInventory } from "./inventory.js";
 import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
 import {
   computeEffectiveLightLevel,
   detectBiomeName,
-  findBestPickaxeInfo,
-  findBestWeaponName,
-  findIncomingProjectiles,
   findNearbyDrops,
-  findNearbyPlayers,
-  findNearestHostiles,
-  getCompassDirectionFromDelta,
   readCompassBlocks,
   readLight,
   readLocalTerrain,
@@ -57,14 +51,21 @@ import {
   scanNearbyWorldLabels,
   scanNeighborhoodCached,
   type HarvestableBlockFact,
-  type HostileInfo,
-  type IncomingProjectileInfo,
   type NearbyDropInfo,
   type NearbyInteractable,
-  type NearbyPlayerFact,
   type NearbyStructuresSummary,
   type NearbyWorldLabel,
 } from "./sensors.js";
+import {
+  findIncomingProjectiles,
+  findNearbyPlayers,
+  findNearestHostiles,
+  type HostileInfo,
+  type IncomingProjectileInfo,
+  type NearbyPlayerFact,
+} from "./threats.js";
+import { getCompassDirectionFromDelta } from "../../shared/coords.js";
+import { getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
 
 export interface WorldSnapshotInput {
   sequence: number;
@@ -237,7 +238,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const breathing = readBreathing(bot, input.store);
   const { oxygen, isSubmerged } = breathing;
   const combatVitals = readSelfCombatVitals(bot);
-  const shieldCooldownMs = input.store.getItemCooldownRemainingMs("shield", nowMs);
+  const shieldCooldownMs = input.store.combat.getItemCooldownRemainingMs("shield", nowMs);
   const hasFireResistance = combatVitals.active_effects.some((e) => e.name === "fire_resistance");
   const hasNegativeEffect = combatVitals.active_effects.some((e) => NEGATIVE_STATUS_EFFECTS.has(e.name));
 
@@ -330,7 +331,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hostile.ref = input.store.entityRef(hostile.id, bot.entities[hostile.id]?.uuid);
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
-  const activeCompanionAttacks = input.store.getActiveCompanionAttacks(nowMs, 10_000);
+  const activeCompanionAttacks = input.store.combat.getActiveCompanionAttacks(nowMs, 10_000);
   const companionUnderAttack = activeCompanionAttacks[0]
     ? {
         player: activeCompanionAttacks[0].playerUsername,
@@ -413,10 +414,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   );
 
   const hazards: string[] = [];
-  if (
-    (bot.entity as unknown as { isInLava?: boolean }).isInLava ||
-    feetBlock?.name === "lava"
-  ) {
+  const physicsFlags = getEntityPhysicsFlags(bot.entity);
+  if (physicsFlags.isInLava || feetBlock?.name === "lava") {
     hazards.push("in_lava");
   }
   if (combatVitals.on_fire && !hasFireResistance) hazards.push("on_fire");
@@ -428,7 +427,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   ) {
     hazards.push("hazard_block_contact");
   }
-  if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
+  if (physicsFlags.isInWater) hazards.push("in_water");
   if (isSubmerged && oxygen !== null && oxygen < 14) hazards.push("low_oxygen");
   if (lightLevel !== null && lightLevel <= 7) hazards.push("dark_area_needs_torch");
   if (neighborhood.lavaNearby) hazards.push("lava_nearby");

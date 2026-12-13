@@ -202,7 +202,7 @@ export const CLIMBABLE_BLOCK_NAMES = new Set([
 
 export const ICE_SLIPPERY_BLOCK_NAMES = new Set(["ice", "packed_ice", "blue_ice", "frosted_ice"]);
 
-export const RAIL_BLOCK_NAMES = new Set([
+const RAIL_BLOCK_NAMES = new Set([
   "rail",
   "powered_rail",
   "detector_rail",
@@ -216,7 +216,7 @@ export const PORTAL_BLOCK_NAMES = new Set(["nether_portal", "end_portal", "end_g
  * these natural blocks (e.g. falling gravel cave-in, dense tree canopy, cobweb, powder snow),
  * immediate 1-2 block self-rescue is unconditionally safe.
  */
-export const SOFT_ENTRAPMENT_BLOCK_NAMES = new Set([
+const SOFT_ENTRAPMENT_BLOCK_NAMES = new Set([
   "gravel",
   "sand",
   "red_sand",
@@ -304,7 +304,7 @@ export const FALLING_GRAVITY_BLOCKS = new Set([
 ]);
 
 /** Preferred disposable materials for temporary pillaring/bridging (`scaffolding` breaks in 1 tick!). */
-export const TEMPORARY_TRAVERSAL_MATERIALS: readonly string[] = [
+const TEMPORARY_TRAVERSAL_MATERIALS: readonly string[] = [
   "scaffolding",
   "dirt",
   "netherrack",
@@ -681,7 +681,7 @@ export function computeElytraGuidance(input: ElytraGuidanceInput): ElytraGuidanc
 // Overworld <-> Nether 8:1 Coordinate Projection
 // =============================================================================
 
-export function normalizeDimensionKey(dimension: string | null | undefined): "overworld" | "the_nether" | "the_end" | "other" {
+function normalizeDimensionKey(dimension: string | null | undefined): "overworld" | "the_nether" | "the_end" | "other" {
   const lower = String(dimension ?? "overworld").toLowerCase();
   if (lower.includes("nether")) return "the_nether";
   if (lower.includes("end")) return "the_end";

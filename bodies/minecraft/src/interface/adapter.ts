@@ -33,9 +33,9 @@ import { BodyArbiter } from "../action/arbiter.js";
 import { AmbientPresenceController } from "../action/ambient.js";
 import { AttentionController } from "../action/attention.js";
 import { UnreachableBlocks } from "../action/reachability.js";
-import { BlueprintBuilder } from "../action/skills/building.js";
-import { sendCommandAndCapture } from "../action/skills/chat.js";
-import { attachDoorNavigationHelper } from "../action/skills/navigation.js";
+import { BlueprintBuilder } from "../action/skills/building/building.js";
+import { attachDoorNavigationHelper } from "../action/skills/primitives/navigation.js";
+import { sendCommandAndCapture } from "../action/skills/social/chat.js";
 import { ProfileStore } from "../connection/profiles.js";
 import { MinecraftSession } from "../connection/session.js";
 import { extractDisconnectReason } from "../observation/decode/text.js";
@@ -43,17 +43,11 @@ import { ChatIngest } from "../observation/ingest/chat.js";
 import { attachPacketIngest } from "../observation/ingest/packets.js";
 import { attachWorldEventIngest } from "../observation/ingest/world_events.js";
 import { listedPlayerNames } from "../observation/read/entities.js";
-import { readInventory } from "../observation/read/inventory.js";
-import { detectBiomeName } from "../observation/read/sensors.js";
 import { readServerOverview } from "../observation/read/server.js";
 import { evaluateActiveDanger, readWorldSnapshot } from "../observation/read/snapshot.js";
 import { ObservationStore } from "../observation/record/store.js";
-import {
-  startPrismarineViewer,
-  type ViewerCameraMode,
-  type ViewerHandle,
-} from "../observation/view/viewer.js";
-import { MinecraftVisionCapturer, resolveRequestedStreams } from "../observation/view/vision.js";
+import type { ViewerCameraMode, ViewerHandle } from "../observation/view/viewer.js";
+import { MinecraftVisionCapturer } from "../observation/view/vision.js";
 import {
   dispatchMinecraftTool,
   type JoinServerParams,
@@ -66,9 +60,15 @@ import { LocalProtectionCoordinator } from "../policy/reflex/reflex.js";
 import { projectBrainView } from "../projection/brain_view.js";
 import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
+import { SURVIVES_WORLD_TRANSITION_SET, type AtomicActionName } from "../shared/actions.js";
 import { SecretRedactor } from "../shared/redaction.js";
 import { sleepAbortable } from "../shared/timing.js";
 import { buildHandshake } from "./handshake.js";
+import {
+  captureSenseMedia,
+  reconcileKeepInventoryAfterRespawn,
+  startViewerIfEnabled,
+} from "./lifecycle.js";
 import { WorldProject } from "./project.js";
 import { BodyReporter } from "./reporting.js";
 
@@ -508,67 +508,19 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
     // Capture media FIRST so the snapshot sequence & state reflect the exact post-capture world instant.
     if (request.include_media && bot && bot.entity) {
-      const requestedStreams = resolveRequestedStreams(request.stream_ids);
-      const { connection, world, revision: startRevision } = store;
-      const started = unixNowMs();
-      const provisionalSeq = this.sequence + 1;
-      if (
-        requestedStreams.length > 0 &&
-        this.enableVision &&
-        this.viewer &&
-        this.visionCapturer.isAvailable()
-      ) {
-        const biome = detectBiomeName(bot, bot.entity.position, store);
-        const capturedFrames = await this.visionCapturer
-          .captureStreams(bot, this.viewer, requestedStreams, biome)
-          .catch(() => []);
-        for (const frame of capturedFrames) {
-          attachments.push({
-            frameId: `mc_${frame.streamId}_${provisionalSeq}_${unixNowMs()}`,
-            streamId: frame.streamId,
-            sequence: provisionalSeq,
-            timestampMs: unixNowMs(),
-            mime: "image/jpeg",
-            payload: frame.jpeg,
-            width: frame.width,
-            height: frame.height,
-          });
-        }
-      }
-      if (
-        attachments.length === 0 &&
-        this.povCaptureFn &&
-        requestedStreams.includes("pov_first_person")
-      ) {
-        const jpegBuffer = await this.povCaptureFn().catch(() => null);
-        if (jpegBuffer && jpegBuffer.byteLength > 0) {
-          const fallbackStream = "pov_first_person";
-          attachments.push({
-            frameId: `mc_${fallbackStream}_${provisionalSeq}_${unixNowMs()}`,
-            streamId: fallbackStream,
-            sequence: provisionalSeq,
-            timestampMs: unixNowMs(),
-            mime: "image/jpeg",
-            payload: jpegBuffer,
-            width: 960,
-            height: 540,
-          });
-        }
-      }
-      const changed =
-        bot !== this.session.getBot() ||
-        connection !== store.connection ||
-        world !== store.world;
-      if (changed) attachments.length = 0;
-      mediaInfo = {
-        requested: requestedStreams,
-        captured: attachments.map((frame) => frame.streamId),
-        started_at_ms: started,
-        ended_at_ms: unixNowMs(),
-        start_revision: startRevision,
-        end_revision: store.revision,
-        world_changed: changed,
-      };
+      const captured = await captureSenseMedia({
+        bot,
+        getLiveBot: () => this.session.getBot(),
+        store,
+        streamIds: request.stream_ids,
+        provisionalSeq: this.sequence + 1,
+        enableVision: this.enableVision,
+        viewer: this.viewer,
+        visionCapturer: this.visionCapturer,
+        povCaptureFn: this.povCaptureFn,
+      });
+      attachments.push(...captured.attachments);
+      mediaInfo = captured.mediaInfo;
     }
 
     const sequence = ++this.sequence;
@@ -842,26 +794,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   private async ensureViewerStarted(bot: Bot): Promise<string | null> {
-    const shouldStartViewer =
-      this.viewerPort !== undefined || (this.enableVision && this.visionCapturer.isAvailable());
-    if (!shouldStartViewer || this.viewer) {
-      return this.viewer?.url ?? null;
-    }
-    try {
-      this.viewer = await startPrismarineViewer(bot, this.viewerPort ?? 0, this.defaultCamera, 6);
-      this.log(
-        `3D prismarine-viewer active at ${this.viewer.url} (default=${this.defaultCamera}, vision=${this.enableVision && this.visionCapturer.isAvailable() ? "ready" : "off"})`,
-      );
-      if (this.enableVision && this.visionCapturer.isAvailable()) {
-        this.visionCapturer.warmUp(this.viewer);
-      }
-      return this.viewer.url;
-    } catch (error) {
-      this.log(
-        `prismarine-viewer start skipped: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return null;
-    }
+    this.viewer = await startViewerIfEnabled({
+      bot,
+      currentViewer: this.viewer,
+      viewerPort: this.viewerPort,
+      defaultCamera: this.defaultCamera,
+      enableVision: this.enableVision,
+      visionCapturer: this.visionCapturer,
+      log: (message) => this.log(message),
+    });
+    return this.viewer?.url ?? null;
   }
 
   private startIdleGlanceStepper(bot: Bot): void {
@@ -917,29 +859,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
   }
 
-  private reconcileKeepInventoryAfterRespawn(bot: Bot): void {
-    const death = this.observationStore.lastDeath;
-    if (!death || death.recovered || !bot.entity) return;
-    const expectedEntries = Object.entries(death.inventory);
-    // Never mark an empty death snapshot as `keepInventory` (otherwise we would erase `last_death`!).
-    if (expectedEntries.length === 0) return;
-    const inv = readInventory(bot, this.observationStore.inventory);
-    const totalNow: Record<string, number> = { ...inv.totals };
-    for (const piece of inv.armor) totalNow[piece.name] = (totalNow[piece.name] ?? 0) + 1;
-    if (inv.offhand) totalNow[inv.offhand.name] = (totalNow[inv.offhand.name] ?? 0) + inv.offhand.count;
-    let missing = 0;
-    for (const [name, expectedCount] of expectedEntries) {
-      if ((totalNow[name] ?? 0) < expectedCount) {
-        missing += expectedCount - (totalNow[name] ?? 0);
-      }
-    }
-    if (missing === 0) {
-      death.recovered = true;
-      this.observationStore.worldRecord.removeLandmark("last_death");
-      this.project.remember(this.observationStore);
-    }
-  }
-
   private wireBotHooks(bot: Bot): void {
     this.detachAllHooks(false);
     const reflex = new LocalProtectionCoordinator(
@@ -976,8 +895,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     bot.on("physicsTick", onPhysicsTick);
     const onRespawn = () => {
       this.control.invalidate();
-      const isPortalTransit = this.arbiter.getActiveOptionId()?.startsWith("brain:portal") ?? false;
-      if (!isPortalTransit) {
+      const activeId = this.arbiter.getActiveOptionId() ?? "";
+      const activeBrainVerb = activeId.startsWith("brain:")
+        ? activeId.slice("brain:".length).split(":")[0]
+        : "";
+      if (!SURVIVES_WORLD_TRANSITION_SET.has(activeBrainVerb as AtomicActionName)) {
         this.cerebellum.stop(bot);
       }
       this.arbiter.lastInterruption = null;
@@ -990,7 +912,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       // Reconcile `keepInventory` after respawn inventory packets settle so we never chase an empty corpse.
       setTimeout(() => {
         if (this.session.getBot() === bot) {
-          this.reconcileKeepInventoryAfterRespawn(bot);
+          reconcileKeepInventoryAfterRespawn(bot, this.observationStore, this.project);
         }
       }, 650);
       schedule();

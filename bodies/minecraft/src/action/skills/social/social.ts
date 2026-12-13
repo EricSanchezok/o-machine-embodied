@@ -8,8 +8,8 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-import { delay } from "../../shared/timing.js";
-import { smoothLookAt } from "../kinematics.js";
+import { delay } from "../../../shared/timing.js";
+import { smoothLookAt } from "../../kinematics.js";
 
 function findNearestPlayerEye(bot: Bot, maxDistance = 12): Vec3 | null {
   if (!bot.entity) return null;

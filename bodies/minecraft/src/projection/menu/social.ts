@@ -1,0 +1,141 @@
+/**
+ * Projection Menu (`projection/menu/social.ts`) — Companion follow/spacing/gifts, hostile combat
+ * peel/evade responses, injured teammate aid, and nearby item drops.
+ */
+
+import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
+
+export function offerCompanionship(ctx: MenuBuilderContext): void {
+  const { view, params, item, count, gaze, gazeChoices, available, act, move } = ctx;
+
+  for (const player of view.players) {
+    const name = player.username;
+    const target: Target = { player: name, ref: player.ref, pos: point(player.pos) };
+    gaze.set("at_" + name, target);
+    gaze.set("with_" + name, target);
+    gazeChoices["at_" + name] =
+      player.relative_dir === "ahead"
+        ? `Focus directly on ${name}, already ahead of you`
+        : `Turn to glance at ${name} (${player.relative_dir})`;
+    gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
+    if (!params.partner || params.partner === name) {
+      move(
+        "follow",
+        "follow:" + name,
+        `Walk with ${name}, continuously match their movement and leave personal space`,
+        target,
+      );
+    }
+    move("approach", "approach:" + name, "Get within talking distance of " + name, target);
+    move("away", "away:" + name, "Give " + name + " more space", target);
+    if (
+      (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 2_000) &&
+      (!params.partner || params.partner === name)
+    ) {
+      for (const material of Object.keys(view.inventoryCounts)) {
+        if ((item && material !== item) || available(material) < count) continue;
+        act(
+          `give:${name}:${material}`,
+          `Offer ${count} ${material} to ${name} by tossing`,
+          { action: "give", player: name, target: material, count },
+          target,
+        );
+      }
+    }
+  }
+}
+
+export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
+  const { view, danger, gaze, gazeChoices, available, add, act, move } = ctx;
+
+  // Single group-aware tactical retreat option (replaces noisy 2xN per-mob `evade:<id>` flood).
+  if (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0) {
+    const top = danger.immediateThreats[0];
+    const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
+    const evadeLabel =
+      swellingCount > 0
+        ? `URGENT: Evade ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} threat(s) toward safe cover`
+        : top
+          ? `Evade ${danger.immediateThreats.length} active threat(s) (closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})`
+          : `Evade incoming ${view.incomingProjectiles[0]!.name}`;
+    add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, true, "survival");
+  }
+
+  // Strictly cap `defend:<id>` to top 6 immediate threats matching `state.threats` 1:1.
+  for (const threat of danger.immediateThreats.slice(0, 6)) {
+    const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
+    const tags: string[] = [];
+    if (threat.targeting_player) tags.push(`attacking ${threat.targeting_player} — peel/assist!`);
+    if (threat.is_swelling) tags.push("SWELLING!");
+    if (threat.is_charging_ranged) tags.push("drawing ranged");
+    if (threat.has_axe) tags.push("axe-wielder");
+    if (threat.is_provoked) tags.push("provoked");
+    if (!threat.has_los) tags.push("behind cover");
+    const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
+    act(
+      "defend:" + threat.id,
+      `Defend vs ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})${detail}`,
+      { action: "defend", entity_id: threat.id, target: threat.name },
+      target,
+      true,
+      threat.targeting_player ? "aid" : "survival",
+    );
+    // Fulfill gaze axis promise: expose top 2 immediate threats as explicit gaze targets.
+    if (gaze.size < 40 && danger.immediateThreats.indexOf(threat) < 2) {
+      const gazeId = `threat:${threat.id}`;
+      gaze.set(gazeId, target);
+      gazeChoices[gazeId] =
+        `Watch threat ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})`;
+    }
+  }
+
+  // Companion healing / supply aid when a nearby player just took damage and bot has surplus supplies.
+  const hurtCompanionName =
+    view.companionUnderAttack?.player ??
+    view.recentStimuli.find((s) => s.kind === "player_hurt" && s.age_ms <= 8_000)?.speaker ??
+    null;
+  if (hurtCompanionName) {
+    const mate = view.players.find((p) => p.username === hurtCompanionName);
+    const hasAidSupply =
+      available("splash_potion") > 0 ||
+      available("golden_apple") > 0 ||
+      (view.bestSafeFood !== null && available(view.bestSafeFood) >= 2);
+    if (mate && mate.distance_m <= 16 && hasAidSupply) {
+      act(
+        `aid_heal:${mate.username}`,
+        `Aid injured teammate ${mate.username} (${mate.distance_m.toFixed(1)}m) with healing/food supply`,
+        { action: "aid_heal", player: mate.username },
+        { player: mate.username, ref: mate.ref, pos: point(mate.pos) },
+        true,
+        "aid",
+      );
+    }
+  }
+
+  // Suppress redundant 20-36 single-drop `collect:<id>` spam right next to an active death site
+  // because `recover_corpse` sweeps all corpse drops in one clean batch.
+  const corpseSweepActive = Boolean(
+    view.lastDeath &&
+      !view.lastDeath.recovered &&
+      view.lastDeath.missing_items_count > 0 &&
+      view.lastDeath.distance_m !== null &&
+      view.lastDeath.distance_m <= 16,
+  );
+  for (const drop of view.drops) {
+    if (corpseSweepActive && view.lastDeath && drop.pos.distanceTo(view.lastDeath.pos) <= 10) {
+      continue;
+    }
+    if (
+      view.freeSlots === 0 &&
+      !view.stacks.some((s) => s.name === drop.item_name && (s.room === null || s.room > 0))
+    ) {
+      continue;
+    }
+    move(
+      "collect",
+      "collect:" + drop.id,
+      `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())}`,
+      { entity: drop.id, ref: drop.ref, pos: drop.pos },
+    );
+  }
+}

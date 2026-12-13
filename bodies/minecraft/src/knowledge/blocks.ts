@@ -98,7 +98,7 @@ export const HAZARD_BLOCK_NAMES = new Set([
   "wither_rose",
 ]);
 
-export function isHazardBlock(blockName: string | null | undefined): boolean {
+function isHazardBlock(blockName: string | null | undefined): boolean {
   return Boolean(blockName && HAZARD_BLOCK_NAMES.has(blockName));
 }
 
@@ -127,7 +127,7 @@ export const FLOWER_BLOCK_NAMES = new Set([
 ]);
 
 /** High-value utility/world blocks that autonomous blueprint clearing must never break blindly. */
-export const PROTECTED_CLEAR_BLOCK_NAMES = new Set([
+const PROTECTED_CLEAR_BLOCK_NAMES = new Set([
   "chest",
   "trapped_chest",
   "barrel",
@@ -193,7 +193,7 @@ const cropMaxAgeCache = new WeakMap<MinecraftRegistry, Map<string, number | null
  * Resolves the mature `age` value for a crop block dynamically from `minecraft-data` `block.states`
  * (supporting newer/modded crops), falling back to `MATURE_CROP_MAX_AGE`.
  */
-export function getCropMaxAge(registry: MinecraftRegistry, blockName: string): number | null {
+function getCropMaxAge(registry: MinecraftRegistry, blockName: string): number | null {
   if (!Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, blockName)) {
     return null;
   }
@@ -283,7 +283,7 @@ export function isHandOpenableDoorLike(blockName: string): boolean {
   return isDoorLikeBlock(blockName) && blockName !== "iron_door" && blockName !== "iron_trapdoor";
 }
 
-export function isTrapdoorBlock(blockName: string): boolean {
+function isTrapdoorBlock(blockName: string): boolean {
   return blockName.endsWith("_trapdoor");
 }
 

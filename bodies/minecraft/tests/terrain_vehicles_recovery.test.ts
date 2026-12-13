@@ -4,13 +4,10 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { executeAtomicAction } from "../src/action/space.js";
-import { elytraTravelToTarget } from "../src/action/skills/flight.js";
-import {
-  digStaircaseEscape,
-  escapeSuffocation,
-  isSafeTemporaryPlacementCell,
-} from "../src/action/skills/traversal.js";
-import { dismountVehicle, driveBoatToTarget } from "../src/action/skills/vehicles.js";
+import { digStaircaseEscape, escapeSuffocation } from "../src/action/skills/mobility/entrapment.js";
+import { elytraTravelToTarget } from "../src/action/skills/mobility/flight.js";
+import { dismountVehicle, driveBoatToTarget } from "../src/action/skills/mobility/vehicles.js";
+import { isSafeTemporaryPlacementCell } from "../src/action/skills/primitives/traversal_primitives.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
 import { detectSealedCavity, planMacroTerrainRoute } from "../src/observation/read/terrain_graph.js";
@@ -369,7 +366,7 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
 
     // Simulate entering a Nether portal in Overworld, then receiving wire respawn + exact Nether position packet!
     store.lastDimension = "minecraft:overworld";
-    store.pendingPortalDeparture = {
+    store.mobility.pendingPortalDeparture = {
       dimension: "minecraft:overworld",
       pos: new Vec3(-800, 70, 160),
       atMs: Date.now(),

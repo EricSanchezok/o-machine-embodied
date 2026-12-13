@@ -14,33 +14,14 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import type { BlueprintBuilder } from "../action/skills/building.js";
+import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import type { AtomicActionParams } from "../shared/actions.js";
+import { NON_LOCKING_ACTION_SET, type AtomicActionParams } from "../shared/actions.js";
 
 const RECONCILE_WINDOW_MS = 15_000;
 const MAX_PENDING_ENTRIES = 32;
 const MAX_RECENT_ENTRIES = 16;
 const COMMIT_DEBOUNCE_MS = 150;
-
-/** Actions that are inherently safe to retry immediately without a duplicate-submission lock. */
-const NON_LOCKING_ACTIONS = new Set([
-  "use",
-  "equip",
-  "look",
-  "defend",
-  "move_to",
-  "mount",
-  "dismount",
-  "pearl",
-  "glide",
-  "portal",
-  "extinguish",
-  "consume",
-  "equip_gear",
-  "recover_corpse",
-  "aid_heal",
-]);
 
 interface Effect {
   attempt_id: string;
@@ -357,7 +338,7 @@ export class WorldProject {
       .map((v) => v ?? "")
       .join(":");
 
-    const isNonLocking = NON_LOCKING_ACTIONS.has(operation.action);
+    const isNonLocking = NON_LOCKING_ACTION_SET.has(operation.action);
     const blockingEntry = this.data.pending.find((entry) => {
       if (entry.key !== key) return false;
       if (entry.inFlight) return true;

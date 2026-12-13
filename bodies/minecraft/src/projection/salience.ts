@@ -13,12 +13,9 @@ import type { Vec3 } from "vec3";
 import { isAirBlock, isBuiltBlockName, isLogBlock } from "../knowledge/blocks.js";
 import { getSmeltOutput, RAW_MEAT_TO_COOKED } from "../knowledge/items.js";
 import type { RecipeSearchEntry } from "../knowledge/recipes.js";
-import {
-  COMPASS_DIRECTIONS,
-  getCompassDirectionFromDelta,
-  type NearbyInteractable,
-  type NearbyPlayerFact,
-} from "../observation/read/sensors.js";
+import type { NearbyInteractable } from "../observation/read/sensors.js";
+import type { NearbyPlayerFact } from "../observation/read/threats.js";
+import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta } from "../shared/coords.js";
 import type { ObservedEvent } from "../observation/record/event_log.js";
 
 const KEYWORD_STOP_WORDS = new Set([

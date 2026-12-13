@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Vec3 } from "vec3";
 import { WorldProject } from "../src/interface/project.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { createFakeBot } from "./fixtures/world.js";
 

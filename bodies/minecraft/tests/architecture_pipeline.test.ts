@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 const mcData1214 = minecraftData("1.21.4");
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";

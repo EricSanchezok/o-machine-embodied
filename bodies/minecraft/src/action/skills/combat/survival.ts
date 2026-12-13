@@ -11,22 +11,26 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
-import { ALWAYS_CONSUMABLE_ITEMS } from "../../knowledge/combat.js";
-import { findBestSafeFood, isEdibleItem } from "../../knowledge/items.js";
-import { readCarriedItems, readInventory } from "../../observation/read/inventory.js";
-import { findNearbyDrops, findNearestHostiles } from "../../observation/read/sensors.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import { delay } from "../../shared/timing.js";
-import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../kinematics.js";
-import type { BlockActionOutcome } from "./blocks.js";
-import { giveItemToPlayer } from "./inventory_ops.js";
-import { equipFallCushionItem, syncCombatEquipment } from "./loadout.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import { ALWAYS_CONSUMABLE_ITEMS } from "../../../knowledge/combat.js";
+import { findBestSafeFood, isEdibleItem } from "../../../knowledge/items.js";
+import { readCarriedItems, readInventory } from "../../../observation/read/inventory.js";
+import { findNearbyDrops } from "../../../observation/read/sensors.js";
+import { findNearestHostiles } from "../../../observation/read/threats.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import { getRawClient } from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
+import { giveItemToPlayer } from "../logistics/inventory_ops.js";
+import { travelToTarget } from "../mobility/travel.js";
+import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { equipFallCushionItem, syncCombatEquipment } from "../primitives/loadout.js";
+import { buildDoorAwareMovements, navigateToGoal } from "../primitives/navigation.js";
 import {
-  buildDoorAwareMovements,
-  navigateToGoal,
-} from "./navigation.js";
-import { hostilesToRetreatThreats, planRetreatWaypoint, safeDescend, travelToTarget } from "./traversal.js";
+  hostilesToRetreatThreats,
+  planRetreatWaypoint,
+  safeDescend,
+} from "../primitives/traversal_primitives.js";
 
 const { goals } = pathfinderPkg;
 
@@ -696,7 +700,7 @@ export async function recoverCorpse(
     if (options.isCancelled() || !bot.entity) break;
     await aimImmediate(bot, graveEntity.position.offset(0, 1.4, 0));
     const sendInteractAt = async (sneaking: boolean) => {
-      const client = (bot as unknown as { _client?: { write?: (name: string, payload: unknown) => void } })._client;
+      const client = getRawClient(bot);
       if (client?.write) {
         // Armor stands / packet graves (AxGraves, Graves, etc.) require `mouse: 2` (INTERACT_AT)
         // and explicit `sneaking` bit (`bot.activateEntity` hardcodes `mouse: 0, sneaking: false`).
@@ -814,7 +818,7 @@ export async function recoverCorpse(
   let collectedPasses = 0;
   for (let pass = 0; pass < 16; pass++) {
     if (options.isCancelled() || !bot.entity) break;
-    const nearbyDrops = findNearbyDrops(bot, options.store ?? ({ entityRef: () => null } as unknown as ObservationStore), 10)
+    const nearbyDrops = findNearbyDrops(bot, options.store, 10)
       .filter((d) => d.pos.distanceTo(dest) <= 9.5);
     if (nearbyDrops.length === 0) break;
     const nextDrop = nearbyDrops[0]!;
@@ -831,11 +835,9 @@ export async function recoverCorpse(
   // Step 3: Reconcile recovery BEFORE equipping so an interruption during armor equip never leaves
   // `lastDeath.recovered === false` after the grave/drops were already collected!
   const itemsGained = Math.max(0, countTotalItems() - itemsBeforeGrave);
-  const remainingDropsNearDeath = findNearbyDrops(
-    bot,
-    options.store ?? ({ entityRef: () => null } as unknown as ObservationStore),
-    10,
-  ).filter((d) => d.pos.distanceTo(dest) <= 9.5).length;
+  const remainingDropsNearDeath = findNearbyDrops(bot, options.store, 10).filter(
+    (d) => d.pos.distanceTo(dest) <= 9.5,
+  ).length;
 
   if (death && remainingDropsNearDeath === 0) {
     death.recovered = true;

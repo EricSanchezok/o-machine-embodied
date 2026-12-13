@@ -40,7 +40,7 @@ export function captureHudSnapshot(
   const bossBars: Array<{ title: string; health: number | null }> = [];
   if (bot) {
     const rawBossBars = (
-      bot as unknown as { bossBars?: Record<string, { title?: unknown; health?: number }> }
+      bot as Bot & { bossBars?: Record<string, { title?: unknown; health?: number }> }
     ).bossBars;
     if (rawBossBars && typeof rawBossBars === "object") {
       for (const bar of Object.values(rawBossBars)) {
@@ -96,7 +96,7 @@ export function summarizeOpenWindow(
   const maxLoreLines = options.maxLoreLines ?? 6;
   const limit = options.limit ?? 54;
   const rawTitle =
-    extractComponentPlainText((openWindow as unknown as { title?: unknown }).title) ||
+    extractComponentPlainText((openWindow as { title?: unknown }).title) ||
     String(openWindow.type ?? "window");
   const title = redactor ? redactor.scrub(rawTitle) : rawTitle;
   const accepted = (options.store?.inventory ?? options.inventory)?.window;

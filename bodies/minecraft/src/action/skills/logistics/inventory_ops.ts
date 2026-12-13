@@ -11,17 +11,17 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
-import { isEdibleItem } from "../../knowledge/items.js";
-import { summarizeOpenWindow } from "../../observation/read/scans.js";
-import { countInventoryItem } from "../../observation/read/sensors.js";
-import { readSight } from "../../observation/read/sight.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import { delay } from "../../shared/timing.js";
-import { syncInventoryWithServer } from "../inventory_resync.js";
-import { smoothLookAt, waitOnePhysicsTick } from "../kinematics.js";
-import type { BlockActionOutcome } from "./blocks.js";
-import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
+import { isEdibleItem } from "../../../knowledge/items.js";
+import { countInventoryItem } from "../../../observation/read/inventory.js";
+import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import { readSight } from "../../../observation/read/sight.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import { delay } from "../../../shared/timing.js";
+import { syncInventoryWithServer } from "../../inventory_resync.js";
+import { smoothLookAt, waitOnePhysicsTick } from "../../kinematics.js";
+import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
 

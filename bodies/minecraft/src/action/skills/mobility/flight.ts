@@ -13,7 +13,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
 import {
   computeElytraGuidance,
   ELYTRA_ABORT_DURABILITY,
@@ -22,23 +22,23 @@ import {
   isSafeElytraFirework,
   projectCrossDimensionCoords,
   solveEnderPearlTrajectory,
-} from "../../knowledge/mobility.js";
-import { readCarriedItems, readInventory } from "../../observation/read/inventory.js";
-import { findNearbyPortals } from "../../observation/read/terrain_graph.js";
-import type { ObservationStore } from "../../observation/record/store.js";
-import { delay } from "../../shared/timing.js";
-import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../kinematics.js";
-import type { BlockActionOutcome } from "./blocks.js";
-import { syncCombatEquipment } from "./loadout.js";
-import { navigateToGoal } from "./navigation.js";
+} from "../../../knowledge/mobility.js";
+import { readCarriedItems, readInventory } from "../../../observation/read/inventory.js";
+import { findNearbyPortals } from "../../../observation/read/terrain_graph.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
+import { writeRawPacket } from "../../../shared/mineflayer_ext.js";
+import { delay } from "../../../shared/timing.js";
+import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
+import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { syncCombatEquipment } from "../primitives/loadout.js";
+import { navigateToGoal } from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
 
 function sendStartFallFlying1214(bot: Bot): void {
-  const client = (bot as unknown as { _client?: { write?: (name: string, payload: unknown) => void } })._client;
-  if (!client?.write || !bot.entity) return;
+  if (!bot.entity) return;
   // Exact Java 1.21.4 `entity_action` actionId = 8 (`start_fall_flying`); avoids Mineflayer 4.39 bug!
-  client.write("entity_action", {
+  writeRawPacket(bot, "entity_action", {
     entityId: bot.entity.id,
     actionId: 8,
     jumpBoost: 0,
@@ -111,7 +111,7 @@ export async function throwEnderPearlToTarget(
   if (!pearl) {
     return { ok: false, summary: "No ender_pearl in inventory." };
   }
-  const cdMs = options.store?.getItemCooldownRemainingMs("ender_pearl") ?? 0;
+  const cdMs = options.store?.combat.getItemCooldownRemainingMs("ender_pearl") ?? 0;
   if (cdMs > 0) {
     return { ok: false, summary: `Ender pearl is on cooldown (${(cdMs / 1000).toFixed(1)}s remaining).` };
   }
@@ -526,7 +526,7 @@ export async function traversePortal(
   // Step 2: Walk cleanly into the portal block and hold steady for the 4-second server transfer!
   const startDim = String(bot.game?.dimension ?? "overworld");
   if (options.store) {
-    options.store.pendingPortalDeparture = {
+    options.store.mobility.pendingPortalDeparture = {
       dimension: startDim,
       pos: chosen.pos.clone(),
       atMs: Date.now(),

@@ -5,7 +5,7 @@ import type { Bot } from "mineflayer";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { attachWorldEventIngest } from "../src/observation/ingest/world_events.js";
 import { BodyReporter } from "../src/interface/reporting.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 
 it("drains a correction beyond the first page without waiting for new speech", async () => {
   vi.useFakeTimers();

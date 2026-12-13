@@ -17,7 +17,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { executeWorldQuery, type QueryKind } from "../src/observation/read/query.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";

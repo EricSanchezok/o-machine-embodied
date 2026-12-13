@@ -13,9 +13,9 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { z } from "zod";
-import { REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
-import type { BlockStateProperties } from "../../knowledge/placement.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import type { BlockStateProperties } from "../../../knowledge/placement.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 
 const integer = z.number().int().min(-30000000).max(30000000);
 const coordinate = z.tuple([integer, integer, integer]);

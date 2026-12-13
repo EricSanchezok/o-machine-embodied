@@ -8,13 +8,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { findReachableBlocks, isDigSafe } from "../src/action/skills/blocks.js";
-import { BlueprintBuilder } from "../src/action/skills/building.js";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { findReachableBlocks, isDigSafe } from "../src/action/skills/primitives/blocks.js";
 import {
   buildDoorAwareMovements,
   computeDoorClearCenter,
   normalizeDoorWaypoints,
-} from "../src/action/skills/navigation.js";
+} from "../src/action/skills/primitives/navigation.js";
 import { planMacroTerrainRoute } from "../src/observation/read/terrain_graph.js";
 import { performAuthMeHandshake } from "../src/connection/authme.js";
 import { ProfileStore } from "../src/connection/profiles.js";

@@ -4,16 +4,20 @@ import { BodyArbiter } from "../../action/arbiter.js";
 import { AmbientPresenceController } from "../../action/ambient.js";
 import { AttentionController, type ExplicitGazeTarget } from "../../action/attention.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
-import type { BlueprintBuilder } from "../../action/skills/building.js";
-import { moveContinuously, type MotionControls } from "../../action/skills/locomotion.js";
-import { buildDoorAwareMovements } from "../../action/skills/navigation.js";
-import { executeScaffoldClear, executeScaffoldClimb } from "../../action/skills/scaffolding.js";
-import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social.js";
-import { escapeLava, executeGroupEvade } from "../../action/skills/survival.js";
+import type { BlueprintBuilder } from "../../action/skills/building/building.js";
+import {
+  executeScaffoldClear,
+  executeScaffoldClimb,
+} from "../../action/skills/building/scaffolding.js";
+import { escapeLava, executeGroupEvade } from "../../action/skills/combat/survival.js";
+import { moveContinuously, type MotionControls } from "../../action/skills/mobility/locomotion.js";
+import { buildDoorAwareMovements } from "../../action/skills/primitives/navigation.js";
+import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social/social.js";
 import { executeAtomicAction } from "../../action/space.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
+import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
 import { OptionHistory } from "./option_history.js";
 
 export interface CerebellumRuntime {
@@ -383,11 +387,11 @@ export class CerebellumExecutor {
           case "act": {
             this.attention.setActionLock(true);
             try {
-              bot.pathfinder?.setMovements(
+              getPathfinderEx(bot)?.setMovements?.(
                 buildDoorAwareMovements(bot, "cautious", {
                   allowOpenClosedDoors: true,
                   allowDig: false,
-                }) as unknown as Parameters<typeof bot.pathfinder.setMovements>[0],
+                }),
               );
               const steps = [choice, ...(choice.continuation ?? [])];
               let completed = 0;

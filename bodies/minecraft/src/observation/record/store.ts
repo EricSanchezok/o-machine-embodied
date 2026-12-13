@@ -2,7 +2,8 @@
  * Observation Record (`observation/record/store.ts`) — Unified session store combining all
  * observed records populated by `observation/ingest/*` and read by `observation/read/*`.
  *
- * Responsibility: Own `worldRecord`, `serverRecipes`, `eventLog`, permitted server commands,
+ * Responsibility: Compose cohesive sub-records (`worldRecord`, `combat`, `mobility`, `dialogue`,
+ * `serverRecipes`, `eventLog`, `inventory`, `history`, `pages`), permitted server commands,
  * chunk-bucketed block replacements, bounded map LRU, recent item-collect facts, and latest HUD
  * action bar text, with clean lifecycle reset methods.
  * Non-responsibility: Does NOT attach Mineflayer listeners (`observation/ingest/*`), format
@@ -16,11 +17,17 @@ import type { MinecraftRegistry } from "../../knowledge/registry.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ServerItemRegistries } from "../decode/items.js";
-import { QueryPages } from "./pages.js";
 import { ChangeHistory } from "./changes.js";
+import {
+  CombatTelemetryRecord,
+  type ArmorSlotSnapshot,
+  type OffhandSlotSnapshot,
+} from "./combat_telemetry.js";
 import { DialogueTracker } from "./dialogue.js";
-import { InventoryRecord } from "./inventory.js";
 import { EventLog } from "./event_log.js";
+import { InventoryRecord } from "./inventory.js";
+import { MobilityRecord } from "./mobility_record.js";
+import { QueryPages } from "./pages.js";
 import { DynamicRecipeRegistry } from "./server_recipes.js";
 import { WorldRecord } from "./world_record.js";
 
@@ -80,96 +87,21 @@ export interface LastDeathRecord {
   at: number;
   inventory: Record<string, number>;
   /** Full armor + offhand snapshot (with enchantments/durability) for accurate corpse recovery. */
-  armor?: Record<
-    string,
-    { name: string; enchants?: Array<{ name: string; level: number }>; durability_pct?: number | null }
-  >;
-  offhand?: {
-    name: string;
-    count: number;
-    enchants?: Array<{ name: string; level: number }>;
-    durability_pct?: number | null;
-  } | null;
+  armor?: Record<string, ArmorSlotSnapshot>;
+  offhand?: OffhandSlotSnapshot | null;
   cause?: string | null;
   recovered?: boolean;
   despawnAtMs?: number;
 }
 
-export interface SelfDamageRecord {
-  atMs: number;
-  causeEntityId: number | null;
-  causeName: string | null;
-  directEntityId: number | null;
-  sourcePos: Vec3 | null;
-}
-
-export interface CompanionAttackRecord {
-  playerUsername: string;
-  attackerEntityId: number | null;
-  attackerName: string | null;
-  atMs: number;
-  playerPos: Vec3 | null;
-}
-
-export interface EntityCombatMeta {
-  creeperSwellDir?: number;
-  creeperSwellSinceMs?: number | null;
-  creeperIgnited?: boolean;
-  creeperPowered?: boolean;
-  handActive?: boolean;
-  handActiveSinceMs?: number | null;
-  mobAggressive?: boolean;
-  pillagerCharging?: boolean;
-  ghastCharging?: boolean;
-  endermanAggro?: boolean;
-  wardenAnger?: number;
-  arrowInGround?: boolean;
-  updatedAtMs: number;
-}
-
-export interface AliveLoadoutSnapshot {
-  atMs: number;
-  total: number;
-  inventory: Record<string, number>;
-  armor: NonNullable<LastDeathRecord["armor"]>;
-  offhand: LastDeathRecord["offhand"];
-}
-
 export class ObservationStore {
   lastDeath: LastDeathRecord | null = null;
   lastDeathCause: string | null = null;
-  /** Short 3s ring of alive loadout snapshots so pre-death slot stripping never wipes death records. */
-  readonly recentAliveLoadouts: AliveLoadoutSnapshot[] = [];
 
-  recordAliveLoadout(snapshot: AliveLoadoutSnapshot): void {
-    const nowMs = snapshot.atMs;
-    while (this.recentAliveLoadouts.length > 0 && nowMs - this.recentAliveLoadouts[0]!.atMs > 3_500) {
-      this.recentAliveLoadouts.shift();
-    }
-    this.recentAliveLoadouts.push(snapshot);
-    while (this.recentAliveLoadouts.length > 16) this.recentAliveLoadouts.shift();
-  }
-
-  getPeakRecentAliveLoadout(nowMs = Date.now(), windowMs = 2_500): AliveLoadoutSnapshot | null {
-    let best: AliveLoadoutSnapshot | null = null;
-    for (const snap of this.recentAliveLoadouts) {
-      if (nowMs - snap.atMs > windowMs) continue;
-      if (!best || snap.total > best.total || (snap.total === best.total && snap.atMs > best.atMs)) {
-        best = snap;
-      }
-    }
-    return best;
-  }
-
-  /** Pending cross-dimension portal departure recorded immediately before dimension respawn. */
-  pendingPortalDeparture: {
-    dimension: string;
-    pos: Vec3;
-    atMs: number;
-    arrivedDimension?: string;
-  } | null = null;
-  /** Disposable temporary blocks placed by Substrate B traversal (`pillarUp`/`bridgeGap`) for clean reclaim. */
-  readonly temporaryTraversalCells = new Set<string>();
+  /** Cohesive real-time combat telemetry sub-record. */
+  readonly combat = new CombatTelemetryRecord();
+  /** Cohesive cross-dimension portal, temporary traversal block, and MLG state sub-record. */
+  readonly mobility = new MobilityRecord();
 
   air: AirReading | null = null;
   previousAir: AirReading | null = null;
@@ -181,97 +113,14 @@ export class ObservationStore {
   /** Cached spatial neighborhood scan owned by `observation/read/sensors.ts`. */
   neighborhoodCache: { key: string; atMs: number; data: unknown } | null = null;
 
-  /** Structured real-time combat telemetry fed by 1.21.4 packets & world events. */
-  readonly recentSelfDamages: SelfDamageRecord[] = [];
-  readonly companionAttacks = new Map<string, CompanionAttackRecord>();
-  readonly provokedNeutrals = new Map<number, number>();
-  readonly itemCooldowns = new Map<string, number>();
-  readonly entityCombatMeta = new Map<number, EntityCombatMeta>();
-
-  recordSelfDamage(entry: SelfDamageRecord): void {
-    this.recentSelfDamages.push(entry);
-    while (this.recentSelfDamages.length > 8) this.recentSelfDamages.shift();
-  }
-
-  recordCompanionAttack(entry: CompanionAttackRecord): void {
-    this.companionAttacks.set(entry.playerUsername.toLowerCase(), entry);
-  }
-
-  markProvokedNeutral(entityId: number, ttlMs = 35_000, nowMs = Date.now()): void {
-    this.provokedNeutrals.set(entityId, nowMs + ttlMs);
-  }
-
-  isNeutralProvoked(entityId: number, nowMs = Date.now()): boolean {
-    const until = this.provokedNeutrals.get(entityId);
-    if (until === undefined) return false;
-    if (nowMs > until) {
-      this.provokedNeutrals.delete(entityId);
-      return false;
-    }
-    return true;
-  }
-
-  setItemCooldown(cooldownGroup: string, cooldownTicks: number, nowMs = Date.now()): void {
-    const normalized = cooldownGroup.trim().toLowerCase().replace(/^minecraft:/, "");
-    if (!normalized) return;
-    if (cooldownTicks <= 0) {
-      this.itemCooldowns.delete(normalized);
-      return;
-    }
-    this.itemCooldowns.set(normalized, nowMs + cooldownTicks * 50);
-  }
-
-  getItemCooldownRemainingMs(cooldownGroup: string, nowMs = Date.now()): number {
-    const normalized = cooldownGroup.trim().toLowerCase().replace(/^minecraft:/, "");
-    const until = this.itemCooldowns.get(normalized);
-    if (until === undefined) return 0;
-    const remaining = until - nowMs;
-    if (remaining <= 0) {
-      this.itemCooldowns.delete(normalized);
-      return 0;
-    }
-    return remaining;
-  }
-
-  updateEntityCombatMeta(
-    entityId: number,
-    patch: Partial<EntityCombatMeta>,
-    nowMs = Date.now(),
-  ): EntityCombatMeta {
-    const current = this.entityCombatMeta.get(entityId) ?? { updatedAtMs: nowMs };
-    const next: EntityCombatMeta = { ...current, ...patch, updatedAtMs: nowMs };
-    this.entityCombatMeta.set(entityId, next);
-    if (this.entityCombatMeta.size > 256) {
-      for (const [id, meta] of this.entityCombatMeta) {
-        if (nowMs - meta.updatedAtMs > 60_000) this.entityCombatMeta.delete(id);
-      }
-    }
-    return next;
-  }
-
-  getEntityCombatMeta(entityId: number): EntityCombatMeta | undefined {
-    return this.entityCombatMeta.get(entityId);
-  }
-
-  getActiveCompanionAttacks(nowMs = Date.now(), maxAgeMs = 10_000): CompanionAttackRecord[] {
-    const active: CompanionAttackRecord[] = [];
-    for (const [key, rec] of this.companionAttacks) {
-      if (nowMs - rec.atMs > maxAgeMs) {
-        this.companionAttacks.delete(key);
-      } else {
-        active.push(rec);
-      }
-    }
-    return active;
-  }
-
   resetBody() {
     this.air = null;
     this.previousAir = null;
     this.lastMotion = null;
     this.viewAnchor = null;
     this.positionCorrection++;
-    this.itemCooldowns.clear();
+    this.combat.resetForBody();
+    this.mobility.resetForBody();
   }
 
   readonly objectives = new Map<
@@ -317,6 +166,29 @@ export class ObservationStore {
 
   private cachedItemTagsVersion = -1;
   private cachedItemTags: Map<string, string[]> = new Map();
+
+  readonly worldRecord: WorldRecord;
+  readonly serverRecipes: DynamicRecipeRegistry;
+  readonly eventLog: EventLog;
+  readonly dialogue = new DialogueTracker();
+
+  private availableCommands: string[] = [];
+  private totalCommandCount = 0;
+  private lastActionBar: ActionBarRecord | null = null;
+
+  constructor(
+    options: {
+      redactor?: SecretRedactor;
+      worldRecord?: WorldRecord;
+      serverRecipes?: DynamicRecipeRegistry;
+      eventLog?: EventLog;
+    } = {},
+  ) {
+    this.redactor = options.redactor;
+    this.worldRecord = options.worldRecord ?? new WorldRecord();
+    this.serverRecipes = options.serverRecipes ?? new DynamicRecipeRegistry();
+    this.eventLog = options.eventLog ?? new EventLog(options.redactor);
+  }
 
   get revision(): number {
     return this.history.revision;
@@ -374,7 +246,9 @@ export class ObservationStore {
     }
   }
 
-  recordStimulus(input: Omit<SalientStimulus, "id" | "atMs"> & { atMs?: number }): SalientStimulus | null {
+  recordStimulus(
+    input: Omit<SalientStimulus, "id" | "atMs"> & { atMs?: number },
+  ): SalientStimulus | null {
     const nowMs = input.atMs ?? unixNowMs();
     const cooldownMs =
       input.urgency === "ambient" ? 5_000 : input.urgency === "social" ? 1_200 : 750;
@@ -512,7 +386,8 @@ export class ObservationStore {
     this.resetBody();
     this.pages.clear();
     this.world++;
-    this.temporaryTraversalCells.clear();
+    this.mobility.resetForWorld();
+    this.combat.resetForWorld();
     if (!options.preserveWorldIdentity) {
       this.worldIdentity = null;
     }
@@ -524,10 +399,6 @@ export class ObservationStore {
     this.replacementsByChunk.clear();
     this.blockVersion++;
     this.neighborhoodCache = null;
-    this.recentSelfDamages.length = 0;
-    this.companionAttacks.clear();
-    this.provokedNeutrals.clear();
-    this.entityCombatMeta.clear();
     for (const key of this.server.keys()) {
       if (
         key.startsWith("world_border_") ||
@@ -553,29 +424,6 @@ export class ObservationStore {
       this.inventory.close();
     }
     this.lastActionBar = null;
-  }
-
-  readonly worldRecord: WorldRecord;
-  readonly serverRecipes: DynamicRecipeRegistry;
-  readonly eventLog: EventLog;
-  readonly dialogue = new DialogueTracker();
-
-  private availableCommands: string[] = [];
-  private totalCommandCount = 0;
-  private lastActionBar: ActionBarRecord | null = null;
-
-  constructor(
-    options: {
-      redactor?: SecretRedactor;
-      worldRecord?: WorldRecord;
-      serverRecipes?: DynamicRecipeRegistry;
-      eventLog?: EventLog;
-    } = {},
-  ) {
-    this.redactor = options.redactor;
-    this.worldRecord = options.worldRecord ?? new WorldRecord();
-    this.serverRecipes = options.serverRecipes ?? new DynamicRecipeRegistry();
-    this.eventLog = options.eventLog ?? new EventLog(options.redactor);
   }
 
   setAvailableCommands(commands: string[], totalCount: number): void {
@@ -610,7 +458,8 @@ export class ObservationStore {
     }
     this.lastDimension = null;
     this.resetWorld({ preservePortalLinks: false });
-    this.pendingPortalDeparture = null;
+    this.combat.clearConnection();
+    this.mobility.clearConnection();
     this.channels.clear();
     this.objectives.clear();
     this.sidebar = null;
@@ -630,9 +479,7 @@ export class ObservationStore {
     this.cachedItemTags.clear();
   }
 
-  /**
-   * Clears all observation records for a fresh server session.
-   */
+  /** Clears all observation records for a fresh server session. */
   reset(): void {
     this.clearConnectionState();
   }

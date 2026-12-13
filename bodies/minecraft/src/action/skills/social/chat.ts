@@ -10,9 +10,9 @@
 
 import type { Bot } from "mineflayer";
 
-import type { ChatIngest } from "../../observation/ingest/chat.js";
-import type { SecretRedactor } from "../../shared/redaction.js";
-import { delay } from "../../shared/timing.js";
+import type { ChatIngest } from "../../../observation/ingest/chat.js";
+import type { SecretRedactor } from "../../../shared/redaction.js";
+import { delay } from "../../../shared/timing.js";
 
 const MIN_SEND_GAP_MS = 350;
 const lastSentAtByBot = new WeakMap<Bot, number>();

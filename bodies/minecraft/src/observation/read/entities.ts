@@ -8,9 +8,9 @@ import { isHostileMob, isVehicleOrMount } from "../../knowledge/entities.js";
 import { readSight } from "./sight.js";
 import { searchRegion, type Region } from "./spatial.js";
 
-function parseListedFlag(profile: Record<string, unknown>): boolean | null {
+function parseListedFlag(profile: object): boolean | null {
   if (!("listed" in profile)) return null;
-  const flag = profile.listed;
+  const flag = (profile as { listed?: unknown }).listed;
   if (flag === true || flag === 1) return true;
   if (flag === false || flag === 0) return false;
   return null;
@@ -20,7 +20,7 @@ export function listedPlayerNames(bot: Bot) {
   const names = new Map<string, string>();
   for (const [key, profile] of Object.entries(bot.players ?? {})) {
     const name = profile.username || key;
-    if (name.trim() && parseListedFlag(profile as unknown as Record<string, unknown>) === true) {
+    if (name.trim() && parseListedFlag(profile) === true) {
       names.set(profile.uuid || name, name);
     }
   }
@@ -35,7 +35,7 @@ export function readPlayers(bot: Bot, store: ObservationStore) {
     const entity = profile.entity;
     const known = store.worldRecord.getLandmark("player_" + name);
     const tracked = entity && entity === bot.entities[entity.id] && (!uuid || uuid === entity.uuid);
-    const listed = parseListedFlag(profile as unknown as Record<string, unknown>);
+    const listed = parseListedFlag(profile);
     const current = tracked ? entity.position : null;
     seen.set(uuid || name, {
       uuid,
