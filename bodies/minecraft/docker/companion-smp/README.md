@@ -79,8 +79,8 @@ Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (
 # BlueMap accept-download=true, Chunky continue-on-restart, DHSupport low-CPU LOD config,
 # EssentialsXProtect anti-grief (no creeper/enderman/ghast terrain damage or fire spread,
 # villagers & piglins intact), LevelledMobs v4 rules, ExcellentEnchants dedup, Paper smoothness
-# tuning, survival gamerules, non-OP LuckPerms permissions (`tpa`/`tpahere`/`gsit`/`skins`/
-# `graves`/`waystones`/`imageframe`), verifies `/datapack list`, and restarts cleanly once:
+# tuning, survival gamerules, non-OP LuckPerms permissions (`tpa`/`tpahere`/`msg`/`r`/`gsit`/
+# `skins`/`graves`/`waystones`/`imageframe`), verifies `/datapack list`, and restarts cleanly once:
 ./scripts/mc.sh init
 # Optional flags: `--waystones-only` (disable `/sethome`/`/home`), `--authme-private` (kick unregistered strangers)
 
@@ -101,7 +101,7 @@ Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (
 | **Offline-mode impersonation** | Whitelist (`MC_ENABLE_WHITELIST=TRUE`) or AuthMe private lockdown (`MC_AUTHME_PRIVATE=true` / `--authme-private`: disables self-registration & kicks unregistered logins immediately) + `AuthMeReloaded` passwords (`maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20` for multi-bot hosts). |
 | **RCON exposure** | `25575` is hard-bound to `127.0.0.1` in `docker-compose.yml`. Run admin commands over SSH via `./scripts/mc.sh console`. |
 | **BlueMap 3D map exposure** | `8100` defaults to `127.0.0.1`. Expose only via SSH tunnel (`ssh -L 8100:127.0.0.1:8100 user@host`), VPN, or a password-protected reverse proxy (Caddy/Nginx). |
-| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; `./scripts/mc.sh init` grants clean `LuckPerms` non-OP permissions (`gsit`, `tpa`/`tpahere`, `skins`, `graves`, `waystones`, `imageframe`). |
+| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; `./scripts/mc.sh init` grants clean `LuckPerms` non-OP permissions (`gsit`, `tpa`/`tpahere`, `msg`/`r`, `skins`, `graves`, `waystones`, `imageframe`). |
 | **Grief / Creeper accidents** | `CoreProtect` logs every block/chest change; roll back anytime with `/co rollback t:10m r:25`. |
 | **Automated hot backups** | `backups` sidecar flushes via RCON every `12h` and keeps 14 days / 20 archives in `./backups/`. Run `./scripts/mc.sh backup` for an immediate snapshot. |
 

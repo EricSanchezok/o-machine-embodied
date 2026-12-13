@@ -183,6 +183,8 @@ case "${cmd}" in
       "essentials.tpdeny" \
       "essentials.back" \
       "essentials.spawn" \
+      "essentials.msg" \
+      "essentials.r" \
       "skinsrestorer.command.set" \
       "skinsrestorer.command.clear" \
       "axgraves.tp" \
