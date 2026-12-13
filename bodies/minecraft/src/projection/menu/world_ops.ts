@@ -5,6 +5,7 @@
 
 import { CROP_REPLANT_SEED, MATURE_CROP_MAX_AGE } from "../../knowledge/blocks.js";
 import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
+import { COMPRESSIBLE_STORAGE_RECIPES } from "../../knowledge/resources.js";
 import { blockCenter, coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
 
 const HELD_USABLE_ITEMS = new Set([
@@ -129,22 +130,24 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
           target,
         );
         act(
-          "collect_output:" + key,
+          "collect_all_furnaces",
           item
-            ? `Collect ${item} from furnace at ${key}`
-            : `Collect smelted output from furnace at ${key}`,
-          { action: "smelt", mode: "collect", ...(item ? { target: item } : {}), pos },
+            ? `Collect ${item} from nearby furnaces`
+            : "Collect finished outputs from nearby furnaces",
+          { action: "smelt", mode: "collect_all", ...(item ? { target: item } : {}) },
           target,
         );
         const fuel = Object.keys(view.inventoryCounts).find(
           (name) => isValidFuel(name) && available(name) > 0,
         );
         for (const { input, output } of view.smeltableNow) {
-          if (!fuel || available(input) < (input === fuel ? 2 : 1)) continue;
+          const maxInput = available(input) - (input === fuel ? 1 : 0);
+          if (!fuel || maxInput < 1) continue;
+          const batchQty = Math.min(64, maxInput);
           act(
-            `smelt:${input}:${key}`,
-            `Start smelting one ${input} into ${output} using ${fuel} at ${key}`,
-            { action: "smelt", target: input, count: 1, pos, fuel },
+            `batch_smelt:${input}`,
+            `Parallel-smelt ${batchQty} ${input} -> ${output} using nearby furnaces (${fuel})`,
+            { action: "smelt", mode: "batch_smelt", target: input, count: batchQty, fuel },
             target,
           );
         }
@@ -346,5 +349,19 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
       `Craft ${recipe.result_count * batches} ${recipe.item} (${batches}×) using ${JSON.stringify(recipe.ingredients)}`,
       { action: "craft", target: recipe.item, count: batches, ingredients: recipe.ingredients },
     );
+  }
+
+  // Offer 9->1 / 4->1 field inventory compression when slots are nearly full.
+  if (view.freeSlots <= 3) {
+    const hasCompressible = COMPRESSIBLE_STORAGE_RECIPES.some(
+      (pair) => available(pair.input) >= pair.ratio,
+    );
+    if (hasCompressible) {
+      act(
+        "craft:compress_inventory",
+        `Compress ores/ingots into storage blocks (9->1) to free inventory slots (${view.freeSlots} free)`,
+        { action: "craft", mode: "compress" },
+      );
+    }
   }
 }

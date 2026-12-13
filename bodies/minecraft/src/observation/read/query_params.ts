@@ -22,6 +22,7 @@ export const queryParams = z.strictObject({
       "entities",
       "blocks",
       "containers",
+      "resources",
       "inventory",
       "window",
       "hud",
@@ -31,7 +32,7 @@ export const queryParams = z.strictObject({
       "changes",
     ])
     .describe(
-      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
+      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), resources (loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey with dimension/Y hints), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
     ),
   query: z
     .string()
@@ -213,7 +214,8 @@ export function parseQuery(input: unknown): QueryParams {
       (["center", "radius"].includes(field) &&
         !allowed.shape &&
         params.kind !== "terrain" &&
-        params.kind !== "slice")
+        params.kind !== "slice" &&
+        params.kind !== "resources")
     )
       throw new Error(
         `Omit '${field}' when querying kind='${params.kind}' (shape='${shape}'), or switch to a matching kind/shape.`,

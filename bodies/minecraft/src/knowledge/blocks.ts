@@ -325,10 +325,140 @@ export function isBuiltNeighborBlockName(blockName: string): boolean {
     blockName.endsWith("_planks") ||
     blockName.endsWith("_door") ||
     blockName.endsWith("_glass") ||
+    blockName.endsWith("_glass_pane") ||
+    blockName.endsWith("_stairs") ||
+    blockName.endsWith("_slab") ||
+    blockName.endsWith("_sign") ||
+    blockName.endsWith("_fence") ||
     blockName === "glass" ||
     blockName === "chest" ||
+    blockName === "trapped_chest" ||
+    blockName === "barrel" ||
+    blockName === "lantern" ||
+    blockName === "torch" ||
+    blockName === "wall_torch" ||
     blockName.endsWith("_bed")
   );
+}
+
+export function isFluidBlock(blockName: string): boolean {
+  return blockName === "water" || blockName === "lava";
+}
+
+/**
+ * Checks whether a block is a stationary fluid source (`level === 0`) or scoopable `powder_snow`.
+ * Strictly rejects flowing water/lava (`level > 0`) that cannot be picked up with a bucket.
+ */
+export function isFluidSourceBlock(block: {
+  name?: string;
+  metadata?: number;
+  getProperties?: () => Record<string, string | number | boolean>;
+}): boolean {
+  if (!block.name) return false;
+  if (block.name === "powder_snow") return true;
+  if (!isFluidBlock(block.name)) return false;
+  const props = block.getProperties?.();
+  if (props && props["level"] !== undefined) {
+    return Number(props["level"]) === 0;
+  }
+  return (block.metadata ?? 0) === 0;
+}
+
+export function isSignBlock(blockName: string): boolean {
+  return blockName.endsWith("_sign") || blockName.endsWith("_hanging_sign");
+}
+
+/**
+ * Pure Java 1.21.4 double-chest neighbor offset from `facing` + `type` (`left` | `right`).
+ * Looking AT a chest's front face: `left` half sits to the viewer's left; its partner (`right`)
+ * sits to the viewer's right (clockwise from facing). Returns null for single chests.
+ */
+export function getDoubleChestPartnerOffset(
+  facing: string | undefined,
+  chestType: string | undefined,
+): { dx: number; dz: number } | null {
+  if (chestType !== "left" && chestType !== "right") return null;
+  // In Java Edition, chest `type="left"` means the partner lies clockwise (+90 deg) when viewed from above
+  // relative to `facing`, and `type="right"` lies counter-clockwise (-90 deg):
+  // facing=north (-z): left->partner is east (+1, 0), right->partner is west (-1, 0)
+  // facing=south (+z): left->partner is west (-1, 0), right->partner is east (+1, 0)
+  // facing=east  (+x): left->partner is south (0, +1), right->partner is north (0, -1)
+  // facing=west  (-x): left->partner is north (0, -1), right->partner is south (0, +1)
+  const sign = chestType === "left" ? 1 : -1;
+  switch (facing) {
+    case "north":
+      return { dx: sign, dz: 0 };
+    case "south":
+      return { dx: -sign, dz: 0 };
+    case "east":
+      return { dx: 0, dz: sign };
+    case "west":
+      return { dx: 0, dz: -sign };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Pure Java 1.21.4 rule for blocks that prevent a chest lid directly beneath them from opening.
+ * Transparent/non-full blocks (air, glass, slabs, stairs, chests, signs, trapdoors, torches,
+ * leaves, carpet, fences, walls, beds, fluids) do NOT block a chest lid.
+ */
+export function isChestLidOccludingBlock(
+  blockName: string,
+  boundingBox?: string,
+  transparent?: boolean,
+): boolean {
+  if (!blockName || isAirBlock(blockName) || REPLACEABLE_BLOCK_NAMES.has(blockName)) return false;
+  if (boundingBox === "empty" || transparent === true) return false;
+  if (
+    blockName === "glass" ||
+    blockName.endsWith("_glass") ||
+    blockName.endsWith("_glass_pane") ||
+    blockName === "tinted_glass" ||
+    blockName === "ice" ||
+    blockName.endsWith("_slab") ||
+    blockName.endsWith("_stairs") ||
+    blockName.endsWith("_sign") ||
+    blockName.endsWith("_hanging_sign") ||
+    blockName.endsWith("_trapdoor") ||
+    blockName.endsWith("_door") ||
+    blockName.endsWith("_carpet") ||
+    blockName.endsWith("_fence") ||
+    blockName.endsWith("_fence_gate") ||
+    blockName.endsWith("_wall") ||
+    blockName.endsWith("_bed") ||
+    blockName.endsWith("_leaves") ||
+    blockName.endsWith("_banner") ||
+    blockName.endsWith("_pressure_plate") ||
+    blockName.endsWith("_button") ||
+    blockName.endsWith("_rail") ||
+    blockName === "rail" ||
+    blockName === "chest" ||
+    blockName === "trapped_chest" ||
+    blockName === "ender_chest" ||
+    blockName === "torch" ||
+    blockName === "wall_torch" ||
+    blockName === "soul_torch" ||
+    blockName === "soul_wall_torch" ||
+    blockName === "lantern" ||
+    blockName === "soul_lantern" ||
+    blockName === "glowstone" ||
+    blockName === "sea_lantern" ||
+    blockName === "beacon" ||
+    blockName === "hopper" ||
+    blockName === "enchanting_table" ||
+    blockName === "anvil" ||
+    blockName === "chipped_anvil" ||
+    blockName === "damaged_anvil" ||
+    blockName === "farmland" ||
+    blockName === "dirt_path" ||
+    blockName === "water" ||
+    blockName === "lava"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**

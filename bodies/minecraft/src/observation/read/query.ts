@@ -10,6 +10,7 @@ import { readChanges } from "./changes.js";
 import { readEntities, readPlayers } from "./entities.js";
 import { readInventory } from "./inventory.js";
 import { parseQuery } from "./query_params.js";
+import { scanResourcesForQuery } from "./resources.js";
 import { captureHudSnapshot, summarizeOpenWindow } from "./scans.js";
 import { readSelf } from "./self.js";
 import { readCommandNodes, readServer, readWorld } from "./server.js";
@@ -245,6 +246,29 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       };
       if (kind === "containers") headers.inspected = rows.filter((row) => row.inspected).length;
       return page(kind, rows, headers, "terrain");
+    }
+    case "resources": {
+      const targetQuery = query?.trim() ?? "";
+      if (!targetQuery) {
+        throw new Error(
+          "Specify 'query' with an item, block, fluid, or mob name (e.g. 'iron_ore', 'oak_log', 'lava_bucket', 'bone', 'obsidian').",
+        );
+      }
+      const radius = Math.min(96, Math.max(8, Math.round(params.radius ?? 48)));
+      const radar = scanResourcesForQuery(bot, targetQuery, { maxDistance: radius });
+      return fields(
+        {
+          query: radar.query,
+          radius,
+          routes: radar.routes,
+          veins: radar.veins.map(({ positions: _positions, ...v }) => v),
+          trees: radar.trees.map(({ positions: _positions, ...t }) => t),
+          fluids: radar.fluids,
+          prey: radar.prey,
+          hints: radar.hints,
+        },
+        "resource radar",
+      );
     }
     case "recipes": {
       const serverRegistries = store.getServerItemRegistries();

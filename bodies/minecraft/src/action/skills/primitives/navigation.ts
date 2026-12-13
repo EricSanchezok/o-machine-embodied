@@ -369,7 +369,8 @@ export async function navigateToGoal(
 
 /**
  * Shared block-approach helper: walks within `standDistance` of `blockPos` if currently beyond
- * `walkThreshold`, returning whether the bot is now within `maxReach` of the block center.
+ * `walkThreshold`, measuring reach from Minecraft's true eye height (`y + 1.62`) and falling back
+ * to horizontal approach for overhead blocks (tall gravel columns, tree trunks, ceilings).
  */
 export async function approachBlockWithinReach(
   bot: Bot,
@@ -388,18 +389,26 @@ export async function approachBlockWithinReach(
   const walkThreshold = options.walkThreshold ?? 3.4;
   const standDistance = options.standDistance ?? 2.3;
   const maxReach = options.maxReach ?? 4.5;
+  const eyeDist = () => bot.entity.position.offset(0, 1.62, 0).distanceTo(center);
 
-  if (bot.entity.position.distanceTo(center) > walkThreshold) {
-    await navigateToGoal(
-      bot,
-      new goals.GoalNear(blockPos.x, blockPos.y, blockPos.z, standDistance),
-      {
-        timeoutMs: options.timeoutMs ?? 8_000,
+  if (eyeDist() > walkThreshold) {
+    const isOverhead = blockPos.y > bot.entity.position.y + 2.2;
+    const goal = isOverhead
+      ? new goals.GoalNear(blockPos.x, Math.floor(bot.entity.position.y), blockPos.z, 1.5)
+      : new goals.GoalNear(blockPos.x, blockPos.y, blockPos.z, standDistance);
+    const reached = await navigateToGoal(bot, goal, {
+      timeoutMs: options.timeoutMs ?? 8_000,
+      allowOpenClosedDoors: options.allowOpenClosedDoors ?? true,
+      isCancelled: options.isCancelled,
+    });
+    if (!reached && isOverhead && eyeDist() > maxReach) {
+      await navigateToGoal(bot, new goals.GoalXZ(blockPos.x, blockPos.z), {
+        timeoutMs: Math.min(4_000, options.timeoutMs ?? 6_000),
         allowOpenClosedDoors: options.allowOpenClosedDoors ?? true,
         isCancelled: options.isCancelled,
-      },
-    );
+      });
+    }
   }
   if (!bot.entity || options.isCancelled?.()) return false;
-  return bot.entity.position.distanceTo(center) <= maxReach;
+  return eyeDist() <= maxReach;
 }

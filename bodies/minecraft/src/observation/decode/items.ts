@@ -217,7 +217,7 @@ export function extractItemRichInfo(
   return info;
 }
 
-function extractItemEnchantments(
+export function extractItemEnchantments(
   item: {
     enchants?: Array<{ name?: string; lvl?: number }>;
     componentMap?: Map<string, { type?: string; data?: unknown }>;

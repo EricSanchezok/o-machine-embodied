@@ -14,6 +14,7 @@ import type { Vec3 } from "vec3";
 import { estimateMaterials } from "../../../knowledge/materials.js";
 import { searchAllRecipes, type ServerRecipeRecord } from "../../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { COMPRESSIBLE_STORAGE_RECIPES } from "../../../knowledge/resources.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
@@ -171,6 +172,26 @@ function buildPlanFromServerRecipe(
   };
 }
 
+/** Waits for a full `window_items` resync on `windowId` (or falls back to slot settle timeout). */
+function waitForWindowItemsSync(bot: Bot, windowId: number, timeoutMs = 260): Promise<boolean> {
+  if (!bot._client?.on) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      bot._client.off("window_items", onItems);
+      resolve(ok);
+    };
+    const onItems = (pkt: { windowId?: number }) => {
+      if (pkt?.windowId === windowId) finish(true);
+    };
+    const timer = setTimeout(() => finish(false), Math.max(40, timeoutMs));
+    bot._client.on("window_items", onItems);
+  });
+}
+
 /**
  * Executes `batches` craft iterations inside ONE already-open window (`bot.inventory` or an open
  * `crafting_table`), always cleaning up cursor & 2x2 grid remainders in `finally`.
@@ -197,6 +218,7 @@ async function assemblePlanBatchesInWindow(
     check();
     await bot.clickWindow(slot, button, mode);
     await waitForWindowSlotSync(bot, window.id, 100);
+    await delay(25);
     check();
   };
 
@@ -285,16 +307,20 @@ async function assemblePlanBatchesInWindow(
       );
       if (targetSlot < 0) throw new Error("Free inventory space for the result.");
 
-      await click(0, 0, 0);
+      // Use Shift-Click (mode=1) on crafting result slot 0 so Paper 1.21.4 moves output straight
+      // into player inventory atomically without cursor desync, then await Paper's window_items sync!
+      const resyncPromise = waitForWindowItemsSync(bot, window.id, 280);
+      await bot.clickWindow(0, 0, 1);
+      await resyncPromise;
       check();
-      if (cursor()?.type !== plan.resultId) throw new Error("Output pickup unconfirmed.");
-      await click(targetSlot, 0, 0);
-      await waitForWindowSlotSync(bot, window.id, 100);
-      check();
+      if (cursor()?.type === plan.resultId) {
+        await click(targetSlot, 0, 0);
+      }
 
-      // Clear any `outShape` remainders (e.g. glass bottles from `honey_block`, buckets from `cake`).
+      // Clear any genuine `outShape` remainders (e.g. glass bottles from `honey_block`, buckets from `cake`).
       if (window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
         await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
+        await delay(80);
       }
 
       craftedBatches += 1;
@@ -482,9 +508,12 @@ export async function craftRecipeBatches(
 
   checkCraftingActive(isCancelled);
   const window = useTable ? await bot.openBlock(useTable) : bot.inventory;
-  if (useTable && window.type !== "minecraft:crafting") {
-    if (bot.currentWindow === window) bot.closeWindow(window);
-    throw new Error("Opened block is not a crafting table.");
+  if (useTable) {
+    if (window.type !== "minecraft:crafting") {
+      if (bot.currentWindow === window) bot.closeWindow(window);
+      throw new Error("Opened block is not a crafting table.");
+    }
+    await waitForWindowSlotSync(bot, window.id, 240);
   }
 
   let craftedBatches = 0;
@@ -588,4 +617,105 @@ async function approachCraftingTable(bot: Bot, isCancelled: () => boolean) {
   if (!reached) return null;
   const current = bot.blockAt(table.position);
   return current?.name === "crafting_table" ? current : null;
+}
+
+/**
+ * Automatically crafts one expendable replacement tool (`stone_pickaxe`, `stone_axe`, or
+ * `stone_shovel`) when the bot runs out of expendable tools or hits a valuable-tool shatter floor,
+ * provided the required cobblestone/planks/sticks are carried in inventory.
+ */
+export async function ensureExpendableTool(
+  bot: Bot,
+  kind: "pickaxe" | "axe" | "shovel",
+  options: {
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+    onTemporaryBlockPlaced?: (pos: Vec3) => void;
+  },
+): Promise<string | null> {
+  if (options.isCancelled() || !bot.entity) return null;
+  const candidateNames = [`stone_${kind}`, `wooden_${kind}`];
+  for (const toolName of candidateNames) {
+    try {
+      const res = await craftRecipeBatches(
+        bot,
+        toolName,
+        1,
+        options.isCancelled,
+        options.onSubmitted,
+        undefined,
+        {
+          recursive: true,
+          allowPlaceTable: true,
+          markProgress: options.markProgress,
+          onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
+        },
+      );
+      if (res.delta > 0) return toolName;
+    } catch {
+      // Try next fallback tier.
+    }
+  }
+  return null;
+}
+
+/**
+ * Compresses carried raw ores, ingots, coal, redstone, lapis, diamonds, and wheat into 9->1 (or
+ * 4->1) storage blocks during long mining/gathering trips to immediately free inventory slots.
+ */
+export async function compressCarryInventory(
+  bot: Bot,
+  options: {
+    reserve?: Readonly<Record<string, number>>;
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+    onTemporaryBlockPlaced?: (pos: Vec3) => void;
+  },
+): Promise<{ ok: boolean; summary: string; data: { compressed: Record<string, number>; slots_freed: number } }> {
+  const beforeUsed = readCarriedItems(bot).length;
+  const compressed: Record<string, number> = {};
+
+  for (const pair of COMPRESSIBLE_STORAGE_RECIPES) {
+    if (options.isCancelled()) break;
+    const held = countInventoryItem(bot, pair.input);
+    const keep = options.reserve?.[pair.input] ?? 0;
+    const usable = Math.max(0, held - keep);
+    const batches = Math.floor(usable / pair.ratio);
+    if (batches < 1) continue;
+    try {
+      const res = await craftRecipeBatches(
+        bot,
+        pair.block,
+        Math.min(batches, 16),
+        options.isCancelled,
+        options.onSubmitted,
+        undefined,
+        {
+          recursive: false,
+          allowPlaceTable: pair.ratio === 9,
+          markProgress: options.markProgress,
+          onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
+        },
+      );
+      if (res.delta > 0) {
+        compressed[pair.block] = (compressed[pair.block] ?? 0) + res.delta;
+      }
+    } catch {
+      // Skip items that cannot be compressed (e.g., no crafting table available for 3x3).
+    }
+  }
+
+  const afterUsed = readCarriedItems(bot).length;
+  const slotsFreed = Math.max(0, beforeUsed - afterUsed);
+  const entries = Object.entries(compressed);
+  return {
+    ok: entries.length > 0,
+    summary:
+      entries.length > 0
+        ? `Compressed carried stock into ${entries.map(([k, v]) => `${k}×${v}`).join(", ")} (freed ${slotsFreed} slot(s)).`
+        : "No compressible 9->1 or 4->1 material stacks available (or no crafting table reachable).",
+    data: { compressed, slots_freed: slotsFreed },
+  };
 }

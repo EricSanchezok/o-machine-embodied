@@ -182,14 +182,14 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "query",
       effect: { type: "read_only" },
       description:
-        "Inspect the world without modifying it. Use kind='terrain' for an ASCII elevation heightmap + flattest build pads, kind='slice' for 2D ASCII horizontal/vertical cross-sections, blocks/containers/entities/players for spatial lookup, recipes/inventory/commands/server/hud/changes for structured facts. All world coordinates use { x, y, z }. Continue paginated results with next_cursor.",
+        "Inspect the world without modifying it. Use kind='terrain' for an ASCII elevation heightmap + flattest build pads, kind='slice' for 2D ASCII horizontal/vertical cross-sections, kind='resources' for loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey, blocks/containers/entities/players for spatial lookup, recipes/inventory/commands/server/hud/changes for structured facts. All world coordinates use { x, y, z }. Continue paginated results with next_cursor.",
       params_schema: querySchema,
       interrupt_policy: "cancel",
     },
     {
       name: "act",
       description:
-        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?), mine(target?, pos?, mode='clear'?, replant?), craft(target, count?, ingredients?, recursive?), smelt(pos, mode='start'|'check'|'collect', target?, fuel?), chest(pos, mode='inspect'|'take'|'store', target?, count?), interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?), move_to(pos|player), look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?), defend(entity_id|target), window(mode, slot?), mount(entity_id|target|pos?), dismount(reclaim_boat?), pearl(pos), glide(pos), portal(pos?). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
+        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?, sign_text?) [also pours water/lava/powder_snow buckets], mine(target?, pos?, mode='harvest'|'vein'|'tree'|'farm_cell'|'clear'?, count?, replant?), hunt(target|entity_id) [mob-drop hunting or renewable shear/milk, protecting named/tamed/fenced pets], craft(target, count?, ingredients?, recursive?, mode='compress'?), smelt(pos?, mode='start'|'check'|'collect'|'batch_smelt'|'collect_all', target?, count?, fuel?), chest(pos?, mode='inspect'|'take'|'store'|'deposit_sorted'|'restock'|'audit', target?, count?, items?), interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?, sign_text?), move_to(pos|player), look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?, mode='scoop'?) [eats food or scoops water/lava/powder_snow sources with bucket], defend(entity_id|target), window(mode, slot?), mount(entity_id|target|pos?), dismount(reclaim_boat?), pearl(pos), glide(pos), portal(pos?). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -198,7 +198,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "string",
             enum: [...ATOMIC_ACTION_NAMES],
             description:
-              "Atomic physical action to execute. Includes combat/survival actions ('defend', 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal') and 3D mobility/vehicle/dimension actions: 'mount' (board a nearby boat/raft, minecart, or tamed saddled mount), 'dismount' (clean 1.21.4 sneak dismount, optional reclaim_boat=true), 'pearl' (ballistic Ender Pearl throw onto exact pos), 'glide' (Elytra + safe non-explosive firework flight to pos with chestplate restore), and 'portal' (ignite obsidian frame if unlit and traverse Overworld/Nether/End portal).",
+              "Atomic physical action to execute. Includes resource & production actions ('mine', 'hunt', 'place', 'craft', 'smelt', 'chest', 'use', 'interact'), combat/survival actions ('defend', 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal'), and 3D mobility/vehicle/dimension actions ('mount', 'dismount', 'pearl', 'glide', 'portal').",
           },
           target: {
             type: "string",
@@ -235,7 +235,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           mode: {
             type: "string",
             description:
-              "Omit for harvesting. For mine use clear at an exact position to remove a block even without drops. Choose 'inspect'|'store'|'take' for chest; 'open'|'closed'|'toggle' for interact on doors/gates; inspect, click, right_click, quick_move or close for window. For smelt choose a position and start with an input, check, or collect with the output name.",
+              "Action sub-mode. For mine: 'harvest' (default smart/special), 'vein' (connected ore vein with safe tunneling & torches), 'tree' (full 1x1/2x2 wild tree), 'farm_cell' (safe regenerating contraption block at pos), or 'clear' (exact pos without drops). For chest: 'inspect'|'store'|'take'|'deposit_sorted'|'restock'|'audit'. For smelt: 'start'|'check'|'collect' (single pos) or 'batch_smelt'|'collect_all' (auto multi-furnace parallel). For craft: omit for normal crafting or 'compress' for 9->1 storage block compression. For use: 'scoop' to scoop a fluid source with bucket. For interact: 'open'|'closed'|'toggle' on doors/gates. For window: inspect, click, right_click, quick_move, or close.",
           },
           slot: {
             type: ["string", "integer"],
@@ -270,6 +270,17 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "object",
             additionalProperties: { type: "integer", minimum: 1 },
             description: "Exact ingredients per craft batch, by item name.",
+          },
+          items: {
+            type: "object",
+            additionalProperties: { type: "integer", minimum: 1 },
+            description: "Target item quantities to withdraw across warehouse chests for chest(mode='restock').",
+          },
+          sign_text: {
+            type: "array",
+            maxItems: 4,
+            items: { type: "string", maxLength: 45 },
+            description: "Optional 1 to 4 lines of text to write onto a placed or edited sign (place or interact).",
           },
           properties: {
             type: "object",
@@ -524,7 +535,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "materials",
       effect: { type: "read_only" },
       description:
-        "Estimate a production route from carried supplies for item goals, or omit goals for the active design. Includes shared ingredients, output surplus, stations, furnace loads and raw shortages. Confirm variants and station access before starting.",
+        "Estimate a complete multi-stage production and acquisition route for item goals (or omit goals for the active blueprint). Deducts carried inventory and known warehouse chests, recommends specialized stations (blast_furnace/smoker/crafting_table), flags missing tool prerequisites (e.g. diamond_pickaxe for obsidian), and reports nearby loaded-chunk availability across mining veins, trees, fluid sources, and huntable mobs.",
       params_schema: {
         type: "object",
         properties: {

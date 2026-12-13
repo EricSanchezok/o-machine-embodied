@@ -57,6 +57,13 @@ export const ATOMIC_ACTION_SPEC = {
     survivalAlways: false,
     directiveAllowedRank: 80,
   },
+  hunt: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 85,
+  },
   place: {
     nonLocking: false,
     cancelOnDamage: true,
@@ -303,6 +310,10 @@ export interface AtomicActionParams {
   fuel?: string;
   held_item?: string;
   ingredients?: Record<string, number>;
+  /** Exact multi-item restock target counts for `chest(mode="restock")`. */
+  items?: Record<string, number>;
+  /** Up to 4 lines of text to write onto a placed/edited sign (`place` or `interact`). */
+  sign_text?: string[];
   properties?: Record<string, string | number | boolean>;
   replant?: boolean;
   recursive?: boolean;

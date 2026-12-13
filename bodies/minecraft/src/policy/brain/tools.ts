@@ -27,6 +27,7 @@ import type { BodyArbiter } from "../../action/arbiter.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
+import { summarizeCarriedToolCapabilities } from "../../action/skills/primitives/loadout.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { getReverseSmeltingMap } from "../../knowledge/items.js";
 import { estimateMaterials } from "../../knowledge/materials.js";
@@ -35,6 +36,7 @@ import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { publicEvidence } from "../../observation/decode/evidence.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
+import { scanResourcesForQuery } from "../../observation/read/resources.js";
 import { captureHudSnapshot } from "../../observation/read/scans.js";
 import { readServerOverview } from "../../observation/read/server.js";
 import { readWorldSnapshot } from "../../observation/read/snapshot.js";
@@ -648,6 +650,10 @@ async function handleAtomicActTool(
     reclaim_boat: typeof args["reclaim_boat"] === "boolean" ? args["reclaim_boat"] : undefined,
     held_item: typeof args.held_item === "string" ? args.held_item : undefined,
     ingredients: parseIngredientsArgument(args.ingredients),
+    items: parseIngredientsArgument(args.items),
+    sign_text: Array.isArray(args.sign_text)
+      ? args.sign_text.filter((line): line is string => typeof line === "string").slice(0, 4)
+      : undefined,
     properties: parsePropertiesArgument(args.properties),
     yaw: typeof args["yaw"] === "number" ? args["yaw"] : undefined,
     pitch: typeof args["pitch"] === "number" ? args["pitch"] : undefined,
@@ -749,6 +755,9 @@ async function handleBlueprintTool(
       serverRecipesVersion: store.serverRecipes.version,
       itemTags: store.getItemTags(getMinecraftRegistry(bot)),
     });
+    const serverRegistries = store.getServerItemRegistries();
+    const warehouseStock = store.worldRecord.getAggregateContainerStock(bot.entity.position, 64);
+    const carriedTools = summarizeCarriedToolCapabilities(bot, serverRegistries);
     const estimate = estimateMaterials(
       goals,
       inventory,
@@ -756,11 +765,38 @@ async function handleBlueprintTool(
       results,
       smelting,
       args.sources as string[] | undefined,
+      {
+        warehouseStock,
+        carriedTools,
+        currentDimension: String(bot.game?.dimension ?? ""),
+      },
+    );
+    const nearbyAvailability = Object.fromEntries(
+      Object.keys(estimate.missing)
+        .slice(0, 6)
+        .map((itemName) => {
+          const r = scanResourcesForQuery(bot, itemName, { maxDistance: 48 });
+          return [
+            itemName,
+            {
+              veins: r.veins.length,
+              trees: r.trees.length,
+              fluids: r.fluids.length,
+              prey: r.prey.length,
+              hints: r.hints,
+            },
+          ];
+        }),
     );
     return okToolResult(
       command.call_id,
-      "One estimated route. Unknown cells, access structures, station construction and fuel are not included in raw shortages.",
-      { ...estimate, unknown: plan?.unknown, revision: plan?.revision },
+      "Estimated multi-stage supply route (deducting carried inventory and known containers, plus acquisition routes and tool prerequisites).",
+      {
+        ...estimate,
+        nearby_availability: nearbyAvailability,
+        unknown: plan?.unknown,
+        revision: plan?.revision,
+      },
     );
   }
 

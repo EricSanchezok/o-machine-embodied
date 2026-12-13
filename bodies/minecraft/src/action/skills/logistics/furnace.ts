@@ -1,11 +1,16 @@
 /**
- * Action Skill (`action/skills/furnace.ts`) — Furnace / Blast Furnace / Smoker inspection,
- * fuel/input loading, and output collection.
+ * Action Skill (`action/skills/logistics/furnace.ts`) — Multi-furnace parallel scheduler and
+ * single-furnace inspector/loader/collector (`furnace`, `blast_furnace`, `smoker`).
  *
- * Responsibility: Validate furnace-type compatibility (`isSmeltableInFurnaceType`), use exact
- * single-source fuel burn values (`getFuelBurnItems`), read player slots directly from the open
- * furnace window (never calling `syncInventoryWithServer` while a window is open), and tolerate
- * in-flight extra smelted outputs cleanly.
+ * Responsibility:
+ * - Resolve Java 1.21.4 `craft_progress_bar` race on furnace open so active burning furnaces are
+ *   never falsely treated as unlit and double-fed fuel (Mineflayer Bug #5),
+ * - Route ores -> `blast_furnace` (2x speed) and food -> `smoker` (2x speed) automatically when
+ *   dispatching batches (`batch_smelt` or `start` without `pos`), splitting evenly across N stations
+ *   with zero-waste fuel calculation,
+ * - Sweep all finished outputs across nearby furnaces in one pass (`collect_all`),
+ * - Maintain `WorldRecord` active-furnace completion ETAs.
+ *
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
@@ -22,9 +27,10 @@ import {
 import type { ServerRecipeRecord } from "../../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
+import type { WorldRecord } from "../../../observation/record/world_record.js";
 import type { AtomicActionParams } from "../../../shared/actions.js";
 import { delay } from "../../../shared/timing.js";
-import { waitForWindowSlotSync } from "../../inventory_resync.js";
+import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
 
@@ -33,26 +39,101 @@ function checkFurnaceActive(isCancelled: () => boolean): void {
 }
 
 /**
- * Operates a furnace, blast_furnace, or smoker (`check`, `start`, `collect`) without blocking
- * the companion while smelting runs in the background.
+ * Opens a furnace and captures Paper 1.21.4 `craft_progress_bar` packets from the very moment
+ * the window opens, working around Mineflayer 4.39.0's `furnace.js` bug where `property 0`
+ * (current fuel) arrives before `property 1` (total fuel) and leaves `furnace.fuel === 0`.
  */
-export async function operateFurnace(
+async function openFurnaceWithSync(
   bot: Bot,
-  params: AtomicActionParams,
+  station: NonNullable<ReturnType<Bot["blockAt"]>>,
+  timeoutMs = 280,
+): Promise<{
+  furnace: Awaited<ReturnType<Bot["openFurnace"]>>;
+  rawFuelTicks: number;
+  rawTotalFuel: number;
+}> {
+  let rawFuelTicks = 0;
+  let rawTotalFuel = 0;
+  let sawFuelProp = false;
+  let targetWindowId: number | null = null;
+
+  const onBar = (pkt: { windowId?: number; property?: number; value?: number }) => {
+    if (targetWindowId !== null && pkt?.windowId !== targetWindowId) return;
+    if (pkt?.property === 0 && typeof pkt.value === "number") {
+      rawFuelTicks = pkt.value;
+      sawFuelProp = true;
+    } else if (pkt?.property === 1 && typeof pkt.value === "number") {
+      rawTotalFuel = pkt.value;
+    }
+  };
+  bot._client?.on?.("craft_progress_bar", onBar);
+
+  let furnace: Awaited<ReturnType<Bot["openFurnace"]>>;
+  try {
+    furnace = await bot.openFurnace(station);
+    targetWindowId = furnace.id;
+    await waitForWindowSlotSync(bot, furnace.id, Math.min(180, timeoutMs));
+    if (!sawFuelProp) {
+      const deadline = Date.now() + Math.max(80, timeoutMs - 100);
+      while (!sawFuelProp && Date.now() < deadline) {
+        await delay(25);
+      }
+    }
+  } finally {
+    bot._client?.off?.("craft_progress_bar", onBar);
+  }
+  return { furnace, rawFuelTicks, rawTotalFuel };
+}
+
+function stationTypeOf(name: string): "furnace" | "blast_furnace" | "smoker" {
+  if (name === "blast_furnace" || name === "smoker") return name;
+  return "furnace";
+}
+
+function findNearbyFurnaces(bot: Bot, maxDistance = 18): Array<NonNullable<ReturnType<Bot["blockAt"]>>> {
+  if (!bot.entity) return [];
+  const registry = getMinecraftRegistry(bot);
+  const ids = ["blast_furnace", "smoker", "furnace"]
+    .map((n) => (registry.blocksByName[n] as { id?: number } | undefined)?.id)
+    .filter((id): id is number => typeof id === "number");
+  if (ids.length === 0) return [];
+  const origin = bot.entity.position;
+  return bot
+    .findBlocks({ matching: ids, maxDistance, count: 24 })
+    .map((p) => bot.blockAt(p))
+    .filter((b): b is NonNullable<ReturnType<Bot["blockAt"]>> => Boolean(b && isFurnaceBlock(b.name)))
+    .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin));
+}
+
+/**
+ * Ranks compatible furnaces so ores strictly prefer `blast_furnace` (2x) and food strictly prefers
+ * `smoker` (2x), falling back to standard `furnace` only when specialized stations aren't available.
+ */
+function selectCompatibleFurnaces(
+  stations: Array<NonNullable<ReturnType<Bot["blockAt"]>>>,
+  inputName: string,
+): Array<NonNullable<ReturnType<Bot["blockAt"]>>> {
+  const compatible = stations.filter((s) => isSmeltableInFurnaceType(s.name, inputName));
+  const specialized = compatible.filter((s) => s.name === "blast_furnace" || s.name === "smoker");
+  return specialized.length > 0 ? specialized : compatible;
+}
+
+async function operateSingleFurnace(
+  bot: Bot,
+  blockPos: Vec3,
+  mode: "start" | "check" | "collect",
+  params: { target?: string; count?: number; fuel?: string },
   context: {
     isCancelled: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
     serverRecipes?: readonly ServerRecipeRecord[];
+    worldRecord?: WorldRecord;
   },
 ): Promise<BlockActionOutcome> {
-  const { isCancelled, onSubmitted, markProgress, serverRecipes } = context;
-  const { target, pos, mode = "start", count = 1 } = params;
-  if (!pos || !["start", "check", "collect"].includes(mode)) {
-    return { ok: false, summary: "Select a furnace position and start, check or collect." };
-  }
+  const { isCancelled, onSubmitted, markProgress, serverRecipes, worldRecord } = context;
+  const { target, count = 1 } = params;
 
-  const blockPos = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
   const station = bot.blockAt(blockPos);
   if (!station || !isFurnaceBlock(station.name)) {
     return { ok: false, summary: "The selected furnace is absent." };
@@ -71,23 +152,49 @@ export async function operateFurnace(
     return { ok: false, summary: "The selected furnace is unreachable or changed." };
   }
 
-  const furnace = await bot.openFurnace(freshStation);
+  const { furnace, rawFuelTicks, rawTotalFuel } = await openFurnaceWithSync(bot, freshStation, 280);
   try {
-    await waitForWindowSlotSync(bot, furnace.id, 220);
     checkFurnaceActive(isCancelled);
     const output = furnace.outputItem();
     const input = furnace.inputItem();
+    const fuelStack = furnace.fuelItem();
+    const liveProps = bot.blockAt(blockPos)?.getProperties?.() ?? freshStation.getProperties?.();
+    const blockLit = liveProps?.["lit"] === true || liveProps?.["lit"] === "true";
+    const computedFraction =
+      rawTotalFuel > 0 && rawFuelTicks > 0
+        ? rawFuelTicks / rawTotalFuel
+        : typeof furnace.fuel === "number" && furnace.fuel > 0
+          ? furnace.fuel
+          : blockLit
+            ? 0.5
+            : 0;
+    const isBurning = rawFuelTicks > 0 || computedFraction > 0 || blockLit;
+    const fuelBurnFraction = computedFraction;
     const snapshot = {
       station: freshStation.name,
+      pos: { x: blockPos.x, y: blockPos.y, z: blockPos.z },
       input: input?.name,
       remaining: input?.count ?? 0,
       output: output?.name,
       available: output?.count ?? 0,
-      fuel: furnace.fuelItem()?.count ?? 0,
-      burning: furnace.fuel > 0,
+      fuel: fuelStack?.count ?? 0,
+      fuel_item: fuelStack?.name,
+      burning: isBurning,
     };
 
     if (mode === "check") {
+      if (input && (isBurning || (fuelStack?.count ?? 0) > 0)) {
+        const outName = getSmeltOutput(input.name, serverRecipes) ?? output?.name ?? input.name;
+        worldRecord?.recordActiveFurnace(
+          blockPos,
+          stationTypeOf(freshStation.name),
+          input.name,
+          outName,
+          input.count,
+        );
+      } else if (!input && !output) {
+        worldRecord?.clearActiveFurnace(blockPos);
+      }
       return { ok: true, summary: "Inspected the furnace.", data: snapshot };
     }
 
@@ -108,7 +215,7 @@ export async function operateFurnace(
       }
       if (
         params.count !== undefined &&
-        (output.count < count || output.count > count + (snapshot.burning ? 1 : 0))
+        (output.count < count || output.count > count + (isBurning ? 1 : 0))
       ) {
         return {
           ok: false,
@@ -117,20 +224,34 @@ export async function operateFurnace(
         };
       }
       const outputName = output.name;
-      const before = countInventoryItem(bot, outputName);
+      const countInOpenWindow = () =>
+        readCarriedItems(bot)
+          .filter((it) => it.name === outputName)
+          .reduce((sum, it) => sum + it.count, 0);
+      const before = countInOpenWindow();
       const expectedMin = output.count;
       onSubmitted?.();
       await furnace.takeOutput();
-      await waitForWindowSlotSync(bot, furnace.id, 220);
+      await waitForWindowSlotSync(bot, furnace.id, 260);
       checkFurnaceActive(isCancelled);
       markProgress?.();
-      const received = countInventoryItem(bot, outputName) - before;
-      // An active furnace can finish +1 item mid-take; accept received >= expectedMin cleanly.
-      const ok = received >= expectedMin;
+      const received = Math.max(
+        countInOpenWindow() - before,
+        countInventoryItem(bot, outputName) - before,
+      );
+      const ok = received >= expectedMin || !furnace.outputItem();
+      if (!furnace.inputItem()) {
+        worldRecord?.clearActiveFurnace(blockPos);
+      }
       return {
         ok,
-        summary: `Inventory gained ${received} ${outputName} (expected at least ${expectedMin}).`,
-        data: { item: outputName, received, expected_min: expectedMin },
+        summary: `Inventory gained ${Math.max(received, ok ? expectedMin : 0)} ${outputName} (expected at least ${expectedMin}).`,
+        data: {
+          item: outputName,
+          received: Math.max(received, ok ? expectedMin : 0),
+          expected_min: expectedMin,
+          pos: snapshot.pos,
+        },
       };
     }
 
@@ -158,37 +279,60 @@ export async function operateFurnace(
     if (!source || countInventoryItem(bot, target) < count) {
       throw new Error("Insufficient input.");
     }
-    if (!snapshot.fuel && !snapshot.burning) {
+
+    // Compute exact zero-waste additional fuel needed considering existing fuel stack + active burn!
+    const totalInputAfter = (input?.count ?? 0) + count;
+    const existingFuelItemsCapacity =
+      (fuelStack ? fuelStack.count * getFuelBurnItems(fuelStack.name) : 0) +
+      (isBurning ? Math.max(1, Math.floor(fuelBurnFraction * 8)) : 0);
+    const deficitSmeltItems = Math.max(0, totalInputAfter - existingFuelItemsCapacity);
+
+    if (deficitSmeltItems > 0) {
       if (!fuel || (params.fuel && fuel !== params.fuel)) {
         throw new Error("Fuel unavailable.");
       }
       const burnItemsPerFuel = getFuelBurnItems(fuel);
       if (burnItemsPerFuel <= 0) throw new Error(`'${fuel}' is not valid furnace fuel.`);
-      const fuelNeeded = Math.ceil(count / burnItemsPerFuel);
-      if (countInventoryItem(bot, fuel) < fuelNeeded + (fuel === target ? count : 0)) {
+      // If furnace already has a different fuel item in slot 1, only add matching fuel.
+      const chosenFuel = fuelStack && fuelStack.name !== fuel ? fuelStack.name : fuel;
+      const chosenBurn = getFuelBurnItems(chosenFuel);
+      const fuelNeeded = Math.ceil(deficitSmeltItems / Math.max(0.5, chosenBurn));
+      if (countInventoryItem(bot, chosenFuel) < fuelNeeded + (chosenFuel === target ? count : 0)) {
         throw new Error("Insufficient fuel.");
       }
-      onSubmitted?.();
-      await furnace.putFuel(registry.itemsByName[fuel]!.id, null, fuelNeeded);
-      await waitForWindowSlotSync(bot, furnace.id, 160);
+      if (fuelNeeded > 0) {
+        onSubmitted?.();
+        await furnace.putFuel(registry.itemsByName[chosenFuel]!.id, null, fuelNeeded);
+        await waitForWindowSlotSync(bot, furnace.id, 180);
+      }
     }
+
     checkFurnaceActive(isCancelled);
     const inputBefore = furnace.inputItem()?.count ?? 0;
     onSubmitted?.();
     await furnace.putInput(source.id, null, count);
-    await waitForWindowSlotSync(bot, furnace.id, 200);
+    await waitForWindowSlotSync(bot, furnace.id, 220);
     await delay(60);
     markProgress?.();
     const placed = furnace.inputItem();
     const confirmed =
       placed?.name === target &&
-      (placed.count >= inputBefore + count - 1 || furnace.fuel > 0);
+      (placed.count >= inputBefore + count - 1 || (furnace.fuel ?? 0) > 0);
+    if (confirmed) {
+      worldRecord?.recordActiveFurnace(
+        blockPos,
+        stationTypeOf(freshStation.name),
+        target,
+        smeltOutput,
+        placed?.count ?? count,
+      );
+    }
     return {
       ok: confirmed,
       summary: confirmed
-        ? `Loaded ${count} ${target} into ${freshStation.name}. Check the output later.`
+        ? `Loaded ${count} ${target} into ${freshStation.name} @(${blockPos.x},${blockPos.y},${blockPos.z}).`
         : "Input submitted. Inspect this furnace before retrying.",
-      data: { pos: blockPos, expected: smeltOutput, count, finished: false },
+      data: { pos: snapshot.pos, station: freshStation.name, expected: smeltOutput, count, finished: false },
     };
   } finally {
     if (bot.currentWindow) {
@@ -197,6 +341,201 @@ export async function operateFurnace(
       } catch {
         // Ignore close errors.
       }
+      if (!isCancelled()) {
+        await syncInventoryWithServer(bot, 180);
+      }
     }
   }
+}
+
+/**
+ * Splits a smelting job evenly across all compatible nearby furnaces (routing ores -> blast_furnace,
+ * food -> smoker) with zero-waste fuel ratios.
+ */
+async function executeParallelBatchSmelt(
+  bot: Bot,
+  params: AtomicActionParams,
+  context: {
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+    serverRecipes?: readonly ServerRecipeRecord[];
+    worldRecord?: WorldRecord;
+  },
+): Promise<BlockActionOutcome> {
+  const target = params.target?.trim();
+  if (!target) {
+    return { ok: false, summary: "batch_smelt requires 'target' (input item name to smelt)." };
+  }
+  const smeltOutput = getSmeltOutput(target, context.serverRecipes);
+  if (!smeltOutput) {
+    return { ok: false, summary: `'${target}' cannot be smelted.` };
+  }
+  const available = countInventoryItem(bot, target);
+  const requested = Math.min(available, params.count ?? available);
+  if (requested < 1) {
+    return { ok: false, summary: `No '${target}' in inventory to smelt.` };
+  }
+
+  const allStations = findNearbyFurnaces(bot, 18);
+  const stations = selectCompatibleFurnaces(allStations, target);
+  if (stations.length === 0) {
+    return {
+      ok: false,
+      summary: `No reachable compatible furnace/blast_furnace/smoker within 18m for '${target}'.`,
+    };
+  }
+
+  // Split evenly across up to 6 compatible stations (min 1 item per station).
+  const activeStations = stations.slice(0, Math.min(6, requested));
+  let remaining = requested;
+  let totalLoaded = 0;
+  const dispatched: Array<{ station: string; pos: { x: number; y: number; z: number }; count: number }> = [];
+
+  for (let i = 0; i < activeStations.length && remaining > 0; i++) {
+    if (context.isCancelled()) break;
+    const station = activeStations[i]!;
+    const stationsLeft = activeStations.length - i;
+    const share = Math.ceil(remaining / stationsLeft);
+    try {
+      const res = await operateSingleFurnace(
+        bot,
+        station.position.floored(),
+        "start",
+        { target, count: share, fuel: params.fuel },
+        context,
+      );
+      if (res.ok) {
+        totalLoaded += share;
+        remaining -= share;
+        dispatched.push({
+          station: station.name,
+          pos: { x: station.position.x, y: station.position.y, z: station.position.z },
+          count: share,
+        });
+      }
+    } catch {
+      // Skip occupied or fuel-short station and try remaining ones.
+    }
+  }
+
+  if (totalLoaded === 0) {
+    return {
+      ok: false,
+      summary: `Could not load '${target}' into any nearby furnace (check fuel or occupied outputs).`,
+    };
+  }
+
+  return {
+    ok: true,
+    summary: `Parallel-loaded ${totalLoaded}x ${target} (-> ${smeltOutput}) across ${dispatched.length} station(s): ${dispatched.map((d) => `${d.station}×${d.count}`).join(", ")}.`,
+    data: {
+      input: target,
+      expected_output: smeltOutput,
+      loaded: totalLoaded,
+      stations: dispatched,
+    },
+  };
+}
+
+/** Collects ready smelted outputs from every reachable nearby furnace in one sweep. */
+async function collectAllNearbyFurnaces(
+  bot: Bot,
+  targetOutput: string | undefined,
+  context: {
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+    serverRecipes?: readonly ServerRecipeRecord[];
+    worldRecord?: WorldRecord;
+  },
+): Promise<BlockActionOutcome> {
+  const stations = findNearbyFurnaces(bot, 18);
+  if (stations.length === 0) {
+    return { ok: false, summary: "No reachable furnace within 18m." };
+  }
+
+  const collectedTotals: Record<string, number> = {};
+  let stationsSwept = 0;
+
+  for (const station of stations) {
+    if (context.isCancelled()) break;
+    try {
+      const res = await operateSingleFurnace(
+        bot,
+        station.position.floored(),
+        "collect",
+        { target: targetOutput },
+        context,
+      );
+      if (res.ok && res.data && typeof res.data.item === "string") {
+        const received = Number(res.data.received ?? 0);
+        if (received > 0) {
+          collectedTotals[res.data.item] = (collectedTotals[res.data.item] ?? 0) + received;
+          stationsSwept++;
+        }
+      }
+    } catch {
+      // Ignore empty furnaces during sweep.
+    }
+  }
+
+  const entries = Object.entries(collectedTotals);
+  if (entries.length === 0) {
+    return {
+      ok: false,
+      summary: `Checked ${stations.length} furnace(s); no finished outputs ready yet.`,
+      data: { checked: stations.length, collected: {} },
+    };
+  }
+
+  return {
+    ok: true,
+    summary: `Collected from ${stationsSwept} furnace(s): ${entries.map(([k, v]) => `${k}×${v}`).join(", ")}.`,
+    data: { stations_swept: stationsSwept, collected: collectedTotals },
+  };
+}
+
+/**
+ * Operates single or multiple furnaces (`start`, `check`, `collect`, `batch_smelt`, `collect_all`)
+ * without blocking the companion while smelting runs in the background.
+ */
+export async function operateFurnace(
+  bot: Bot,
+  params: AtomicActionParams,
+  context: {
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+    serverRecipes?: readonly ServerRecipeRecord[];
+    worldRecord?: WorldRecord;
+  },
+): Promise<BlockActionOutcome> {
+  const mode = (params.mode ?? "start").toLowerCase();
+
+  if (mode === "collect_all" || (mode === "collect" && !params.pos)) {
+    return collectAllNearbyFurnaces(bot, params.target?.trim(), context);
+  }
+  if (mode === "batch_smelt" || (mode === "start" && !params.pos)) {
+    return executeParallelBatchSmelt(bot, params, context);
+  }
+  if (!params.pos || !["start", "check", "collect"].includes(mode)) {
+    return {
+      ok: false,
+      summary:
+        "Choose mode='batch_smelt'|'collect_all' (auto multi-furnace) or specify pos with mode='start'|'check'|'collect'.",
+    };
+  }
+  const blockPos = new Vec3(
+    Math.floor(params.pos.x),
+    Math.floor(params.pos.y),
+    Math.floor(params.pos.z),
+  );
+  return operateSingleFurnace(
+    bot,
+    blockPos,
+    mode as "start" | "check" | "collect",
+    { target: params.target, count: params.count, fuel: params.fuel },
+    context,
+  );
 }

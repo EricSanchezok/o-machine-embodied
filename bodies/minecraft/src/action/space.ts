@@ -12,7 +12,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { isBedBlock, isContainerBlock, isFurnaceBlock } from "../knowledge/blocks.js";
+import { isBedBlock, isContainerBlock, isFluidBlock, isFluidSourceBlock, isFurnaceBlock } from "../knowledge/blocks.js";
 import { isPlaceableItem } from "../knowledge/items.js";
 import { isBoatItemName } from "../knowledge/mobility.js";
 import { getMinecraftRegistry } from "../knowledge/registry.js";
@@ -30,8 +30,14 @@ import {
   recoverCorpse,
 } from "./skills/combat/survival.js";
 import { interactWithOpenWindow, transferContainerItems } from "./skills/logistics/containers.js";
-import { craftRecipeBatches } from "./skills/logistics/crafting.js";
+import { compressCarryInventory, craftRecipeBatches } from "./skills/logistics/crafting.js";
 import { operateFurnace } from "./skills/logistics/furnace.js";
+import {
+  chopWildTree,
+  mineOreVein,
+  mineSpecialOrSmartBlock,
+} from "./skills/logistics/harvest.js";
+import { huntForResource } from "./skills/logistics/hunting.js";
 import { interactWithWorldTarget } from "./skills/logistics/interaction.js";
 import {
   dropInventoryItem,
@@ -52,6 +58,7 @@ import {
   mineTargetBlock,
   placeBlockAtPosition,
 } from "./skills/primitives/blocks.js";
+import { pourFluidAtPosition, scoopFluidSource } from "./skills/primitives/fluids_and_signs.js";
 import { syncCombatEquipment } from "./skills/primitives/loadout.js";
 
 export interface AtomicActionContext {
@@ -109,14 +116,25 @@ export async function executeAtomicAction(
   ) {
     return { ok: false, summary: "Choose a positive whole count up to 64." };
   }
-  if (params.action === "mine" && (params.count ?? 1) > 1) {
+  if (
+    params.action === "mine" &&
+    (params.count ?? 1) > 1 &&
+    params.mode !== "vein" &&
+    params.mode !== "tree" &&
+    params.mode !== "farm_cell"
+  ) {
     return {
       ok: false,
       summary:
-        "Mine one block at a time. For sustained gathering, agree on the material, quantity and when to stop.",
+        "Mine one block at a time (or use mode='vein'|'tree'|'farm_cell' for multi-block harvest).",
     };
   }
-  if (params.action === "chest" && params.mode !== "inspect" && (!params.pos || !params.target)) {
+  const bulkChestModes = new Set(["inspect", "deposit_sorted", "restock", "audit"]);
+  if (
+    params.action === "chest" &&
+    !bulkChestModes.has((params.mode ?? "inspect").toLowerCase()) &&
+    (!params.pos || !params.target)
+  ) {
     return { ok: false, summary: "Choose an exact container position and item to transfer." };
   }
 
@@ -514,22 +532,90 @@ async function dispatchWorldAndInventoryAction(
           }
         }
       }
-      return mineTargetBlock(bot, {
+      if (params.mode === "vein") {
+        return mineOreVein(bot, {
+          target: params.target,
+          pos: params.pos,
+          maxBlocks: params.count,
+          store,
+          unreachable,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
+      if (params.mode === "tree") {
+        return chopWildTree(bot, {
+          target: params.target,
+          pos: params.pos,
+          store,
+          unreachable,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
+      if (params.mode === "clear") {
+        return mineTargetBlock(bot, {
+          target: params.target,
+          pos: params.pos,
+          replant: params.replant,
+          mode: params.mode,
+          serverRegistries: store?.getServerItemRegistries(),
+          onSubmitted: context.onSubmitted,
+          markProgress,
+          unreachable,
+          isCancelled,
+        });
+      }
+      return mineSpecialOrSmartBlock(bot, {
         target: params.target,
         pos: params.pos,
         replant: params.replant,
-        mode: params.mode,
-        onSubmitted: context.onSubmitted,
-        markProgress,
+        store,
         unreachable,
         isCancelled,
+        onSubmitted: context.onSubmitted,
+        markProgress,
       });
     }
+
+    case "hunt":
+      return huntForResource(bot, {
+        target: params.target,
+        entityId: params.entity_id,
+        store,
+        isCancelled,
+        onSubmitted: context.onSubmitted,
+        callbacks: {
+          markProgress,
+          onCombatSwing: context.onCombatSwing,
+          onArrowShot: context.onArrowShot,
+        },
+      });
 
     case "place": {
       const itemName = params.target?.trim();
       if (!itemName) {
         return { ok: false, summary: "place requires 'target' (item name from inventory)." };
+      }
+      // Native fluid placement (`water` / `lava` / `powder_snow` or their buckets) via Tier-0 pour!
+      if (
+        itemName === "water" ||
+        itemName === "lava" ||
+        itemName === "powder_snow" ||
+        itemName === "water_bucket" ||
+        itemName === "lava_bucket" ||
+        itemName === "powder_snow_bucket"
+      ) {
+        if (!params.pos) {
+          return { ok: false, summary: `Pouring '${itemName}' requires exact target 'pos'.` };
+        }
+        return pourFluidAtPosition(bot, floorPos(params.pos), itemName, {
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
       }
       if (countInventoryItem(bot, itemName) === 0) {
         return { ok: false, summary: `No '${itemName}' in inventory to place.` };
@@ -596,6 +682,14 @@ async function dispatchWorldAndInventoryAction(
     }
 
     case "craft": {
+      if (params.mode === "compress") {
+        return compressCarryInventory(bot, {
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+          onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
+        });
+      }
       const itemName = params.target?.trim();
       if (!itemName) {
         return { ok: false, summary: "craft requires 'target' (recipe output item name)." };
@@ -637,6 +731,7 @@ async function dispatchWorldAndInventoryAction(
         onSubmitted: context.onSubmitted,
         markProgress,
         serverRecipes: store?.serverRecipes.list(),
+        worldRecord,
       });
 
     case "give":
@@ -664,7 +759,53 @@ async function dispatchWorldAndInventoryAction(
     case "equip":
       return equipSpecificItem(bot, { isCancelled, target: params.target, slot: params.slot });
 
-    case "use":
+    case "use": {
+      const targetName = params.target?.trim();
+      // Route fluid scooping (`bucket` / `glass_bottle`) cleanly through Tier-0 `scoopFluidSource`.
+      if (
+        targetName === "bucket" ||
+        targetName === "glass_bottle" ||
+        params.mode === "scoop" ||
+        targetName === "water" ||
+        targetName === "lava" ||
+        targetName === "powder_snow"
+      ) {
+        const containerItem: "bucket" | "glass_bottle" =
+          targetName === "glass_bottle" ? "glass_bottle" : "bucket";
+        const explicitFluid =
+          targetName === "water" || targetName === "lava" || targetName === "powder_snow"
+            ? targetName
+            : params.mode === "lava" || params.mode === "water" || params.mode === "powder_snow"
+              ? params.mode
+              : undefined;
+        const posBlock = params.pos ? bot.blockAt(floorPos(params.pos)) : null;
+        if (
+          explicitFluid ||
+          params.mode === "scoop" ||
+          (posBlock && (isFluidBlock(posBlock.name) || isFluidSourceBlock(posBlock)))
+        ) {
+          return scoopFluidSource(bot, {
+            fluid: explicitFluid,
+            containerItem,
+            pos: params.pos,
+            isCancelled,
+            onSubmitted: context.onSubmitted,
+            markProgress,
+          });
+        }
+      }
+      if (
+        (targetName === "water_bucket" ||
+          targetName === "lava_bucket" ||
+          targetName === "powder_snow_bucket") &&
+        params.pos
+      ) {
+        return pourFluidAtPosition(bot, floorPos(params.pos), targetName, {
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
       return useEquippedItem(bot, {
         onSubmitted: context.onSubmitted,
         markProgress,
@@ -673,6 +814,7 @@ async function dispatchWorldAndInventoryAction(
         pos: params.pos,
         isCancelled,
       });
+    }
 
     case "window":
       return interactWithOpenWindow(bot, {

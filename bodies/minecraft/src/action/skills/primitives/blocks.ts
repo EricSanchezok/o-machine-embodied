@@ -24,17 +24,26 @@ import {
   blockToInventoryItemName,
   computePlacementLookAngles,
   HORIZONTAL_DIRECTIONS,
+  isGravityBlock,
   matchesExpectedBlockState,
   selectPlacementFace,
 } from "../../../knowledge/placement.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import type { ServerItemRegistries } from "../../../observation/decode/items.js";
 import { isWildTreeLog } from "../../../observation/read/sensors.js";
-import { getPathfinderEx, getToolPlugin } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
+import {
+  ensureJava1214DigTimeCompat,
+  estimateAccurateDigTimeMs,
+  selectSmartToolForBlock,
+  type SmartToolSelection,
+} from "./loadout.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
+
+export { ensureJava1214DigTimeCompat, estimateAccurateDigTimeMs } from "./loadout.js";
 
 const { goals } = pathfinderPkg;
 
@@ -44,36 +53,115 @@ export interface BlockActionOutcome {
   data?: Record<string, unknown>;
 }
 
+export interface DigSafetyOptions {
+  /** Allow digging a regenerating cell adjacent to contained lava (e.g. cobblestone generator). */
+  allowContainedAdjacentLava?: boolean;
+  /** Allow digging obsidian whose underneath lava has already been doused with water. */
+  allowDousedLavaBelow?: boolean;
+  /** Allow digging underwater blocks (caller monitors oxygen/S0 breathing). */
+  allowUnderwater?: boolean;
+  /** Allow digging gravity columns (sand/gravel) when caller handles top-down or torch collapse. */
+  allowGravityAbove?: boolean;
+}
+
+export interface DigSafetyReport {
+  safe: boolean;
+  hazard?:
+    | "underfoot"
+    | "undiggable"
+    | "lava_above"
+    | "lava_side"
+    | "lava_below"
+    | "water_above"
+    | "falling_column_above";
+  mitigation?: "dig_top_down" | "water_douse_below" | "farm_cell_contained";
+  reason?: string;
+}
+
 /**
- * Verifies that digging `targetPosition` will not release adjacent lava or drop unsupported
- * sand/gravel/water onto the companion.
+ * Six-face physics-causal dig safety analyzer:
+ * - Distinguishes falling gravity columns (sand/gravel/concrete powder) so callers can mine
+ *   top-down instead of deadlocking,
+ * - Flags `lava_below` under obsidian so callers can douse before mining,
+ * - Permits contained regenerating cells (cobblestone/basalt generators) when the bot stands
+ *   safely outside the lava trench (`allowContainedAdjacentLava: true`).
  */
-export function isDigSafe(bot: Bot, targetPosition: Vec3): boolean {
-  const blockAbove = bot.blockAt(targetPosition.offset(0, 1, 0));
-  if (
-    blockAbove &&
-    (blockAbove.name === "lava" ||
-      blockAbove.name === "water" ||
-      blockAbove.name === "sand" ||
-      blockAbove.name === "red_sand" ||
-      blockAbove.name === "gravel")
-  ) {
-    return false;
+export function analyzeDigSafety(
+  bot: Bot,
+  targetPosition: Vec3,
+  options: DigSafetyOptions = {},
+): DigSafetyReport {
+  const floored = targetPosition.floored();
+  const targetBlock = bot.blockAt(floored);
+  if (bot.entity && bot.entity.position.floored().offset(0, -1, 0).equals(floored)) {
+    return { safe: false, hazard: "underfoot", reason: "Target block is directly underfoot." };
   }
+  const blockAbove = bot.blockAt(floored.offset(0, 1, 0));
+  if (blockAbove) {
+    if (blockAbove.name === "lava") {
+      return { safe: false, hazard: "lava_above", reason: "Lava sits directly above target block." };
+    }
+    if (blockAbove.name === "water" && !options.allowUnderwater) {
+      return {
+        safe: false,
+        hazard: "water_above",
+        reason: "Water sits directly above target block.",
+      };
+    }
+    if (isGravityBlock(blockAbove.name) && !options.allowGravityAbove) {
+      return {
+        safe: false,
+        hazard: "falling_column_above",
+        mitigation: "dig_top_down",
+        reason: `Falling block (${blockAbove.name}) sits directly above target; mine from top down.`,
+      };
+    }
+  }
+
+  const blockBelow = bot.blockAt(floored.offset(0, -1, 0));
+  if (blockBelow && blockBelow.name === "lava" && !options.allowDousedLavaBelow) {
+    return {
+      safe: false,
+      hazard: "lava_below",
+      mitigation: targetBlock?.name === "obsidian" ? "water_douse_below" : undefined,
+      reason: "Lava sits directly underneath target block.",
+    };
+  }
+
   const sideOffsets = [
     new Vec3(1, 0, 0),
     new Vec3(-1, 0, 0),
     new Vec3(0, 0, 1),
     new Vec3(0, 0, -1),
-    new Vec3(0, -1, 0),
   ];
   for (const offset of sideOffsets) {
-    const neighbor = bot.blockAt(targetPosition.plus(offset));
+    const neighbor = bot.blockAt(floored.plus(offset));
     if (neighbor && neighbor.name === "lava") {
-      return false;
+      if (options.allowContainedAdjacentLava) {
+        // Ensure the bot itself is NOT directly adjacent to the lava source or standing at/below its trench.
+        const botFeet = bot.entity?.position.floored();
+        if (botFeet && botFeet.distanceTo(floored.plus(offset)) >= 1.5) {
+          continue;
+        }
+      }
+      return {
+        safe: false,
+        hazard: "lava_side",
+        reason: "Uncontained lava sits horizontally adjacent to target block.",
+      };
     }
   }
-  return true;
+
+  return { safe: true };
+}
+
+/** Convenience boolean facade over `analyzeDigSafety`. */
+export function isDigSafe(
+  bot: Bot,
+  targetPosition: Vec3,
+  options: DigSafetyOptions = {},
+): boolean {
+  return analyzeDigSafety(bot, targetPosition, options).safe;
 }
 
 /**
@@ -496,13 +584,23 @@ function bedDirection(bot: Bot, foot: Vec3, facing?: string) {
   );
 }
 
-async function digBlockWithTimeout(
+export async function digBlockWithTimeout(
   bot: Bot,
   block: NonNullable<ReturnType<Bot["blockAt"]>>,
   isCancelled: () => boolean,
+  serverRegistries?: ServerItemRegistries,
 ): Promise<boolean> {
-  const estimatedMs = typeof bot.digTime === "function" ? bot.digTime(block) : 2_000;
-  const timeoutMs = Math.max(8_000, Math.min(30_000, estimatedMs * 3 + 4_000));
+  // Always ensure `bot.digTime` is 1.21.4 Data-Component-safe BEFORE `bot.dig(block)` invokes it!
+  if (typeof (block as unknown as { digTime?: unknown }).digTime === "function") {
+    ensureJava1214DigTimeCompat(bot, serverRegistries);
+  }
+  const estimatedMs = estimateAccurateDigTimeMs(bot, block, serverRegistries);
+  // Allow enough headroom if water flow briefly lifts `onGround` (5x dig slowdown) during dig!
+  const waterAdjacent =
+    bot.blockAt(block.position.offset(0, 1, 0))?.name === "water" ||
+    bot.blockAt(bot.entity.position.floored())?.name === "water";
+  const waterMultiplier = waterAdjacent ? 6 : 3;
+  const timeoutMs = Math.max(12_000, Math.min(65_000, estimatedMs * waterMultiplier + 6_000));
 
   return new Promise<boolean>((resolve) => {
     let settled = false;
@@ -528,25 +626,40 @@ async function digBlockWithTimeout(
 
     bot.dig(block).then(
       () => finish(!isCancelled()),
-      () => finish(false),
+      (err: unknown) => {
+        if (process.env["OMACHINE_DEBUG_DIG"] === "1") {
+          console.error("[digBlockWithTimeout error]", block.name, err);
+        }
+        finish(false);
+      },
     );
   });
 }
 
-/** Equips the fastest carried harvest tool for `block` using mineflayer-tool or pathfinder fallback. */
+/**
+ * Equips the smartest 1.21.4 component-enchantment-aware harvest tool for `block` while enforcing
+ * the valuable-tool durability shatter-guard (`VALUABLE_TOOL_DURABILITY_FLOOR = 12`).
+ */
 export async function equipBestToolForBlock(
   bot: Bot,
   block: NonNullable<ReturnType<Bot["blockAt"]>>,
-): Promise<void> {
-  const toolPlugin = getToolPlugin(bot);
-  if (toolPlugin) {
-    await toolPlugin.equipForBlock(block).catch(() => {});
-    return;
+  options: {
+    serverRegistries?: ServerItemRegistries;
+    preferSilkTouch?: boolean;
+    preferFortune?: boolean;
+    allowFragileValuable?: boolean;
+  } = {},
+): Promise<SmartToolSelection> {
+  if (typeof (block as unknown as { digTime?: unknown }).digTime === "function") {
+    ensureJava1214DigTimeCompat(bot, options.serverRegistries);
   }
-  const best = getPathfinderEx(bot)?.bestHarvestTool?.(block);
-  if (best) {
-    await bot.equip(best as Parameters<Bot["equip"]>[0], "hand").catch(() => {});
+  const selection = selectSmartToolForBlock(bot, block, options);
+  if (selection.ok && selection.item) {
+    if (bot.heldItem?.slot !== selection.item.slot || bot.heldItem?.name !== selection.item.name) {
+      await bot.equip(selection.item, "hand").catch(() => {});
+    }
   }
+  return selection;
 }
 
 export async function mineTargetBlock(
@@ -556,6 +669,11 @@ export async function mineTargetBlock(
     pos?: { x: number; y: number; z: number };
     replant?: boolean;
     mode?: string;
+    serverRegistries?: ServerItemRegistries;
+    allowContainedAdjacentLava?: boolean;
+    allowDousedLavaBelow?: boolean;
+    allowUnderwater?: boolean;
+    allowGravityAbove?: boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
     unreachable: UnreachableBlocks;
@@ -565,7 +683,6 @@ export async function mineTargetBlock(
   const { isCancelled, unreachable } = options;
   const targetName = options.target?.trim();
   const shouldReplant = options.replant === true;
-  const toolPlugin = getToolPlugin(bot);
 
   const missing = {
     ok: false,
@@ -602,25 +719,34 @@ export async function mineTargetBlock(
     return missing;
   }
   if (targetName && initialBlock.name !== targetName) return missing;
-  if (options.mode && options.mode !== "clear") {
+  if (options.mode && options.mode !== "clear" && options.mode !== "harvest") {
     return { ok: false, summary: "Omit mode for harvesting or choose clear at an exact position." };
   }
   if (options.mode === "clear" && !options.pos) {
     return { ok: false, summary: "clear mode requires an exact 'pos'." };
   }
 
-  // Enforce dig safety and underfoot protection in ALL mine modes (never only in `clear`).
+  // Enforce 6-face dig safety and underfoot protection in ALL mine modes.
+  const safetyOpts: DigSafetyOptions = {
+    allowContainedAdjacentLava: options.allowContainedAdjacentLava,
+    allowDousedLavaBelow: options.allowDousedLavaBelow,
+    allowUnderwater: options.allowUnderwater,
+    allowGravityAbove: options.allowGravityAbove,
+  };
   const registry = getMinecraftRegistry(bot);
   const isUndiggable =
     initialBlock.diggable === false || registry.blocksByName[initialBlock.name]?.diggable === false;
-  if (
-    isUndiggable ||
-    !isDigSafe(bot, targetPosition) ||
-    bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition)
-  ) {
+  const preSafety = analyzeDigSafety(bot, targetPosition, safetyOpts);
+  if (isUndiggable || !preSafety.safe) {
     return {
       ok: false,
-      summary: "Choose a diggable, supported location away from falling material, fluids, and directly underfoot.",
+      summary:
+        preSafety.reason ??
+        "Choose a diggable, supported location away from falling material, fluids, and directly underfoot.",
+      data: {
+        ...(preSafety.hazard ? { hazard: preSafety.hazard } : {}),
+        ...(preSafety.mitigation ? { mitigation: preSafety.mitigation } : {}),
+      },
     };
   }
   if (options.mode !== "clear" && !canHarvestBlockDynamic(bot, initialBlock.name)) {
@@ -653,17 +779,30 @@ export async function mineTargetBlock(
   if (!freshBlock || freshBlock.name !== initialBlock.name) return missing;
   const lastBlockName = freshBlock.name;
 
-  await toolPlugin?.equipForBlock(freshBlock).catch(() => {});
+  const toolPick = await equipBestToolForBlock(bot, freshBlock, {
+    serverRegistries: options.serverRegistries,
+  });
+  if (!toolPick.ok && options.mode !== "clear") {
+    return {
+      ok: false,
+      summary: toolPick.reason,
+      data: toolPick.blockedValuableTool
+        ? { blocked_valuable_tool: toolPick.blockedValuableTool }
+        : undefined,
+    };
+  }
   if (isCancelled() || !bot.entity) return missing;
-  if (
-    !isDigSafe(bot, targetPosition) ||
-    bot.entity.position.floored().offset(0, -1, 0).equals(targetPosition)
-  ) {
-    return missing;
+  const liveSafety = analyzeDigSafety(bot, targetPosition, safetyOpts);
+  if (!liveSafety.safe) {
+    return {
+      ok: false,
+      summary: liveSafety.reason ?? missing.summary,
+      data: liveSafety.hazard ? { hazard: liveSafety.hazard } : undefined,
+    };
   }
 
   options.onSubmitted?.();
-  const dug = await digBlockWithTimeout(bot, freshBlock, isCancelled);
+  const dug = await digBlockWithTimeout(bot, freshBlock, isCancelled, options.serverRegistries);
   if (!dug) return missing;
   options.markProgress?.();
 
@@ -695,6 +834,11 @@ export async function mineTargetBlock(
   return {
     ok: true,
     summary: "Removed " + lastBlockName + ". Check inventory for pickup.",
-    data: { block: lastBlockName, mined: 1, pos: targetPosition },
+    data: {
+      block: lastBlockName,
+      mined: 1,
+      pos: targetPosition,
+      tool: toolPick.itemName ?? "hand",
+    },
   };
 }

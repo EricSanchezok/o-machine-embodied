@@ -35,18 +35,35 @@ export interface PortalLinkRecord {
 export interface ContainerRecord {
   key: string;
   pos: Vec3;
+  otherHalfPos?: Vec3;
   items: Record<string, number>;
+  signLines?: string[];
+  label?: string;
+  category?: string;
   updatedAtMs: number;
+}
+
+export interface ActiveFurnaceRecord {
+  key: string;
+  pos: Vec3;
+  station: "furnace" | "blast_furnace" | "smoker";
+  input: string;
+  output: string;
+  remainingInput: number;
+  startedAtMs: number;
+  estimatedReadyAtMs: number;
 }
 
 export class WorldRecord {
   private readonly landmarks = new Map<string, LandmarkRecord>();
   private readonly containers = new Map<string, ContainerRecord>();
   private readonly portalLinks = new Map<string, PortalLinkRecord>();
+  private readonly activeFurnaces = new Map<string, ActiveFurnaceRecord>();
 
   reset(preservePortalLinks = false): void {
     this.landmarks.clear();
     this.containers.clear();
+    this.activeFurnaces.clear();
     if (!preservePortalLinks) {
       this.portalLinks.clear();
     }
@@ -109,28 +126,107 @@ export class WorldRecord {
     for (const [key, { pos }] of this.containers) {
       if (Math.floor(pos.x / 16) === x && Math.floor(pos.z / 16) === z) this.containers.delete(key);
     }
+    for (const [key, { pos }] of this.activeFurnaces) {
+      if (Math.floor(pos.x / 16) === x && Math.floor(pos.z / 16) === z) {
+        this.activeFurnaces.delete(key);
+      }
+    }
   }
 
   /**
    * Records observed item counts inside a container (chest, barrel, shulker box) at `position`.
+   * Preserves previously discovered physical sign/category metadata unless explicitly overridden.
    */
-  recordContainerContents(position: Vec3, items: Record<string, number>): void {
+  recordContainerContents(
+    position: Vec3,
+    items: Record<string, number>,
+    meta?: {
+      otherHalfPos?: Vec3;
+      signLines?: string[];
+      label?: string;
+      category?: string;
+    },
+  ): void {
     const floored = position.floored();
-    const key = `${floored.x},${floored.y},${floored.z}`;
+    const key = formatBlockKey(floored);
+    const prev = this.containers.get(key);
+    if (meta?.otherHalfPos) {
+      const otherKey = formatBlockKey(meta.otherHalfPos.floored());
+      if (otherKey !== key) this.containers.delete(otherKey);
+    }
     this.containers.set(key, {
       key,
       pos: floored,
+      otherHalfPos: meta?.otherHalfPos?.floored() ?? prev?.otherHalfPos,
       items: { ...items },
+      signLines: meta?.signLines ?? prev?.signLines,
+      label: meta?.label ?? prev?.label,
+      category: meta?.category ?? prev?.category,
       updatedAtMs: unixNowMs(),
     });
   }
 
   getContainerAt(position: Vec3): ContainerRecord | undefined {
-    return this.containers.get(formatBlockKey(position));
+    const floored = position.floored();
+    const direct = this.containers.get(formatBlockKey(floored));
+    if (direct) return direct;
+    for (const rec of this.containers.values()) {
+      if (rec.otherHalfPos && rec.otherHalfPos.equals(floored)) return rec;
+    }
+    return undefined;
   }
 
   listKnownContainers(): ContainerRecord[] {
     return [...this.containers.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  /** Aggregates item totals across all remembered shared containers within `maxDistance` (if given). */
+  getAggregateContainerStock(origin?: Vec3, maxDistance?: number): Record<string, number> {
+    const totals: Record<string, number> = {};
+    for (const rec of this.containers.values()) {
+      if (origin && maxDistance !== undefined && rec.pos.distanceTo(origin) > maxDistance) {
+        continue;
+      }
+      for (const [name, qty] of Object.entries(rec.items)) {
+        if (qty > 0) totals[name] = (totals[name] ?? 0) + qty;
+      }
+    }
+    return totals;
+  }
+
+  recordActiveFurnace(
+    pos: Vec3,
+    station: "furnace" | "blast_furnace" | "smoker",
+    input: string,
+    output: string,
+    remainingInput: number,
+  ): ActiveFurnaceRecord {
+    const floored = pos.floored();
+    const key = formatBlockKey(floored);
+    const now = unixNowMs();
+    const msPerItem = station === "blast_furnace" || station === "smoker" ? 5_000 : 10_000;
+    const record: ActiveFurnaceRecord = {
+      key,
+      pos: floored,
+      station,
+      input,
+      output,
+      remainingInput: Math.max(0, remainingInput),
+      startedAtMs: now,
+      estimatedReadyAtMs: now + Math.max(1, remainingInput) * msPerItem,
+    };
+    this.activeFurnaces.set(key, record);
+    return record;
+  }
+
+  clearActiveFurnace(pos: Vec3): void {
+    this.activeFurnaces.delete(formatBlockKey(pos.floored()));
+  }
+
+  listActiveFurnaces(): ActiveFurnaceRecord[] {
+    return [...this.activeFurnaces.values()].sort(
+      (a, b) => a.estimatedReadyAtMs - b.estimatedReadyAtMs,
+    );
   }
 
   findContainerWithItem(itemName: string, origin: Vec3, maxDistance = 28): ContainerRecord | null {
