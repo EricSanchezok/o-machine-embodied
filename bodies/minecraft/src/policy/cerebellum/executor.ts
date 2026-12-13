@@ -1,18 +1,17 @@
 /** Execute only the concrete operation selected from the originating perception. */
 import type { Bot } from "mineflayer";
 import { BodyArbiter } from "../../action/arbiter.js";
+import { AttentionController, type ExplicitGazeTarget } from "../../action/attention.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import { engageHostileBurst } from "../../action/skills/combat.js";
 import { moveContinuously, type MotionControls } from "../../action/skills/locomotion.js";
 import { buildDoorAwareMovements, escapeLava } from "../../action/skills/navigation.js";
-import { friendlyCrouchNod } from "../../action/skills/social.js";
+import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social.js";
 import { executeAtomicAction } from "../../action/space.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
 import { OptionHistory } from "./option_history.js";
-
-const MIN_GAZE_HOLD_MS = 1_800;
 
 export interface CerebellumRuntime {
   worldRecord: WorldRecord;
@@ -46,7 +45,7 @@ function isDirectionalGaze(target: GazeTarget): target is { direction: { yaw: nu
 export class CerebellumExecutor {
   readonly arbiter: BodyArbiter;
   readonly history: OptionHistory;
-  private gaze?: GazeTarget;
+  readonly attention: AttentionController;
   private gazeSince = 0;
   private active?: ActionChoice;
   private changes: Array<{
@@ -59,9 +58,14 @@ export class CerebellumExecutor {
   private axisChoices: Record<string, string> = {};
   private directiveRevision = 0;
 
-  constructor(arbiter = new BodyArbiter(), history = new OptionHistory()) {
+  constructor(
+    arbiter = new BodyArbiter(),
+    history = new OptionHistory(),
+    attention = new AttentionController(),
+  ) {
     this.arbiter = arbiter;
     this.history = history;
+    this.attention = attention;
   }
 
   getDirectiveRevision(): number {
@@ -109,33 +113,42 @@ export class CerebellumExecutor {
 
   stop(bot: Bot | null): void {
     this.active = undefined;
-    this.gaze = undefined;
     this.axisChoices = {};
     this.changes = [];
+    this.attention.reset();
     this.arbiter.stopAll(bot, { closeWindow: true });
   }
 
-  private motion(bot: Bot, runtime: CerebellumRuntime): MotionControls {
-    const { gait = "walk", spacing = "trail", gaze = "path" } = this.axisChoices;
-    let look: MotionControls["look"] = gaze === "keep" ? "keep" : "path";
-    const target = this.gaze;
-    if (target) {
-      if (isDirectionalGaze(target)) {
-        look = { yaw: target.direction.yaw, pitch: target.direction.pitch };
-      } else if (runtime.matches(target)) {
-        const entity = target.player
-          ? bot.players[target.player]?.entity
-          : target.entity !== undefined
-            ? bot.entities[target.entity]
-            : null;
-        if (entity)
-          look = gaze.startsWith("with_")
-            ? { yaw: entity.yaw, pitch: entity.pitch }
-            : entity.position.offset(0, entity.height * 0.88, 0);
-        else look = target.block ? target.pos.offset(0.5, 0.5, 0.5) : target.pos;
-      }
+  private toExplicitGaze(
+    gazeId: string,
+    target: GazeTarget | undefined,
+    runtime: CerebellumRuntime,
+  ): ExplicitGazeTarget {
+    if (!gazeId || gazeId === "natural") return { kind: "natural" };
+    if (gazeId === "keep") return { kind: "keep" };
+    if (!target) return { kind: "natural" };
+    if (isDirectionalGaze(target)) {
+      return { kind: "direction", yaw: target.direction.yaw, pitch: target.direction.pitch };
     }
-    return { gait, spacing, look };
+    if (!runtime.matches(target)) return { kind: "natural" };
+    if (target.player || target.entity !== undefined) {
+      return {
+        kind: "entity",
+        player: target.player,
+        entityId: target.entity,
+        shareView: gazeId.startsWith("with_"),
+        fallbackPos: target.pos,
+      };
+    }
+    return {
+      kind: "point",
+      pos: target.block ? target.pos.offset(0.5, 0.5, 0.5) : target.pos,
+    };
+  }
+
+  private motion(): MotionControls {
+    const { gait = "walk", spacing = "loose" } = this.axisChoices;
+    return { gait, spacing, attention: this.attention };
   }
 
   executeOption(
@@ -180,30 +193,21 @@ export class CerebellumExecutor {
 
     const now = Date.now();
     if (operation.kind === "move" || operation.kind === "hold") {
-      const { gait = "walk", spacing = "trail", gaze: requestedGaze = "path" } = axes;
+      const { gait = "walk", spacing = "loose", gaze: requestedGaze = "natural" } = axes;
       const previousGaze = this.axisChoices.gaze;
-      const holdPreviousGaze =
-        same &&
-        !choice.urgent &&
-        Boolean(previousGaze) &&
-        previousGaze !== requestedGaze &&
-        now - this.gazeSince < MIN_GAZE_HOLD_MS;
-      const effectiveGaze = holdPreviousGaze ? previousGaze! : requestedGaze;
-      if (!holdPreviousGaze) {
-        if (previousGaze !== effectiveGaze) this.gazeSince = now;
-        this.gaze = gaze;
-      }
+      if (previousGaze !== requestedGaze) this.gazeSince = now;
+      this.attention.setExplicitGaze(this.toExplicitGaze(requestedGaze, gaze, runtime), now);
       const last = this.changes.at(-1);
       if (
         !same ||
         last?.gait !== gait ||
         last.spacing !== spacing ||
-        last.gaze !== effectiveGaze
+        last.gaze !== requestedGaze
       ) {
-        this.changes.push({ since: now, action: id, gait, spacing, gaze: effectiveGaze });
+        this.changes.push({ since: now, action: id, gait, spacing, gaze: requestedGaze });
         if (this.changes.length > 12) this.changes.shift();
       }
-      this.axisChoices = { gait, spacing, gaze: effectiveGaze };
+      this.axisChoices = { gait, spacing, gaze: requestedGaze };
     } else {
       this.axisChoices = {};
     }
@@ -233,112 +237,140 @@ export class CerebellumExecutor {
                     ? bot.entities[target.entity]
                     : null;
                 return entity
-                  ? { pos: entity.position, yaw: entity.yaw }
-                  : { pos: target?.pos ?? bot.entity.position };
+                  ? { pos: entity.position, yaw: entity.yaw, name: target?.player }
+                  : { pos: target?.pos ?? bot.entity.position, name: target?.player };
               },
-              () => this.motion(bot, runtime),
+              () => this.motion(),
               isCancelled,
             );
             return finish(result.ok, result.detail);
           }
           case "nod":
-            await friendlyCrouchNod(bot, isCancelled);
+            this.attention.setActionLock(true);
+            try {
+              await friendlyCrouchNod(bot, isCancelled);
+            } finally {
+              this.attention.setActionLock(false);
+            }
             return finish(true, "Nodded.");
+          case "wave":
+            this.attention.setActionLock(true);
+            try {
+              await friendlyWave(bot, isCancelled);
+            } finally {
+              this.attention.setActionLock(false);
+            }
+            return finish(true, "Waved.");
           case "escape": {
-            const escaped = await escapeLava(bot, isCancelled);
-            return finish(escaped, escaped ? "Out of lava." : "Still in lava.");
+            this.attention.setActionLock(true);
+            try {
+              const escaped = await escapeLava(bot, isCancelled);
+              return finish(escaped, escaped ? "Out of lava." : "Still in lava.");
+            } finally {
+              this.attention.setActionLock(false);
+            }
           }
           case "defend": {
-            const engaged = await engageHostileBurst(bot, {
-              entityId: operation.entity,
-              mobName: operation.name,
-              isCancelled: stale,
-              callbacks: { ...runtime, markProgress },
-            });
-            return finish(
-              engaged,
-              engaged
-                ? "Defensive engagement step completed. Recheck nearby threats."
-                : "Could not engage threat cleanly. Recheck nearby threats.",
-            );
+            this.attention.setActionLock(true);
+            try {
+              const engaged = await engageHostileBurst(bot, {
+                entityId: operation.entity,
+                mobName: operation.name,
+                isCancelled: stale,
+                callbacks: { ...runtime, markProgress },
+              });
+              return finish(
+                engaged,
+                engaged
+                  ? "Defensive engagement step completed. Recheck nearby threats."
+                  : "Could not engage threat cleanly. Recheck nearby threats.",
+              );
+            } finally {
+              this.attention.setActionLock(false);
+            }
           }
           case "act": {
-            bot.pathfinder?.setMovements(
-              buildDoorAwareMovements(bot, "cautious", {
-                allowOpenClosedDoors: true,
-                allowDig: false,
-              }) as unknown as Parameters<typeof bot.pathfinder.setMovements>[0],
-            );
-            const steps = [choice, ...(choice.continuation ?? [])];
-            let completed = 0;
-            for (const step of steps) {
-              if (step.operation.kind !== "act") break;
-              const params = step.operation.params;
-              submitted = false;
-              const changed = () =>
-                isCancelled() ||
-                (!submitted &&
-                  ((!!step.target && !runtime.matches(step.target)) ||
-                    runtime.canContinue?.(step) === false));
-              if (changed() || this.history.blocks(step.id))
-                return finish(false, completed + " confirmed. Recheck the next target.");
-              let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
-              let receiptSettled = false;
-              let result: Awaited<ReturnType<typeof executeAtomicAction>>;
-              try {
-                result = await executeAtomicAction(bot, params, {
-                  ...runtime,
-                  markProgress,
-                  isCancelled: params.action === "chest" ? isCancelled : changed,
-                  targetChanged: changed,
-                  onSubmitted: () => {
-                    markProgress();
-                    receipt ??= runtime.submit?.(params, step.id);
-                    submitted = true;
-                    if (params.action !== "give") {
-                      this.history.markPending(
-                        step.id,
-                        step.id + " submitted. Inspect before repeating.",
-                      );
-                    }
-                  },
-                });
-              } catch (error) {
+            this.attention.setActionLock(true);
+            try {
+              bot.pathfinder?.setMovements(
+                buildDoorAwareMovements(bot, "cautious", {
+                  allowOpenClosedDoors: true,
+                  allowDig: false,
+                }) as unknown as Parameters<typeof bot.pathfinder.setMovements>[0],
+              );
+              const steps = [choice, ...(choice.continuation ?? [])];
+              let completed = 0;
+              for (const step of steps) {
+                if (step.operation.kind !== "act") break;
+                const params = step.operation.params;
+                submitted = false;
+                const changed = () =>
+                  isCancelled() ||
+                  (!submitted &&
+                    ((!!step.target && !runtime.matches(step.target)) ||
+                      runtime.canContinue?.(step) === false));
+                if (changed() || this.history.blocks(step.id))
+                  return finish(false, completed + " confirmed. Recheck the next target.");
+                let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
+                let receiptSettled = false;
+                let result: Awaited<ReturnType<typeof executeAtomicAction>>;
+                try {
+                  result = await executeAtomicAction(bot, params, {
+                    ...runtime,
+                    markProgress,
+                    isCancelled: params.action === "chest" ? isCancelled : changed,
+                    targetChanged: changed,
+                    onSubmitted: () => {
+                      markProgress();
+                      receipt ??= runtime.submit?.(params, step.id);
+                      submitted = true;
+                      if (params.action !== "give") {
+                        this.history.markPending(
+                          step.id,
+                          step.id + " submitted. Inspect before repeating.",
+                        );
+                      }
+                    },
+                  });
+                } catch (error) {
+                  if (receipt && !receiptSettled) {
+                    receiptSettled = true;
+                    receipt(false, error instanceof Error ? error.message : String(error));
+                  }
+                  this.history.clearPending(step.id);
+                  throw error;
+                }
+                if (isCancelled()) {
+                  if (receipt && !receiptSettled) {
+                    receiptSettled = true;
+                    receipt(false, "interrupted");
+                  }
+                  this.history.clearPending(step.id);
+                  return;
+                }
+                const confirmedGive =
+                  params.action === "give" &&
+                  result.ok &&
+                  result.deliveryStatus === "confirmed_received";
+                const confirmed = params.action === "give" ? confirmedGive : result.ok;
                 if (receipt && !receiptSettled) {
                   receiptSettled = true;
-                  receipt(false, error instanceof Error ? error.message : String(error));
+                  receipt(confirmed, result.summary);
                 }
-                this.history.clearPending(step.id);
-                throw error;
-              }
-              if (isCancelled()) {
-                if (receipt && !receiptSettled) {
-                  receiptSettled = true;
-                  receipt(false, "interrupted");
+                if (confirmed) {
+                  this.history.resolve(step.id, !!step.once, step.finishAssignment);
+                } else {
+                  // Never permanently lock out a future retry once execution completes.
+                  this.history.clearPending(step.id);
                 }
-                this.history.clearPending(step.id);
-                return;
+                markProgress();
+                if (!result.ok || steps.length === 1) return finish(result.ok, result.summary);
+                completed++;
               }
-              const confirmedGive =
-                params.action === "give" &&
-                result.ok &&
-                result.deliveryStatus === "confirmed_received";
-              const confirmed = params.action === "give" ? confirmedGive : result.ok;
-              if (receipt && !receiptSettled) {
-                receiptSettled = true;
-                receipt(confirmed, result.summary);
-              }
-              if (confirmed) {
-                this.history.resolve(step.id, !!step.once, step.finishAssignment);
-              } else {
-                // Never permanently lock out a future retry once execution completes.
-                this.history.clearPending(step.id);
-              }
-              markProgress();
-              if (!result.ok || steps.length === 1) return finish(result.ok, result.summary);
-              completed++;
+              return finish(completed === steps.length, completed + " confirmed.");
+            } finally {
+              this.attention.setActionLock(false);
             }
-            return finish(completed === steps.length, completed + " confirmed.");
           }
         }
       },

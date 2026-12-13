@@ -99,7 +99,9 @@
             "type": "object",
             "minProperties": 1,
             "additionalProperties": { "type": "string" }
-          }
+          },
+          "min_hold_ms": { "type": "integer", "minimum": 0 },
+          "switch_margin": { "type": "number", "minimum": 0, "maximum": 1 }
         }
       }
     },

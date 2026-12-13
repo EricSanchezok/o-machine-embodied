@@ -18,7 +18,7 @@ import type { ObservedEvent } from "../record/event_log.js";
 import type { LandmarkRecord, ContainerRecord } from "../record/world_record.js";
 import { findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
 import type { ItemRichInfo } from "../decode/items.js";
-import type { ObservationStore } from "../record/store.js";
+import type { ObservationStore, SalientStimulusKind, SalientUrgency } from "../record/store.js";
 import { listedPlayerNames } from "./entities.js";
 import { readBreathing } from "./self.js";
 import { readInventory } from "./inventory.js";
@@ -133,6 +133,17 @@ export interface ConnectedWorldSnapshot {
   nearbyTableDistance: number | null;
   nearbyFurnaceDistance: number | null;
   hazards: string[];
+  recentStimuli: Array<{
+    id: number;
+    kind: SalientStimulusKind;
+    urgency: SalientUrgency;
+    label: string;
+    pos: Vec3 | null;
+    distance_m: number | null;
+    bearing: string | null;
+    speaker?: string;
+    age_ms: number;
+  }>;
 }
 
 export interface DisconnectedWorldSnapshot {
@@ -411,6 +422,26 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     nearbyTableDistance,
     nearbyFurnaceDistance,
     hazards,
+    recentStimuli: input.store
+      .getRecentStimuli(nowMs, 6_000)
+      .slice(-8)
+      .map((stimulus) => {
+        const dist = stimulus.pos ? Number(stimulus.pos.distanceTo(position).toFixed(1)) : null;
+        const bearing = stimulus.pos
+          ? getCompassDirectionFromDelta(stimulus.pos.x - position.x, stimulus.pos.z - position.z)
+          : null;
+        return {
+          id: stimulus.id,
+          kind: stimulus.kind,
+          urgency: stimulus.urgency,
+          label: stimulus.label,
+          pos: stimulus.pos,
+          distance_m: dist,
+          bearing,
+          ...(stimulus.speaker ? { speaker: stimulus.speaker } : {}),
+          age_ms: Math.max(0, nowMs - stimulus.atMs),
+        };
+      }),
   };
 }
 

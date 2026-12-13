@@ -290,16 +290,32 @@ describe("hardening regressions", () => {
     expect(right.x).toBeGreaterThan(0);
 
     // 3x3 lava pool centered at (0, 64, 0); safe dry shore at x = 2, y = 64.
-    const entity = { position: new Vec3(0.5, 64, 0.5), isInLava: true, onGround: false };
-    const lookTargets: Vec3[] = [];
+    const entity = {
+      position: new Vec3(0.5, 64, 0.5),
+      yaw: 0,
+      pitch: 0,
+      isInLava: true,
+      onGround: false,
+    };
+    const lookedYaws: number[] = [];
     const bot = {
       entity,
-      setControlState: vi.fn(),
-      lookAt: vi.fn(async (target: Vec3) => {
-        lookTargets.push(target.clone());
-        entity.position = new Vec3(2.5, 64, 0.5);
-        entity.isInLava = false;
-        entity.onGround = true;
+      setControlState: vi.fn((control: string, active: boolean) => {
+        if (control === "forward" && active) {
+          // Move 2 blocks along the bot's facing direction (Mineflayer: -sin(yaw), -cos(yaw)).
+          entity.position = entity.position.offset(
+            -Math.sin(entity.yaw) * 2,
+            0,
+            -Math.cos(entity.yaw) * 2,
+          );
+          entity.isInLava = false;
+          entity.onGround = true;
+        }
+      }),
+      look: vi.fn(async (yaw: number, pitch: number) => {
+        entity.yaw = yaw;
+        entity.pitch = pitch;
+        lookedYaws.push(yaw);
       }),
       blockAt(p: Vec3) {
         const fx = Math.floor(p.x);
@@ -314,7 +330,8 @@ describe("hardening regressions", () => {
     } as unknown as Bot;
 
     expect(await escapeLava(bot, () => false)).toBe(true);
-    expect(lookTargets[0]?.x).toBeGreaterThan(1.5);
+    expect(lookedYaws.length).toBeGreaterThanOrEqual(2);
+    expect(entity.position.x).toBeGreaterThan(1.5);
 
     // Perception frame surfaces `HAZARDS: in_lava` in summary_text and urgent escape_lava label.
     const lavaBot = createFakeBot();

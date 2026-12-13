@@ -21,6 +21,7 @@ import {
 } from "../../knowledge/blocks.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { delay } from "../../shared/timing.js";
+import { smoothLookAt } from "../kinematics.js";
 
 const { Movements, goals } = pathfinderPkg;
 
@@ -556,7 +557,9 @@ export async function escapeLava(bot: Bot, isCancelled: () => boolean): Promise<
       const now = Date.now();
       if (now - lastReaimMs >= 120) {
         lastReaimMs = now;
-        await bot.lookAt(landing.offset(0.5, 0.9, 0.5), true).catch(() => {});
+        await smoothLookAt(bot, landing.offset(0.5, 0.9, 0.5), { speed: "snappy", isCancelled }).catch(
+          () => {},
+        );
         if (isCancelled() || !bot.entity) return false;
       }
 

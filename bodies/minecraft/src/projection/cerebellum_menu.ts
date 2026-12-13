@@ -52,7 +52,7 @@ export type Operation =
       mode: "exit" | "follow" | "approach" | "away" | "collect" | "travel";
       target: Target;
     }
-  | { kind: "hold" | "surface" | "escape" | "nod" }
+  | { kind: "hold" | "surface" | "escape" | "nod" | "wave" }
   | { kind: "defend"; entity: number; name: string }
   | { kind: "act"; params: AtomicActionParams };
 
@@ -245,12 +245,15 @@ export function buildDecisionMenu(
     view.steadyViewMs == null ? "" : ` for ${(view.steadyViewMs / 1000).toFixed(1)}s`;
   const orientation = facing ? `Facing ${facing}${duration}. ${motion}` : motion;
   const gazeChoices: Record<string, string> = {
-    path: travelHeading
-      ? `Look ahead along the route toward ${travelHeading}`
-      : "Face the route when moving, hold the same view while stopped",
+    natural: travelHeading
+      ? `Natural human gaze: follow the route toward ${travelHeading}, check terrain, and glance briefly at sounds or speakers`
+      : "Natural human gaze: rest comfortably, glance briefly at sounds or speakers, and avoid fidgeting",
     keep: `Hold this exact angle${facing ? " toward " + facing : ""} to study something stationary`,
   };
-  if (view.players.length) add("social", "nod", "Give a brief friendly nod", { kind: "nod" });
+  if (view.players.length) {
+    add("social", "nod", "Give a friendly double-crouch greeting", { kind: "nod" });
+    add("social", "wave", "Give a brief friendly arm wave", { kind: "wave" });
+  }
   offerSurvivalAndWindow();
   offerCompanionship();
   offerResponsesToEntities();
@@ -275,11 +278,15 @@ export function buildDecisionMenu(
         run: "Sprint when a safe straight route permits it",
         sneak: "Crouch and move quietly",
       },
+      min_hold_ms: 1_500,
+      switch_margin: 0.2,
     },
     {
       name: "gaze",
-      instructions: `${orientation} Keep a comfortable view, turn with movement or focus on something relevant. Let the current activity and recent motion guide your choice.`,
+      instructions: `${orientation} Prefer 'natural' for smooth movement, terrain lookahead, and automatic brief glances at sounds or speakers. Choose a specific target only when intentionally focusing on a person, vista, threat, or object of interest.`,
       choices: gazeChoices,
+      min_hold_ms: 2_500,
+      switch_margin: 0.22,
     },
   ];
   if (view.players.length)
@@ -290,8 +297,10 @@ export function buildDecisionMenu(
         left: "Beside them on the left",
         right: "Beside them on the right",
         trail: "A few steps behind",
-        loose: "Give extra room and stay within sight",
+        loose: "Give extra room and explore comfortably within sight",
       },
+      min_hold_ms: 2_500,
+      switch_margin: 0.22,
     });
   if (hasDanger) {
     const activeHazards = view.hazards.filter(
@@ -502,6 +511,32 @@ export function buildDecisionMenu(
       gaze.set(id, { pos, ref, block: name });
       gazeChoices[id] = `Look at the ${name} to the ${bearing}, ${distance_m}m away`;
     }
+    // Curated salient sights: active stimuli, signs/labels, and explicit directive targets
+    // (never dumping 180 static nearby blocks into every 2Hz gaze choice).
+    for (const stimulus of view.recentStimuli.slice(-3)) {
+      if (!stimulus.pos) continue;
+      const pos = stimulus.pos.floored();
+      const id = "see:stim:" + coordinate(pos);
+      if (gaze.has(id)) continue;
+      gaze.set(id, { pos, ref: null });
+      gazeChoices[id] =
+        `Look toward ${stimulus.label}${stimulus.bearing ? " (" + stimulus.bearing + ")" : ""}${stimulus.distance_m !== null ? " " + stimulus.distance_m + "m" : ""}`;
+    }
+    for (const label of view.worldLabels.slice(0, 3)) {
+      const pos = point(label.pos);
+      const id = "see:label:" + coordinate(pos);
+      if (gaze.has(id)) continue;
+      gaze.set(id, { pos, ref: null });
+      gazeChoices[id] = `Look at sign/label "${label.text.slice(0, 40)}" (${label.distance_m}m)`;
+    }
+    if (site) {
+      const targetPos = point(site);
+      const id = "see:" + coordinate(targetPos);
+      if (!gaze.has(id)) {
+        gaze.set(id, { pos: targetPos, ref: null });
+        gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
+      }
+    }
     if (destination)
       move(
         "travel",
@@ -529,10 +564,6 @@ export function buildDecisionMenu(
       const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
       if (entry.distance_m > 3 && (!dense || (atSite(pos) && site) || entry.kind === "entity"))
         move("approach", "approach:" + key, "Approach " + what, target);
-      if (entry.distance_m < (dense ? 4 : 8) && Object.keys(gazeChoices).length < 180) {
-        gaze.set("see:" + key, target);
-        gazeChoices["see:" + key] = "Look at " + what;
-      }
       if (!mutable(pos)) continue;
       // Canonical door mode symmetry: `"open"` | `"closed"`.
       const mode = entry.open === undefined ? undefined : entry.open ? "closed" : "open";

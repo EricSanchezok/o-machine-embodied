@@ -74,6 +74,8 @@ export const DecisionAxisSpecSchema = z.object({
   name: z.string().min(1),
   instructions: z.string().min(1),
   choices: z.record(z.string(), z.string()),
+  min_hold_ms: z.number().int().nonnegative().optional(),
+  switch_margin: z.number().min(0).max(1).optional(),
 });
 export type DecisionAxisSpec = z.infer<typeof DecisionAxisSpecSchema>;
 

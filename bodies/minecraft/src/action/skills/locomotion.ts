@@ -1,9 +1,25 @@
-/** One movement owner. Route planning never writes the keys or controls attention. */
+/**
+ * Action Skills (`action/skills/locomotion.ts`) — Unified human-like continuous movement &
+ * elastic loose-tether companionship controller.
+ *
+ * Responsibility:
+ * - Drive 50ms locomotion controls using `AttentionController` + `HeadKinematics` (zero linear
+ *   gimbal servos and zero non-combat backward crab-walking).
+ * - Smooth path corners via pure-pursuit lookahead waypoints along A* paths.
+ * - Perform natural rhythmic sprint-jumps on clear flat runways when `gait === "run"`.
+ * - Implement Elastic Accompany (`mode === "follow"`): adaptive open/confined comfort corridors,
+ *   velocity-predictive parallel stride, zero `<1.5m` magnet bounce-back, graceful personal-space
+ *   lateral yield, auto catch-up stride, and subtle speech listening beat.
+ */
+
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
+
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { delay } from "../../shared/timing.js";
+import { AttentionController } from "../attention.js";
+import { normalizeAngle } from "../kinematics.js";
 import {
   buildDoorAwareMovements,
   computeChunkSafeTravelRelay,
@@ -13,27 +29,20 @@ import {
 export interface MotionControls {
   gait: string;
   spacing: string;
-  look: "path" | "keep" | Vec3 | { yaw: number; pitch: number };
+  attention: AttentionController;
 }
 
 const MOVEMENT_HAZARDS = new Set<string>([...HAZARD_BLOCK_NAMES, "farmland"]);
-
-function angle(value: number) {
-  return Math.atan2(Math.sin(value), Math.cos(value));
-}
-
-function clamp(value: number, limit: number) {
-  return Math.max(-limit, Math.min(limit, value));
-}
+const SPRINT_JUMP_INTERVAL_MS = 620;
 
 /**
  * Computes lateral/trailing world offset relative to a companion facing `yaw`
  * (Mineflayer: forward = `(-sin(yaw), -cos(yaw))`, right = `(+cos(yaw), -sin(yaw))`,
  * left = `(-cos(yaw), +sin(yaw))`).
  */
-export function companionOffset(yaw: number, spacing: string) {
-  const lateral = spacing === "left" ? -2.6 : spacing === "right" ? 2.6 : 0;
-  const behind = spacing === "trail" ? 3.1 : 0.8;
+export function companionOffset(yaw: number, spacing: string): Vec3 {
+  const lateral = spacing === "left" ? -2.4 : spacing === "right" ? 2.4 : 0;
+  const behind = spacing === "trail" ? 2.9 : spacing === "loose" ? 3.8 : 0.6;
   return new Vec3(
     lateral * Math.cos(yaw) + behind * Math.sin(yaw),
     0,
@@ -41,40 +50,34 @@ export function companionOffset(yaw: number, spacing: string) {
   );
 }
 
-function steer(bot: Bot, step: Vec3 | null, controls: MotionControls, swim: boolean) {
-  const { yaw, pitch, position } = bot.entity;
-  const heading = step ? Math.atan2(-step.x, -step.z) : yaw;
-  const look = controls.look;
-  let desiredYaw = heading;
-  let desiredPitch = step ? 0 : pitch;
-  if (look instanceof Vec3) {
-    const delta = look.minus(position.offset(0, 1.62, 0));
-    desiredYaw = Math.atan2(-delta.x, -delta.z);
-    desiredPitch = Math.atan2(delta.y, Math.hypot(delta.x, delta.z));
-  } else if (typeof look === "object") {
-    desiredYaw = look.yaw;
-    desiredPitch = look.pitch;
-  } else if (look === "keep") {
-    desiredYaw = yaw;
-    desiredPitch = pitch;
+/** Detects whether the bot is currently in a confined/indoor/cave space so spacing tightens naturally. */
+function isConfinedSpace(bot: Bot, pos: Vec3): boolean {
+  if (typeof bot.blockAt !== "function") return false;
+  const cell = pos.floored();
+  let solidSides = 0;
+  for (const [dx, dz] of [
+    [2, 0],
+    [-2, 0],
+    [0, 2],
+    [0, -2],
+  ] as const) {
+    const wall = bot.blockAt(cell.offset(dx, 1, dz));
+    if (wall && wall.boundingBox === "block") solidSides++;
   }
-  const followPath = look === "path";
-  const nextYaw = yaw + clamp(angle(desiredYaw - yaw) * 0.28, followPath ? 0.19 : 0.105);
-  const nextPitch = pitch + clamp((desiredPitch - pitch) * 0.28, 0.075);
-  if (Math.abs(nextYaw - yaw) + Math.abs(nextPitch - pitch) > 0.001)
-    void bot.look(nextYaw, nextPitch, true).catch(() => {});
-  const relative = angle(heading - nextYaw);
-  const moving = !!step && (look !== "path" || Math.abs(relative) < 0.85);
-  bot.setControlState("forward", moving && Math.cos(relative) > 0.4);
-  bot.setControlState("back", moving && Math.cos(relative) < -0.4);
-  bot.setControlState("left", moving && Math.sin(relative) > 0.4);
-  bot.setControlState("right", moving && Math.sin(relative) < -0.4);
-  bot.setControlState("jump", swim || (moving && step!.y > 0.55));
-  bot.setControlState("sneak", controls.gait === "sneak" && !swim);
-  bot.setControlState(
-    "sprint",
-    moving && controls.gait === "run" && Math.abs(relative) < 0.4 && bot.food > 6,
-  );
+  const ceiling = bot.blockAt(cell.offset(0, 3, 0));
+  const hasLowRoof = Boolean(ceiling && ceiling.boundingBox === "block");
+  return hasLowRoof || solidSides >= 2;
+}
+
+/** Checks whether the bot can safely perform a natural sprint-jump straight ahead on open ground. */
+function canSprintJump(bot: Bot, step: Vec3, heading: number, lastJumpMs: number, now: number): boolean {
+  if (now - lastJumpMs < SPRINT_JUMP_INTERVAL_MS) return false;
+  if (!bot.entity?.onGround || (bot.food ?? 20) <= 8) return false;
+  if (Math.hypot(step.x, step.z) < 2.4 || Math.abs(step.y) > 0.25) return false;
+  const above = bot.blockAt(bot.entity.position.offset(0, 2, 0).floored());
+  if (!above || above.boundingBox !== "empty") return false;
+  const forward = new Vec3(-Math.sin(heading) * 2.5, 0, -Math.cos(heading) * 2.5);
+  return clearStep(bot, forward);
 }
 
 /**
@@ -82,7 +85,7 @@ function steer(bot: Bot, step: Vec3 | null, controls: MotionControls, swim: bool
  * climb headroom `y = 1..climb` when ascending toward a bank; stepping onto a solid shoreline
  * bank requires at least 2 empty cells above the bank block).
  */
-function canSwimToward(bot: Bot, delta: Vec3) {
+function canSwimToward(bot: Bot, delta: Vec3): boolean {
   const distance = Math.hypot(delta.x, delta.z);
   if (distance < 0.05) return false;
   for (const reach of [0.45, 0.9]) {
@@ -115,7 +118,7 @@ function canSwimToward(bot: Bot, delta: Vec3) {
   return true;
 }
 
-function clearStep(bot: Bot, delta: Vec3) {
+function clearStep(bot: Bot, delta: Vec3): boolean {
   const feet = bot.entity.position;
   const length = Math.hypot(delta.x, delta.z);
   if (length < 0.05) return false;
@@ -142,6 +145,31 @@ function clearStep(bot: Bot, delta: Vec3) {
       return false;
   }
   return true;
+}
+
+/**
+ * Picks a pure-pursuit lookahead waypoint 1.6–2.6 blocks ahead along the A* path when line of
+ * walk is unobstructed so turns arc smoothly instead of zigzagging on tile centers.
+ */
+function pickLookaheadWaypoint(
+  bot: Bot,
+  here: Vec3,
+  path: Array<{ x: number; y: number; z: number }>,
+): Vec3 | null {
+  let nearest: Vec3 | null = null;
+  let lookahead: Vec3 | null = null;
+  for (const node of path) {
+    const pt = new Vec3(node.x, node.y, node.z);
+    const dist = Math.hypot(pt.x - here.x, pt.z - here.z);
+    if (dist <= 0.35) continue;
+    nearest ??= pt;
+    if (dist <= 2.6 && Math.abs(pt.y - here.y) <= 0.5 && clearStep(bot, pt.minus(here))) {
+      lookahead = pt;
+    } else if (dist > 2.6) {
+      break;
+    }
+  }
+  return lookahead ?? nearest;
 }
 
 /**
@@ -172,17 +200,68 @@ function planRetreatWaypoint(
     );
     if (route.path.length > 0) {
       normalizeDoorWaypoints(bot, route.path);
-      const node = route.path.find((n) => Math.hypot(n.x - here.x, n.z - here.z) > 0.35);
-      if (node) return new Vec3(node.x, node.y, node.z);
+      const chosen = pickLookaheadWaypoint(bot, here, route.path);
+      if (chosen) return chosen;
     }
   }
   return null;
 }
 
+function applyMovementControls(
+  bot: Bot,
+  step: Vec3 | null,
+  controls: MotionControls,
+  mode: "hold" | "exit" | "follow" | "travel" | "approach" | "away" | "surface" | "collect",
+  swim: boolean,
+  companion: { pos: Vec3; yaw?: number; name?: string } | null,
+  lastSprintJumpMs: { value: number },
+  now: number,
+): void {
+  const isMoving = Boolean(step && Math.hypot(step.x, step.z) > 0.05);
+  const heading = isMoving ? Math.atan2(-step!.x, -step!.z) : bot.entity.yaw;
+
+  // Step human head kinematics through the unified AttentionController.
+  const head = controls.attention.step(
+    bot,
+    { step, isMoving, mode, companion, nowMs: now },
+    50,
+  );
+  const currentYaw = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : head.yaw;
+  const relative = normalizeAngle(heading - currentYaw);
+
+  // Non-combat locomotion NEVER backward crab-walks: turn toward travel heading before stepping.
+  const allowTacticalBackstep = mode === "away";
+  const canStep =
+    isMoving && (allowTacticalBackstep || Math.abs(relative) < 1.15);
+
+  bot.setControlState("forward", canStep && Math.cos(relative) > 0.35);
+  bot.setControlState("back", allowTacticalBackstep && canStep && Math.cos(relative) < -0.35);
+  // Allow only gentle lateral alignment trim in normal modes; full strafe only in tactical retreat.
+  const strafeThreshold = allowTacticalBackstep ? 0.35 : 0.45;
+  bot.setControlState("left", canStep && Math.sin(relative) > strafeThreshold);
+  bot.setControlState("right", canStep && Math.sin(relative) < -strafeThreshold);
+
+  const shouldSprint =
+    canStep &&
+    controls.gait === "run" &&
+    !swim &&
+    Math.abs(relative) < 0.38 &&
+    (bot.food ?? 20) > 6;
+  bot.setControlState("sprint", shouldSprint);
+  bot.setControlState("sneak", controls.gait === "sneak" && !swim);
+
+  let jump = swim || (canStep && step!.y > 0.55);
+  if (!jump && shouldSprint && step && canSprintJump(bot, step, heading, lastSprintJumpMs.value, now)) {
+    jump = true;
+    lastSprintJumpMs.value = now;
+  }
+  bot.setControlState("jump", jump);
+}
+
 export async function moveContinuously(
   bot: Bot,
   mode: "hold" | "exit" | "follow" | "travel" | "approach" | "away" | "surface" | "collect",
-  locate: () => { pos: Vec3; yaw?: number } | null,
+  locate: () => { pos: Vec3; yaw?: number; name?: string } | null,
   controls: () => MotionControls,
   cancelled: () => boolean,
 ) {
@@ -190,11 +269,17 @@ export async function moveContinuously(
   let waypoint: Vec3 | null = null;
   let replanAt = 0;
   let stepping = false;
-  let leader: Vec3 | undefined, heading: number | undefined;
+  let leader: Vec3 | undefined;
+  let leaderAtMs = 0;
+  let smoothedVel = new Vec3(0, 0, 0);
+  let heading: number | undefined;
   let movingUntil = 0;
+  let crowdSinceMs = 0;
   let lastProgress = started;
   let previous = bot.entity.position.clone();
   let movements: ReturnType<typeof buildDoorAwareMovements> | undefined;
+  const lastSprintJumpMs = { value: 0 };
+
   try {
     while (!cancelled()) {
       const now = Date.now();
@@ -205,39 +290,75 @@ export async function moveContinuously(
       if (!destination) return { ok: false, detail: "The selected instance is no longer visible." };
       let delta = destination.pos.minus(here);
       const horizontal = Math.hypot(delta.x, delta.z);
+      let effectiveGait = settings.gait;
+
       if (mode === "surface" && !inWater) return { ok: true, detail: "Left water." };
       if (mode === "surface" && now - started > 3_500)
         return { ok: false, detail: "Still in water. Check air and nearby exits." };
+
       if (mode === "follow") {
-        leader ??= destination.pos.clone();
-        const change = destination.pos.minus(leader);
-        if (Math.hypot(change.x, change.z) > 0.12) {
-          const direction = Math.atan2(-change.x, -change.z);
-          heading = heading === undefined ? direction : heading + angle(direction - heading) * 0.32;
-          movingUntil = now + 310;
+        if (!leader) {
           leader = destination.pos.clone();
+          leaderAtMs = now;
+        }
+        const dtLeader = Math.max(0.05, (now - leaderAtMs) / 1_000);
+        const change = destination.pos.minus(leader);
+        const movedHoriz = Math.hypot(change.x, change.z);
+        if (movedHoriz > 0.14) {
+          const instVel = new Vec3(change.x / dtLeader, 0, change.z / dtLeader);
+          smoothedVel = smoothedVel.scaled(0.55).plus(instVel.scaled(0.45));
+          const direction = Math.atan2(-change.x, -change.z);
+          heading = heading === undefined ? direction : heading + normalizeAngle(direction - heading) * 0.3;
+          movingUntil = now + 450;
+          leader = destination.pos.clone();
+          leaderAtMs = now;
+        } else if (now - leaderAtMs > 250) {
+          smoothedVel = smoothedVel.scaled(0.6);
         }
         heading ??= destination.yaw ?? 0;
+
+        const partnerMoving = now < movingUntil;
+        const confined = isConfinedSpace(bot, here);
         const loose = settings.spacing === "loose";
-        if (
-          now >= movingUntil &&
-          horizontal >= 1.75 &&
-          horizontal <= (loose ? 4.8 : 3.8) &&
-          Math.abs(delta.y) < 1.6
-        )
-          delta = new Vec3(0, 0, 0);
-        else if (horizontal < 1.5 && now >= movingUntil)
-          delta = delta.scaled(-2 / Math.max(0.01, horizontal));
-        else {
-          delta = delta.plus(companionOffset(heading, loose ? "trail" : settings.spacing));
-          if (now < movingUntil) {
-            const forward = new Vec3(-Math.sin(heading), 0, -Math.cos(heading));
-            const along = delta.dot(forward);
-            if (along > -0.55)
-              delta = delta
-                .minus(forward.scaled(along))
-                .scaled(0.65)
-                .plus(forward.scaled(Math.max(2, along)));
+        const comfortMax = loose ? (confined ? 4.8 : 9.5) : confined ? 3.4 : 4.6;
+        const comfortMin = 1.15;
+
+        // Graceful personal space: NEVER bounce backward like repelling magnets at 1.2–1.5m.
+        // Only yield gently sideways if crowded inside < 1.05m for > 350ms.
+        if (horizontal < 1.05 && Math.abs(delta.y) < 1.5) {
+          if (crowdSinceMs === 0) crowdSinceMs = now;
+          if (now - crowdSinceMs > 350) {
+            const sideDir = heading + Math.PI / 2;
+            const sideA = new Vec3(-Math.sin(sideDir) * 1.1, 0, -Math.cos(sideDir) * 1.1);
+            const sideB = sideA.scaled(-1);
+            delta = clearStep(bot, sideA) ? sideA : clearStep(bot, sideB) ? sideB : new Vec3(0, 0, 0);
+          } else {
+            delta = new Vec3(0, 0, 0);
+          }
+        } else {
+          crowdSinceMs = 0;
+          const listeningBeat =
+            !partnerMoving && settings.attention.isInSpeechListeningBeat(now) && horizontal <= comfortMax + 2;
+          if (
+            listeningBeat ||
+            (!partnerMoving &&
+              horizontal >= comfortMin &&
+              horizontal <= comfortMax &&
+              Math.abs(delta.y) < 1.6) ||
+            (loose && partnerMoving && horizontal >= 3.0 && horizontal <= comfortMax * 0.72 && Math.abs(delta.y) < 1.6)
+          ) {
+            delta = new Vec3(0, 0, 0);
+          } else {
+            // Velocity-predictive parallel targeting so the bot walks *alongside* the companion.
+            const leadPos = partnerMoving
+              ? destination.pos.plus(smoothedVel.scaled(0.6))
+              : destination.pos;
+            const targetPoint = leadPos.plus(companionOffset(heading, settings.spacing));
+            delta = targetPoint.minus(here);
+            // Smooth catch-up pace if far behind an adventuring partner, easing back once close.
+            if (horizontal > 10.5 && effectiveGait === "walk") {
+              effectiveGait = "run";
+            }
           }
         }
       }
@@ -248,6 +369,7 @@ export async function moveContinuously(
         if (horizontal >= safeAwayDistance) {
           return { ok: true, detail: `Made safe distance (${horizontal.toFixed(1)}m).` };
         }
+        effectiveGait = "run";
         delta =
           horizontal < 0.1
             ? new Vec3(0, 0, safeAwayDistance)
@@ -257,17 +379,18 @@ export async function moveContinuously(
       const distance = Math.hypot(delta.x, delta.z);
       if (mode === "exit" && !inWater && here.y >= destination.pos.y - 0.15 && bot.entity.onGround)
         return { ok: true, detail: "Standing on dry ground." };
+
       const stop: number =
         mode === "exit"
           ? 0.15
           : mode === "approach"
-            ? 2.5
+            ? 2.4
             : mode === "collect"
               ? 0.45
               : mode === "follow"
                 ? stepping
-                  ? 0.8
-                  : 1.55
+                  ? 0.85
+                  : 1.65
                 : 1.05;
       stepping =
         mode === "exit" ||
@@ -280,6 +403,7 @@ export async function moveContinuously(
               ? "Reached the drop. Check inventory for pickup."
               : "Reached destination.",
         };
+
       let step: Vec3 | null = stepping ? delta : null;
       if (!stepping || previous.distanceTo(here) > 0.45) {
         previous = here.clone();
@@ -321,8 +445,7 @@ export async function moveContinuously(
               20,
             );
             normalizeDoorWaypoints(bot, route.path);
-            const node = route.path.find((n) => Math.hypot(n.x - here.x, n.z - here.z) > 0.35);
-            waypoint = node ? new Vec3(node.x, node.y, node.z) : null;
+            waypoint = pickLookaheadWaypoint(bot, here, route.path);
           }
           replanAt = now + 250;
         }
@@ -335,10 +458,8 @@ export async function moveContinuously(
       const swimProbe = step ? new Vec3(step.x, delta.y, step.z) : null;
       if (step && swimProbe && inWater && !canSwimToward(bot, swimProbe)) {
         if (delta.y > 0.5 && canRiseDirectly) {
-          // Rise straight up first before steering forward under an overhanging bank.
           step = null;
         } else {
-          // Lateral overhang escape: try stepping perpendicular around an overhanging ceiling/bank.
           const perpA = new Vec3(-step.z, 0, step.x);
           const perpB = new Vec3(step.z, 0, -step.x);
           if (canSwimToward(bot, perpA)) step = perpA;
@@ -346,9 +467,17 @@ export async function moveContinuously(
           else step = null;
         }
       }
-      const effectiveControls =
-        mode === "away" ? { ...settings, gait: "run" } : settings;
-      steer(bot, step, effectiveControls, swimming);
+
+      applyMovementControls(
+        bot,
+        step,
+        { ...settings, gait: effectiveGait },
+        mode,
+        swimming,
+        mode === "follow" ? destination : null,
+        lastSprintJumpMs,
+        now,
+      );
       await delay(50);
     }
     return { ok: false, detail: "Interrupted." };

@@ -1,12 +1,15 @@
 /** Capture information while the protocol still identifies the source and the instance. */
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { isHostileMob } from "../../knowledge/entities.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { classifySoundEvent } from "../../knowledge/sounds.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 import { type DeclareCommandsPacket, extractAvailableCommands } from "../decode/commands.js";
 import { decodeBiomeColumn } from "../decode/biomes.js";
 import { publicEvidence } from "../decode/evidence.js";
 import { extractComponentPlainText } from "../decode/text.js";
-import type { ObservationStore } from "../record/store.js";
+import type { ObservationStore, SalientStimulus } from "../record/store.js";
 import { observeClientRequests } from "./requests.js";
 import { applyInventoryPacket } from "./inventory.js";
 
@@ -85,6 +88,7 @@ export function attachPacketIngest(
   store: ObservationStore,
   redactor: SecretRedactor,
   onSelfUpdate?: () => void,
+  onSalientStimulus?: (stimulus: SalientStimulus) => void,
 ): () => void {
   const client = bot._client;
   if (!client?.on) return () => {};
@@ -390,6 +394,7 @@ export function attachPacketIngest(
       ) {
         data.pos = { x: packet.x / 8, y: packet.y / 8, z: packet.z / 8 };
       }
+      captureSalientPacketStimulus(bot, store, kind, packet, onSalientStimulus);
       store.record(kind, data, "server", true);
     } catch {
       store.record("observation_gap", { kind, reason: "decode_failed" }, "server", true);
@@ -514,4 +519,185 @@ function recordPluginMessage(store: ObservationStore, packet: Record<string, unk
   }
   store.server.set("registered_channels", [...channels]);
   store.record("custom_payload", { channel, bytes, names }, "server", true);
+}
+
+function resolveSoundResourceName(bot: Bot, packet: Record<string, unknown>): string | null {
+  if (typeof packet.soundName === "string" && packet.soundName) return packet.soundName;
+  const holder = packet.sound as
+    | {
+        soundId?: unknown;
+        data?: { soundName?: unknown; resource?: unknown };
+        soundName?: unknown;
+        resource?: unknown;
+      }
+    | number
+    | undefined;
+  if (holder && typeof holder === "object") {
+    if (typeof holder.data?.soundName === "string" && holder.data.soundName) {
+      return holder.data.soundName;
+    }
+    if (typeof holder.data?.resource === "string" && holder.data.resource) {
+      return holder.data.resource;
+    }
+    if (typeof holder.soundName === "string" && holder.soundName) return holder.soundName;
+    if (typeof holder.resource === "string" && holder.resource) return holder.resource;
+  }
+  const nested = packet.soundEvent as { soundName?: unknown; resource?: unknown } | undefined;
+  if (typeof nested?.soundName === "string" && nested.soundName) return nested.soundName;
+  if (typeof nested?.resource === "string" && nested.resource) return nested.resource;
+
+  const registry = getMinecraftRegistry(bot) as unknown as {
+    soundsArray?: Array<{ id?: number; name?: string } | undefined>;
+    sounds?: Record<number, { name?: string } | undefined>;
+  };
+  // Java 1.21.4 ItemSoundHolder (`registryEntryHolder`) decodes 0-based `packet.sound.soundId`.
+  if (
+    holder &&
+    typeof holder === "object" &&
+    typeof holder.soundId === "number" &&
+    holder.soundId >= 0
+  ) {
+    const zeroIdx = holder.soundId;
+    const byArray = registry.soundsArray?.[zeroIdx]?.name;
+    if (typeof byArray === "string" && byArray) return byArray;
+    const byMap = registry.sounds?.[zeroIdx + 1]?.name ?? registry.sounds?.[zeroIdx]?.name;
+    if (typeof byMap === "string" && byMap) return byMap;
+  }
+  const rawId =
+    typeof packet.soundId === "number"
+      ? packet.soundId
+      : typeof holder === "number"
+        ? holder
+        : null;
+  if (rawId !== null && rawId >= 0) {
+    const lookup =
+      registry.sounds?.[rawId] ??
+      registry.soundsArray?.[rawId] ??
+      (rawId > 0 ? registry.sounds?.[rawId - 1] : undefined);
+    if (typeof lookup?.name === "string" && lookup.name) return lookup.name;
+  }
+  return null;
+}
+
+function captureSalientPacketStimulus(
+  bot: Bot,
+  store: ObservationStore,
+  kind: string,
+  packet: Record<string, unknown>,
+  onSalientStimulus?: (stimulus: SalientStimulus) => void,
+): void {
+  const selfPos = bot.entity?.position;
+  if (!selfPos) return;
+
+  if (kind === "sound_effect" || kind === "entity_sound_effect") {
+    const soundName = resolveSoundResourceName(bot, packet);
+    const classified = classifySoundEvent(soundName);
+    if (classified.category === "ignore") return;
+
+    let pos: Vec3 | null = null;
+    let entityId: number | undefined;
+    let entityRef: string | null | undefined;
+    if (
+      kind === "sound_effect" &&
+      typeof packet.x === "number" &&
+      typeof packet.y === "number" &&
+      typeof packet.z === "number"
+    ) {
+      pos = new Vec3(packet.x / 8, packet.y / 8, packet.z / 8);
+    } else if (kind === "entity_sound_effect" && typeof packet.entityId === "number") {
+      entityId = packet.entityId;
+      if (bot.entity && entityId === bot.entity.id) return;
+      const entity = bot.entities?.[entityId];
+      if (entity?.position) {
+        pos = entity.position.clone();
+        entityRef = store.entityRef(entityId, entity.uuid);
+      }
+    }
+    if (pos) {
+      const dist = pos.distanceTo(selfPos);
+      if (dist > 28) return;
+      if (dist < 0.85 && classified.category !== "alert") return;
+    }
+    const stimulus = store.recordStimulus({
+      kind: "sound",
+      urgency: classified.category,
+      label: classified.label,
+      pos,
+      entityId,
+      entityRef,
+    });
+    if (stimulus) onSalientStimulus?.(stimulus);
+    return;
+  }
+
+  if (kind === "explosion") {
+    const x = typeof packet.x === "number" ? packet.x : null;
+    const y = typeof packet.y === "number" ? packet.y : null;
+    const z = typeof packet.z === "number" ? packet.z : null;
+    const pos = x !== null && y !== null && z !== null ? new Vec3(x, y, z) : null;
+    if (pos && pos.distanceTo(selfPos) > 40) return;
+    const stimulus = store.recordStimulus({
+      kind: "explosion",
+      urgency: "alert",
+      label: "explosion",
+      pos,
+    });
+    if (stimulus) onSalientStimulus?.(stimulus);
+    return;
+  }
+
+  if (
+    kind === "animation" &&
+    typeof packet.entityId === "number" &&
+    (packet.animation === 0 || packet.animation === 3) &&
+    packet.entityId !== bot.entity.id
+  ) {
+    const entity = bot.entities?.[packet.entityId];
+    if (entity?.type === "player" && entity.username && entity.position) {
+      if (entity.position.distanceTo(selfPos) <= 14) {
+        const stimulus = store.recordStimulus({
+          kind: "player_swing",
+          urgency: "social",
+          label: `${entity.username} waved`,
+          pos: entity.position.clone(),
+          entityId: entity.id,
+          entityRef: store.entityRef(entity.id, entity.uuid),
+          speaker: entity.username,
+        });
+        if (stimulus) onSalientStimulus?.(stimulus);
+      }
+    }
+    return;
+  }
+
+  if (kind === "spawn_entity" && typeof packet.entityId === "number") {
+    const x = typeof packet.x === "number" ? packet.x : null;
+    const y = typeof packet.y === "number" ? packet.y : null;
+    const z = typeof packet.z === "number" ? packet.z : null;
+    if (x === null || y === null || z === null) return;
+    const pos = new Vec3(x, y, z);
+    if (pos.distanceTo(selfPos) > 14) return;
+    const entityTypeId = typeof packet.type === "number" ? packet.type : null;
+    const entityDef =
+      entityTypeId !== null
+        ? (
+            getMinecraftRegistry(bot).entities as Record<
+              number,
+              { name?: string } | undefined
+            >
+          )?.[entityTypeId]
+        : undefined;
+    const entityName = entityDef?.name;
+    if (entityName && isHostileMob(bot, entityName)) {
+      const stimulus = store.recordStimulus({
+        kind: "hostile_appeared",
+        urgency: "alert",
+        label: `${entityName} appeared`,
+        pos,
+        entityId: packet.entityId,
+        entityRef: store.entityRef(packet.entityId),
+      });
+      if (stimulus) onSalientStimulus?.(stimulus);
+    }
+  }
 }

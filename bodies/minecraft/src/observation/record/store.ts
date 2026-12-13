@@ -25,6 +25,30 @@ import { WorldRecord } from "./world_record.js";
 
 const MAX_CACHED_MAPS = 32;
 const MAX_RECENT_COLLECTS = 64;
+const MAX_RECENT_STIMULI = 32;
+const STIMULUS_RETENTION_MS = 12_000;
+
+export type SalientStimulusKind =
+  | "sound"
+  | "explosion"
+  | "player_swing"
+  | "player_hurt"
+  | "player_speech"
+  | "hostile_appeared";
+
+export type SalientUrgency = "ambient" | "social" | "alert";
+
+export interface SalientStimulus {
+  id: number;
+  kind: SalientStimulusKind;
+  urgency: SalientUrgency;
+  label: string;
+  pos: Vec3 | null;
+  entityId?: number;
+  entityRef?: string | null;
+  speaker?: string;
+  atMs: number;
+}
 
 export interface ActionBarRecord {
   text: string;
@@ -98,6 +122,8 @@ export class ObservationStore {
   readonly replacements = new Map<string, number>();
   private readonly replacementsByChunk = new Map<string, Set<string>>();
   readonly recentCollects: CollectFact[] = [];
+  readonly recentStimuli: SalientStimulus[] = [];
+  private nextStimulusId = 1;
 
   connection = 0;
   world = 0;
@@ -168,6 +194,43 @@ export class ObservationStore {
     if (this.recentCollects.length > MAX_RECENT_COLLECTS) {
       this.recentCollects.shift();
     }
+  }
+
+  recordStimulus(input: Omit<SalientStimulus, "id" | "atMs"> & { atMs?: number }): SalientStimulus | null {
+    const nowMs = input.atMs ?? unixNowMs();
+    const cooldownMs =
+      input.urgency === "ambient" ? 5_000 : input.urgency === "social" ? 1_200 : 750;
+    const duplicate = this.recentStimuli.find(
+      (entry) =>
+        nowMs - entry.atMs < cooldownMs &&
+        entry.kind === input.kind &&
+        entry.label === input.label &&
+        entry.speaker === input.speaker &&
+        entry.entityId === input.entityId,
+    );
+    if (duplicate && input.kind !== "player_speech") {
+      return null;
+    }
+    const stimulus: SalientStimulus = {
+      ...input,
+      id: this.nextStimulusId++,
+      atMs: nowMs,
+      pos: input.pos ? input.pos.clone() : null,
+    };
+    this.recentStimuli.push(stimulus);
+    const cutoff = nowMs - STIMULUS_RETENTION_MS;
+    while (this.recentStimuli.length > 0 && this.recentStimuli[0]!.atMs < cutoff) {
+      this.recentStimuli.shift();
+    }
+    while (this.recentStimuli.length > MAX_RECENT_STIMULI) {
+      this.recentStimuli.shift();
+    }
+    return stimulus;
+  }
+
+  getRecentStimuli(nowMs = unixNowMs(), maxAgeMs = 6_000): SalientStimulus[] {
+    const cutoff = nowMs - maxAgeMs;
+    return this.recentStimuli.filter((entry) => entry.atMs >= cutoff);
   }
 
   markBlockReplacement(pos: Vec3, revision: number) {
@@ -291,6 +354,7 @@ export class ObservationStore {
       }
     }
     this.trackedEntities.clear();
+    this.recentStimuli.length = 0;
     if (!options.preserveInventory) {
       this.inventory.reset();
     } else {
@@ -359,6 +423,7 @@ export class ObservationStore {
     this.server.clear();
     this.maps.clear();
     this.recentCollects.length = 0;
+    this.recentStimuli.length = 0;
     this.completions.clear();
     this.commandTree = undefined;
     this.availableCommands = [];

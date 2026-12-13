@@ -28,6 +28,17 @@ export function projectBrainView(
         oxygen: s.oxygen,
         breathing: s.breathing,
         hazards: s.hazards,
+        ...(s.recentStimuli.length > 0
+          ? {
+              recent_stimuli: s.recentStimuli.slice(-5).map((st) => ({
+                kind: st.kind,
+                label: st.label,
+                distance_m: st.distance_m,
+                bearing: st.bearing,
+                age_ms: st.age_ms,
+              })),
+            }
+          : {}),
         time_phase: s.timePhase,
         time_of_day: s.timeOfDay,
         weather: s.weather,

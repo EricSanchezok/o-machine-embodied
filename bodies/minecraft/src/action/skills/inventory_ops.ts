@@ -19,6 +19,7 @@ import { readSight } from "../../observation/read/sight.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import { delay } from "../../shared/timing.js";
 import { syncInventoryWithServer } from "../inventory_resync.js";
+import { smoothLookAt } from "../kinematics.js";
 import type { BlockActionOutcome } from "./blocks.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
@@ -236,7 +237,7 @@ export async function giveItemToPlayer(
   }
 
   checkInventoryOpActive(options.isCancelled);
-  await bot.lookAt(recipientAim, true);
+  await smoothLookAt(bot, recipientAim, { speed: "purposeful", isCancelled: options.isCancelled });
   // Let Paper receive our updated yaw/pitch packet on a physics tick before tossing!
   await waitOnePhysicsTick(bot);
   if (options.isCancelled() || !bot.entity) return { ok: false, summary: "give cancelled." };
@@ -515,7 +516,10 @@ export async function useEquippedItem(
     const targetBlock = bot.blockAt(targetPosition);
     if (targetBlock && !isAirBlock(targetBlock.name)) {
       checkInventoryOpActive(options.isCancelled);
-      await bot.lookAt(targetPosition.offset(0.5, 0.5, 0.5), true);
+      await smoothLookAt(bot, targetPosition.offset(0.5, 0.5, 0.5), {
+        speed: "purposeful",
+        isCancelled: options.isCancelled,
+      });
       checkInventoryOpActive(options.isCancelled);
       options.onSubmitted?.();
       await bot.activateBlock(targetBlock);

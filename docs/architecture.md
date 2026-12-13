@@ -53,4 +53,4 @@ o-machine-embodied/
 
 [Instance-bound decisions](decisions/0009-minecraft-instance-choices.md) use a synchronized agreement, a factual observation and a menu retained by the interface. Projection prepares labelled choices. Policy checks ownership and outcomes. Action owns motion and interaction. The shared action descriptions carry data only. See [Minecraft](../bodies/minecraft/README.md) for operating details.
 
-The [Minecraft project contract](specs/0005-minecraft-projects.md) separates attributed public dialogue, deliberate observations and instance-bound local action menus.
+The [Minecraft project contract](specs/0005-minecraft-projects.md) separates attributed public dialogue, deliberate observations and instance-bound local action menus. High-frequency human head kinematics, event-driven attention, and elastic companionship live in `bodies/minecraft/src/action/{kinematics,attention}.ts` and `action/skills/locomotion.ts` with zero unauthorized local world writes ([ADR 0011](decisions/0011-kinematic-attention-and-elastic-companionship.md), [Spec 0006](specs/0006-natural-embodied-motion.md)).

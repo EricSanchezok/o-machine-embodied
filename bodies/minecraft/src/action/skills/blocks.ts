@@ -24,6 +24,7 @@ import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { isWildTreeLog } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
 import { syncInventoryWithServer } from "../inventory_resync.js";
+import { smoothLookAngles } from "../kinematics.js";
 import type { UnreachableBlocks } from "../reachability.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
@@ -283,8 +284,8 @@ export async function placeBlockAtPosition(
 
   if (underfoot) {
     if (!bot.entity.onGround || !bot.entity.position.floored().equals(floored)) return false;
-    // Aim downward toward the support block while grounded so jump apex exposes the placement cell.
-    await bot.look(bot.entity.yaw, -Math.PI / 2, true);
+    // Aim smoothly downward toward the support block while grounded so jump apex exposes the placement cell.
+    await smoothLookAngles(bot, bot.entity.yaw, -Math.PI / 2, { speed: "snappy", isCancelled });
     if (isCancelled() || !bot.entity.onGround || !bot.entity.position.floored().equals(floored)) {
       return false;
     }
@@ -311,7 +312,10 @@ export async function placeBlockAtPosition(
       return false;
     }
     if (yaw !== undefined) {
-      await bot.look(placementYawForFacing(itemName, yaw), 0);
+      await smoothLookAngles(bot, placementYawForFacing(itemName, yaw), 0, {
+        speed: "purposeful",
+        isCancelled,
+      });
     }
     const secondBlockNow = second ? bot.blockAt(second) : null;
     if (

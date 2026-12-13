@@ -19,6 +19,7 @@ import { countInventoryItem } from "../observation/read/sensors.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { AtomicActionParams } from "../shared/actions.js";
+import { smoothLookAngles, smoothLookAt } from "./kinematics.js";
 import type { UnreachableBlocks } from "./reachability.js";
 import { findNearbyPlacement, mineTargetBlock, placeBlockAtPosition } from "./skills/blocks.js";
 import { engageHostileBurst } from "./skills/combat.js";
@@ -116,7 +117,10 @@ export async function executeAtomicAction(
       if (typeof params.yaw === "number" && Number.isFinite(params.yaw)) {
         const pitch =
           typeof params.pitch === "number" && Number.isFinite(params.pitch) ? params.pitch : 0;
-        await bot.look(params.yaw, pitch, true);
+        await smoothLookAngles(bot, params.yaw, pitch, {
+          speed: "purposeful",
+          isCancelled,
+        });
         return {
           ok: true,
           summary: `Looked to yaw=${params.yaw.toFixed(2)}, pitch=${pitch.toFixed(2)}.`,
@@ -128,7 +132,11 @@ export async function executeAtomicAction(
         if (!playerEntity) {
           return { ok: false, summary: `Player '${params.player}' is not visible nearby.` };
         }
-        await bot.lookAt(playerEntity.position.offset(0, (playerEntity.height ?? 1.8) * 0.88, 0), true);
+        await smoothLookAt(
+          bot,
+          playerEntity.position.offset(0, (playerEntity.height ?? 1.8) * 0.88, 0),
+          { speed: "purposeful", isCancelled },
+        );
         return { ok: true, summary: `Looked at player ${params.player}.` };
       }
       if (params.entity_id !== undefined) {
@@ -136,12 +144,15 @@ export async function executeAtomicAction(
         if (!entity) {
           return { ok: false, summary: `Entity id=${params.entity_id} is not visible nearby.` };
         }
-        await bot.lookAt(entity.position.offset(0, (entity.height ?? 1.4) * 0.7, 0), true);
+        await smoothLookAt(bot, entity.position.offset(0, (entity.height ?? 1.4) * 0.7, 0), {
+          speed: "purposeful",
+          isCancelled,
+        });
         return { ok: true, summary: `Looked at ${entity.name ?? "entity"} (id=${entity.id}).` };
       }
       if (params.pos) {
         const target = new Vec3(params.pos.x, params.pos.y, params.pos.z);
-        await bot.lookAt(target, true);
+        await smoothLookAt(bot, target, { speed: "purposeful", isCancelled });
         return {
           ok: true,
           summary: `Looked toward (${params.pos.x}, ${params.pos.y}, ${params.pos.z}).`,

@@ -52,13 +52,16 @@ describe("interrupted motor work", () => {
     let ledge = false;
     let cancelled = false;
     const controls = vi.fn();
-    const lookAt = vi.fn(async () => {
+    const entity = { position: new Vec3(0.5, 65, 0.5), yaw: 0, pitch: 0, isInLava: true };
+    const look = vi.fn(async (yaw: number, pitch: number) => {
+      entity.yaw = yaw;
+      entity.pitch = pitch;
       cancelled = true;
     });
     const bot = {
-      entity: { position: new Vec3(0.5, 65, 0.5), isInLava: true },
+      entity,
       setControlState: controls,
-      lookAt,
+      look,
       blockAt(p: Vec3) {
         if (p.y > 65) return { name: "air", boundingBox: "empty" };
         if (ledge && p.x === 1 && p.y === 65) return { name: "stone", boundingBox: "block" };
@@ -66,10 +69,10 @@ describe("interrupted motor work", () => {
       },
     } as unknown as Bot;
     expect(await escapeLava(bot, () => cancelled)).toBe(false);
-    expect(lookAt).not.toHaveBeenCalled();
+    expect(look).not.toHaveBeenCalled();
     ledge = true;
     expect(await escapeLava(bot, () => cancelled)).toBe(false);
-    expect(lookAt).toHaveBeenCalledOnce();
+    expect(look).toHaveBeenCalledOnce();
     expect(controls).not.toHaveBeenCalled();
   });
 });

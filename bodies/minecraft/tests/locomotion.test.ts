@@ -1,6 +1,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { afterEach, it, expect, vi } from "vitest";
+import { AttentionController } from "../src/action/attention.js";
 import { moveContinuously } from "../src/action/skills/locomotion.js";
 
 afterEach(() => {
@@ -45,11 +46,12 @@ it.each(["follow", "exit"] as const)(
     vi.useFakeTimers();
     const { bot, held, entity } = swimmer(mode === "exit");
     let stopped = false;
+    const attention = new AttentionController();
     const work = moveContinuously(
       bot,
       mode,
       () => ({ pos: new Vec3(0.5, 65, -14.5) }),
-      () => ({ gait: "walk", spacing: "trail", look: "path" }),
+      () => ({ gait: "walk", spacing: "trail", attention }),
       () => stopped,
     );
     await vi.advanceTimersByTimeAsync(150);
@@ -71,20 +73,25 @@ it("slows near a view, then looks back without starting to walk", async () => {
   entity.isInWater = false;
   let yaw = Math.PI / 2;
   let stopped = false;
+  const attention = new AttentionController();
+  attention.setExplicitGaze({ kind: "direction", yaw, pitch: 0 });
   const work = moveContinuously(
     bot,
     "hold",
     () => ({ pos: entity.position }),
-    () => ({ gait: "walk", spacing: "loose", look: { yaw, pitch: 0 } }),
+    () => {
+      attention.setExplicitGaze({ kind: "direction", yaw, pitch: 0 });
+      return { gait: "walk", spacing: "loose", attention };
+    },
     () => stopped,
   );
   const first = entity.yaw;
   expect(first).toBeGreaterThan(0);
-  expect(first).toBeLessThan(0.15);
-  await vi.advanceTimersByTimeAsync(850);
+  expect(first).toBeLessThan(0.25);
+  await vi.advanceTimersByTimeAsync(900);
   const near = entity.yaw;
   await vi.advanceTimersByTimeAsync(50);
-  expect(entity.yaw - near).toBeLessThan(first);
+  expect(Math.abs(entity.yaw - near)).toBeLessThanOrEqual(Math.abs(first) + 0.02);
   expect(entity.yaw).toBeCloseTo(yaw, 1);
   yaw = 0;
   await vi.advanceTimersByTimeAsync(1200);
@@ -101,11 +108,13 @@ it("stays beside a resting partner when they turn to look at different things", 
   entity.isInWater = false;
   let stopped = false,
     yaw = 0;
+  const attention = new AttentionController();
+  attention.setExplicitGaze({ kind: "keep" });
   const work = moveContinuously(
     bot,
     "follow",
     () => ({ pos: entity.position.offset(2.6, 0, 0), yaw }),
-    () => ({ gait: "walk", spacing: "right", look: "keep" }),
+    () => ({ gait: "walk", spacing: "right", attention }),
     () => stopped,
   );
   for (yaw = 0; yaw < 6.28; yaw += 0.25) {

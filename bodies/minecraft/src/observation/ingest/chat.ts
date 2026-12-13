@@ -15,7 +15,8 @@ import type { Bot } from "mineflayer";
 import type { SecretRedactor } from "../../shared/redaction.js";
 import { classifySystemMessage, type SystemMessageKind } from "../decode/commands.js";
 import { stripMinecraftFormatting } from "../decode/text.js";
-import type { ObservationStore } from "../record/store.js";
+import { readLookCandidates } from "../read/sight.js";
+import type { ObservationStore, SalientStimulus } from "../record/store.js";
 
 const AUTHME_SYSTEM_NOISE_PATTERN =
   /please,?\s*(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
@@ -34,6 +35,7 @@ export interface ChatIngestCallbacks {
   onPrivateNotice?: () => void;
   onSystemNotice?: (event: { kind: SystemMessageKind; text: string }) => void;
   onObservedChange?: () => void;
+  onSalientStimulus?: (stimulus: SalientStimulus) => void;
 }
 
 export class ChatIngest {
@@ -105,6 +107,17 @@ export class ChatIngest {
     }
     const player = bot?.players[username];
     const entity = player?.entity;
+    const lookingAtCandidates =
+      bot && entity?.position && typeof entity.yaw === "number" && typeof entity.pitch === "number"
+        ? readLookCandidates(
+            bot,
+            this.store,
+            entity.position.offset(0, 1.62, 0),
+            entity.yaw,
+            entity.pitch,
+            { excludeEntityId: entity.id, maxDistance: 14, limit: 3 },
+          )
+        : [];
     const scene = {
       dimension: bot?.game?.dimension,
       world: this.store.world,
@@ -115,7 +128,18 @@ export class ChatIngest {
       pitch: entity?.pitch,
       player_id: player?.uuid,
       held: (entity as { heldItem?: { name?: string } } | undefined)?.heldItem?.name,
+      ...(lookingAtCandidates.length > 0 ? { looking_at_candidates: lookingAtCandidates } : {}),
     };
+    const stimulus = this.store.recordStimulus({
+      kind: "player_speech",
+      urgency: "social",
+      label: `${username} spoke`,
+      pos: entity?.position ? entity.position.clone() : null,
+      entityId: entity?.id,
+      entityRef: entity ? this.store.entityRef(entity.id, player?.uuid) : null,
+      speaker: username,
+    });
+    if (stimulus) this.callbacks.onSalientStimulus?.(stimulus);
     this.store.eventLog.push(`<${username}> ${scrubbedMessage}`, true);
     this.callbacks.onPlayerMessage?.({
       sequence: ++this.sequence,

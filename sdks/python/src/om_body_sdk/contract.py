@@ -87,6 +87,8 @@ class DecisionAxisSpec(BaseModel):
     name: str
     instructions: str
     choices: dict[str, str]
+    min_hold_ms: int | None = Field(default=None, ge=0)
+    switch_margin: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class ActionDimensionSpec(BaseModel):

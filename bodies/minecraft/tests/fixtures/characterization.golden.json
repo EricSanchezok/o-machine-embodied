@@ -1149,7 +1149,16 @@
       },
       {
         "id": "nod",
-        "label": "Give a brief friendly nod",
+        "label": "Give a friendly double-crouch greeting",
+        "tags": [
+          "social"
+        ],
+        "interruptible": true,
+        "preempt_hysteresis": false
+      },
+      {
+        "id": "wave",
+        "label": "Give a brief friendly arm wave",
         "tags": [
           "social"
         ],

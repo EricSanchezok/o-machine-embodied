@@ -14,11 +14,12 @@ import type { Bot } from "mineflayer";
 
 import { isContainerBlock } from "../../knowledge/blocks.js";
 import { detectBiomeName, findNearestHostiles } from "../read/sensors.js";
-import type { ObservationStore } from "../record/store.js";
+import type { ObservationStore, SalientStimulus } from "../record/store.js";
 
 export interface WorldEventIngestCallbacks {
   onObservedChange?: () => void;
   onBodyUpdate?: () => void;
+  onSalientStimulus?: (stimulus: SalientStimulus) => void;
   onLowHealth?: (event: { health: number; threatNote: string }) => void;
   onDeath?: () => void;
 }
@@ -33,9 +34,11 @@ export function attachWorldEventIngest(
   let lastScenicPhase: string | null = null;
 
   const onEntityHurt = (entity: {
+    id?: number;
+    uuid?: string;
     type?: string;
     username?: string;
-    position: { distanceTo: (other: unknown) => number };
+    position: Vec3;
   }) => {
     if (!bot.entity || !entity || entity === (bot.entity as unknown) || entity.type !== "player") {
       return;
@@ -46,6 +49,16 @@ export function attachWorldEventIngest(
     const nowMs = unixNowMs();
     if (distanceMeters <= 24 && nowMs - lastTeammateHurtCueMs > 4_000) {
       lastTeammateHurtCueMs = nowMs;
+      const stimulus = store.recordStimulus({
+        kind: "player_hurt",
+        urgency: "alert",
+        label: `${username} took damage`,
+        pos: entity.position.clone(),
+        entityId: entity.id,
+        entityRef: typeof entity.id === "number" ? store.entityRef(entity.id, entity.uuid) : null,
+        speaker: username,
+      });
+      if (stimulus) callbacks.onSalientStimulus?.(stimulus);
       store.eventLog.push(
         `Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`,
       );

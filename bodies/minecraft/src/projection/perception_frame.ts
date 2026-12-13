@@ -147,14 +147,26 @@ function formatWorldSnapshotToFrame(
     };
   }
 
-  const cues: SensoryCue[] = view.events
-    .filter((cue) => view.nowMs - cue.timestampMs <= 30_000)
-    .slice(-6)
-    .map((cue) => ({
-      source: cue.isPlayerChat ? "minecraft_player" : "minecraft_world",
-      text: metadata.redactor.scrub(cue.text),
-      age_ms: Math.max(0, view.nowMs - cue.timestampMs),
-    }));
+  const cues: SensoryCue[] = [
+    ...view.events
+      .filter((cue) => view.nowMs - cue.timestampMs <= 30_000)
+      .slice(-6)
+      .map((cue) => ({
+        source: cue.isPlayerChat ? "minecraft_player" : "minecraft_world",
+        text: metadata.redactor.scrub(cue.text),
+        age_ms: Math.max(0, view.nowMs - cue.timestampMs),
+      })),
+    ...view.recentStimuli
+      .filter((s) => s.kind !== "player_speech")
+      .slice(-4)
+      .map((s) => ({
+        source: s.kind === "sound" || s.kind === "explosion" ? "minecraft_audio" : "minecraft_social",
+        text: metadata.redactor.scrub(
+          `${s.label}${s.distance_m !== null ? ` ${s.distance_m}m` : ""}${s.bearing ? ` ${s.bearing}` : ""}`,
+        ),
+        age_ms: s.age_ms,
+      })),
+  ];
 
   const playerBrief =
     view.players.length > 0
@@ -336,6 +348,19 @@ function formatWorldSnapshotToFrame(
           view.nearbyContainerDistance !== null ? Math.round(view.nearbyContainerDistance) : null,
       },
       hazards: view.hazards,
+      ...(view.recentStimuli.length > 0
+        ? {
+            recent_stimuli: view.recentStimuli.map((s) => ({
+              kind: s.kind,
+              urgency: s.urgency,
+              label: s.label,
+              distance_m: s.distance_m,
+              bearing: s.bearing,
+              ...(s.speaker ? { speaker: s.speaker } : {}),
+              age_ms: s.age_ms,
+            })),
+          }
+        : {}),
       terrain_at_1_2_4_7_blocks: view.terrain,
       headings: view.headings,
     },

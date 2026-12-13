@@ -14,6 +14,7 @@ import { RANGED_HOSTILE_NAMES } from "../../knowledge/entities.js";
 import { findBestWeaponName } from "../../observation/read/sensors.js";
 import { readSight } from "../../observation/read/sight.js";
 import { delay } from "../../shared/timing.js";
+import { smoothLookAt } from "../kinematics.js";
 import { equipBestArmorAndShield } from "./inventory_ops.js";
 import { buildDoorAwareMovements } from "./navigation.js";
 
@@ -128,7 +129,7 @@ export async function engageHostileBurst(
   if (shouldUseRangedBow && bowItem) {
     await bot.equip(bowItem, "hand").catch(() => {});
     if (isCancelled() || !bot.entity) return false;
-    await bot.lookAt(initialAimPoint, true).catch(() => {});
+    await smoothLookAt(bot, initialAimPoint, { speed: "snappy", isCancelled }).catch(() => {});
     if (isCancelled() || !bot.entity) return false;
 
     let released = false;
@@ -153,7 +154,7 @@ export async function engageHostileBurst(
             Math.min(1.6, 0.015 * currentDistance * currentDistance),
           0,
         );
-        await bot.lookAt(releaseAimPoint, true).catch(() => {});
+        await smoothLookAt(bot, releaseAimPoint, { speed: "snappy", isCancelled }).catch(() => {});
         if (isCancelled() || !bot.entity) return false;
       }
       bot.deactivateItem();
@@ -237,9 +238,11 @@ export async function engageHostileBurst(
       const distance = liveEntity.position.distanceTo(bot.entity.position);
       if (distance <= 3.4) {
         setShield(false);
-        await bot
-          .lookAt(liveEntity.position.offset(0, (liveEntity.height ?? 1.8) * 0.75, 0), true)
-          .catch(() => {});
+        await smoothLookAt(
+          bot,
+          liveEntity.position.offset(0, (liveEntity.height ?? 1.8) * 0.75, 0),
+          { speed: "snappy", isCancelled },
+        ).catch(() => {});
         if (isCancelled() || !bot.entity) break;
         bot.attack(liveEntity);
         engagedAnyAction = true;

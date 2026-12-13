@@ -30,6 +30,7 @@ import {
 import type { Bot } from "mineflayer";
 
 import { BodyArbiter } from "../action/arbiter.js";
+import { AttentionController } from "../action/attention.js";
 import { UnreachableBlocks } from "../action/reachability.js";
 import { BlueprintBuilder } from "../action/skills/building.js";
 import { sendCommandAndCapture } from "../action/skills/chat.js";
@@ -89,6 +90,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly redactor = new SecretRedactor();
   private readonly observationStore: ObservationStore;
   private readonly arbiter = new BodyArbiter(this.control);
+  private readonly attention = new AttentionController();
   private assignment?: BodyProjectionContext;
   private projectedWorld?: number;
   private readonly menus = new Map<number, DecisionMenu>();
@@ -111,6 +113,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private viewer: ViewerHandle | null = null;
   private detachPacketIngest: (() => void) | null = null;
   private detachBotHooks: Array<() => void> = [];
+  private idleGlanceTimer: ReturnType<typeof setInterval> | null = null;
   private sequence = 0;
   private lastCommandAtMs = 0;
   private checkBreathing?: () => void;
@@ -123,7 +126,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     super();
     this.bodyId = options.bodyId ?? "minecraft";
     this.observationStore = new ObservationStore({ redactor: this.redactor });
-    this.cerebellum = new CerebellumExecutor(this.arbiter, this.optionHistory);
+    this.cerebellum = new CerebellumExecutor(this.arbiter, this.optionHistory, this.attention);
     this.viewerPort = options.viewerPort;
     this.defaultCamera =
       options.defaultCamera ?? (options.firstPerson ? "first_person" : "overview");
@@ -143,6 +146,18 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       getActiveOptionId: () => this.arbiter.getActiveOptionId(),
       log: (message) => this.log(message),
     });
+    const onSalientStimulus = (
+      stimulus: import("../observation/record/store.js").SalientStimulus,
+    ) => {
+      const bot = this.session.getBot();
+      const glanced = this.attention.onStimulus(stimulus, bot);
+      if (glanced && bot?.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {
+        this.startIdleGlanceStepper(bot);
+      }
+      if (stimulus.urgency === "alert") {
+        void this.emitPerceptionIfReady();
+      }
+    };
     this.chatIngest = new ChatIngest(this.observationStore, this.redactor, {
       isAuthHandshakeInProgress: () => this.session.isAuthHandshakeInProgress(),
       onPrivateNotice: () => this.reporter.reportPrivateNotice(),
@@ -156,6 +171,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       onObservedChange: () => {
         void this.emitPerceptionIfReady();
       },
+      onSalientStimulus,
     });
     const profiles = new ProfileStore(options.profilesFile);
     this.project = new WorldProject(profiles.filePath + ".work", this.bodyId);
@@ -169,6 +185,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           this.observationStore,
           this.redactor,
           () => this.checkBreathing?.(),
+          onSalientStimulus,
         );
       },
       onSpawned: (bot, server) => {
@@ -586,7 +603,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       command.tool_name === "update_project" && typeof command.args.reviewed === "string"
         ? this.project.pendingOption(command.args.reviewed)
         : undefined;
-    const result = await dispatchMinecraftTool(command, this, session, cancelToken);
+    const locksHead = command.tool_name === "act";
+    if (locksHead) {
+      this.stopIdleGlanceStepper();
+      this.attention.setActionLock(true);
+    }
+    let result: Awaited<ReturnType<typeof dispatchMinecraftTool>>;
+    try {
+      result = await dispatchMinecraftTool(command, this, session, cancelToken);
+    } finally {
+      if (locksHead) this.attention.setActionLock(false);
+    }
     if (!result.is_error && reviewed) this.optionHistory.resolve(reviewed, false);
     if (
       command.tool_name === "act" ||
@@ -810,7 +837,36 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
   }
 
+  private startIdleGlanceStepper(bot: Bot): void {
+    this.attention.step(bot, { step: null, isMoving: false, mode: "hold" }, 50);
+    if (this.idleGlanceTimer) return;
+    this.idleGlanceTimer = setInterval(() => {
+      const liveBot = this.session.getBot();
+      if (
+        !liveBot?.entity ||
+        liveBot !== bot ||
+        this.control.held ||
+        this.arbiter.getActiveOptionId() ||
+        this.arbiter.isReflexActive() ||
+        this.arbiter.isBrainActionActive() ||
+        !this.attention.getActiveGlance()
+      ) {
+        this.stopIdleGlanceStepper();
+        return;
+      }
+      this.attention.step(liveBot, { step: null, isMoving: false, mode: "hold" }, 50);
+    }, 50);
+  }
+
+  private stopIdleGlanceStepper(): void {
+    if (this.idleGlanceTimer) {
+      clearInterval(this.idleGlanceTimer);
+      this.idleGlanceTimer = null;
+    }
+  }
+
   private detachAllHooks(includePacketIngest: boolean): void {
+    this.stopIdleGlanceStepper();
     for (const detach of this.detachBotHooks) {
       detach();
     }
@@ -873,6 +929,13 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.chatIngest.attach(bot),
       attachWorldEventIngest(bot, this.observationStore, {
         onBodyUpdate: schedule,
+        onSalientStimulus: (stimulus) => {
+          const glanced = this.attention.onStimulus(stimulus, bot);
+          if (glanced && bot.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {
+            this.startIdleGlanceStepper(bot);
+          }
+          if (stimulus.urgency === "alert") void this.emitPerceptionIfReady();
+        },
         onObservedChange: () => {
           void this.emitPerceptionIfReady();
         },
