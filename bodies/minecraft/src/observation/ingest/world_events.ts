@@ -13,6 +13,9 @@ import type { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 
 import { isContainerBlock } from "../../knowledge/blocks.js";
+import { getArmorSlotKind } from "../../knowledge/combat.js";
+import { PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
+import { readInventory } from "../read/inventory.js";
 import { detectBiomeName, findNearestHostiles } from "../read/sensors.js";
 import type { ObservationStore, SalientStimulus } from "../record/store.js";
 
@@ -29,17 +32,21 @@ export function attachWorldEventIngest(
   store: ObservationStore,
   callbacks: WorldEventIngestCallbacks = {},
 ): () => void {
-  let lastTeammateHurtCueMs = 0;
+  const lastTeammateHurtByPlayerMs = new Map<string, number>();
   let lastLowHealthAlertMs = 0;
+  let lastObservedHealth = bot.health ?? 20;
   let lastScenicPhase: string | null = null;
 
-  const onEntityHurt = (entity: {
-    id?: number;
-    uuid?: string;
-    type?: string;
-    username?: string;
-    position: Vec3;
-  }) => {
+  const onEntityHurt = (
+    entity: {
+      id?: number;
+      uuid?: string;
+      type?: string;
+      username?: string;
+      position: Vec3;
+    },
+    source?: { id?: number; uuid?: string; name?: string; username?: string } | null,
+  ) => {
     if (!bot.entity || !entity || entity === (bot.entity as unknown) || entity.type !== "player") {
       return;
     }
@@ -47,20 +54,41 @@ export function attachWorldEventIngest(
     if (!username || username === bot.username) return;
     const distanceMeters = entity.position.distanceTo(bot.entity.position);
     const nowMs = unixNowMs();
-    if (distanceMeters <= 24 && nowMs - lastTeammateHurtCueMs > 4_000) {
-      lastTeammateHurtCueMs = nowMs;
+    const attackerName = source?.name ?? source?.username ?? null;
+    if (source && typeof source.id === "number" && source.id !== bot.entity.id) {
+      store.recordCompanionAttack({
+        playerUsername: username,
+        attackerEntityId: source.id,
+        attackerName,
+        atMs: nowMs,
+        playerPos: entity.position.clone(),
+      });
+      if (attackerName && PROVOKABLE_NEUTRAL_MOBS.has(attackerName)) {
+        store.markProvokedNeutral(source.id, 35_000, nowMs);
+      }
+    }
+    const lastCue = lastTeammateHurtByPlayerMs.get(username) ?? 0;
+    if (distanceMeters <= 24 && nowMs - lastCue > 3_000) {
+      lastTeammateHurtByPlayerMs.set(username, nowMs);
       const stimulus = store.recordStimulus({
         kind: "player_hurt",
         urgency: "alert",
-        label: `${username} took damage`,
+        label: attackerName ? `${username} attacked by ${attackerName}` : `${username} took damage`,
         pos: entity.position.clone(),
-        entityId: entity.id,
-        entityRef: typeof entity.id === "number" ? store.entityRef(entity.id, entity.uuid) : null,
+        entityId: typeof source?.id === "number" ? source.id : entity.id,
+        entityRef:
+          typeof source?.id === "number"
+            ? store.entityRef(source.id, source.uuid)
+            : typeof entity.id === "number"
+              ? store.entityRef(entity.id, entity.uuid)
+              : null,
         speaker: username,
       });
       if (stimulus) callbacks.onSalientStimulus?.(stimulus);
       store.eventLog.push(
-        `Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`,
+        attackerName
+          ? `Teammate ${username} was attacked by ${attackerName} (${distanceMeters.toFixed(1)}m away)!`
+          : `Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`,
       );
       callbacks.onObservedChange?.();
     }
@@ -132,12 +160,58 @@ export function attachWorldEventIngest(
     }
   };
 
+  const captureLoadoutSnapshot = () => {
+    const fullInv = readInventory(bot, store.inventory);
+    const inventory: Record<string, number> = {};
+    for (const stack of fullInv.carried) {
+      inventory[stack.name] = (inventory[stack.name] ?? 0) + stack.count;
+    }
+    const armor: NonNullable<import("../record/store.js").LastDeathRecord["armor"]> = {};
+    for (const piece of fullInv.armor) {
+      if (!piece) continue;
+      inventory[piece.name] = (inventory[piece.name] ?? 0) + 1;
+      const slotKey = getArmorSlotKind(piece.name) ?? String(piece.slot ?? piece.name);
+      armor[slotKey] = {
+        name: piece.name,
+        enchants: piece.enchants,
+        durability_pct: piece.durability_pct,
+      };
+    }
+    const offhand = fullInv.offhand
+      ? {
+          name: fullInv.offhand.name,
+          count: fullInv.offhand.count,
+          enchants: fullInv.offhand.enchants,
+          durability_pct: fullInv.offhand.durability_pct,
+        }
+      : null;
+    if (offhand) {
+      inventory[offhand.name] = (inventory[offhand.name] ?? 0) + offhand.count;
+    }
+    return { inventory, armor, offhand };
+  };
+
+  const maybeCacheAliveInventory = () => {
+    if (!bot.entity || (bot.health ?? 0) <= 0) return;
+    const snap = captureLoadoutSnapshot();
+    const total = Object.values(snap.inventory).reduce((acc, n) => acc + n, 0);
+    if (total > 0) {
+      store.recordAliveLoadout({ atMs: Date.now(), total, ...snap });
+    }
+  };
+
   const onHealth = () => {
     const currentHealth = bot.health ?? 20;
+    if (currentHealth > 0) maybeCacheAliveInventory();
+    const tookDamage = currentHealth < lastObservedHealth - 0.1;
+    lastObservedHealth = currentHealth;
     const nowMs = unixNowMs();
+    if (tookDamage) {
+      callbacks.onObservedChange?.();
+    }
     if (currentHealth <= 8 && nowMs - lastLowHealthAlertMs > 8_000) {
       lastLowHealthAlertMs = nowMs;
-      const hostiles = findNearestHostiles(bot, 14);
+      const hostiles = findNearestHostiles(bot, 14, store);
       const threatNote = hostiles[0]
         ? `nearest hostile: ${hostiles[0].display_name ?? hostiles[0].name} at ${hostiles[0].distance.toFixed(1)}m`
         : "environmental/fall damage";
@@ -150,18 +224,34 @@ export function attachWorldEventIngest(
   const onDeath = () => {
     store.resetBody();
     if (bot.entity) {
-      const inventory: Record<string, number> = {};
-      for (const item of bot.inventory?.items?.() ?? []) {
-        inventory[item.name] = (inventory[item.name] ?? 0) + item.count;
-      }
+      const liveSnap = captureLoadoutSnapshot();
+      const nowMs = Date.now();
+      const liveTotal = Object.values(liveSnap.inventory).reduce((acc, n) => acc + n, 0);
+      // Paper 1.21.4 and grave plugins (e.g. AxGraves) can send `set_slot` clearing armor/inventory
+      // 1-2 packets BEFORE `update_health(0)` fires `death`; picking the 2.5s peak alive loadout
+      // preserves all 4 armor slots + offhand + carried items cleanly.
+      const peak = store.getPeakRecentAliveLoadout(nowMs, 2_500);
+      const snap = peak && peak.total > liveTotal ? peak : liveSnap;
+      const deathPos = bot.entity.position.floored();
       store.lastDeath = {
         dimension: bot.game?.dimension ?? null,
-        pos: bot.entity.position.floored(),
-        at: Date.now(),
-        inventory,
+        pos: deathPos,
+        at: nowMs,
+        inventory: { ...snap.inventory },
+        armor: { ...snap.armor },
+        offhand: snap.offhand ? { ...snap.offhand } : null,
+        cause: store.lastDeathCause,
+        recovered: false,
+        despawnAtMs: nowMs + 300_000,
       };
+      store.worldRecord.setLandmark(
+        "last_death",
+        deathPos,
+        "death",
+        store.lastDeathCause ?? "Last death location",
+      );
     }
-    store.eventLog.push("Avatar died. Dropped items are unconfirmed.");
+    store.eventLog.push("Avatar died. Full inventory + armor + offhand snapshot saved at death landmark.");
     callbacks.onDeath?.();
   };
 
@@ -212,25 +302,6 @@ export function attachWorldEventIngest(
     }
     store.unloadColumn(x, z);
   };
-
-  const onRespawn = (packet?: Record<string, unknown>) => {
-    const world = (packet?.worldState ?? packet) as Record<string, unknown> | undefined;
-    const nextDim =
-      typeof world?.name === "string"
-        ? world.name
-        : typeof world?.worldName === "string"
-          ? world.worldName
-          : typeof world?.dimension === "string"
-            ? world.dimension
-            : null;
-    const currentDim = store.lastDimension ?? (bot.game?.dimension ?? null);
-    // Same-dimension respawn (e.g. dying and respawning in the Overworld) preserves landmarks & known chests.
-    if (!nextDim || !currentDim || nextDim !== currentDim) {
-      store.worldRecord.reset();
-    }
-    if (nextDim) store.lastDimension = nextDim;
-  };
-  bot._client?.on?.("respawn", onRespawn);
 
   let lastPosition = "";
   const onMove = () => {
@@ -292,6 +363,12 @@ export function attachWorldEventIngest(
       );
     }
   };
+  const invEmitter = bot.inventory as unknown as {
+    on?: (event: string, fn: (...args: unknown[]) => void) => void;
+    off?: (event: string, fn: (...args: unknown[]) => void) => void;
+  } | null;
+  const onUpdateSlot = () => maybeCacheAliveInventory();
+  invEmitter?.on?.("updateSlot", onUpdateSlot);
   bot.on("entitySpawn", onPlayerPosition);
   bot.on("entityMoved", onPlayerPosition);
   bot.on("entityHurt", onEntityHurt as (...args: unknown[]) => void);
@@ -301,7 +378,7 @@ export function attachWorldEventIngest(
   bot.on("death", onDeath);
 
   const detach = () => {
-    bot._client?.off?.("respawn", onRespawn);
+    invEmitter?.off?.("updateSlot", onUpdateSlot);
     bot.off("move", onMove);
     bot.off("blockUpdate", onBlockUpdate);
     bot.off("chunkColumnUnload", onUnload);

@@ -14,7 +14,9 @@
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
-import type { BlueprintProgress } from "../../shared/actions.js";
+import { isSurvivalOptionId, type BlueprintProgress } from "../../shared/actions.js";
+
+export { isSurvivalOptionId };
 
 export interface ActionOutcomeRecord {
   optionId: string;
@@ -33,22 +35,6 @@ interface FailureTracker {
 const MAX_RECENT_OUTCOMES = 12;
 const FAILURE_TABU_DURATION_MS = 20_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
-
-/**
- * Survival & safety options must never be permanently blocked by `finished` or suppressed by
- * the 20 s failure tabu list so the companion can always defend, evade, eat, surface, or escape.
- */
-export function isSurvivalOptionId(optionId: string): boolean {
-  return (
-    optionId === "hold_position" ||
-    optionId === "surface" ||
-    optionId === "escape_lava" ||
-    optionId.startsWith("exit:") ||
-    optionId.startsWith("evade:") ||
-    optionId.startsWith("defend:") ||
-    optionId.startsWith("eat:")
-  );
-}
 
 export class OptionHistory {
   private finished = false;
@@ -144,6 +130,10 @@ export class OptionHistory {
 
     if (ok || isSurvivalOptionId(optionId)) {
       this.optionFailures.delete(optionId);
+      return;
+    }
+    // Never slap a 20s failure tabu on a build/mine run interrupted by combat damage or urgent survival.
+    if (detail.toLowerCase().includes("interrupted")) {
       return;
     }
 

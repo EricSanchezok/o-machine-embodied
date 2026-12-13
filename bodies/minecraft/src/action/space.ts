@@ -33,7 +33,14 @@ import {
   giveItemToPlayer,
   useEquippedItem,
 } from "./skills/inventory_ops.js";
+import { syncCombatEquipment } from "./skills/loadout.js";
 import { navigateToGoal } from "./skills/navigation.js";
+import {
+  aidTeammate,
+  consumeSurvivalItem,
+  extinguishSelf,
+  recoverCorpse,
+} from "./skills/survival.js";
 
 const { goals } = pathfinderPkg;
 
@@ -189,6 +196,7 @@ export async function executeAtomicAction(
       const engaged = await engageHostileBurst(bot, {
         entityId: targetEntity.id,
         mobName,
+        store,
         isCancelled,
         callbacks: {
           markProgress,
@@ -203,6 +211,55 @@ export async function executeAtomicAction(
           : `Could not engage ${mobName} (id=${targetEntity.id}).`,
         data: { entity_id: targetEntity.id, target: mobName },
       };
+    }
+
+    case "extinguish": {
+      return extinguishSelf(bot, { isCancelled, markProgress });
+    }
+
+    case "consume": {
+      if (!params.target) {
+        return { ok: false, summary: "consume requires 'target' item name (e.g. golden_apple, potion, milk_bucket)." };
+      }
+      return consumeSurvivalItem(bot, params.target, {
+        isCancelled,
+        markProgress,
+        onSubmitted: context.onSubmitted,
+      });
+    }
+
+    case "equip_gear": {
+      const equipped = await syncCombatEquipment(bot, isCancelled);
+      markProgress?.();
+      return {
+        ok: true,
+        summary:
+          equipped.length > 0
+            ? `Equipped combat gear: ${equipped.join(", ")}.`
+            : "Already wearing optimal available armor and offhand gear.",
+        data: { equipped },
+      };
+    }
+
+    case "recover_corpse": {
+      return recoverCorpse(bot, {
+        store,
+        targetPos: params.pos,
+        isCancelled,
+        markProgress,
+      });
+    }
+
+    case "aid_heal": {
+      if (!params.player) {
+        return { ok: false, summary: "aid_heal requires 'player' username." };
+      }
+      return aidTeammate(bot, params.player, {
+        store,
+        isCancelled,
+        markProgress,
+        onGiftTossed: context.onGiftTossed,
+      });
     }
 
     case "move_to": {

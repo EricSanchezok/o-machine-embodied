@@ -15,7 +15,51 @@ export type AtomicActionName =
   | "move_to"
   | "window"
   | "look"
-  | "defend";
+  | "defend"
+  | "extinguish"
+  | "consume"
+  | "equip_gear"
+  | "recover_corpse"
+  | "aid_heal";
+
+/** Priority tiers enforced by `projection/cerebellum_menu.ts` (Survival > Aid > Assignment > Ambient). */
+export type OptionPriorityTier =
+  | "survival"
+  | "aid"
+  | "assignment_support"
+  | "assignment_primary"
+  | "ambient";
+
+/**
+ * Single-source survival & immediate-aid option classifier shared across projection, option
+ * history, and arbiter gating so critical survival verbs are never stripped by `params.allowed`,
+ * suppressed during active building, or blocked by failed-option tabu.
+ */
+export function isSurvivalOptionId(id: string): boolean {
+  return (
+    id === "hold_position" ||
+    id === "escape_lava" ||
+    id === "extinguish_self" ||
+    id === "surface" ||
+    id === "evade" ||
+    id === "equip_gear" ||
+    id === "recover_corpse" ||
+    id.startsWith("exit:") ||
+    id.startsWith("evade:") ||
+    id.startsWith("defend:") ||
+    id.startsWith("eat:") ||
+    id.startsWith("consume:") ||
+    id.startsWith("aid_heal:")
+  );
+}
+
+/**
+ * Options that complete a short, critical self-care pulse and should not be casually preempted
+ * by non-urgent routine choices while mid-swallow.
+ */
+export function isNonInterruptibleOptionId(id: string): boolean {
+  return id.startsWith("eat:") || id.startsWith("consume:") || id === "extinguish_self";
+}
 
 export interface AtomicActionParams {
   action: AtomicActionName;

@@ -11,16 +11,26 @@ import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { isAirBlock } from "../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
+import { ALWAYS_CONSUMABLE_ITEMS, NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
 import type { ObservedEvent } from "../record/event_log.js";
 import type { LandmarkRecord, ContainerRecord } from "../record/world_record.js";
-import { findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
+import { ARROW_ITEM_NAMES, findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
 import type { ItemRichInfo } from "../decode/items.js";
-import type { ObservationStore, SalientStimulusKind, SalientUrgency } from "../record/store.js";
+import type {
+  LastDeathRecord,
+  ObservationStore,
+  SalientStimulusKind,
+  SalientUrgency,
+} from "../record/store.js";
 import { listedPlayerNames } from "./entities.js";
-import { readBreathing } from "./self.js";
+import {
+  readBreathing,
+  readSelfCombatVitals,
+  type DecodedStatusEffect,
+} from "./self.js";
 import { readInventory } from "./inventory.js";
 import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
 import {
@@ -28,7 +38,7 @@ import {
   detectBiomeName,
   findBestPickaxeInfo,
   findBestWeaponName,
-  findNearbyAnimals,
+  findIncomingProjectiles,
   findNearbyDrops,
   findNearbyPlayers,
   findNearestHostiles,
@@ -41,7 +51,7 @@ import {
   scanNeighborhoodCached,
   type HarvestableBlockFact,
   type HostileInfo,
-  type NearbyAnimalInfo,
+  type IncomingProjectileInfo,
   type NearbyDropInfo,
   type NearbyInteractable,
   type NearbyPlayerFact,
@@ -81,10 +91,18 @@ export interface ConnectedWorldSnapshot {
   position: Vec3;
   feetCell: { x: number; y: number; z: number };
   health: number | null;
+  absorption: number;
   food: number | null;
   saturation: number | null;
   oxygen: number | null;
   isSubmerged: boolean | null;
+  onFire: boolean;
+  freezing: boolean;
+  usingItem: boolean;
+  activeEffects: DecodedStatusEffect[];
+  hasFireResistance: boolean;
+  hasNegativeEffect: boolean;
+  shieldCooldownMs: number;
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
   placeable: string[];
@@ -109,13 +127,31 @@ export interface ConnectedWorldSnapshot {
   bestSafeFood: string | null;
   torchesCount: number;
   armorEquipped: string[];
+  armorDetail: Array<{
+    slot: string;
+    name: string;
+    durability_pct: number | null;
+    enchants?: Array<{ name: string; level: number }>;
+  }>;
   offhandItem: string | null;
+  offhandDetail: {
+    name: string;
+    count: number;
+    durability_pct: number | null;
+    enchants?: Array<{ name: string; level: number }>;
+  } | null;
   heldItem: string | null;
+  combatConsumables: string[];
+  hasShieldInInventory: boolean;
+  hasTotemInInventory: boolean;
+  hasWaterBucket: boolean;
   mountedVehicle: string | null;
   hostiles: HostileInfo[];
+  incomingProjectiles: IncomingProjectileInfo[];
+  companionUnderAttack: { player: string; attackerId: number | null; attackerName: string | null } | null;
+  lastDeath: (LastDeathRecord & { distance_m: number | null; despawn_eta_s: number | null; missing_items_count: number }) | null;
   players: NearbyPlayerFact[];
   drops: NearbyDropInfo[];
-  animals: NearbyAnimalInfo[];
   /** Unranked factual nearby interactables; salience ranking happens in `projection/salience.ts`. */
   interactables: NearbyInteractable[];
   worldLabels: NearbyWorldLabel[];
@@ -138,6 +174,8 @@ export interface ConnectedWorldSnapshot {
     urgency: SalientUrgency;
     label: string;
     pos: Vec3 | null;
+    entityId?: number;
+    entityRef?: string | null;
     distance_m: number | null;
     bearing: string | null;
     speaker?: string;
@@ -188,6 +226,10 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const saturation = bot.foodSaturation ?? null;
   const breathing = readBreathing(bot, input.store);
   const { oxygen, isSubmerged } = breathing;
+  const combatVitals = readSelfCombatVitals(bot);
+  const shieldCooldownMs = input.store.getItemCooldownRemainingMs("shield", nowMs);
+  const hasFireResistance = combatVitals.active_effects.some((e) => e.name === "fire_resistance");
+  const hasNegativeEffect = combatVitals.active_effects.some((e) => NEGATIVE_STATUS_EFFECTS.has(e.name));
 
   const rawTime = bot.time?.timeOfDay ?? null;
   const timeOfDay = rawTime === null ? null : ((rawTime % 24_000) + 24_000) % 24_000;
@@ -242,18 +284,77 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const bestSafeFood = findBestSafeFood(bot, carried);
   const torchesCount = inventoryCounts["torch"] ?? 0;
   const armorEquipped = armor.map((item) => item.name);
+  const armorDetail = armor.map((item) => ({
+    slot: String(item.slot ?? "armor"),
+    name: item.name,
+    durability_pct: item.durability_pct ?? null,
+    ...(item.enchants?.length ? { enchants: item.enchants } : {}),
+  }));
   const offhandItem = offhand?.name ?? null;
+  const offhandDetail = offhand
+    ? {
+        name: offhand.name,
+        count: offhand.count,
+        durability_pct: offhand.durability_pct ?? null,
+        ...(offhand.enchants?.length ? { enchants: offhand.enchants } : {}),
+      }
+    : null;
   const heldItem = held?.name ?? null;
+  const combatConsumables = [
+    ...new Set(
+      carried
+        .map((item) => item.name)
+        .filter((name) => ALWAYS_CONSUMABLE_ITEMS.has(name)),
+    ),
+  ];
+  const hasShieldInInventory = (inventoryCounts["shield"] ?? 0) > 0 || offhandItem === "shield";
+  const hasTotemInInventory =
+    (inventoryCounts["totem_of_undying"] ?? 0) > 0 || offhandItem === "totem_of_undying";
+  const hasWaterBucket = (inventoryCounts["water_bucket"] ?? 0) > 0 || offhandItem === "water_bucket";
   const rawVehicle = (bot as unknown as { vehicle?: { name?: string } | null }).vehicle;
   const mountedVehicle = rawVehicle ? (rawVehicle.name ?? "mount") : null;
 
-  const hostiles = findNearestHostiles(bot, 24);
+  const hostiles = findNearestHostiles(bot, 24, input.store);
   for (const hostile of hostiles) {
     hostile.ref = input.store.entityRef(hostile.id, bot.entities[hostile.id]?.uuid);
   }
+  const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
+  const activeCompanionAttacks = input.store.getActiveCompanionAttacks(nowMs, 10_000);
+  const companionUnderAttack = activeCompanionAttacks[0]
+    ? {
+        player: activeCompanionAttacks[0].playerUsername,
+        attackerId: activeCompanionAttacks[0].attackerEntityId,
+        attackerName: activeCompanionAttacks[0].attackerName,
+      }
+    : null;
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
   const drops = findNearbyDrops(bot, input.store, 14);
-  const animals = findNearbyAnimals(bot, 20);
+
+  const rawDeath = input.store.lastDeath;
+  let lastDeath: ConnectedWorldSnapshot["lastDeath"] = null;
+  if (rawDeath && !rawDeath.recovered) {
+    const sameDim = !rawDeath.dimension || rawDeath.dimension === dimension;
+    const despawnEtaS =
+      typeof rawDeath.despawnAtMs === "number"
+        ? Math.max(0, Math.round((rawDeath.despawnAtMs - nowMs) / 1_000))
+        : null;
+    const totalNow: Record<string, number> = { ...inventoryCounts };
+    for (const piece of armor) totalNow[piece.name] = (totalNow[piece.name] ?? 0) + 1;
+    if (offhand) totalNow[offhand.name] = (totalNow[offhand.name] ?? 0) + offhand.count;
+    let missingItemsCount = 0;
+    for (const [name, expectedCount] of Object.entries(rawDeath.inventory)) {
+      if ((totalNow[name] ?? 0) < expectedCount) {
+        missingItemsCount += expectedCount - (totalNow[name] ?? 0);
+      }
+    }
+    lastDeath = {
+      ...rawDeath,
+      pos: rawDeath.pos.clone(),
+      distance_m: sameDim ? Number(rawDeath.pos.distanceTo(position).toFixed(1)) : null,
+      despawn_eta_s: despawnEtaS,
+      missing_items_count: missingItemsCount,
+    };
+  }
 
   // Single cached numeric-ID spatial scan shared across interactables, structures, crops, resources, and hazards.
   const neighborhood = scanNeighborhoodCached(bot, input.store, carried);
@@ -279,11 +380,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       }
     : null;
 
-  const hasAnyArrows =
-    (inventoryCounts["arrow"] ?? 0) > 0 ||
-    (inventoryCounts["spectral_arrow"] ?? 0) > 0 ||
-    (inventoryCounts["tipped_arrow"] ?? 0) > 0;
-  const hasRangedBow = (inventoryCounts["bow"] ?? 0) > 0 && hasAnyArrows;
+  const hasAnyArrows = [...ARROW_ITEM_NAMES].some((name) => (inventoryCounts[name] ?? 0) > 0);
+  const hasRangedBow =
+    ((inventoryCounts["bow"] ?? 0) > 0 || (inventoryCounts["crossbow"] ?? 0) > 0) && hasAnyArrows;
 
   const nearbyBedDistance = closestInteractableDistance(
     interactables,
@@ -308,6 +407,15 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     feetBlock?.name === "lava"
   ) {
     hazards.push("in_lava");
+  }
+  if (combatVitals.on_fire && !hasFireResistance) hazards.push("on_fire");
+  if (combatVitals.freezing) hazards.push("freezing");
+  const standingOnBlock = bot.blockAt(feetCell.offset(0, -1, 0));
+  if (
+    (feetBlock && feetBlock.name !== "lava" && HAZARD_BLOCK_NAMES.has(feetBlock.name)) ||
+    (standingOnBlock && standingOnBlock.name !== "lava" && HAZARD_BLOCK_NAMES.has(standingOnBlock.name))
+  ) {
+    hazards.push("hazard_block_contact");
   }
   if ((bot.entity as unknown as { isInWater?: boolean }).isInWater) hazards.push("in_water");
   if (isSubmerged && oxygen !== null && oxygen < 14) hazards.push("low_oxygen");
@@ -365,10 +473,18 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     position,
     feetCell,
     health,
+    absorption: combatVitals.absorption,
     food,
     saturation,
     oxygen,
     isSubmerged,
+    onFire: combatVitals.on_fire,
+    freezing: combatVitals.freezing,
+    usingItem: combatVitals.using_item,
+    activeEffects: combatVitals.active_effects,
+    hasFireResistance,
+    hasNegativeEffect,
+    shieldCooldownMs,
     breathing,
     velocity: bot.entity.velocity?.clone() ?? null,
     placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),
@@ -398,13 +514,21 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     bestSafeFood,
     torchesCount,
     armorEquipped,
+    armorDetail,
     offhandItem,
+    offhandDetail,
     heldItem,
+    combatConsumables,
+    hasShieldInInventory,
+    hasTotemInInventory,
+    hasWaterBucket,
     mountedVehicle,
     hostiles,
+    incomingProjectiles,
+    companionUnderAttack,
+    lastDeath,
     players,
     drops,
-    animals,
     interactables,
     worldLabels,
     structures: neighborhood.structures,
@@ -434,12 +558,69 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
           urgency: stimulus.urgency,
           label: stimulus.label,
           pos: stimulus.pos,
+          ...(stimulus.entityId !== undefined ? { entityId: stimulus.entityId } : {}),
+          ...(stimulus.entityRef !== undefined ? { entityRef: stimulus.entityRef } : {}),
           distance_m: dist,
           bearing,
           ...(stimulus.speaker ? { speaker: stimulus.speaker } : {}),
           age_ms: Math.max(0, nowMs - stimulus.atMs),
         };
       }),
+  };
+}
+
+export interface ActiveDangerAssessment {
+  hasDanger: boolean;
+  immediateThreats: HostileInfo[];
+  occludedThreats: HostileInfo[];
+  activeHazards: string[];
+  companionUnderAttack: ConnectedWorldSnapshot["companionUnderAttack"];
+}
+
+/**
+ * Single-source danger predicate shared across `adapter.ts`, `cerebellum_menu.ts`,
+ * `perception_frame.ts`, and `brain_view.ts` (eliminates legacy 14m vs 24m split).
+ */
+export function evaluateActiveDanger(
+  view: Pick<
+    ConnectedWorldSnapshot,
+    "hostiles" | "hazards" | "incomingProjectiles" | "companionUnderAttack"
+  >,
+): ActiveDangerAssessment {
+  const immediateThreats: HostileInfo[] = [];
+  const occludedThreats: HostileInfo[] = [];
+  for (const h of view.hostiles) {
+    if (h.is_neutral && !h.is_provoked) continue;
+    const isImmediate =
+      h.has_los ||
+      h.is_swelling ||
+      h.targeting_player !== null ||
+      h.is_provoked ||
+      h.distance <= 8.5;
+    if (isImmediate && h.distance <= 20) {
+      immediateThreats.push(h);
+    } else {
+      occludedThreats.push(h);
+    }
+  }
+  const activeHazards = view.hazards.filter(
+    (h) =>
+      h === "in_lava" ||
+      h === "on_fire" ||
+      h === "freezing" ||
+      h === "hazard_block_contact" ||
+      h === "low_oxygen",
+  );
+  const hasDanger =
+    activeHazards.length > 0 ||
+    immediateThreats.some((h) => h.distance <= 16 || h.targeting_player !== null || h.is_swelling) ||
+    view.incomingProjectiles.length > 0;
+  return {
+    hasDanger,
+    immediateThreats,
+    occludedThreats,
+    activeHazards,
+    companionUnderAttack: view.companionUnderAttack,
   };
 }
 

@@ -20,8 +20,13 @@ Respond in the player's language. Keep ongoing work running smoothly through cas
   - `until: { inventory: { item: count } }`
   - `until: { distance: meters }` with `destination: { x, y, z }`
 - Return to the user while an ongoing directive executes; avoid polling loops.
-- Use `act` for single precise operations: `place`, `mine` (`mode="clear"` at an exact `pos` to remove without requiring drops), `craft` (auto-crafts intermediate ingredients and places a carried crafting table when `recursive` is true/default), `smelt`, `chest` (`inspect`/`take`/`store`), `interact` (`open`/`closed`/`toggle` for doors/gates), `move_to`, `look`, `give`, `drop`, `equip`, `use`, `defend`, `window`, `dismount`.
+- Use `act` for single precise operations: `place`, `mine` (`mode="clear"` at an exact `pos` to remove without requiring drops), `craft` (auto-crafts intermediate ingredients and places a carried crafting table when `recursive` is true/default), `smelt`, `chest` (`inspect`/`take`/`store`), `interact` (`open`/`closed`/`toggle` for doors/gates), `move_to`, `look`, `give`, `drop`, `equip`, `use`, `defend`, `extinguish`, `consume` (golden_apple / potion / milk_bucket even at full hunger), `equip_gear`, `recover_corpse` (batch-sweep dropped death gear and re-equip), `aid_heal` (splash healing potion or share food with an injured teammate), `window`, `dismount`.
 - Check observed state before retrying an uncertain action. Save useful landmarks with `pin_waypoint(name, pos={x,y,z})`.
+
+## Combat, companion aid, and death recovery
+
+- Combat threats include `has_los`, `targeting_player`, `is_swelling` (creeper fuse), `is_charging_ranged`, `has_axe`, and `is_provoked` (provoked neutral mobs). Prioritize peeling attackers off injured teammates (`defend` + `aid_heal`) and avoiding frontal shield blocks against axe-wielding enemies.
+- After an avatar death, `last_death` reports coordinates, despawn countdown, and `missing_items_count` (automatically cleared on `keepInventory` servers). Use `act(action="recover_corpse")` or let the ongoing directive prioritize corpse recovery before resuming construction or travel.
 
 ## Architecture, renovation, and demolition workflow
 

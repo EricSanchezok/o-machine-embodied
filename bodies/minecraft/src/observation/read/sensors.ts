@@ -27,30 +27,29 @@ import {
   type InteractableCategory,
 } from "../../knowledge/blocks.js";
 import {
+  getMobCombatProfile,
+  predictProjectileImpact,
+  scoreArmorPiece,
+  scoreMeleeWeapon,
+} from "../../knowledge/combat.js";
+import {
   getBreedingItemsForAnimal,
   isHostileMob,
-  isPassiveFoodAnimal,
   isVehicleOrMount,
   NEUTRAL_MOB_NAMES,
+  PROJECTILE_ENTITY_NAMES,
+  PROVOKABLE_NEUTRAL_MOBS,
   RANGED_HOSTILE_NAMES,
 } from "../../knowledge/entities.js";
 import { getMinecraftRegistry, type MinecraftRegistry } from "../../knowledge/registry.js";
 import { extractEntityDisplayName } from "../decode/entities.js";
 import { extractItemRichInfo } from "../decode/items.js";
 import { readCarriedItems } from "./inventory.js";
+import { readSight } from "./sight.js";
 import type { ObservationStore } from "../record/store.js";
 import type { ItemRichInfo } from "../decode/items.js";
 
 export { FLOWER_BLOCK_NAMES, isBuiltBlockName };
-
-const ARMOR_TIER_RANKS: Record<string, number> = {
-  leather: 1,
-  golden: 2,
-  chainmail: 3,
-  iron: 4,
-  diamond: 5,
-  netherite: 6,
-};
 
 export const COMPASS_DIRECTIONS: ReadonlyArray<{ name: string; dx: number; dz: number }> = [
   { name: "N", dx: 0, dz: -1 },
@@ -92,10 +91,30 @@ export interface HostileInfo {
   id: number;
   distance: number;
   pos: Vec3;
+  velocity: { x: number; y: number; z: number };
   relative_dir: string;
   is_ranged: boolean;
   is_neutral: boolean;
+  is_provoked: boolean;
+  has_los: boolean;
+  is_swelling: boolean;
+  swell_elapsed_ms: number | null;
+  is_charging_ranged: boolean;
+  has_axe: boolean;
   near_player: string | null;
+  targeting_player: string | null;
+  threat_score: number;
+}
+
+export interface IncomingProjectileInfo {
+  id: number;
+  ref: string | null;
+  name: string;
+  pos: Vec3;
+  vel: Vec3;
+  target: "self" | string;
+  eta_ms: number;
+  distance_m: number;
 }
 
 export interface NearbyDropInfo {
@@ -106,12 +125,6 @@ export interface NearbyDropInfo {
   item_name: string | null;
   count: number | null;
   custom_name?: string;
-}
-
-export interface NearbyAnimalInfo {
-  name: string;
-  id: number;
-  distance_m: number;
 }
 
 export interface NearbyInteractable {
@@ -240,47 +253,28 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
   return cached;
 }
 
-export function summarizeInventory(bot: Bot): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const item of readCarriedItems(bot)) {
-    counts[item.name] = (counts[item.name] ?? 0) + item.count;
-  }
-  return counts;
-}
-
 export function countInventoryItem(bot: Bot, itemName: string): number {
   return readCarriedItems(bot)
     .filter((item) => item.name === itemName)
     .reduce((total, item) => total + item.count, 0);
 }
 
-export function getPickaxeTier(inventoryCounts: Record<string, number>): number {
-  if (inventoryCounts["netherite_pickaxe"]) return 5;
-  if (inventoryCounts["diamond_pickaxe"]) return 4;
-  if (inventoryCounts["iron_pickaxe"]) return 3;
-  if (inventoryCounts["stone_pickaxe"]) return 2;
-  if (inventoryCounts["wooden_pickaxe"] || inventoryCounts["golden_pickaxe"]) return 1;
-  return 0;
-}
-
 export function findBestWeaponName(
   bot: Bot,
-  inventoryItems: readonly { name: string }[] = readCarriedItems(bot),
+  inventoryItems: readonly {
+    name: string;
+    enchants?: ReadonlyArray<{ name: string; lvl?: number; level?: number } | string>;
+  }[] = readCarriedItems(bot),
+  targetMobName?: string,
 ): string | null {
-  const materialTiers = ["netherite", "diamond", "iron", "stone", "golden", "wooden"];
-
-  for (const tier of materialTiers) {
-    const sword = inventoryItems.find((item) => item.name === `${tier}_sword`);
-    if (sword) return sword.name;
+  let best: { name: string; score: number } | null = null;
+  for (const item of inventoryItems) {
+    const score = scoreMeleeWeapon(item, targetMobName);
+    if (score > 0 && (!best || score > best.score)) {
+      best = { name: item.name, score };
+    }
   }
-  for (const tier of materialTiers) {
-    const axe = inventoryItems.find((item) => item.name === `${tier}_axe`);
-    if (axe) return axe.name;
-  }
-  const specialWeapon = inventoryItems.find(
-    (item) => item.name === "trident" || item.name === "mace",
-  );
-  return specialWeapon?.name ?? null;
+  return best?.name ?? null;
 }
 
 export function findBestPickaxeInfo(
@@ -298,8 +292,7 @@ export function findBestPickaxeInfo(
 }
 
 export function getArmorTierRank(itemName: string): number {
-  const materialPrefix = itemName.split("_")[0] ?? "";
-  return ARMOR_TIER_RANKS[materialPrefix] ?? 0;
+  return scoreArmorPiece({ name: itemName })?.score ?? 0;
 }
 
 export function getCompassDirectionFromDelta(deltaX: number, deltaZ: number): string {
@@ -349,8 +342,42 @@ export function isWildTreeLog(bot: Bot, position: Vec3 | null | undefined): bool
   return true;
 }
 
-export function findNearestHostiles(bot: Bot, maxDistance = 24): HostileInfo[] {
+function entityHoldsAxe(entity: {
+  name?: string;
+  heldItem?: { name?: string } | null;
+  equipment?: ReadonlyArray<{ name?: string } | null>;
+}): boolean {
+  if (entity.name === "vindicator" || entity.name === "piglin_brute") return true;
+  if (entity.heldItem?.name?.endsWith("_axe")) return true;
+  const eq = entity.equipment;
+  if (Array.isArray(eq)) {
+    return eq.some((slot) => Boolean(slot?.name?.endsWith("_axe")));
+  }
+  return false;
+}
+
+function entityHoldsRangedWeapon(entity: {
+  name?: string;
+  heldItem?: { name?: string } | null;
+  equipment?: ReadonlyArray<{ name?: string } | null>;
+}): boolean {
+  if (entity.name === "drowned") {
+    const eq = entity.equipment;
+    return (
+      entity.heldItem?.name === "trident" ||
+      (Array.isArray(eq) && eq.some((slot) => slot?.name === "trident"))
+    );
+  }
+  return Boolean(entity.name && RANGED_HOSTILE_NAMES.has(entity.name));
+}
+
+export function findNearestHostiles(
+  bot: Bot,
+  maxDistance = 24,
+  store?: ObservationStore,
+): HostileInfo[] {
   if (!bot.entity) return [];
+  const nowMs = Date.now();
   const origin = bot.entity.position;
   const otherPlayerPositions: Array<{ username: string; pos: Vec3 }> = [];
   for (const [username, player] of Object.entries(bot.players)) {
@@ -358,10 +385,21 @@ export function findNearestHostiles(bot: Bot, maxDistance = 24): HostileInfo[] {
     otherPlayerPositions.push({ username, pos: player.entity.position });
   }
 
+  const companionAttackers = new Map<number, string>();
+  for (const rec of store?.getActiveCompanionAttacks(nowMs) ?? []) {
+    if (rec.attackerEntityId !== null) {
+      companionAttackers.set(rec.attackerEntityId, rec.playerUsername);
+    }
+  }
+
   const hostiles: HostileInfo[] = [];
   for (const entity of Object.values(bot.entities)) {
     if (!entity || entity === bot.entity || !entity.name) continue;
-    if (!isHostileMob(bot, entity.name)) continue;
+    const isProvoked = Boolean(store?.isNeutralProvoked(entity.id, nowMs));
+    const isStandardHostile = isHostileMob(bot, entity.name);
+    const isProvokable = PROVOKABLE_NEUTRAL_MOBS.has(entity.name);
+    if (!isStandardHostile && !(isProvokable && isProvoked)) continue;
+
     const distance = entity.position.distanceTo(origin);
     if (distance > maxDistance) continue;
 
@@ -372,21 +410,145 @@ export function findNearestHostiles(bot: Bot, maxDistance = 24): HostileInfo[] {
         break;
       }
     }
+    const confirmedAttackingPlayer = companionAttackers.get(entity.id) ?? null;
+    const meta = store?.getEntityCombatMeta(entity.id);
+    const isSwelling = Boolean(
+      entity.name === "creeper" && ((meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited),
+    );
+    const swellElapsedMs =
+      isSwelling && meta?.creeperSwellSinceMs ? Math.max(0, nowMs - meta.creeperSwellSinceMs) : null;
+    const isChargingRanged = Boolean(
+      meta?.pillagerCharging ||
+        meta?.ghastCharging ||
+        (meta?.handActive && entityHoldsRangedWeapon(entity)),
+    );
+    const hasAxe = entityHoldsAxe(entity);
+    const isNeutralUnprovoked =
+      NEUTRAL_MOB_NAMES.has(entity.name) && !isProvoked && !meta?.endermanAggro;
+    const targetingPlayer =
+      confirmedAttackingPlayer ?? (!isNeutralUnprovoked && nearPlayer ? nearPlayer : null);
+
+    // 360° protocol omniscience: keep occluded / behind-wall mobs visible with `has_los: false`
+    // so the bot has full corner/ambush awareness while ranking direct-LOS threats highest.
+    const sightTarget = entity.position.offset(0, (entity.height ?? 1.8) * 0.65, 0);
+    const hasLos = readSight(bot, sightTarget, false).collision_blocked !== true;
+    const profile = getMobCombatProfile(entity.name, hasAxe);
+    let threatScore = (28 - Math.min(28, distance)) * profile.dangerWeight;
+    if (hasLos) threatScore += 14;
+    if (confirmedAttackingPlayer) threatScore += 28;
+    else if (targetingPlayer) threatScore += 10;
+    if (isSwelling) threatScore += 40;
+    if (isChargingRanged && hasLos) threatScore += 14;
+    if (isProvoked || meta?.endermanAggro) threatScore += 12;
+    if (isNeutralUnprovoked) threatScore *= 0.15;
+
     const displayName = extractEntityDisplayName(entity);
+    const vel = entity.velocity;
     hostiles.push({
       name: entity.name,
       ...(displayName ? { display_name: displayName } : {}),
       id: entity.id,
       distance,
       pos: entity.position.clone(),
+      velocity: {
+        x: Number((vel?.x ?? 0).toFixed(3)),
+        y: Number((vel?.y ?? 0).toFixed(3)),
+        z: Number((vel?.z ?? 0).toFixed(3)),
+      },
       relative_dir: getRelativeDirection(bot, entity.position),
-      is_ranged: RANGED_HOSTILE_NAMES.has(entity.name),
-      is_neutral: NEUTRAL_MOB_NAMES.has(entity.name),
+      is_ranged: entityHoldsRangedWeapon(entity),
+      is_neutral: isNeutralUnprovoked,
+      is_provoked: isProvoked || Boolean(meta?.endermanAggro),
+      has_los: hasLos,
+      is_swelling: isSwelling,
+      swell_elapsed_ms: swellElapsedMs,
+      is_charging_ranged: isChargingRanged,
+      has_axe: hasAxe,
       near_player: nearPlayer,
+      targeting_player: targetingPlayer,
+      threat_score: Number(threatScore.toFixed(1)),
     });
   }
-  hostiles.sort((a, b) => a.distance - b.distance);
+  hostiles.sort((a, b) => b.threat_score - a.threat_score || a.distance - b.distance);
   return hostiles;
+}
+
+/**
+ * Scans all airborne combat projectiles (arrows, fireballs, tridents, wind charges) in 360°
+ * client memory and predicts imminent impacts against the bot or nearby companion players.
+ */
+export function findIncomingProjectiles(
+  bot: Bot,
+  store?: ObservationStore,
+  maxDistance = 32,
+): IncomingProjectileInfo[] {
+  if (!bot.entity) return [];
+  const selfPos = bot.entity.position;
+  const companions: Array<{ username: string; pos: Vec3 }> = [];
+  for (const [username, player] of Object.entries(bot.players)) {
+    if (username === bot.username || !player.entity) continue;
+    if (player.entity.position.distanceTo(selfPos) <= 24) {
+      companions.push({ username, pos: player.entity.position });
+    }
+  }
+
+  const incoming: IncomingProjectileInfo[] = [];
+  for (const entity of Object.values(bot.entities)) {
+    if (!entity || !entity.name || !PROJECTILE_ENTITY_NAMES.has(entity.name)) continue;
+    if (store?.getEntityCombatMeta(entity.id)?.arrowInGround) continue;
+    const dist = entity.position.distanceTo(selfPos);
+    if (dist > maxDistance) continue;
+    const vel = entity.velocity;
+    if (!vel || Math.hypot(vel.x, vel.y, vel.z) < 0.08) continue;
+
+    const selfPred = predictProjectileImpact({
+      projectileName: entity.name,
+      pos: entity.position,
+      vel,
+      targetPos: selfPos,
+      targetHeight: bot.entity.height ?? 1.8,
+      targetRadius: 1.05,
+    });
+    if (selfPred.willHit && selfPred.etaMs <= 1_200) {
+      incoming.push({
+        id: entity.id,
+        ref: store?.entityRef(entity.id, entity.uuid) ?? null,
+        name: entity.name,
+        pos: entity.position.clone(),
+        vel: vel.clone(),
+        target: "self",
+        eta_ms: selfPred.etaMs,
+        distance_m: Number(dist.toFixed(1)),
+      });
+      continue;
+    }
+
+    for (const mate of companions) {
+      const matePred = predictProjectileImpact({
+        projectileName: entity.name,
+        pos: entity.position,
+        vel,
+        targetPos: mate.pos,
+        targetHeight: 1.8,
+        targetRadius: 1.05,
+      });
+      if (matePred.willHit && matePred.etaMs <= 1_200) {
+        incoming.push({
+          id: entity.id,
+          ref: store?.entityRef(entity.id, entity.uuid) ?? null,
+          name: entity.name,
+          pos: entity.position.clone(),
+          vel: vel.clone(),
+          target: mate.username,
+          eta_ms: matePred.etaMs,
+          distance_m: Number(dist.toFixed(1)),
+        });
+        break;
+      }
+    }
+  }
+  incoming.sort((a, b) => a.eta_ms - b.eta_ms);
+  return incoming;
 }
 
 export function detectBiomeName(bot: Bot, position: Vec3, store?: ObservationStore): string {
@@ -551,28 +713,6 @@ export function findNearbyDrops(
   return drops;
 }
 
-export function findNearbyAnimals(bot: Bot, maxDistance = 20): NearbyAnimalInfo[] {
-  if (!bot.entity) return [];
-  const origin = bot.entity.position;
-  const animals: NearbyAnimalInfo[] = [];
-  for (const entity of Object.values(bot.entities)) {
-    if (
-      !entity ||
-      entity === bot.entity ||
-      !entity.name ||
-      !isPassiveFoodAnimal(bot, entity.name)
-    ) {
-      continue;
-    }
-    const distance = entity.position.distanceTo(origin);
-    if (distance <= maxDistance) {
-      animals.push({ name: entity.name, id: entity.id, distance_m: Number(distance.toFixed(1)) });
-    }
-  }
-  animals.sort((a, b) => a.distance_m - b.distance_m);
-  return animals;
-}
-
 function scanInteractableBlocks(
   bot: Bot,
   store: ObservationStore,
@@ -662,19 +802,6 @@ export function scanInteractableEntities(
     });
   }
   return instances;
-}
-
-export function scanNearbyInteractables(
-  bot: Bot,
-  store: ObservationStore,
-  maxDistance = 18,
-): NearbyInteractable[] {
-  if (!bot.entity) return [];
-  const tables = getRegistryBlockIdTables(getMinecraftRegistry(bot));
-  return [
-    ...scanInteractableBlocks(bot, store, tables, maxDistance),
-    ...scanInteractableEntities(bot, store, 14),
-  ];
 }
 
 /**

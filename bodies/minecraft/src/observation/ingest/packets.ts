@@ -1,7 +1,7 @@
 /** Capture information while the protocol still identifies the source and the instance. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { isHostileMob } from "../../knowledge/entities.js";
+import { isHostileMob, PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { classifySoundEvent } from "../../knowledge/sounds.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
@@ -160,29 +160,76 @@ export function attachPacketIngest(
         store.lastMotion = null;
         onSelfUpdate?.();
       }
-      if (
-        kind === "entity_metadata" &&
-        bot.entity &&
-        packet.entityId === bot.entity.id &&
-        Array.isArray(packet.metadata)
-      ) {
-        const keys = bot.registry.entitiesByName.player?.metadataKeys;
-        const airKey = keys?.indexOf("air_supply") ?? -1;
-        const poseKey = keys?.indexOf("pose") ?? -1;
-        for (const entry of packet.metadata) {
-          if (entry.key === airKey && airKey >= 0) {
-            store.previousAir =
-              store.air?.positionCorrection === store.positionCorrection ? store.air : null;
-            store.air = Number.isInteger(entry.value)
-              ? {
-                  ticks: entry.value,
-                  observedAtMs: Date.now(),
-                  revision: store.revision + 1,
-                  positionCorrection: store.positionCorrection,
-                }
-              : null;
+      if (kind === "entity_metadata" && typeof packet.entityId === "number" && Array.isArray(packet.metadata)) {
+        if (bot.entity && packet.entityId === bot.entity.id) {
+          const keys = bot.registry.entitiesByName.player?.metadataKeys;
+          const airKey = keys?.indexOf("air_supply") ?? -1;
+          const poseKey = keys?.indexOf("pose") ?? -1;
+          for (const entry of packet.metadata) {
+            if (entry.key === airKey && airKey >= 0) {
+              store.previousAir =
+                store.air?.positionCorrection === store.positionCorrection ? store.air : null;
+              store.air = Number.isInteger(entry.value)
+                ? {
+                    ticks: entry.value,
+                    observedAtMs: Date.now(),
+                    revision: store.revision + 1,
+                    positionCorrection: store.positionCorrection,
+                  }
+                : null;
+            }
+            if (entry.key === poseKey || entry.key === airKey) onSelfUpdate?.();
           }
-          if (entry.key === poseKey || entry.key === airKey) onSelfUpdate?.();
+        } else {
+          ingestEntityCombatMetadata(
+            bot,
+            store,
+            packet.entityId,
+            packet.metadata as Array<{ key?: number; value?: unknown }>,
+            onSalientStimulus,
+            onSelfUpdate,
+          );
+        }
+      }
+      if (kind === "set_cooldown") {
+        const rawGroup =
+          typeof packet.cooldownGroup === "string"
+            ? packet.cooldownGroup
+            : typeof packet.itemID === "number"
+              ? ((getMinecraftRegistry(bot).items as Record<number, { name?: string }>)[packet.itemID]?.name ?? "")
+              : "";
+        const ticks = Number(packet.cooldownTicks ?? 0);
+        if (rawGroup) store.setItemCooldown(rawGroup, ticks);
+      }
+      if (kind === "entity_status" && bot.entity && packet.entityId === bot.entity.id) {
+        const status = Number(packet.entityStatus);
+        if (status === 30) {
+          store.eventLog.push("Shield broke or was disabled!");
+          const stimulus = store.recordStimulus({
+            kind: "sound",
+            urgency: "alert",
+            label: "shield broke",
+            pos: bot.entity.position.clone(),
+          });
+          if (stimulus) onSalientStimulus?.(stimulus);
+        } else if (status === 35) {
+          store.eventLog.push("Totem of Undying triggered!");
+          const stimulus = store.recordStimulus({
+            kind: "self_hurt",
+            urgency: "alert",
+            label: "totem of undying saved avatar",
+            pos: bot.entity.position.clone(),
+          });
+          if (stimulus) onSalientStimulus?.(stimulus);
+        }
+      }
+      if (kind === "death_combat_event") {
+        const msg = extractComponentPlainText(packet.message);
+        if (msg) {
+          store.lastDeathCause = msg;
+          if (store.lastDeath && !store.lastDeath.cause) {
+            store.lastDeath.cause = msg;
+          }
         }
       }
       if (kind === "respawn" || kind === "login") {
@@ -212,6 +259,7 @@ export function attachPacketIngest(
         store.resetWorld({
           preserveWorldRecord: sameWorldRespawn,
           preserveInventory,
+          preserveWorldIdentity: sameWorldRespawn && nextIdentity === null,
         });
         if (nextIdentity !== null) store.worldIdentity = nextIdentity;
         if (nextDim !== null) store.lastDimension = nextDim;
@@ -381,10 +429,22 @@ export function attachPacketIngest(
         // Java 1.21.4 reserves 0 for no source and transmits entity ids plus one.
         const cause = Number(packet.sourceCauseId);
         const direct = Number(packet.sourceDirectId);
-        data.caused_by = cause > 0 ? cause - 1 : null;
-        data.direct_source = direct > 0 ? direct - 1 : null;
-        data.cause_ref = cause > 0 ? store.entityRef(cause - 1) : null;
-        data.direct_ref = direct > 0 ? store.entityRef(direct - 1) : null;
+        const causeId = cause > 0 ? cause - 1 : null;
+        const directId = direct > 0 ? direct - 1 : null;
+        data.caused_by = causeId;
+        data.direct_source = directId;
+        data.cause_ref = causeId !== null ? store.entityRef(causeId) : null;
+        data.direct_ref = directId !== null ? store.entityRef(directId) : null;
+        ingestDamageEventAttribution(
+          bot,
+          store,
+          Number(packet.entityId),
+          causeId,
+          directId,
+          packet.sourcePosition as { x?: number; y?: number; z?: number } | undefined,
+          onSalientStimulus,
+          onSelfUpdate,
+        );
       }
       if (
         kind === "sound_effect" &&
@@ -655,16 +715,28 @@ function captureSalientPacketStimulus(
     const entity = bot.entities?.[packet.entityId];
     if (entity?.type === "player" && entity.username && entity.position) {
       if (entity.position.distanceTo(selfPos) <= 14) {
-        const stimulus = store.recordStimulus({
-          kind: "player_swing",
-          urgency: "social",
-          label: `${entity.username} waved`,
-          pos: entity.position.clone(),
-          entityId: entity.id,
-          entityRef: store.entityRef(entity.id, entity.uuid),
-          speaker: entity.username,
-        });
-        if (stimulus) onSalientStimulus?.(stimulus);
+        // Distinguish active melee combat swings from friendly waves.
+        const swingingAtHostile = Object.values(bot.entities ?? {}).some(
+          (other) =>
+            Boolean(other) &&
+            other !== entity &&
+            other.isValid &&
+            other.name &&
+            isHostileMob(bot, other.name) &&
+            other.position.distanceTo(entity.position) <= 4.8,
+        );
+        if (!swingingAtHostile) {
+          const stimulus = store.recordStimulus({
+            kind: "player_swing",
+            urgency: "social",
+            label: `${entity.username} waved`,
+            pos: entity.position.clone(),
+            entityId: entity.id,
+            entityRef: store.entityRef(entity.id, entity.uuid),
+            speaker: entity.username,
+          });
+          if (stimulus) onSalientStimulus?.(stimulus);
+        }
       }
     }
     return;
@@ -696,6 +768,203 @@ function captureSalientPacketStimulus(
         pos,
         entityId: packet.entityId,
         entityRef: store.entityRef(packet.entityId),
+      });
+      if (stimulus) onSalientStimulus?.(stimulus);
+    }
+  }
+}
+
+function ingestEntityCombatMetadata(
+  bot: Bot,
+  store: ObservationStore,
+  entityId: number,
+  entries: ReadonlyArray<{ key?: number; value?: unknown }>,
+  onSalientStimulus?: (stimulus: SalientStimulus) => void,
+  onSelfUpdate?: () => void,
+): void {
+  const entity = bot.entities?.[entityId];
+  const entityName = entity?.name;
+  if (!entity || !entityName) return;
+  const registry = getMinecraftRegistry(bot);
+  const metadataKeys = (
+    registry.entitiesByName as Record<string, { metadataKeys?: string[] } | undefined>
+  )?.[entityName]?.metadataKeys;
+  if (!Array.isArray(metadataKeys) || metadataKeys.length === 0) return;
+
+  const nowMs = Date.now();
+  const prev = store.getEntityCombatMeta(entityId);
+  const patch: Partial<import("../record/store.js").EntityCombatMeta> = {};
+  let creeperJustIgnited = false;
+
+  for (const entry of entries) {
+    if (typeof entry.key !== "number" || entry.key < 0 || entry.key >= metadataKeys.length) continue;
+    const field = metadataKeys[entry.key];
+    const value = entry.value;
+    if (field === "swell_dir" && typeof value === "number") {
+      patch.creeperSwellDir = value;
+      if (value > 0) {
+        patch.creeperSwellSinceMs = prev?.creeperSwellSinceMs ?? nowMs;
+        if (!prev?.creeperSwellSinceMs) creeperJustIgnited = true;
+      } else {
+        patch.creeperSwellSinceMs = null;
+      }
+    } else if (field === "is_ignited" && typeof value === "boolean") {
+      patch.creeperIgnited = value;
+      if (value && !prev?.creeperIgnited) {
+        patch.creeperSwellSinceMs = prev?.creeperSwellSinceMs ?? nowMs;
+        creeperJustIgnited = true;
+      }
+    } else if (field === "is_powered" && typeof value === "boolean") {
+      patch.creeperPowered = value;
+    } else if (field === "living_entity_flags" && typeof value === "number") {
+      const active = (value & 0x01) !== 0;
+      patch.handActive = active;
+      patch.handActiveSinceMs = active ? (prev?.handActiveSinceMs ?? nowMs) : null;
+    } else if (field === "mob_flags" && typeof value === "number") {
+      patch.mobAggressive = (value & 0x04) !== 0;
+    } else if (field === "is_charging_crossbow" && typeof value === "boolean") {
+      patch.pillagerCharging = value;
+    } else if (field === "is_charging" && typeof value === "boolean") {
+      patch.ghastCharging = value;
+    } else if ((field === "creepy" || field === "stared_at") && typeof value === "boolean") {
+      if (value) {
+        patch.endermanAggro = true;
+        store.markProvokedNeutral(entityId, 35_000, nowMs);
+      } else if (field === "creepy") {
+        patch.endermanAggro = false;
+      }
+    } else if (field === "client_anger_level" && typeof value === "number") {
+      patch.wardenAnger = value;
+    } else if (field === "in_ground" && typeof value === "boolean") {
+      patch.arrowInGround = value;
+    }
+  }
+
+  if (Object.keys(patch).length > 0) {
+    store.updateEntityCombatMeta(entityId, patch, nowMs);
+  }
+
+  if (creeperJustIgnited && bot.entity && entity.position.distanceTo(bot.entity.position) <= 14) {
+    const stimulus = store.recordStimulus({
+      kind: "creeper_fuse",
+      urgency: "alert",
+      label: "creeper igniting",
+      pos: entity.position.clone(),
+      entityId,
+      entityRef: store.entityRef(entityId, entity.uuid),
+    });
+    if (stimulus) onSalientStimulus?.(stimulus);
+    onSelfUpdate?.();
+  }
+}
+
+function ingestDamageEventAttribution(
+  bot: Bot,
+  store: ObservationStore,
+  victimId: number,
+  causeId: number | null,
+  directId: number | null,
+  rawSourcePos: { x?: number; y?: number; z?: number } | undefined,
+  onSalientStimulus?: (stimulus: SalientStimulus) => void,
+  onSelfUpdate?: () => void,
+): void {
+  if (!bot.entity) return;
+  const nowMs = Date.now();
+  const causeEntity = causeId !== null ? bot.entities?.[causeId] : undefined;
+  const directEntity = directId !== null ? bot.entities?.[directId] : undefined;
+  const attackerEntity = causeEntity ?? directEntity;
+  const attackerId = causeId ?? directId;
+  const attackerName = attackerEntity?.name ?? attackerEntity?.username ?? null;
+  const sourcePos =
+    rawSourcePos &&
+    typeof rawSourcePos.x === "number" &&
+    typeof rawSourcePos.y === "number" &&
+    typeof rawSourcePos.z === "number"
+      ? new Vec3(rawSourcePos.x, rawSourcePos.y, rawSourcePos.z)
+      : attackerEntity?.position?.clone() ?? null;
+
+  if (victimId === bot.entity.id) {
+    store.recordSelfDamage({
+      atMs: nowMs,
+      causeEntityId: causeId,
+      causeName: attackerName,
+      directEntityId: directId,
+      sourcePos,
+    });
+    if (attackerId !== null && attackerName && PROVOKABLE_NEUTRAL_MOBS.has(attackerName)) {
+      store.markProvokedNeutral(attackerId, 35_000, nowMs);
+    }
+    const stimulus = store.recordStimulus({
+      kind: "self_hurt",
+      urgency: "alert",
+      label: attackerName ? `hit by ${attackerName}` : "took damage",
+      pos: sourcePos ?? bot.entity.position.clone(),
+      entityId: attackerId ?? undefined,
+      entityRef: attackerId !== null ? store.entityRef(attackerId, attackerEntity?.uuid) : null,
+    });
+    if (stimulus) onSalientStimulus?.(stimulus);
+    onSelfUpdate?.();
+    return;
+  }
+
+  const victim = bot.entities?.[victimId];
+  const victimUsername =
+    victim?.username ??
+    Object.values(bot.players ?? {}).find((p) => p.entity?.id === victimId)?.username ??
+    null;
+  if (victim && victimUsername && victimUsername !== bot.username) {
+    const dist = victim.position.distanceTo(bot.entity.position);
+    let resolvedAttackerId = attackerId;
+    let resolvedAttackerName = attackerName;
+    let resolvedAttackerEntity = attackerEntity;
+    // Fallback for Paper plugins that strip `sourceCauseId`: attribute the nearest hostile within 4.2m.
+    if (resolvedAttackerId === null) {
+      const closestMob = Object.values(bot.entities ?? {})
+        .filter(
+          (e) =>
+            Boolean(e) &&
+            e.isValid &&
+            e.id !== bot.entity.id &&
+            e.id !== victimId &&
+            e.name &&
+            isHostileMob(bot, e.name) &&
+            e.position.distanceTo(victim.position) <= 4.2,
+        )
+        .sort((a, b) => a.position.distanceTo(victim.position) - b.position.distanceTo(victim.position))[0];
+      if (closestMob) {
+        resolvedAttackerId = closestMob.id;
+        resolvedAttackerName = closestMob.name ?? null;
+        resolvedAttackerEntity = closestMob;
+      }
+    }
+    if (dist <= 28 && resolvedAttackerId !== bot.entity.id) {
+      store.recordCompanionAttack({
+        playerUsername: victimUsername,
+        attackerEntityId: resolvedAttackerId,
+        attackerName: resolvedAttackerName,
+        atMs: nowMs,
+        playerPos: victim.position.clone(),
+      });
+      if (
+        resolvedAttackerId !== null &&
+        resolvedAttackerName &&
+        PROVOKABLE_NEUTRAL_MOBS.has(resolvedAttackerName)
+      ) {
+        store.markProvokedNeutral(resolvedAttackerId, 35_000, nowMs);
+      }
+      const stimulus = store.recordStimulus({
+        kind: "player_hurt",
+        urgency: "alert",
+        label: resolvedAttackerName
+          ? `${victimUsername} attacked by ${resolvedAttackerName}`
+          : `${victimUsername} took damage`,
+        pos: victim.position.clone(),
+        entityId: resolvedAttackerId ?? victim.id,
+        entityRef:
+          resolvedAttackerId !== null
+            ? store.entityRef(resolvedAttackerId, resolvedAttackerEntity?.uuid)
+            : store.entityRef(victim.id, victim.uuid),
+        speaker: victimUsername,
       });
       if (stimulus) onSalientStimulus?.(stimulus);
     }

@@ -13,10 +13,32 @@ import { getMinecraftRegistry } from "./registry.js";
 const NON_COMBAT_HOSTILE_ENTITIES = new Set([
   "skeleton_horse",
   "zombie_horse",
-  "evoker_fangs",
 ]);
 
-/** Neutral mobs that should not be blindly attacked unless provoked. */
+/**
+ * Neutral / conditionally-hostile mobs that should not be attacked unprovoked,
+ * but immediately elevate to live threats when provoked (`damage_event`, `enderman.creepy`,
+ * `wolf` anger, etc.). Note that in 1.21.4 several of these carry `category: "Passive mobs"`,
+ * so observation sensors check `PROVOKABLE_NEUTRAL_MOBS` explicitly alongside `isHostileMob`.
+ */
+export const PROVOKABLE_NEUTRAL_MOBS = new Set([
+  "enderman",
+  "zombified_piglin",
+  "piglin",
+  "iron_golem",
+  "wolf",
+  "bee",
+  "polar_bear",
+  "panda",
+  "dolphin",
+  "llama",
+  "trader_llama",
+  "goat",
+  "spider",
+  "cave_spider",
+]);
+
+/** Backward-aligned alias for non-spider neutral mobs skipped until provoked. */
 export const NEUTRAL_MOB_NAMES = new Set([
   "enderman",
   "zombified_piglin",
@@ -31,6 +53,25 @@ export const NEUTRAL_MOB_NAMES = new Set([
   "trader_llama",
   "goat",
 ]);
+
+/** Airborne hostile / combat projectile entity names tracked in 360° observation. */
+export const PROJECTILE_ENTITY_NAMES = new Set([
+  "arrow",
+  "spectral_arrow",
+  "trident",
+  "fireball",
+  "small_fireball",
+  "dragon_fireball",
+  "wither_skull",
+  "shulker_bullet",
+  "breeze_wind_charge",
+  "wind_charge",
+  "llama_spit",
+  "potion",
+]);
+
+/** Non-mob hazardous transient entities (primed TNT, evoker fangs, lingering clouds). */
+export const HAZARD_ENTITY_NAMES = new Set(["tnt", "evoker_fangs", "area_effect_cloud"]);
 
 /** Hostile mobs with ranged, beam, trident, or sonic attacks requiring shield/cover tactics. */
 export const RANGED_HOSTILE_NAMES = new Set([
@@ -127,25 +168,6 @@ export function isVehicleOrMount(bot: Bot | null | undefined, entityName: string
     registry.entitiesByName as Record<string, { category?: string } | undefined>
   )[entityName];
   return definition?.category === "Vehicles";
-}
-
-export function isPassiveFoodAnimal(bot: Bot | null | undefined, entityName: string): boolean {
-  if (!entityName) return false;
-  if (
-    entityName === "cow" ||
-    entityName === "mooshroom" ||
-    entityName === "pig" ||
-    entityName === "sheep" ||
-    entityName === "chicken" ||
-    entityName === "rabbit"
-  ) {
-    return true;
-  }
-  const registry = getMinecraftRegistry(bot);
-  const definition = (
-    registry.entitiesByName as Record<string, { type?: string; category?: string } | undefined>
-  )[entityName];
-  return definition?.type === "animal" && definition?.category === "Passive mobs";
 }
 
 export function getBreedingItemsForAnimal(entityName: string): readonly string[] {

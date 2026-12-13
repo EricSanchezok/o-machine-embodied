@@ -82,3 +82,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0012 — Use a general read-only spatial EQS and zero-write Smart Objects for human-like companion presence](0012-spatial-eqs-and-zero-write-smart-objects.md)
 - [0013 — Structured Minecraft whisper channel and single-point pre-commit `checkAction` guard](0013-minecraft-whisper-channel-and-check-action-guard.md)
 - [0014 — Architectural primitive compiler, zero-dependency 4-panel PNG preview, and persistent scaffolding for `@omachine/body-minecraft`](0014-minecraft-architectural-compiler-preview-and-scaffolding.md)
+- [0015 — Dual-Posture Protocol-Native Precision, Tier-0 traversal/loadout primitives, and Substrate A combat/survival for `@omachine/body-minecraft`](0015-minecraft-combat-substrate-and-tier0-traversal-loadout.md)

@@ -1,7 +1,11 @@
 import type { BodyPerceptionFrame } from "@omachine/body-sdk";
 import { publicEvidence } from "../observation/decode/evidence.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import type { ProjectionContext } from "./perception_frame.js";
+import {
+  projectLastDeathSummary,
+  projectThreats,
+  type ProjectionContext,
+} from "./perception_frame.js";
 import { enrichPlayersWithGaze, rankNearbyInteractables } from "./salience.js";
 
 /**
@@ -23,9 +27,14 @@ export function projectBrainView(
         feet_cell: s.feetCell,
         facing: s.facing,
         health: s.health,
+        ...(s.absorption > 0 ? { absorption: s.absorption } : {}),
         food: s.food,
         saturation: s.saturation,
         oxygen: s.oxygen,
+        ...(s.onFire ? { on_fire: true } : {}),
+        ...(s.freezing ? { freezing: true } : {}),
+        ...(s.activeEffects.length > 0 ? { active_effects: s.activeEffects } : {}),
+        ...(s.shieldCooldownMs > 0 ? { shield_cooldown_ms: s.shieldCooldownMs } : {}),
         breathing: s.breathing,
         hazards: s.hazards,
         ...(s.recentStimuli.length > 0
@@ -44,23 +53,27 @@ export function projectBrainView(
         weather: s.weather,
         biome: s.biome,
         hud: s.hud,
-        threats: s.hostiles.slice(0, 8).map((hostile) => ({
-          ref: hostile.ref,
-          name: hostile.name,
-          ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
-          distance_m: Number(hostile.distance.toFixed(1)),
-          relative_dir: hostile.relative_dir,
-          is_ranged: hostile.is_ranged,
-          is_neutral: hostile.is_neutral,
-          near_player: hostile.near_player,
-        })),
+        threats: projectThreats(s.hostiles, 8),
+        ...(s.incomingProjectiles.length > 0
+          ? {
+              incoming_projectiles: s.incomingProjectiles.slice(0, 4).map((p) => ({
+                name: p.name,
+                target: p.target,
+                eta_ms: p.eta_ms,
+                distance_m: p.distance_m,
+              })),
+            }
+          : {}),
+        ...(s.companionUnderAttack ? { companion_under_attack: s.companionUnderAttack } : {}),
         drops: s.drops.slice(0, 6),
         players: enrichPlayersWithGaze(s.players.slice(0, 8), s.position, s.timePhase),
         online_players: s.onlinePlayers,
         held_item: s.heldItem,
         offhand_item: s.offhandItem,
         armor: s.armorEquipped,
+        ...(s.armorDetail.length > 0 ? { armor_detail: s.armorDetail } : {}),
         weapon: s.bestWeapon,
+        ...(s.combatConsumables.length > 0 ? { combat_consumables: s.combatConsumables } : {}),
         best_pickaxe: s.bestPickaxe,
         inventory: s.inventoryCounts,
         free_slots: s.freeSlots,
@@ -79,7 +92,7 @@ export function projectBrainView(
         last_interruption: context.interruption,
         pending: context.pendingEffects?.slice(-4),
         recent_outcomes: context.recentOutcomes?.slice(-4),
-        last_death: death,
+        last_death: s.lastDeath ? projectLastDeathSummary(s.lastDeath) : death,
         active_blueprint: plan && {
           name: plan.name,
           revision: plan.revision,

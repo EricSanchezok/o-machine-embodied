@@ -1,4 +1,11 @@
-import { isAirBlock } from "../knowledge/blocks.js";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../knowledge/blocks.js";
+import {
+  getFallCushionPriority,
+  predictProjectileImpact,
+} from "../knowledge/combat.js";
+import { PROJECTILE_ENTITY_NAMES } from "../knowledge/entities.js";
 import type { readBodyVolume, readBreathing } from "../observation/read/self.js";
 import type { ObservationStore } from "../observation/record/store.js";
 
@@ -8,13 +15,6 @@ type BodyEvidence = Pick<ObservationStore, "previousAir" | "air" | "lastMotion">
 type Clearance = "clear" | "blocked" | "unknown";
 
 const MAX_ASCENT_WATER_DEPTH_BLOCKS = 8;
-const VERTICAL_HAZARD_BLOCKS = new Set([
-  "lava",
-  "fire",
-  "soul_fire",
-  "powder_snow",
-  "magma_block",
-]);
 
 function verticalClearance(volume: Volume, breathing: Breathing): Clearance {
   const { eye, surface, isSubmerged } = breathing;
@@ -37,7 +37,7 @@ function verticalClearance(volume: Volume, breathing: Breathing): Clearance {
     const checkY = startEyeY + step;
     const centerCell = cellMap.get(`${centerX},${checkY},${centerZ}`);
     if (!centerCell || !centerCell.name || !centerCell.shapes) return "unknown";
-    if (VERTICAL_HAZARD_BLOCKS.has(centerCell.name)) return "blocked";
+    if (HAZARD_BLOCK_NAMES.has(centerCell.name)) return "blocked";
     if (isAirBlock(centerCell.name) && !centerCell.waterlogged) {
       exitY = checkY;
       break;
@@ -54,7 +54,7 @@ function verticalClearance(volume: Volume, breathing: Breathing): Clearance {
   for (const cell of cells) {
     if (cell.y >= top) continue;
     if (!cell.name || !cell.shapes) return "unknown";
-    if (VERTICAL_HAZARD_BLOCKS.has(cell.name)) return "blocked";
+    if (HAZARD_BLOCK_NAMES.has(cell.name)) return "blocked";
     for (const shape of cell.shapes) {
       if (shape.length !== 6 || !shape.every(Number.isFinite)) return "unknown";
       if (
@@ -94,4 +94,165 @@ export function projectReflexInput(
     rising: !!lastMotion?.rising && nowMs - lastMotion.observedAtMs < 250,
     clearance: verticalClearance(volume, breathing),
   };
+}
+
+export interface FallCushionReflexInput {
+  triggered: boolean;
+  itemName?: string;
+  landingGroundPos?: Vec3;
+  impactEtaMs?: number;
+  isWater?: boolean;
+}
+
+/**
+ * Pure geometric evidence check for lethal/heavy high-fall MLG cushioning (Decision 1A).
+ * Triggers ONLY when airborne downward velocity guarantees >4.5-block fall damage and a solid
+ * impact surface lies within <=360ms directly beneath the bot.
+ */
+export function projectFallCushionInput(
+  bot: Bot,
+  fallPeakY: number | null,
+): FallCushionReflexInput {
+  const entity = bot.entity as (Bot["entity"] & {
+    isInWater?: boolean;
+    isInLava?: boolean;
+    vehicle?: unknown;
+  }) | null;
+  if (
+    !entity ||
+    entity.onGround ||
+    entity.isInWater ||
+    entity.isInLava ||
+    entity.vehicle ||
+    bot.isSleeping
+  ) {
+    return { triggered: false };
+  }
+  const vy = entity.velocity?.y ?? 0;
+  // Terminal/falling speed past ~3.5 blocks in Minecraft exceeds -0.45 blocks/tick.
+  const dropSoFar = fallPeakY !== null ? fallPeakY - entity.position.y : 0;
+  if (vy > -0.45 || (fallPeakY !== null && dropSoFar < 2.4)) {
+    return { triggered: false };
+  }
+
+  // Locate first solid landing surface 1..10 blocks below feet so WAN RTT has time to equip & aim.
+  const pos = entity.position;
+  const fx = Math.floor(pos.x);
+  const fz = Math.floor(pos.z);
+  const startY = Math.floor(pos.y);
+  let groundPos: Vec3 | null = null;
+  for (let dy = 0; dy <= 10; dy++) {
+    const checkPos = new Vec3(fx, startY - dy, fz);
+    const blk = bot.blockAt(checkPos);
+    if (!blk) return { triggered: false }; // Unloaded column: refuse blind placement.
+    if (blk.name === "water" || blk.name === "cobweb" || blk.name === "powder_snow" || blk.name === "slime_block") {
+      return { triggered: false }; // Already landing on safe cushion/water.
+    }
+    if (blk.boundingBox === "block") {
+      groundPos = checkPos;
+      break;
+    }
+  }
+  if (!groundPos) return { triggered: false };
+
+  const distToImpact = pos.y - (groundPos.y + 1);
+  if (distToImpact < 0.1 || distToImpact > 9.0) return { triggered: false };
+  const totalExpectedDrop = fallPeakY !== null ? fallPeakY - (groundPos.y + 1) : distToImpact + 5.0;
+  if (totalExpectedDrop < 5.0) return { triggered: false };
+
+  // Compute ETA (ms) under downward velocity + 0.08/tick gravity.
+  const ticksToImpact = distToImpact / Math.max(0.55, Math.abs(vy));
+  const impactEtaMs = Math.round(ticksToImpact * 50);
+  if (impactEtaMs > 620) return { triggered: false };
+
+  const priorities = getFallCushionPriority(bot.game?.dimension);
+  const carried = bot.inventory?.items?.() ?? [];
+  const offhand = bot.inventory?.slots?.[45];
+  for (const candidate of priorities) {
+    if (
+      offhand?.name === candidate ||
+      carried.some((item) => item.name === candidate)
+    ) {
+      return {
+        triggered: true,
+        itemName: candidate,
+        landingGroundPos: groundPos,
+        impactEtaMs,
+        isWater: candidate === "water_bucket",
+      };
+    }
+  }
+  return { triggered: false };
+}
+
+export interface ImminentImpactBraceInput {
+  triggered: boolean;
+  reason?: "creeper_blast" | "incoming_projectile";
+  facePos?: Vec3;
+  holdMs?: number;
+}
+
+/**
+ * Pure geometric evidence check for millisecond offhand shield brace (Decision 1A).
+ * Triggers ONLY when an unmistakable imminent impact (swelling creeper <=4.5m or airborne
+ * projectile ETA <=350ms directly hitting the bot) is detected and a non-cooldown shield is ready
+ * in offhand. Zero movement, routing, or offensive hijacking.
+ */
+export function projectImminentImpactBraceInput(
+  bot: Bot,
+  store: ObservationStore,
+  nowMs = Date.now(),
+): ImminentImpactBraceInput {
+  const entity = bot.entity;
+  if (!entity || bot.isSleeping || bot.usingHeldItem) return { triggered: false };
+  const offhand = bot.inventory?.slots?.[45];
+  if (!offhand || offhand.name !== "shield") return { triggered: false };
+  if (store.getItemCooldownRemainingMs("shield", nowMs) > 0) return { triggered: false };
+
+  const selfPos = entity.position;
+
+  // 1. Check swelling/ignited creeper inside blast range (30-tick fuse).
+  for (const other of Object.values(bot.entities ?? {})) {
+    if (!other || other === entity || other.name !== "creeper") continue;
+    const dist = other.position.distanceTo(selfPos);
+    if (dist > 4.6) continue;
+    const meta = store.getEntityCombatMeta(other.id);
+    const swelling = (meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited === true;
+    if (swelling) {
+      return {
+        triggered: true,
+        reason: "creeper_blast",
+        facePos: other.position.offset(0, 1.0, 0),
+        holdMs: 650,
+      };
+    }
+  }
+
+  // 2. Check airborne projectiles directly intersecting bot hitbox within 350ms.
+  for (const other of Object.values(bot.entities ?? {})) {
+    if (!other || !other.name || !PROJECTILE_ENTITY_NAMES.has(other.name)) continue;
+    if (store.getEntityCombatMeta(other.id)?.arrowInGround) continue;
+    const vel = other.velocity;
+    if (!vel || Math.hypot(vel.x, vel.y, vel.z) < 0.2) continue;
+    if (other.position.distanceTo(selfPos) > 18) continue;
+    const pred = predictProjectileImpact({
+      projectileName: other.name,
+      pos: other.position,
+      vel,
+      targetPos: selfPos,
+      targetHeight: entity.height ?? 1.8,
+      targetRadius: 0.95,
+      maxTicks: 9,
+    });
+    if (pred.willHit && pred.etaMs <= 350) {
+      return {
+        triggered: true,
+        reason: "incoming_projectile",
+        facePos: other.position.clone(),
+        holdMs: Math.min(600, Math.max(320, pred.etaMs + 220)),
+      };
+    }
+  }
+
+  return { triggered: false };
 }

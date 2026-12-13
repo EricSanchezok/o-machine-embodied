@@ -7,6 +7,7 @@ import {
   isFurnaceBlock,
 } from "../../knowledge/blocks.js";
 import { detectBiomeName, readLight } from "./sensors.js";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
 import { readSight } from "./sight.js";
@@ -365,4 +366,40 @@ export function scanRegion(
     ...(shape === "ray" ? { first_collision: firstCollision } : {}),
   };
   return { matches, counts, coverage };
+}
+
+/**
+ * Forward-compatible client-chunk memory scanner (Substrate C ore/resource X-ray seam):
+ * scans already-loaded chunks directly in client memory using numeric block ID pre-filtering
+ * with zero server-side hacks.
+ */
+export function scanLoadedChunkBlocks(
+  bot: Bot,
+  blockNames: ReadonlySet<string>,
+  options: { maxDistance?: number; maxResults?: number } = {},
+): Array<{ name: string; pos: Vec3; distance_m: number }> {
+  if (!bot.entity || blockNames.size === 0) return [];
+  const registry = getMinecraftRegistry(bot);
+  const ids: number[] = [];
+  for (const name of blockNames) {
+    const def = registry.blocksByName[name];
+    if (def) ids.push(def.id);
+  }
+  if (ids.length === 0) return [];
+  const maxDistance = Math.max(4, Math.min(96, options.maxDistance ?? 48));
+  const maxResults = Math.max(1, Math.min(256, options.maxResults ?? 64));
+  const origin = bot.entity.position;
+  const positions = bot.findBlocks({ matching: ids, maxDistance, count: maxResults });
+  const results: Array<{ name: string; pos: Vec3; distance_m: number }> = [];
+  for (const pos of positions) {
+    const block = bot.blockAt(pos);
+    if (!block || !blockNames.has(block.name)) continue;
+    results.push({
+      name: block.name,
+      pos,
+      distance_m: Number(pos.distanceTo(origin).toFixed(1)),
+    });
+  }
+  results.sort((a, b) => a.distance_m - b.distance_m);
+  return results;
 }

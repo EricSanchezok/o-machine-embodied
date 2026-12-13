@@ -182,7 +182,8 @@ it("keeps repeated ingredients and recognizes recipe display ids", async () => {
 
 it("invalidates a removed container across a replacement, unload and respawn", async () => {
   const { bot, store, client } = fixture();
-  const detach = attachWorldEventIngest(bot, store);
+  const detachWorld = attachWorldEventIngest(bot, store);
+  const detachPackets = attachPacketIngest(bot, store, new SecretRedactor());
   const position = new Vec3(-1, 65, 8);
   const world = store.worldRecord;
   world.recordContainerContents(position, { apple: 7 });
@@ -198,9 +199,10 @@ it("invalidates a removed container across a replacement, unload and respawn", a
   bot.emit("chunkColumnUnload", new Vec3(-16, 0, 0));
   expect(world.getContainerAt(position)).toBeUndefined();
   world.recordContainerContents(position, { apple: 2 });
-  client.emit("respawn", { dimension: "the_nether" });
+  client.emit("packet", { dimension: "the_nether" }, { name: "respawn", state: "play" });
   expect(world.getContainerAt(position)).toBeUndefined();
-  detach();
+  detachPackets();
+  detachWorld();
 });
 
 it("keeps the last root, nested arguments, namespaces and explicit clear messages", async () => {

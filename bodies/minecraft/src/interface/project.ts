@@ -24,7 +24,19 @@ const MAX_RECENT_ENTRIES = 16;
 const COMMIT_DEBOUNCE_MS = 150;
 
 /** Actions that are inherently safe to retry immediately without a duplicate-submission lock. */
-const NON_LOCKING_ACTIONS = new Set(["use", "equip", "look", "defend", "move_to", "dismount"]);
+const NON_LOCKING_ACTIONS = new Set([
+  "use",
+  "equip",
+  "look",
+  "defend",
+  "move_to",
+  "dismount",
+  "extinguish",
+  "consume",
+  "equip_gear",
+  "recover_corpse",
+  "aid_heal",
+]);
 
 interface Effect {
   attempt_id: string;
@@ -355,6 +367,12 @@ export class WorldProject {
       );
     }
 
+    const beforeBlockPos =
+      (operation.action === "place" || operation.action === "mine") && p
+        ? new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))
+        : null;
+    const beforeBlockStateId = beforeBlockPos ? bot.blockAt(beforeBlockPos)?.stateId : undefined;
+
     const effect: Effect = {
       attempt_id: randomUUID().slice(0, 8),
       key,
@@ -374,7 +392,15 @@ export class WorldProject {
       effect.inFlight = false;
       effect.after = inventory(bot);
       effect.outcome = summary.slice(0, 340);
-      if (confirmed || isNonLocking) {
+      // If an interrupted place/mine left the live world block 100% unchanged, release the
+      // pending lock immediately (0ms) instead of trapping subsequent retries for 15s!
+      const verifiedUnchangedAfterInterrupt =
+        !confirmed &&
+        summary.toLowerCase().includes("interrupted") &&
+        beforeBlockPos !== null &&
+        beforeBlockStateId !== undefined &&
+        bot.blockAt(beforeBlockPos)?.stateId === beforeBlockStateId;
+      if (confirmed || isNonLocking || verifiedUnchangedAfterInterrupt) {
         effect.status = confirmed ? "reconciled" : "unconfirmed";
         record.pending = record.pending.filter((current) => current !== effect);
         record.recent = [...record.recent.slice(-(MAX_RECENT_ENTRIES - 1)), effect];

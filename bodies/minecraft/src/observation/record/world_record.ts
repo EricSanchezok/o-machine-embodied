@@ -88,10 +88,6 @@ export class WorldRecord {
     return [...this.landmarks.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
-  getShelterPos(): Vec3 | null {
-    return this.landmarks.get("shelter")?.pos.clone() ?? null;
-  }
-
   recordPlayerSeen(username: string, position: Vec3): void {
     this.setLandmark(`player_${username}`, position, "player_last_seen", `Last seen ${username}`);
   }

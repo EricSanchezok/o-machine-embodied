@@ -5,11 +5,11 @@ import { AmbientPresenceController } from "../../action/ambient.js";
 import { AttentionController, type ExplicitGazeTarget } from "../../action/attention.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building.js";
-import { engageHostileBurst } from "../../action/skills/combat.js";
 import { moveContinuously, type MotionControls } from "../../action/skills/locomotion.js";
-import { buildDoorAwareMovements, escapeLava } from "../../action/skills/navigation.js";
+import { buildDoorAwareMovements } from "../../action/skills/navigation.js";
 import { executeScaffoldClear, executeScaffoldClimb } from "../../action/skills/scaffolding.js";
 import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social.js";
+import { escapeLava, executeGroupEvade } from "../../action/skills/survival.js";
 import { executeAtomicAction } from "../../action/space.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
@@ -280,9 +280,7 @@ export class CerebellumExecutor {
                       name: target?.player,
                       isSneaking: Boolean(
                         (entity as { crouching?: boolean }).crouching ||
-                          ((entity as { metadata?: unknown[] }).metadata?.[0] as
-                            | number
-                            | undefined) === 0x02,
+                          ((Number((entity as { metadata?: unknown[] }).metadata?.[0] ?? 0) & 0x02) !== 0),
                       ),
                       heldItem:
                         (entity as { heldItem?: { name?: string } }).heldItem?.name ?? null,
@@ -319,20 +317,19 @@ export class CerebellumExecutor {
               this.attention.setActionLock(false);
             }
           }
-          case "defend": {
+          case "evade": {
             this.attention.setActionLock(true);
             try {
-              const engaged = await engageHostileBurst(bot, {
-                entityId: operation.entity,
-                mobName: operation.name,
-                isCancelled: stale,
-                callbacks: { ...runtime, markProgress },
+              const evaded = await executeGroupEvade(bot, {
+                store: runtime.store,
+                isCancelled,
+                markProgress,
               });
               return finish(
-                engaged,
-                engaged
-                  ? "Defensive engagement step completed. Recheck nearby threats."
-                  : "Could not engage threat cleanly. Recheck nearby threats.",
+                evaded,
+                evaded
+                  ? "Evaded active threats to safer ground. Recheck surroundings."
+                  : "Could not find a clear evade route right now.",
               );
             } finally {
               this.attention.setActionLock(false);
@@ -404,7 +401,12 @@ export class CerebellumExecutor {
                     ((!!step.target && !runtime.matches(step.target)) ||
                       runtime.canContinue?.(step) === false));
                 if (changed() || this.history.blocks(step.id))
-                  return finish(false, completed + " confirmed. Recheck the next target.");
+                  return finish(
+                    false,
+                    changed()
+                      ? `interrupted (${completed} confirmed). Recheck surroundings.`
+                      : completed + " confirmed. Recheck the next target.",
+                  );
                 let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
                 let receiptSettled = false;
                 let result: Awaited<ReturnType<typeof executeAtomicAction>>;

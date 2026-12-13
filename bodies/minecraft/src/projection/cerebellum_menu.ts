@@ -8,20 +8,31 @@ import type {
 import { Vec3 } from "vec3";
 import {
   CROP_REPLANT_SEED,
+  HAZARD_BLOCK_NAMES,
   isContainerBlock,
   isFurnaceBlock,
   isProtectedClearBlock,
   MATURE_CROP_MAX_AGE,
 } from "../knowledge/blocks.js";
-import { isValidFuel, pickBestSafeFoodFromCounts } from "../knowledge/items.js";
+import { getArmorSlotKind, scoreArmorPiece } from "../knowledge/combat.js";
+import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../knowledge/items.js";
 import { hasScaffoldBlockInInventory } from "../knowledge/placement.js";
 import {
   COMPASS_DIRECTIONS,
   getCompassDirectionFromDelta,
   type NearbyInteractable,
 } from "../observation/read/sensors.js";
-import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import type { AtomicActionParams, BlueprintProgress } from "../shared/actions.js";
+import {
+  evaluateActiveDanger,
+  type ConnectedWorldSnapshot,
+} from "../observation/read/snapshot.js";
+import {
+  isNonInterruptibleOptionId,
+  isSurvivalOptionId,
+  type AtomicActionParams,
+  type BlueprintProgress,
+  type OptionPriorityTier,
+} from "../shared/actions.js";
 import type { NearbyPlayerInfo } from "./salience.js";
 
 export interface ProjectedWorldView
@@ -55,11 +66,18 @@ export type Operation =
       mode: "exit" | "follow" | "approach" | "away" | "collect" | "travel";
       target: Target;
     }
-  | { kind: "hold" | "surface" | "escape" | "nod" | "wave" }
-  | { kind: "defend"; entity: number; name: string }
+  | { kind: "hold" | "surface" | "escape" | "evade" | "nod" | "wave" }
   | { kind: "scaffold_up"; target: Vec3 }
   | { kind: "scaffold_clear"; target: Vec3 }
   | { kind: "act"; params: AtomicActionParams };
+
+const TIER_ORDER: Readonly<Record<OptionPriorityTier, number>> = {
+  survival: 0,
+  aid: 1,
+  assignment_support: 2,
+  assignment_primary: 3,
+  ambient: 4,
+};
 
 export interface ActionChoice {
   id: string;
@@ -132,9 +150,9 @@ export function buildDecisionMenu(
   const building = view.blueprintProgress;
   const dense = view.interactables.length > 24;
 
-  const hasDanger =
-    view.hazards.some((h) => h !== "in_water" && h !== "dark_area_needs_torch") ||
-    view.hostiles.some((h) => !h.is_neutral);
+  const danger = evaluateActiveDanger(view);
+  const hasDanger = danger.hasDanger;
+  const optionTiers = new Map<string, OptionPriorityTier>();
 
   const hasBlueprintMaterialGap = Boolean(
     building &&
@@ -169,6 +187,7 @@ export function buildDecisionMenu(
     operation: Operation,
     target?: Target,
     urgent = false,
+    tier?: OptionPriorityTier,
   ) => {
     if (actions.has(id)) return;
     const verb =
@@ -179,16 +198,11 @@ export function buildDecisionMenu(
           : operation.kind === "scaffold_up" || operation.kind === "scaffold_clear"
             ? "place"
             : operation.kind;
-    // Survival & defensive options are NEVER stripped by `params.allowed`.
+    // Survival & immediate-aid options are NEVER stripped by `params.allowed` or `isActiveBuild`.
     const isSurvivalOption =
-      id === "hold_position" ||
-      id === "escape_lava" ||
-      id === "surface" ||
-      id.startsWith("exit:") ||
-      id.startsWith("evade:") ||
-      id.startsWith("defend:") ||
-      id.startsWith("eat:") ||
-      ["hold", "escape", "surface", "exit", "defend"].includes(verb);
+      isSurvivalOptionId(id) ||
+      (id === "dismount" && hasDanger) ||
+      ["hold", "escape", "surface", "evade", "exit", "defend", "extinguish", "consume", "equip_gear", "recover_corpse", "aid_heal"].includes(verb);
     // Construction mobility, self-scaffold cleanup, and supply restock/craft remain available
     // during an active build revision unless explicitly disabled.
     const isBuildSupportOption =
@@ -203,6 +217,18 @@ export function buildDecisionMenu(
     if (allowed && !allowed.has(verb) && !isSurvivalOption && !isBuildSupportOption) {
       return;
     }
+    const resolvedTier: OptionPriorityTier =
+      tier ??
+      (isSurvivalOption && id !== "hold_position" && id !== "recover_corpse" && !id.startsWith("aid_heal:")
+        ? "survival"
+        : id.startsWith("aid_heal:") || id === "recover_corpse"
+          ? "aid"
+          : isBuildSupportOption
+            ? "assignment_support"
+            : family === "social" || family === "rest" || id.startsWith("explore:")
+              ? "ambient"
+              : "assignment_primary");
+    optionTiers.set(id, resolvedTier);
     const choice: ActionChoice = { id, operation, target, urgent };
     if (operation.kind === "act") {
       const action = operation.params;
@@ -247,7 +273,7 @@ export function buildDecisionMenu(
       label,
       tags: [family],
       target_ref: target?.ref ?? undefined,
-      interruptible: !id.startsWith("eat:"),
+      interruptible: !isNonInterruptibleOptionId(id),
       preempt_hysteresis: urgent,
     });
   };
@@ -257,14 +283,16 @@ export function buildDecisionMenu(
     params: AtomicActionParams,
     target?: Target,
     urgent = false,
-  ) => add(params.action, id, label, { kind: "act", params }, target, urgent);
+    tier?: OptionPriorityTier,
+  ) => add(params.action, id, label, { kind: "act", params }, target, urgent, tier);
   const move = (
     mode: Extract<Operation, { kind: "move" }>["mode"],
     id: string,
     label: string,
     target: Target,
     urgent = false,
-  ) => add("movement", id, label, { kind: "move", mode, target }, target, urgent);
+    tier?: OptionPriorityTier,
+  ) => add("movement", id, label, { kind: "move", mode, target }, target, urgent, tier);
 
   const { yaw } = view.viewAngles;
   const facing = Number.isFinite(yaw)
@@ -341,12 +369,22 @@ export function buildDecisionMenu(
       switch_margin: 0.22,
     });
   if (hasDanger) {
-    const activeHazards = view.hazards.filter(
-      (h) => h !== "in_water" && h !== "dark_area_needs_torch",
-    );
-    const activeHostiles = view.hostiles.filter((h) => !h.is_neutral).map((h) => h.name);
+    const threatSummaries = danger.immediateThreats.slice(0, 4).map((h) => {
+      const tags: string[] = [];
+      if (h.is_swelling) tags.push("swelling");
+      if (h.targeting_player) tags.push(`attacking ${h.targeting_player}`);
+      else if (h.is_charging_ranged) tags.push("drawing");
+      return `${h.display_name ?? h.name}@${h.distance.toFixed(0)}m${tags.length ? `(${tags.join(",")})` : ""}`;
+    });
+    const parts = [
+      ...danger.activeHazards,
+      ...threatSummaries,
+      ...(view.incomingProjectiles.length > 0
+        ? [`incoming ${view.incomingProjectiles[0]!.name} (${view.incomingProjectiles[0]!.eta_ms}ms)`]
+        : []),
+    ];
     topics.danger = makeTopic(
-      `Check possible danger near ${coordinate(view.position.floored())}: ${[...activeHazards, ...activeHostiles].join(", ")}.`,
+      `Active danger near ${coordinate(view.position.floored())}: ${parts.join(", ")}.`,
       "high",
       false,
     );
@@ -383,7 +421,12 @@ export function buildDecisionMenu(
     for (const key of ["share", "unknown"]) delete topics[key];
     if (!hasDanger) delete topics.consult;
   }
-  options.sort((a, b) => a.tags![0]!.localeCompare(b.tags![0]!));
+  options.sort(
+    (a, b) =>
+      TIER_ORDER[optionTiers.get(a.id) ?? "ambient"] -
+        TIER_ORDER[optionTiers.get(b.id) ?? "ambient"] ||
+      a.tags![0]!.localeCompare(b.tags![0]!),
+  );
   return {
     options,
     actions,
@@ -405,7 +448,24 @@ export function buildDecisionMenu(
         { kind: "escape" },
         undefined,
         true,
+        "survival",
       );
+    if (
+      (view.onFire && !view.hasFireResistance) ||
+      view.hazards.includes("hazard_block_contact") ||
+      view.freezing
+    ) {
+      act(
+        "extinguish_self",
+        view.onFire
+          ? "URGENT: Extinguish fire (step into water or quick water-bucket douse & scoop)"
+          : "URGENT: Step off hazardous surface block immediately",
+        { action: "extinguish" },
+        undefined,
+        true,
+        "survival",
+      );
+    }
     if (view.isSubmerged || view.breathing.feetInWater || view.hazards.includes("in_water")) {
       if (view.isSubmerged !== false)
         add(
@@ -417,19 +477,126 @@ export function buildDecisionMenu(
           { kind: "surface" },
           undefined,
           true,
+          "survival",
         );
-      for (const { pos, ref, ground } of view.airSpaces.filter(
-        (cell) => !["magma_block", "cactus", "campfire", "soul_campfire", "lava"].includes(cell.ground),
-      ))
+      // Cap water exit options to the 4 nearest safe dry landings (prevents 121-cell option flood).
+      const safeExits = view.airSpaces
+        .filter((cell) => !HAZARD_BLOCK_NAMES.has(cell.ground))
+        .sort(
+          (a, b) =>
+            a.pos.distanceTo(view.position) - b.pos.distanceTo(view.position),
+        )
+        .slice(0, 4);
+      for (const { pos, ref, ground } of safeExits)
         move(
           "exit",
           "exit:" + coordinate(pos),
           `Swim out over ${ground} at ${coordinate(pos)}`,
           { ref, pos, block: "air" },
           true,
+          "survival",
         );
     }
-    if (view.mountedVehicle) act("dismount", "Dismount", { action: "dismount" });
+    if (view.mountedVehicle) {
+      act(
+        "dismount",
+        hasDanger ? "URGENT: Dismount vehicle to fight or evade" : "Dismount",
+        { action: "dismount" },
+        undefined,
+        hasDanger,
+        hasDanger ? "survival" : "assignment_primary",
+      );
+    }
+    // Survival gear readiness: offer `equip_gear` whenever carrying better armor, shield, or totem during danger.
+    if (hasDanger) {
+      const equippedScores = new Map<string, number>();
+      for (const piece of view.armorDetail) {
+        const scored = scoreArmorPiece(piece);
+        if (scored) equippedScores.set(scored.slot, scored.score);
+      }
+      const hasBetterArmor = Object.keys(view.inventoryCounts).some((name) => {
+        const slot = getArmorSlotKind(name);
+        if (!slot) return false;
+        const candidateScore = scoreArmorPiece({ name })?.score ?? 0;
+        return candidateScore > (equippedScores.get(slot) ?? 0);
+      });
+      const needsOffhandUpgrade =
+        ((view.health ?? 20) <= 10 &&
+          view.hasTotemInInventory &&
+          view.offhandItem !== "totem_of_undying") ||
+        (view.hasShieldInInventory &&
+          view.offhandItem !== "shield" &&
+          view.offhandItem !== "totem_of_undying");
+      if (hasBetterArmor || needsOffhandUpgrade) {
+        act(
+          "equip_gear",
+          "Equip best armor and ready offhand shield/totem for combat",
+          { action: "equip_gear" },
+          undefined,
+          true,
+          "survival",
+        );
+      }
+    }
+    // Always-edible combat consumables (work even at 20/20 full hunger!).
+    const hp = view.health ?? 20;
+    if (hp <= 12) {
+      for (const apple of ["enchanted_golden_apple", "golden_apple"] as const) {
+        if (available(apple) > 0) {
+          act(
+            `consume:${apple}`,
+            `URGENT: Eat ${apple} for absorption & regeneration (HP=${Math.round(hp)}/20)`,
+            { action: "consume", target: apple },
+            undefined,
+            hp <= 10,
+            "survival",
+          );
+          break;
+        }
+      }
+    }
+    if (available("potion") > 0 && (hp <= 13 || (view.onFire && !view.hasFireResistance))) {
+      act(
+        "consume:potion",
+        "URGENT: Drink healing/fire-resistance potion",
+        { action: "consume", target: "potion" },
+        undefined,
+        hp <= 10 || view.onFire,
+        "survival",
+      );
+    }
+    if (available("milk_bucket") > 0 && view.hasNegativeEffect) {
+      const urgentMilk = view.activeEffects.some(
+        (e) => e.name === "poison" || e.name === "wither",
+      );
+      act(
+        "consume:milk_bucket",
+        `Drink milk_bucket to cure active negative effect (${view.activeEffects.map((e) => e.name).join(", ")})`,
+        { action: "consume", target: "milk_bucket" },
+        undefined,
+        urgentMilk,
+        "survival",
+      );
+    }
+    // Decision 2A: High-priority corpse recovery after death when gear actually dropped.
+    if (
+      view.lastDeath &&
+      !view.lastDeath.recovered &&
+      view.lastDeath.missing_items_count > 0 &&
+      view.lastDeath.distance_m !== null
+    ) {
+      const deathCoord = coordinate(view.lastDeath.pos);
+      const etaLabel =
+        view.lastDeath.despawn_eta_s !== null ? `, despawn ~${view.lastDeath.despawn_eta_s}s` : "";
+      act(
+        "recover_corpse",
+        `Recover dropped corpse gear (${view.lastDeath.missing_items_count} missing items @ ${deathCoord}, ${view.lastDeath.distance_m}m${etaLabel})`,
+        { action: "recover_corpse", pos: view.lastDeath.pos },
+        { ref: null, pos: view.lastDeath.pos },
+        false,
+        "aid",
+      );
+    }
     if (view.window) {
       act("window:close", "Close the current window", { action: "window", mode: "close" });
       const pinnedSlot =
@@ -490,26 +657,86 @@ export function buildDecisionMenu(
   }
 
   function offerResponsesToEntities() {
-    for (const threat of view.hostiles) {
-      if (threat.is_neutral) continue;
-      const target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
-      move(
-        "away",
-        "evade:" + threat.id,
-        `Move away from ${threat.name} ${threat.relative_dir}`,
-        target,
-        true,
-      );
-      add(
-        "defence",
-        "defend:" + threat.id,
-        `Defend against ${threat.name} ${threat.relative_dir} near ${threat.near_player ?? "you"}`,
-        { kind: "defend", entity: threat.id, name: threat.name },
-        target,
-        true,
-      );
+    // Single group-aware tactical retreat option (replaces noisy 2xN per-mob `evade:<id>` flood).
+    if (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0) {
+      const top = danger.immediateThreats[0];
+      const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
+      const evadeLabel = swellingCount > 0
+        ? `URGENT: Evade ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} threat(s) toward safe cover`
+        : top
+          ? `Evade ${danger.immediateThreats.length} active threat(s) (closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})`
+          : `Evade incoming ${view.incomingProjectiles[0]!.name}`;
+      add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, true, "survival");
     }
+
+    // Strictly cap `defend:<id>` to top 6 immediate threats matching `state.threats` 1:1.
+    for (const threat of danger.immediateThreats.slice(0, 6)) {
+      const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
+      const tags: string[] = [];
+      if (threat.targeting_player) tags.push(`attacking ${threat.targeting_player} — peel/assist!`);
+      if (threat.is_swelling) tags.push("SWELLING!");
+      if (threat.is_charging_ranged) tags.push("drawing ranged");
+      if (threat.has_axe) tags.push("axe-wielder");
+      if (threat.is_provoked) tags.push("provoked");
+      if (!threat.has_los) tags.push("behind cover");
+      const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
+      act(
+        "defend:" + threat.id,
+        `Defend vs ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})${detail}`,
+        { action: "defend", entity_id: threat.id, target: threat.name },
+        target,
+        true,
+        threat.targeting_player ? "aid" : "survival",
+      );
+      // Fulfill gaze axis promise: expose top 2 immediate threats as explicit gaze targets.
+      if (gaze.size < 40 && danger.immediateThreats.indexOf(threat) < 2) {
+        const gazeId = `threat:${threat.id}`;
+        gaze.set(gazeId, target);
+        gazeChoices[gazeId] =
+          `Watch threat ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})`;
+      }
+    }
+
+    // Companion healing / supply aid when a nearby player just took damage and bot has surplus supplies.
+    const hurtCompanionName =
+      view.companionUnderAttack?.player ??
+      view.recentStimuli.find((s) => s.kind === "player_hurt" && s.age_ms <= 8_000)?.speaker ??
+      null;
+    if (hurtCompanionName) {
+      const mate = view.players.find((p) => p.username === hurtCompanionName);
+      const hasAidSupply =
+        available("splash_potion") > 0 ||
+        available("golden_apple") > 0 ||
+        (view.bestSafeFood !== null && available(view.bestSafeFood) >= 2);
+      if (mate && mate.distance_m <= 16 && hasAidSupply) {
+        act(
+          `aid_heal:${mate.username}`,
+          `Aid injured teammate ${mate.username} (${mate.distance_m.toFixed(1)}m) with healing/food supply`,
+          { action: "aid_heal", player: mate.username },
+          { player: mate.username, ref: mate.ref, pos: point(mate.pos) },
+          true,
+          "aid",
+        );
+      }
+    }
+
+    // Suppress redundant 20-36 single-drop `collect:<id>` spam right next to an active death site
+    // because `recover_corpse` sweeps all corpse drops in one clean batch.
+    const corpseSweepActive = Boolean(
+      view.lastDeath &&
+        !view.lastDeath.recovered &&
+        view.lastDeath.missing_items_count > 0 &&
+        view.lastDeath.distance_m !== null &&
+        view.lastDeath.distance_m <= 16,
+    );
     for (const drop of view.drops) {
+      if (
+        corpseSweepActive &&
+        view.lastDeath &&
+        drop.pos.distanceTo(view.lastDeath.pos) <= 10
+      ) {
+        continue;
+      }
       if (
         view.freeSlots === 0 &&
         !view.stacks.some((s) => s.name === drop.item_name && (s.room === null || s.room > 0))
@@ -581,11 +808,13 @@ export function buildDecisionMenu(
         "Go to " + coordinate(point(destination)),
         { pos: point(destination), ref: null },
       );
-    for (const landmark of view.landmarks)
+    for (const landmark of view.landmarks) {
+      if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
       move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
         ref: null,
         pos: landmark.pos,
       });
+    }
   }
 
   function offerInteractions() {
@@ -747,31 +976,53 @@ export function buildDecisionMenu(
 
     for (const name of Object.keys(view.inventoryCounts)) {
       if (available(name) <= 0) continue;
-      const skipNoisyBlockEquip =
-        isActiveBuild &&
-        view.placeable.includes(name) &&
-        name !== item &&
-        !name.includes("torch") &&
-        !name.includes("lantern");
-      if (view.heldItem !== name && !skipNoisyBlockEquip)
+      const skipNoisyEquip =
+        (ARROW_ITEM_NAMES.has(name) && name !== item) ||
+        (isActiveBuild &&
+          view.placeable.includes(name) &&
+          name !== item &&
+          !name.includes("torch") &&
+          !name.includes("lantern"));
+      if (view.heldItem !== name && !skipNoisyEquip)
         act("equip:" + name, "Hold " + name, { action: "equip", target: name });
-      if (name === unreservedSafeFood && (view.food ?? 20) < 20)
+      const foodNow = view.food ?? 20;
+      const healthNow = view.health ?? 20;
+      const shouldOfferEat =
+        name === unreservedSafeFood && (foodNow <= 18 || (healthNow < 18 && foodNow < 20));
+      const urgentEat = foodNow < 7 || (healthNow <= 12 && foodNow < 18);
+      if (shouldOfferEat)
         act(
           "eat:" + name,
-          "Eat " + name,
+          urgentEat
+            ? `URGENT: Eat ${name} (HP=${Math.round(healthNow)}/20, food=${foodNow}/20)`
+            : "Eat " + name,
           { action: "use", target: name },
           undefined,
-          (view.food ?? 20) < 7,
+          urgentEat,
+          "survival",
         );
       else if (
         view.heldItem === name &&
-        !(
-          isActiveBuild &&
-          (name.endsWith("_pickaxe") ||
-            name.endsWith("_shovel") ||
-            name.endsWith("_axe") ||
-            name.endsWith("_sword"))
-        )
+        (name === "water_bucket" ||
+          name === "lava_bucket" ||
+          name === "ender_pearl" ||
+          name === "flint_and_steel" ||
+          name === "fishing_rod" ||
+          name === "spyglass" ||
+          name === "firework_rocket" ||
+          name === "wind_charge" ||
+          name === "bone_meal" ||
+          name === "splash_potion" ||
+          name === "lingering_potion" ||
+          name === "experience_bottle" ||
+          name === "snowball" ||
+          name === "egg" ||
+          name === "goat_horn" ||
+          name === "writable_book" ||
+          name === "written_book" ||
+          name === "map" ||
+          name === "filled_map" ||
+          name === "shears")
       )
         act("use:" + name, "Use held " + name, { action: "use", target: name });
       if (params.discard === true && item === name && available(name) >= count)
@@ -812,7 +1063,19 @@ export function buildDecisionMenu(
       if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
       if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
       if (isActiveBuild && neededMaterials.size > 0 && recipe.item !== item) {
+        const isEmergencyCombatCraft =
+          hasDanger &&
+          (recipe.item === "shield" ||
+            recipe.item === "arrow" ||
+            recipe.item === "bow" ||
+            recipe.item === "bread" ||
+            recipe.item.endsWith("_sword") ||
+            recipe.item.endsWith("_helmet") ||
+            recipe.item.endsWith("_chestplate") ||
+            recipe.item.endsWith("_leggings") ||
+            recipe.item.endsWith("_boots"));
         const isBuildRelevant =
+          isEmergencyCombatCraft ||
           neededMaterials.has(recipe.item) ||
           recipe.item === "crafting_table" ||
           recipe.item === "stick" ||
@@ -1061,6 +1324,76 @@ export function buildDecisionMenu(
         );
         const choice = actions.get(id);
         if (choice) choice.continuation = run.slice(1);
+      }
+    }
+
+    // Reach-Sphere Rapid Batch Placement: during active construction, let Cerebellum rapid-place
+    // up to 24 stocked, supported blueprint cells currently inside the bot's legal 4.5m reach sphere
+    // in one high-throughput burst (5x-10x faster than single-row slow-turn stepping).
+    if (isActiveBuild) {
+      const reachableBuildChoices: ActionChoice[] = [];
+      for (const choice of actions.values()) {
+        if (
+          !choice.id.startsWith("place:") ||
+          choice.operation.kind !== "act" ||
+          choice.operation.params.action !== "place" ||
+          !choice.target
+        ) {
+          continue;
+        }
+        const cellPos = choice.target.pos;
+        if (cellPos.equals(view.position.floored())) continue;
+        if (cellPos.offset(0.5, 0.5, 0.5).distanceTo(view.position) <= 4.5) {
+          reachableBuildChoices.push(choice);
+        }
+      }
+      if (reachableBuildChoices.length >= 2) {
+        reachableBuildChoices.sort(
+          (a, b) =>
+            a.target!.pos.y - b.target!.pos.y ||
+            a.target!.pos.distanceTo(view.position) - b.target!.pos.distanceTo(view.position),
+        );
+        const budget = new Map<string, number>();
+        const batch: ActionChoice[] = [];
+        for (const c of reachableBuildChoices) {
+          if (batch.length >= 24) break;
+          if (c.operation.kind !== "act" || !c.operation.params.target) continue;
+          const mat = c.operation.params.target;
+          const remainingStock = budget.has(mat) ? budget.get(mat)! : Math.max(0, available(mat));
+          if (remainingStock <= 0) continue;
+          budget.set(mat, remainingStock - 1);
+          batch.push(c);
+        }
+        if (batch.length >= 2) {
+          // Only emit `build_sphere` when it strictly improves over a single-axis `row:`
+          // (spans >1 axis, mixes materials, or batches more cells than the longest single row).
+          const xs = new Set(batch.map((c) => c.target!.pos.x)).size;
+          const ys = new Set(batch.map((c) => c.target!.pos.y)).size;
+          const zs = new Set(batch.map((c) => c.target!.pos.z)).size;
+          const mats = new Set(
+            batch.map((c) => (c.operation.kind === "act" ? c.operation.params.target : "")),
+          ).size;
+          const spansMultiAxis = [xs > 1, ys > 1, zs > 1].filter(Boolean).length >= 2;
+          const longestRowLen = [...actions.values()]
+            .filter((c) => c.id.startsWith("row:") && c.continuation)
+            .reduce((max, c) => Math.max(max, 1 + (c.continuation?.length ?? 0)), 0);
+          if (spansMultiAxis || mats > 1 || batch.length > longestRowLen) {
+            const first = batch[0]!;
+            if (first.operation.kind === "act") {
+              const sphereId = `build_sphere:${batch.length}`;
+              act(
+                sphereId,
+                `Rapid-place ${batch.length} reachable blueprint blocks within 4.5m reach (bottom-up)`,
+                first.operation.params,
+                first.target,
+                false,
+                "assignment_primary",
+              );
+              const sphereChoice = actions.get(sphereId);
+              if (sphereChoice) sphereChoice.continuation = batch.slice(1);
+            }
+          }
+        }
       }
     }
   }

@@ -257,3 +257,46 @@ export async function smoothLookAt(
   const { yaw, pitch } = lookAnglesToward(eyePos, targetPos);
   await smoothLookAngles(bot, yaw, pitch, options);
 }
+
+/**
+ * Programmatic-precision 1-tick aim (`force = true`) reserved strictly for time-critical
+ * execution modes: combat strikes, ballistic arrow release, shield facing, fireball deflection,
+ * MLG fall-save placement, and high-throughput reach-sphere block placement.
+ * Social, companion, and ambient gaze continue using smooth `HeadKinematics` / `smoothLookAt`.
+ */
+export async function aimAnglesImmediate(
+  bot: Bot,
+  yaw: number,
+  pitch: number,
+): Promise<void> {
+  if (!bot.entity || typeof bot.look !== "function") return;
+  await Promise.resolve(bot.look(yaw, clampPitch(pitch), true)).catch(() => {});
+}
+
+/** Programmatic-precision 1-tick world aim toward `targetPos`. */
+export async function aimImmediate(bot: Bot, targetPos: Vec3): Promise<void> {
+  if (!bot.entity || typeof bot.look !== "function") return;
+  const eyePos = bot.entity.position.offset(0, 1.62, 0);
+  const { yaw, pitch } = lookAnglesToward(eyePos, targetPos);
+  await aimAnglesImmediate(bot, yaw, pitch);
+}
+
+/** Waits for a single Minecraft physics tick (with 90ms fallback when running against mock bots). */
+export async function waitOnePhysicsTick(bot: Bot): Promise<void> {
+  if (typeof bot.once !== "function") {
+    await delay(55);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      bot.off("physicsTick", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 90);
+    bot.once("physicsTick", finish);
+  });
+}

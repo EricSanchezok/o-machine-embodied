@@ -19,7 +19,9 @@ const ALERT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/warden\.(?:roar|sonic_boom|heartbeat|angry)|ravager\.roar|wither\.spawn/, "dangerous mob sound"],
   [/enderman\.(?:scream|stare)/, "aggravated enderman"],
   [/phantom\.swoop|spider\.ambient|zombie\.ambient|skeleton\.ambient|drowned\.ambient|pillager\.ambient/, "hostile mob sound"],
-  [/player\.hurt|shield\.block/, "hurt or shield impact"],
+  [/item\.shield\.break/, "shield broke"],
+  [/shield\.block/, "shield blocked"],
+  [/player\.hurt/, "player hurt"],
   [/block\..+\.break/, "block broken"],
 ];
 

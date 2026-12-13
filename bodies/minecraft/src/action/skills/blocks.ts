@@ -31,30 +31,11 @@ import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { isWildTreeLog } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
 import { syncInventoryWithServer } from "../inventory_resync.js";
-import { smoothLookAngles } from "../kinematics.js";
+import { aimAnglesImmediate, waitOnePhysicsTick } from "../kinematics.js";
 import type { UnreachableBlocks } from "../reachability.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
-
-async function waitOnePhysicsTick(bot: Bot): Promise<void> {
-  if (typeof bot.once !== "function") {
-    await delay(55);
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      bot.off("physicsTick", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, 90);
-    bot.once("physicsTick", finish);
-  });
-}
 
 export interface BlockActionOutcome {
   ok: boolean;
@@ -400,8 +381,8 @@ export async function placeBlockAtPosition(
 
   if (underfoot) {
     if (!bot.entity.onGround || !bot.entity.position.floored().equals(floored)) return false;
-    // Aim smoothly downward toward the support block while grounded so jump apex exposes the placement cell.
-    await smoothLookAngles(bot, bot.entity.yaw, -Math.PI / 2, { speed: "snappy", isCancelled });
+    // 1-tick programmatic-precision downward aim before pillar jump.
+    await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
     if (isCancelled() || !bot.entity.onGround || !bot.entity.position.floored().equals(floored)) {
       return false;
     }
@@ -428,11 +409,8 @@ export async function placeBlockAtPosition(
       return false;
     }
     if (lookAngles) {
-      await smoothLookAngles(bot, lookAngles.yaw, lookAngles.pitch, {
-        speed: "purposeful",
-        isCancelled,
-      });
-      // Flush updated look packet to Paper on a physics tick before sending block placement!
+      // 1-tick programmatic-precision placement orientation + 1-tick flush to Paper 1.21.4.
+      await aimAnglesImmediate(bot, lookAngles.yaw, lookAngles.pitch);
       await waitOnePhysicsTick(bot);
     }
     const secondBlockNow = second ? bot.blockAt(second) : null;

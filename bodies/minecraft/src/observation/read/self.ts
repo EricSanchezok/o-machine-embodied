@@ -158,3 +158,69 @@ export function readSelf(bot: Bot, store: ObservationStore) {
     store.redactor,
   ) as Record<string, unknown>;
 }
+
+export interface DecodedStatusEffect {
+  name: string;
+  amplifier: number;
+  duration_s: number;
+}
+
+export interface SelfCombatVitals {
+  absorption: number;
+  on_fire: boolean;
+  freezing: boolean;
+  ticks_frozen: number;
+  using_item: boolean;
+  active_effects: DecodedStatusEffect[];
+}
+
+/**
+ * Decodes active status effects, absorption hearts, on-fire/freezing metadata, and item-use state
+ * directly from live Mineflayer self entity metadata + registry without extra polling.
+ */
+export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
+  const entity = bot.entity as (Bot["entity"] & {
+    effects?: Record<number | string, { id?: number; amplifier?: number; duration?: number }>;
+  }) | null;
+  const metaKeys = bot.registry?.entitiesByName?.player?.metadataKeys ?? [];
+  const meta = entity?.metadata ?? [];
+  const sharedFlagsIdx = metaKeys.indexOf("shared_flags");
+  const absorptionIdx = metaKeys.indexOf("player_absorption");
+  const frozenIdx = metaKeys.indexOf("ticks_frozen");
+  const sharedFlags = sharedFlagsIdx >= 0 ? Number(meta[sharedFlagsIdx] ?? 0) : 0;
+  const absorption = absorptionIdx >= 0 ? Number(meta[absorptionIdx] ?? 0) : 0;
+  const ticksFrozen = frozenIdx >= 0 ? Number(meta[frozenIdx] ?? 0) : 0;
+
+  const effectsRegistry = (bot.registry as unknown as {
+    effects?: Record<number, { name?: string } | undefined>;
+  })?.effects;
+  const rawEffects = (entity?.effects ?? {}) as Record<
+    string,
+    { id?: number; amplifier?: number; duration?: number } | undefined
+  >;
+  const active_effects: DecodedStatusEffect[] = [];
+  for (const [key, eff] of Object.entries(rawEffects)) {
+    if (!eff) continue;
+    const id = typeof eff.id === "number" ? eff.id : Number(key);
+    const rawName = effectsRegistry?.[id]?.name ?? `effect_${id}`;
+    // Normalize camelCase / PascalCase registry names (e.g. `FireResistance` -> `fire_resistance`).
+    const normalizedName = rawName
+      .replace(/^minecraft:/, "")
+      .replace(/([a-z])([A-Z])/g, "$1_$2")
+      .toLowerCase();
+    active_effects.push({
+      name: normalizedName,
+      amplifier: Number(eff.amplifier ?? 0),
+      duration_s: Math.max(0, Math.round(Number(eff.duration ?? 0) / 20)),
+    });
+  }
+
+  return {
+    absorption: Number.isFinite(absorption) ? Number(absorption.toFixed(1)) : 0,
+    on_fire: (sharedFlags & 0x01) !== 0,
+    freezing: ticksFrozen > 0,
+    ticks_frozen: ticksFrozen,
+    using_item: Boolean(bot.usingHeldItem),
+    active_effects,
+  };
+}

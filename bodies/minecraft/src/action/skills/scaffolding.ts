@@ -22,8 +22,9 @@ import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { isGravityBlock, PREFERRED_SCAFFOLD_MATERIALS } from "../../knowledge/placement.js";
 import { readCarriedItems } from "../../observation/read/inventory.js";
 import type { UnreachableBlocks } from "../reachability.js";
-import { mineTargetBlock, placeBlockAtPosition, type BlockActionOutcome } from "./blocks.js";
+import { mineTargetBlock, type BlockActionOutcome } from "./blocks.js";
 import { navigateToGoal } from "./navigation.js";
+import { pillarUp, safeDescend } from "./traversal.js";
 
 const { goals } = pathfinderPkg;
 
@@ -208,28 +209,18 @@ export async function executeScaffoldClimb(
     }
   }
 
-  const maxSteps = Math.min(8, Math.max(1, options.maxSteps ?? 4));
-  let placed = 0;
-  for (let step = 0; step < maxSteps; step++) {
-    if (options.isCancelled() || !bot.entity) break;
-    const feet = bot.entity.position.floored();
-    if (feet.y >= desiredStandY) break;
-    if (options.solidBlueprintCells.has(scaffoldCoordKey(feet))) break;
-
-    const ok = await placeBlockAtPosition(
-      bot,
-      feet,
-      material,
-      options.isCancelled,
-      undefined,
-      {},
-      options.markProgress,
-    );
-    if (!ok) break;
-    options.scaffoldCells.add(scaffoldCoordKey(feet));
-    options.onScaffoldChanged?.();
-    placed++;
-  }
+  const { placed, finalFeet: nowFeet } = await pillarUp(bot, {
+    material,
+    targetStandY: desiredStandY,
+    maxSteps: options.maxSteps ?? 4,
+    forbiddenCells: options.solidBlueprintCells,
+    isCancelled: options.isCancelled,
+    markProgress: options.markProgress,
+    onBlockPlaced: (placedPos) => {
+      options.scaffoldCells.add(scaffoldCoordKey(placedPos));
+      options.onScaffoldChanged?.();
+    },
+  });
 
   if (placed === 0) {
     return {
@@ -237,7 +228,6 @@ export async function executeScaffoldClimb(
       summary: `Could not place temporary ${material} scaffold at (${climbColumn.x},${climbColumn.y},${climbColumn.z}).`,
     };
   }
-  const nowFeet = bot.entity.position.floored();
   return {
     ok: true,
     summary: `Placed ${placed} temporary ${material} scaffold block(s); now at (${nowFeet.x},${nowFeet.y},${nowFeet.z}).`,
@@ -296,10 +286,12 @@ export async function executeScaffoldClear(
   }
 
   const maxSteps = Math.min(6, Math.max(1, options.maxSteps ?? 3));
+  const startHealth = bot.health ?? 20;
   let cleared = 0;
 
   for (const entry of ordered) {
     if (cleared >= maxSteps || options.isCancelled() || !bot.entity) break;
+    if ((bot.health ?? 20) < startHealth - 0.5) break;
     const live = bot.blockAt(entry.pos);
     if (!live || isAirBlock(live.name)) {
       options.scaffoldCells.delete(entry.key);
@@ -360,55 +352,16 @@ export async function executeScaffoldClear(
       markProgress: options.markProgress,
       isCancelled: options.isCancelled,
     });
-    // If perched on a finished upper roof/spire (>3 blocks above remaining scaffolds), locate a
-    // nearby walkable lower landing pad (e.g. balcony or ground outside the roof eave) and perform
-    // a controlled non-destructive descent before retrying teardown.
+    // If perched on a finished upper roof/spire (>3 blocks above remaining scaffolds), delegate
+    // to Tier-0 `safeDescend` (prefers 0-HP step-down or MLG water bucket drop-and-scoop!).
     if (!res.ok && !options.isCancelled() && bot.entity && bot.entity.position.y > entry.pos.y + 3) {
-      const botPos = bot.entity.position.floored();
-      const landings: Array<{ pos: Vec3; score: number }> = [];
-      for (let dx = -6; dx <= 6; dx++) {
-        for (let dz = -6; dz <= 6; dz++) {
-          for (let y = botPos.y - 2; y >= Math.max(entry.pos.y - 2, botPos.y - 8); y--) {
-            const p = new Vec3(botPos.x + dx, y, botPos.z + dz);
-            const feet = bot.blockAt(p);
-            const head = bot.blockAt(p.offset(0, 1, 0));
-            const floor = bot.blockAt(p.offset(0, -1, 0));
-            if (
-              feet?.boundingBox === "empty" &&
-              head?.boundingBox === "empty" &&
-              floor?.boundingBox === "block" &&
-              !floor.name.endsWith("_wall") &&
-              !floor.name.endsWith("_fence")
-            ) {
-              // Require an unobstructed vertical air column from `y` up to `botPos.y` so we never
-              // pick indoor cells sealed underneath a solid roof.
-              let openDropShaft = true;
-              for (let cy = y + 2; cy <= botPos.y; cy++) {
-                if (bot.blockAt(new Vec3(p.x, cy, p.z))?.boundingBox !== "empty") {
-                  openDropShaft = false;
-                  break;
-                }
-              }
-              if (!openDropShaft) continue;
-              const distToScaffold = p.distanceTo(entry.pos);
-              const distFromBot = Math.hypot(dx, dz);
-              landings.push({ pos: p, score: distFromBot * 1.4 + distToScaffold * 0.6 });
-              break;
-            }
-          }
-        }
-      }
-      landings.sort((a, b) => a.score - b.score);
-
-      const safeMaxDrop = Math.min(8, Math.max(3, Math.floor((bot.health ?? 20) - 4) + 3));
-      for (const landing of landings.slice(0, 4)) {
-        const reached = await navigateToGoal(
-          bot,
-          new goals.GoalBlock(landing.pos.x, landing.pos.y, landing.pos.z),
-          { maxDropDown: safeMaxDrop, timeoutMs: 4_500, isCancelled: options.isCancelled },
-        );
-        if (reached || (bot.entity && bot.entity.position.y <= entry.pos.y + 3)) break;
-      }
+      await safeDescend(bot, {
+        targetY: entry.pos.y,
+        preferNear: entry.pos,
+        searchRadius: 6,
+        isCancelled: options.isCancelled,
+        markProgress: options.markProgress,
+      });
       if (!options.isCancelled() && bot.entity) {
         options.unreachable.clear();
         res = await mineTargetBlock(bot, {

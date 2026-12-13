@@ -211,17 +211,23 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
               "window",
               "look",
               "defend",
+              "extinguish",
+              "consume",
+              "equip_gear",
+              "recover_corpse",
+              "aid_heal",
             ],
-            description: "Atomic physical action to execute.",
+            description:
+              "Atomic physical action to execute. Includes combat/survival actions: 'defend' (melee/ranged burst against hostile), 'extinguish' (put out fire or step off hazard), 'consume' (eat golden_apple / drink potion or milk_bucket even at full hunger), 'equip_gear' (equip best armor & totem/shield), 'recover_corpse' (travel to last death site, sweep drops, and re-equip), and 'aid_heal' (splash healing potion or toss food to an injured teammate).",
           },
           target: {
             type: "string",
             description:
-              "Block, entity, recipe output or item name. For a container transfer, supply the item name here.",
+              "Block, entity, recipe output or item name. For a container transfer or 'consume', supply the item name here.",
           },
           player: {
             type: "string",
-            description: "Teammate username (for action='give' or action='move_to').",
+            description: "Teammate username (for action='give', action='move_to', or action='aid_heal').",
           },
           pos: {
             type: "object",

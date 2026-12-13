@@ -2,8 +2,8 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { equipBestArmorAndShield } from "../src/action/skills/inventory_ops.js";
-import { escapeLava } from "../src/action/skills/navigation.js";
+import { syncCombatEquipment } from "../src/action/skills/loadout.js";
+import { escapeLava } from "../src/action/skills/survival.js";
 import { friendlyCrouchNod } from "../src/action/skills/social.js";
 
 describe("interrupted motor work", () => {
@@ -44,7 +44,7 @@ describe("interrupted motor work", () => {
       inventory: { slots: [], items: () => [{ name: "iron_helmet" }, { name: "iron_boots" }] },
       equip,
     } as unknown as Bot;
-    await expect(equipBestArmorAndShield(bot, () => cancelled)).rejects.toThrow("interrupted");
+    await expect(syncCombatEquipment(bot, () => cancelled)).rejects.toThrow("interrupted");
     expect(equip).toHaveBeenCalledTimes(1);
   });
 

@@ -9,7 +9,14 @@ import type { Bot } from "mineflayer";
 
 /** A container's last 36 player slots map to inventory slots 9–44. Do not count both copies. */
 export function readPlayerSlots(bot: Bot) {
-  const slots = bot.inventory.slots.slice();
+  const rawSlots = bot.inventory?.slots;
+  const slots = Array.isArray(rawSlots) ? rawSlots.slice() : new Array(46).fill(null);
+  if (!Array.isArray(rawSlots) && typeof bot.inventory?.items === "function") {
+    const items = bot.inventory.items();
+    for (let i = 0; i < items.length && 9 + i < 45; i++) {
+      slots[9 + i] = items[i];
+    }
+  }
   const window = bot.currentWindow;
   if (
     window &&
@@ -44,12 +51,12 @@ export function readCarriedItems(bot: Bot) {
 /** An accepted slot update takes precedence over predictions in Mineflayer's open window. */
 export function readInventory(
   bot: Bot,
-  record: InventoryRecord,
+  record?: InventoryRecord,
   serverRegistries?: ServerItemRegistries,
 ) {
   const registry = getMinecraftRegistry(bot);
   const slots = Array.from(readPlayerSlots(bot), (raw, slot) => {
-    const known = record.player.get(slot);
+    const known = record?.player.get(slot);
     if (known !== undefined) return structuredClone(known);
     const item = extractItemRichInfo(raw, registry, Infinity, serverRegistries);
     if (item) item.slot = slot;

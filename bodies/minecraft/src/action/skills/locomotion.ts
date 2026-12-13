@@ -33,6 +33,7 @@ import {
   computeChunkSafeTravelRelay,
   normalizeDoorWaypoints,
 } from "./navigation.js";
+import { planRetreatWaypoint } from "./traversal.js";
 
 export interface MotionControls {
   gait: string;
@@ -81,7 +82,7 @@ function findNearestPartnerState(bot: Bot): PartnerSpatialState | null {
           isMoving: false,
           isSneaking: Boolean(
             (ent as { crouching?: boolean }).crouching ||
-              ((ent as { metadata?: unknown[] }).metadata?.[0] as number | undefined) === 0x02,
+              ((Number((ent as { metadata?: unknown[] }).metadata?.[0] ?? 0) & 0x02) !== 0),
           ),
           heldItem: (ent as { heldItem?: { name?: string } }).heldItem?.name ?? null,
         },
@@ -192,41 +193,6 @@ function pickLookaheadWaypoint(
     }
   }
   return lookahead ?? nearest;
-}
-
-/**
- * Selects a pathfindable retreat destination `safeDistance` away from `threatPos` using a fan
- * of escape bearings so `away` routes around walls/corners instead of backing blindly into a wall.
- */
-function planRetreatWaypoint(
-  bot: Bot,
-  here: Vec3,
-  threatPos: Vec3,
-  movements: ReturnType<typeof buildDoorAwareMovements>,
-  safeDistance: number,
-): Vec3 | null {
-  const awayX = here.x - threatPos.x;
-  const awayZ = here.z - threatPos.z;
-  const len = Math.hypot(awayX, awayZ) || 1;
-  const baseAngle = Math.atan2(awayZ / len, awayX / len);
-
-  const fanOffsets = [0, 0.55, -0.55, 1.15, -1.15, 1.75, -1.75];
-  for (const offset of fanOffsets) {
-    const dir = baseAngle + offset;
-    const goalX = Math.floor(here.x + Math.cos(dir) * safeDistance);
-    const goalZ = Math.floor(here.z + Math.sin(dir) * safeDistance);
-    const route = bot.pathfinder.getPathTo(
-      movements as unknown as pathfinder.Movements,
-      new pathfinder.goals.GoalXZ(goalX, goalZ),
-      24,
-    );
-    if (route.path.length > 0) {
-      normalizeDoorWaypoints(bot, route.path);
-      const chosen = pickLookaheadWaypoint(bot, here, route.path);
-      if (chosen) return chosen;
-    }
-  }
-  return null;
 }
 
 function applyMovementControls(
@@ -590,7 +556,21 @@ export async function moveContinuously(
             allowDig: false,
           });
           if (mode === "away") {
-            waypoint = planRetreatWaypoint(bot, here, destination.pos, movements, safeAwayDistance);
+            const retreatTarget = planRetreatWaypoint(bot, here, [{ pos: destination.pos }], {
+              movements,
+              desiredDistance: safeAwayDistance,
+            });
+            if (retreatTarget) {
+              const route = bot.pathfinder.getPathTo(
+                movements as unknown as pathfinder.Movements,
+                new pathfinder.goals.GoalNear(retreatTarget.x, retreatTarget.y, retreatTarget.z, 1),
+                20,
+              );
+              normalizeDoorWaypoints(bot, route.path);
+              waypoint = pickLookaheadWaypoint(bot, here, route.path) ?? retreatTarget;
+            } else {
+              waypoint = null;
+            }
           } else {
             const end = here.plus(step).floored();
             const goal =

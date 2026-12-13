@@ -366,7 +366,7 @@ describe("Company, ownership and coordination", () => {
     v.health = 3;
     v.food = 4;
     const { actions } = buildDecisionMenu(v);
-    expect(actions.has("evade:9")).toBe(true);
+    expect(actions.has("evade")).toBe(true);
     expect(actions.get("eat:cooked_beef")?.urgent).toBe(true);
   });
   it("31 a neutral animal supplies no defence option", () => {
@@ -474,7 +474,7 @@ describe("Company, ownership and coordination", () => {
     // Survival actions (evade/defend/eat) remain available even under `allowed: ["hold"]`,
     // while non-survival actions (`follow`, `mine`, `explore`) and unsolicited `share` stay suppressed.
     expect(m.actions.has("hold_position")).toBe(true);
-    expect(m.actions.has("evade:9")).toBe(true);
+    expect(m.actions.has("evade")).toBe(true);
     expect(m.actions.has("defend:9")).toBe(true);
     expect(m.actions.has("follow:Eric")).toBe(false);
     expect(m.actions.has("explore:N")).toBe(false);

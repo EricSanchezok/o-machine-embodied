@@ -1,9 +1,17 @@
 import type { Bot } from "mineflayer";
 import type { BodyArbiter } from "../../action/arbiter.js";
-import { startAscent } from "../../action/skills/navigation.js";
+import {
+  executeMlgFallSave,
+  startAscent,
+  startImminentShieldBrace,
+} from "../../action/skills/survival.js";
 import { readBodyVolume, readBreathing } from "../../observation/read/self.js";
 import type { ObservationStore } from "../../observation/record/store.js";
-import { projectReflexInput } from "../../projection/reflex.js";
+import {
+  projectFallCushionInput,
+  projectImminentImpactBraceInput,
+  projectReflexInput,
+} from "../../projection/reflex.js";
 
 // ~2s oxygen margin before drowning damage starts, covering 1–8 block ascents and 1s drowning cadence.
 const CRITICAL_AIR_TICKS = 40;
@@ -11,12 +19,19 @@ const MAX_SAMPLE_AGE_MS = 1_500;
 const NO_PROGRESS_MS = 500;
 const MAX_ASCENT_MS = 4_000;
 const RETRY_COOLDOWN_MS = 1_500;
+const FALL_CUSHION_COOLDOWN_MS = 1_200;
+const SHIELD_BRACE_COOLDOWN_MS = 900;
 
 interface Ascent {
   started: number;
   progress: number;
   y: number;
   release: (outcome: string) => void;
+}
+
+interface ActiveBrace {
+  release: (outcome: string) => void;
+  expiresAtMs: number;
 }
 
 /**
@@ -99,8 +114,6 @@ export class BreathingReflex {
       }
       return;
     }
-    // When actively drowning (`airTicks <= 0`), air no longer decreases further (`0 -> 0`),
-    // so do not require `fallingAir === true` to trigger rescue.
     const activelyDrowning = airTicks !== null && airTicks <= 0;
     if (now < this.retryBlockedUntilMs || (!input.fallingAir && !activelyDrowning) || input.rising) {
       return;
@@ -109,6 +122,117 @@ export class BreathingReflex {
     if (release) {
       this.waitingForAir = null;
       this.ascent = { release, started: now, progress: now, y: volume.y };
+    }
+  }
+}
+
+/**
+ * Bounded System-0 Local Protection Coordinator (Decision 1A):
+ * Strictly restricts local preemption to 3 pure-physics millisecond life-preservation reflexes
+ * that a 300ms-RTT remote controller physically cannot beat:
+ * 1. `FallCushionReflex`: Lethal high fall (>5m, <360ms to impact) -> 1-tick MLG water/block + instant scoop.
+ * 2. `ImminentImpactBraceReflex`: Swelling creeper (<=4.6m) or inbound projectile (ETA <=350ms) -> <=650ms offhand shield brace, auto-release.
+ * 3. `BreathingReflex`: Imminent drowning with clear vertical ascent.
+ *
+ * Zero routing, attacking, or tactical lock-in; strictly respects `allowsLocalProtection`.
+ */
+export class LocalProtectionCoordinator {
+  private readonly breathing: BreathingReflex;
+  private fallPeakY: number | null = null;
+  private fallCushionCooldownUntilMs = 0;
+  private fallSaveInFlight = false;
+  private activeBrace: ActiveBrace | null = null;
+  private braceCooldownUntilMs = 0;
+
+  constructor(
+    private readonly arbiter: BodyArbiter,
+    private readonly store: ObservationStore,
+    private readonly onTemporaryBlockPlaced?: (pos: import("vec3").Vec3) => void,
+  ) {
+    this.breathing = new BreathingReflex(arbiter, store);
+  }
+
+  update(bot: Bot, now = Date.now()): void {
+    const { arbiter, store } = this;
+    const entity = bot.entity;
+
+    // Track airborne fall apex cleanly for exact drop-height estimation.
+    if (!entity || entity.onGround || (entity as { isInWater?: boolean }).isInWater || bot.health <= 0) {
+      this.fallPeakY = null;
+    } else {
+      const y = entity.position.y;
+      if (this.fallPeakY === null || y > this.fallPeakY) {
+        this.fallPeakY = y;
+      }
+    }
+
+    // Release expired shield brace cleanly.
+    if (this.activeBrace) {
+      if (!arbiter.isReflexActive() || !arbiter.control.allowsLocalProtection || !entity || bot.health <= 0) {
+        this.activeBrace.release("cancelled");
+        this.activeBrace = null;
+      } else if (now >= this.activeBrace.expiresAtMs) {
+        this.activeBrace.release("braced");
+        this.activeBrace = null;
+        this.braceCooldownUntilMs = now + SHIELD_BRACE_COOLDOWN_MS;
+      } else {
+        return;
+      }
+    }
+
+    if (!entity || bot.health <= 0 || !arbiter.control.allowsLocalProtection) {
+      this.breathing.update(bot, now);
+      return;
+    }
+
+    // 1. Lethal High-Fall MLG Cushion Reflex (highest urgency).
+    if (!this.fallSaveInFlight && !arbiter.isReflexActive() && now >= this.fallCushionCooldownUntilMs) {
+      const fallInput = projectFallCushionInput(bot, this.fallPeakY);
+      if (fallInput.triggered && fallInput.landingGroundPos) {
+        let cancelled = false;
+        const release = arbiter.startReflex(bot, "mlg_fall_cushion", () => () => {
+          cancelled = true;
+        });
+        if (release) {
+          this.fallSaveInFlight = true;
+          this.fallCushionCooldownUntilMs = now + FALL_CUSHION_COOLDOWN_MS;
+          const landingGroundPos = fallInput.landingGroundPos;
+          void executeMlgFallSave(bot, {
+            landingGroundPos,
+            isCancelled: () => cancelled,
+            onTemporaryBlockPlaced: this.onTemporaryBlockPlaced,
+          })
+            .catch(() => {})
+            .finally(() => {
+              this.fallSaveInFlight = false;
+              if (!cancelled) release("landed");
+            });
+          return;
+        }
+      }
+    }
+
+    // 2. Imminent Blast / Projectile Millisecond Shield Brace Reflex (<=650ms, zero movement hijack).
+    if (!this.fallSaveInFlight && !arbiter.isReflexActive() && now >= this.braceCooldownUntilMs) {
+      const braceInput = projectImminentImpactBraceInput(bot, store, now);
+      if (braceInput.triggered && braceInput.facePos) {
+        const facePos = braceInput.facePos;
+        const holdMs = Math.min(650, Math.max(300, braceInput.holdMs ?? 550));
+        const release = arbiter.startReflex(
+          bot,
+          `shield_brace:${braceInput.reason ?? "impact"}`,
+          () => startImminentShieldBrace(bot, facePos),
+        );
+        if (release) {
+          this.activeBrace = { release, expiresAtMs: now + holdMs };
+          return;
+        }
+      }
+    }
+
+    // 3. Drowning Ascent Reflex.
+    if (!this.fallSaveInFlight) {
+      this.breathing.update(bot, now);
     }
   }
 }

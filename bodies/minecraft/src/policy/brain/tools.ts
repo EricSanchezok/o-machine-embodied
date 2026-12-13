@@ -41,6 +41,10 @@ import { readServerOverview } from "../../observation/read/server.js";
 import { readWorldSnapshot } from "../../observation/read/snapshot.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import {
+  projectLastDeathSummary,
+  projectThreats,
+} from "../../projection/perception_frame.js";
+import {
   renderBlueprintAsciiSummary,
   renderBlueprintPreviewPng,
 } from "../../observation/view/blueprint_preview.js";
@@ -105,6 +109,11 @@ const VALID_ACTION_NAMES = new Set<AtomicActionName>([
   "window",
   "look",
   "defend",
+  "extinguish",
+  "consume",
+  "equip_gear",
+  "recover_corpse",
+  "aid_heal",
 ]);
 
 /**
@@ -379,23 +388,23 @@ export async function dispatchMinecraftTool(
           weather: snapshot.connected ? snapshot.weather : "unknown",
           biome: snapshot.connected ? snapshot.biome : "unknown",
           health: bot.health ?? null,
+          ...(snapshot.connected && snapshot.absorption > 0 ? { absorption: snapshot.absorption } : {}),
           food: bot.food ?? null,
           saturation: snapshot.connected ? snapshot.saturation : null,
           oxygen: snapshot.connected ? snapshot.oxygen : null,
+          ...(snapshot.connected && snapshot.onFire ? { on_fire: true } : {}),
+          ...(snapshot.connected && snapshot.activeEffects.length > 0
+            ? { active_effects: snapshot.activeEffects }
+            : {}),
+          ...(snapshot.connected && snapshot.shieldCooldownMs > 0
+            ? { shield_cooldown_ms: snapshot.shieldCooldownMs }
+            : {}),
           breathing: snapshot.connected ? snapshot.breathing : null,
           hazards: snapshot.connected ? snapshot.hazards : [],
-          threats: snapshot.connected
-            ? snapshot.hostiles.slice(0, 6).map((h) => ({
-                ref: h.ref,
-                name: h.name,
-                ...(h.display_name ? { display_name: h.display_name } : {}),
-                distance_m: Number(h.distance.toFixed(1)),
-                relative_dir: h.relative_dir,
-                is_ranged: h.is_ranged,
-                is_neutral: h.is_neutral,
-                near_player: h.near_player,
-              }))
-            : [],
+          threats: snapshot.connected ? projectThreats(snapshot.hostiles, 6) : [],
+          ...(snapshot.connected && snapshot.companionUnderAttack
+            ? { companion_under_attack: snapshot.companionUnderAttack }
+            : {}),
           held_item: snapshot.connected ? snapshot.heldItem : (bot.heldItem?.name ?? null),
           offhand_item: snapshot.connected ? snapshot.offhandItem : null,
           armor: snapshot.connected ? snapshot.armorEquipped : [],
@@ -403,7 +412,7 @@ export async function dispatchMinecraftTool(
           best_pickaxe: snapshot.connected ? snapshot.bestPickaxe : null,
           free_slots: snapshot.connected ? snapshot.freeSlots : null,
           open_window: snapshot.connected ? snapshot.openWindowTitle : null,
-          inventory: readInventory(bot, store.inventory, store.getServerItemRegistries()).totals,
+          inventory: snapshot.connected ? snapshot.inventoryCounts : {},
           ...overview,
           respawn_point: respawnLandmark
             ? {
@@ -412,7 +421,9 @@ export async function dispatchMinecraftTool(
                 z: respawnLandmark.pos.z,
               }
             : null,
-          last_death: store.lastDeath,
+          last_death: snapshot.connected && snapshot.lastDeath
+            ? projectLastDeathSummary(snapshot.lastDeath)
+            : store.lastDeath,
           project: host.project.summary(),
           known_containers: knownContainers,
           hud,
@@ -610,6 +621,17 @@ export async function dispatchMinecraftTool(
         let receipt: ReturnType<MinecraftToolHost["project"]["submit"]> | undefined;
         let receiptSettled = false;
         let outcome: Awaited<ReturnType<typeof executeAtomicAction>>;
+        // Combat & self-preservation actions MUST NOT self-cancel when taking 1 tick of combat damage!
+        const cancelOnDamage = ![
+          "defend",
+          "extinguish",
+          "consume",
+          "equip_gear",
+          "recover_corpse",
+          "aid_heal",
+          "use",
+          "dismount",
+        ].includes(action);
         try {
           outcome = await host.getArbiter().runBrainAction(
             bot,
@@ -634,7 +656,10 @@ export async function dispatchMinecraftTool(
                 onCue: (text) => host.pushCue(text),
                 onGiftTossed: () => host.notifyGiftTossed(),
               }),
-            () => cancelToken.isCancelled || bot.health < health || observed.world !== world,
+            () =>
+              cancelToken.isCancelled ||
+              (cancelOnDamage && bot.health < health) ||
+              observed.world !== world,
           );
         } catch (error) {
           if (receipt && !receiptSettled) {

@@ -2,6 +2,7 @@
 import { type ActiveExecution, BodyControl, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { isNonInterruptibleOptionId } from "../shared/actions.js";
 
 interface Execution {
   owner: "reflex" | "brain" | "cerebellum";
@@ -15,21 +16,6 @@ export interface CerebellumTaskContext {
   isCancelled: () => boolean;
   markProgress: () => void;
   finish: (ok: boolean, detail: string) => void;
-}
-
-function isWindowOwningAction(actionId: string): boolean {
-  return (
-    actionId.startsWith("craft:") ||
-    actionId.startsWith("smelt:") ||
-    actionId.startsWith("check:") ||
-    actionId.startsWith("collect_output:") ||
-    actionId.startsWith("inspect:") ||
-    actionId.startsWith("store:") ||
-    actionId.startsWith("take:") ||
-    actionId.startsWith("brain:craft") ||
-    actionId.startsWith("brain:smelt") ||
-    actionId.startsWith("brain:chest")
-  );
 }
 
 function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
@@ -124,15 +110,17 @@ export class BodyArbiter {
     return {
       action_id: id,
       elapsed_ms: now - action.startedAtMs,
-      interruptible: action.owner === "cerebellum" && !id.startsWith("eat:"),
+      interruptible: action.owner === "cerebellum" && !isNonInterruptibleOptionId(id),
       stalled:
         action.owner === "cerebellum" && !stationary && now - action.lastProgressAtMs > 12_000,
     };
   }
 
   private begin(bot: Bot, owner: Execution["owner"], actionId: string): Execution {
-    const previousId = this.current?.actionId ?? null;
-    const closeWindow = previousId !== null && isWindowOwningAction(previousId);
+    const continuingExplicitWindowClick = actionId.startsWith("window:");
+    // Close any orphaned GUI window (chest, furnace, crafting, villager, enchanting, anvil, etc.)
+    // when preempting unless the incoming action is explicitly operating on that open window.
+    const closeWindow = Boolean(bot.currentWindow) && !continuingExplicitWindowClick;
     this.stopAll(bot, { closeWindow });
     if (owner !== "cerebellum") this.control.invalidate();
     const now = unixNowMs();
@@ -164,7 +152,8 @@ export class BodyArbiter {
     }
 
     const shouldCloseWindow =
-      options.closeWindow === true || (previousId !== null && isWindowOwningAction(previousId));
+      options.closeWindow === true ||
+      (Boolean(bot?.currentWindow) && previousId !== null && !previousId.startsWith("window:"));
     clearActuators(bot, shouldCloseWindow);
   }
 
@@ -235,7 +224,7 @@ export class BodyArbiter {
         const cancelled = Boolean(externalCancelled?.());
         this.current = null;
         this.control.invalidate();
-        clearActuators(bot, cancelled && isWindowOwningAction(execution.actionId));
+        clearActuators(bot, cancelled && Boolean(bot.currentWindow) && !execution.actionId.startsWith("brain:window"));
       }
     }
   }
@@ -257,7 +246,7 @@ export class BodyArbiter {
     const finish = (ok: boolean, detail: string) => {
       if (this.current !== action) return;
       this.current = null;
-      clearActuators(bot, !ok && isWindowOwningAction(action.actionId));
+      clearActuators(bot, !ok && Boolean(bot.currentWindow) && !action.actionId.startsWith("window:"));
       options.onFinished(ok, detail);
     };
     void task({ isCancelled, markProgress, finish }).catch((error) =>

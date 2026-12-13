@@ -159,6 +159,37 @@ export function isSmeltableInFurnaceType(furnaceBlockName: string, inputName: st
   return getSmeltOutput(inputName) !== null;
 }
 
+/** Single-source arrow ammunition item names for bows and crossbows. */
+export const ARROW_ITEM_NAMES: ReadonlySet<string> = new Set([
+  "arrow",
+  "spectral_arrow",
+  "tipped_arrow",
+]);
+
+function selectBestSafeFoodName(
+  candidateNames: Iterable<string>,
+  bot: Bot | null,
+  exclude?: ReadonlySet<string>,
+): string | null {
+  const registry = getMinecraftRegistry(bot);
+  const foodsByName = registry.foodsByName as Record<
+    string,
+    { name: string; effectiveQuality?: number } | undefined
+  >;
+  let bestFood: { name: string; score: number } | null = null;
+  for (const name of candidateNames) {
+    if (UNSAFE_AUTONOMOUS_FOODS.has(name)) continue;
+    if (exclude?.has(name)) continue;
+    const definition = foodsByName[name];
+    if (!definition) continue;
+    const score = definition.effectiveQuality ?? 1;
+    if (!bestFood || score > bestFood.score) {
+      bestFood = { name, score };
+    }
+  }
+  return bestFood?.name ?? null;
+}
+
 /**
  * Returns the highest-effective-quality safe food item carried in inventory, using
  * `minecraft-data`'s complete food table dynamically. Optional `exclude` allows skipping
@@ -169,23 +200,11 @@ export function findBestSafeFood(
   items: readonly { name: string }[] = bot.inventory.items(),
   exclude?: ReadonlySet<string>,
 ): string | null {
-  const registry = getMinecraftRegistry(bot);
-  const foodsByName = registry.foodsByName as Record<
-    string,
-    { name: string; effectiveQuality?: number } | undefined
-  >;
-  let bestFood: { name: string; score: number } | null = null;
-  for (const item of items) {
-    if (UNSAFE_AUTONOMOUS_FOODS.has(item.name)) continue;
-    if (exclude?.has(item.name)) continue;
-    const definition = foodsByName[item.name];
-    if (!definition) continue;
-    const score = definition.effectiveQuality ?? 1;
-    if (!bestFood || score > bestFood.score) {
-      bestFood = { name: item.name, score };
-    }
-  }
-  return bestFood?.name ?? null;
+  return selectBestSafeFoodName(
+    items.map((item) => item.name),
+    bot,
+    exclude,
+  );
 }
 
 /**
@@ -197,24 +216,11 @@ export function pickBestSafeFoodFromCounts(
   counts: Readonly<Record<string, number>>,
   reserve?: Readonly<Record<string, number>>,
 ): string | null {
-  const registry = getMinecraftRegistry(null);
-  const foodsByName = registry.foodsByName as Record<
-    string,
-    { name: string; effectiveQuality?: number } | undefined
-  >;
-  let bestFood: { name: string; score: number } | null = null;
+  const availableNames: string[] = [];
   for (const [name, total] of Object.entries(counts)) {
-    const available = total - (reserve?.[name] ?? 0);
-    if (available <= 0) continue;
-    if (UNSAFE_AUTONOMOUS_FOODS.has(name)) continue;
-    const definition = foodsByName[name];
-    if (!definition) continue;
-    const score = definition.effectiveQuality ?? 1;
-    if (!bestFood || score > bestFood.score) {
-      bestFood = { name, score };
-    }
+    if (total - (reserve?.[name] ?? 0) > 0) availableNames.push(name);
   }
-  return bestFood?.name ?? null;
+  return selectBestSafeFoodName(availableNames, null);
 }
 
 export function isEdibleItem(bot: Bot, itemName: string): boolean {

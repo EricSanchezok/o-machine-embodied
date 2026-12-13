@@ -14,12 +14,12 @@ import { Vec3 } from "vec3";
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
 import { isEdibleItem } from "../../knowledge/items.js";
 import { summarizeOpenWindow } from "../../observation/read/scans.js";
-import { countInventoryItem, getArmorTierRank } from "../../observation/read/sensors.js";
+import { countInventoryItem } from "../../observation/read/sensors.js";
 import { readSight } from "../../observation/read/sight.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import { delay } from "../../shared/timing.js";
 import { syncInventoryWithServer } from "../inventory_resync.js";
-import { smoothLookAt } from "../kinematics.js";
+import { smoothLookAt, waitOnePhysicsTick } from "../kinematics.js";
 import type { BlockActionOutcome } from "./blocks.js";
 import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
@@ -29,87 +29,12 @@ function checkInventoryOpActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check the inventory before retrying.");
 }
 
-async function waitOnePhysicsTick(bot: Bot): Promise<void> {
-  if (typeof bot.once !== "function") {
-    await delay(55);
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      bot.off("physicsTick", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, 90);
-    bot.once("physicsTick", finish);
-  });
-}
-
-const ARMOR_EQUIPMENT_SLOTS: Array<{
-  slotIndex: number;
-  suffix: string;
-  destination: "head" | "torso" | "legs" | "feet";
-}> = [
-  { slotIndex: 5, suffix: "_helmet", destination: "head" },
-  { slotIndex: 6, suffix: "_chestplate", destination: "torso" },
-  { slotIndex: 7, suffix: "_leggings", destination: "legs" },
-  { slotIndex: 8, suffix: "_boots", destination: "feet" },
-];
-
-/**
- * Equips the best available armor pieces and off-hand shield from inventory, recording ONLY items
- * whose `bot.equip(...)` call genuinely succeeded.
- */
-export async function equipBestArmorAndShield(
-  bot: Bot,
-  isCancelled: () => boolean,
-): Promise<string[]> {
-  const newlyEquipped: string[] = [];
-  const inventoryItems = bot.inventory.items();
-
-  for (const { slotIndex, suffix, destination } of ARMOR_EQUIPMENT_SLOTS) {
-    const equippedItem = bot.inventory.slots[slotIndex];
-    const equippedRank = equippedItem ? getArmorTierRank(equippedItem.name) : 0;
-    const bestUpgrade = inventoryItems
-      .filter((item) => item.name.endsWith(suffix) && getArmorTierRank(item.name) > equippedRank)
-      .sort((a, b) => getArmorTierRank(b.name) - getArmorTierRank(a.name))[0];
-    if (bestUpgrade) {
-      checkInventoryOpActive(isCancelled);
-      try {
-        await bot.equip(bestUpgrade, destination);
-        newlyEquipped.push(bestUpgrade.name);
-      } catch {
-        // Skip failed armor piece without falsely recording it as equipped.
-      }
-    }
-  }
-
-  const offhandItem = bot.inventory.slots[45];
-  if (!offhandItem || offhandItem.name !== "shield") {
-    const shieldItem = inventoryItems.find((item) => item.name === "shield");
-    if (shieldItem) {
-      checkInventoryOpActive(isCancelled);
-      try {
-        await bot.equip(shieldItem, "off-hand");
-        newlyEquipped.push("shield");
-      } catch {
-        // Skip failed shield equip without falsely recording it.
-      }
-    }
-  }
-
-  return newlyEquipped;
-}
-
 function hasTossPathHazard(bot: Bot, from: Vec3, to: Vec3): boolean {
   const mid = from.plus(to).scaled(0.5).floored();
   const atMid = bot.blockAt(mid);
   const belowMid = bot.blockAt(mid.offset(0, -1, 0));
   if (atMid && HAZARD_BLOCK_NAMES.has(atMid.name)) return true;
-  if (belowMid && (belowMid.name === "lava" || belowMid.name === "fire" || belowMid.name === "cactus")) {
+  if (belowMid && HAZARD_BLOCK_NAMES.has(belowMid.name)) {
     return true;
   }
   return false;

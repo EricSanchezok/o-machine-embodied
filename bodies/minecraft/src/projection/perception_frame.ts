@@ -271,9 +271,14 @@ function formatWorldSnapshotToFrame(
       weather: view.weather,
       light_level: view.lightLevel,
       health: view.health,
+      ...(view.absorption > 0 ? { absorption: view.absorption } : {}),
       food: view.food,
       saturation: view.saturation,
       oxygen: view.oxygen,
+      ...(view.onFire ? { on_fire: true } : {}),
+      ...(view.freezing ? { freezing: true } : {}),
+      ...(view.activeEffects.length > 0 ? { active_effects: view.activeEffects } : {}),
+      ...(view.shieldCooldownMs > 0 ? { shield_cooldown_ms: view.shieldCooldownMs } : {}),
       breathing: view.breathing,
       velocity: view.velocity,
       movement: metadata.movement,
@@ -289,6 +294,7 @@ function formatWorldSnapshotToFrame(
       best_pickaxe: view.bestPickaxe,
       best_weapon: view.bestWeapon,
       has_ranged_bow: view.hasRangedBow,
+      ...(view.combatConsumables.length > 0 ? { combat_consumables: view.combatConsumables } : {}),
       torches: view.torchesCount,
       free_slots: view.freeSlots,
       inventory: view.inventoryCounts,
@@ -297,16 +303,19 @@ function formatWorldSnapshotToFrame(
     },
     players: view.players,
     online_players: view.onlinePlayers,
-    threats: view.hostiles.slice(0, 6).map((hostile) => ({
-      ref: hostile.ref,
-      name: hostile.name,
-      ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
-      distance_m: Number(hostile.distance.toFixed(1)),
-      relative_dir: hostile.relative_dir,
-      is_ranged: hostile.is_ranged,
-      is_neutral: hostile.is_neutral,
-      near_player: hostile.near_player,
-    })),
+    threats: projectThreats(view.hostiles, 6),
+    ...(view.incomingProjectiles.length > 0
+      ? {
+          incoming_projectiles: view.incomingProjectiles.slice(0, 4).map((p) => ({
+            name: p.name,
+            target: p.target,
+            eta_ms: p.eta_ms,
+            distance_m: p.distance_m,
+          })),
+        }
+      : {}),
+    ...(view.companionUnderAttack ? { companion_under_attack: view.companionUnderAttack } : {}),
+    ...(view.lastDeath ? { last_death: projectLastDeathSummary(view.lastDeath) } : {}),
     drops: view.drops.slice(0, 6),
     surroundings: {
       scenery: {
@@ -451,4 +460,42 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
       suppress_confidence_escalation: true,
     };
   return frame;
+}
+
+export function projectThreats(
+  hostiles: ConnectedWorldSnapshot["hostiles"],
+  limit = 6,
+) {
+  return hostiles.slice(0, limit).map((hostile) => ({
+    ref: hostile.ref,
+    id: hostile.id,
+    name: hostile.name,
+    ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
+    distance_m: Number(hostile.distance.toFixed(1)),
+    relative_dir: hostile.relative_dir,
+    has_los: hostile.has_los,
+    is_ranged: hostile.is_ranged,
+    is_neutral: hostile.is_neutral,
+    ...(hostile.is_provoked ? { is_provoked: true } : {}),
+    ...(hostile.is_swelling ? { is_swelling: true, swell_elapsed_ms: hostile.swell_elapsed_ms } : {}),
+    ...(hostile.is_charging_ranged ? { is_charging_ranged: true } : {}),
+    ...(hostile.has_axe ? { has_axe: true } : {}),
+    near_player: hostile.near_player,
+    ...(hostile.targeting_player ? { targeting_player: hostile.targeting_player } : {}),
+  }));
+}
+
+export function projectLastDeathSummary(
+  lastDeath: ConnectedWorldSnapshot["lastDeath"],
+) {
+  if (!lastDeath) return null;
+  return {
+    dimension: lastDeath.dimension,
+    pos: { x: lastDeath.pos.x, y: lastDeath.pos.y, z: lastDeath.pos.z },
+    distance_m: lastDeath.distance_m,
+    despawn_eta_s: lastDeath.despawn_eta_s,
+    missing_items_count: lastDeath.missing_items_count,
+    ...(lastDeath.cause ? { cause: lastDeath.cause } : {}),
+    inventory: lastDeath.inventory,
+  };
 }

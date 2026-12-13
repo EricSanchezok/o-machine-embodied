@@ -43,9 +43,10 @@ import { ChatIngest } from "../observation/ingest/chat.js";
 import { attachPacketIngest } from "../observation/ingest/packets.js";
 import { attachWorldEventIngest } from "../observation/ingest/world_events.js";
 import { listedPlayerNames } from "../observation/read/entities.js";
+import { readInventory } from "../observation/read/inventory.js";
 import { detectBiomeName } from "../observation/read/sensors.js";
 import { readServerOverview } from "../observation/read/server.js";
-import { readWorldSnapshot } from "../observation/read/snapshot.js";
+import { evaluateActiveDanger, readWorldSnapshot } from "../observation/read/snapshot.js";
 import { ObservationStore } from "../observation/record/store.js";
 import {
   startPrismarineViewer,
@@ -61,7 +62,7 @@ import {
 import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
 import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_history.js";
 import { canContinueActionStep, verifyActionPreflight } from "../policy/cerebellum/preflight.js";
-import { BreathingReflex } from "../policy/reflex/reflex.js";
+import { LocalProtectionCoordinator } from "../policy/reflex/reflex.js";
 import { projectBrainView } from "../projection/brain_view.js";
 import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
@@ -155,16 +156,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     });
     const onSalientStimulus = (
       stimulus: import("../observation/record/store.js").SalientStimulus,
-    ) => {
-      const bot = this.session.getBot();
-      const glanced = this.attention.onStimulus(stimulus, bot);
-      if (glanced && bot?.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {
-        this.startIdleGlanceStepper(bot);
-      }
-      if (stimulus.urgency === "alert") {
-        void this.emitPerceptionIfReady();
-      }
-    };
+    ) => this.handleSalientStimulus(stimulus);
     this.chatIngest = new ChatIngest(this.observationStore, this.redactor, {
       isAuthHandshakeInProgress: () => this.session.isAuthHandshakeInProgress(),
       getActivePartner: () =>
@@ -790,10 +782,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       assignmentParams["build_revision"] !== undefined ||
       assignmentParams["destination"] !== undefined ||
       (allowedList !== null && allowedList.length > 0 && allowedList.every((k) => k === "hold"));
-    const hasDanger =
-      snapshot.connected &&
-      (snapshot.hostiles.some((h) => !h.is_neutral && h.distance <= 14) ||
-        snapshot.hazards.some((h) => h !== "in_water" && h !== "dark_area_needs_torch"));
+    const hasDanger = snapshot.connected && evaluateActiveDanger(snapshot).hasDanger;
     this.cerebellum.setAmbientContext({
       allowAmbientDrift: !isPinnedHold && !hasDanger,
       hasDanger,
@@ -915,9 +904,54 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
   }
 
+  private handleSalientStimulus(
+    stimulus: import("../observation/record/store.js").SalientStimulus,
+  ): void {
+    const bot = this.session.getBot();
+    const glanced = this.attention.onStimulus(stimulus, bot);
+    if (glanced && bot?.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {
+      this.startIdleGlanceStepper(bot);
+    }
+    if (stimulus.urgency === "alert") {
+      void this.emitPerceptionIfReady();
+    }
+  }
+
+  private reconcileKeepInventoryAfterRespawn(bot: Bot): void {
+    const death = this.observationStore.lastDeath;
+    if (!death || death.recovered || !bot.entity) return;
+    const expectedEntries = Object.entries(death.inventory);
+    // Never mark an empty death snapshot as `keepInventory` (otherwise we would erase `last_death`!).
+    if (expectedEntries.length === 0) return;
+    const inv = readInventory(bot, this.observationStore.inventory);
+    const totalNow: Record<string, number> = { ...inv.totals };
+    for (const piece of inv.armor) totalNow[piece.name] = (totalNow[piece.name] ?? 0) + 1;
+    if (inv.offhand) totalNow[inv.offhand.name] = (totalNow[inv.offhand.name] ?? 0) + inv.offhand.count;
+    let missing = 0;
+    for (const [name, expectedCount] of expectedEntries) {
+      if ((totalNow[name] ?? 0) < expectedCount) {
+        missing += expectedCount - (totalNow[name] ?? 0);
+      }
+    }
+    if (missing === 0) {
+      death.recovered = true;
+      this.observationStore.worldRecord.removeLandmark("last_death");
+      this.project.remember(this.observationStore);
+    }
+  }
+
   private wireBotHooks(bot: Bot): void {
     this.detachAllHooks(false);
-    const reflex = new BreathingReflex(this.arbiter, this.observationStore);
+    const reflex = new LocalProtectionCoordinator(
+      this.arbiter,
+      this.observationStore,
+      (tempPos) => {
+        if (this.blueprints.getActive()) {
+          this.blueprints.recordScaffoldCell(tempPos);
+          this.project.saveDesign(this.blueprints);
+        }
+      },
+    );
     let queued = false;
     const schedule = () => {
       if (queued) return;
@@ -934,15 +968,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           });
       });
     };
-    const recordDeath = () => {
-      this.cerebellum.stop(bot);
-      queueMicrotask(() => {
-        if (this.session.getBot() === bot) this.project.remember(this.observationStore);
-      });
-    };
-    bot.on("death", recordDeath);
     this.checkBreathing = schedule;
-    const timer = setInterval(schedule, 250);
+    // Run S0 local protection on 20Hz `physicsTick` (50ms) for WAN-accurate MLG falls & shield bracing,
+    // with a 100ms fallback timer for environments where physicsTick is paused.
+    const timer = setInterval(schedule, 100);
+    const onPhysicsTick = () => schedule();
+    bot.on("physicsTick", onPhysicsTick);
     const onRespawn = () => {
       this.control.invalidate();
       this.cerebellum.stop(bot);
@@ -953,6 +984,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           this.handleWorldTransition(bot);
         }
       });
+      // Reconcile `keepInventory` after respawn inventory packets settle so we never chase an empty corpse.
+      setTimeout(() => {
+        if (this.session.getBot() === bot) {
+          this.reconcileKeepInventoryAfterRespawn(bot);
+        }
+      }, 650);
       schedule();
     };
     bot._client.on("respawn", onRespawn);
@@ -960,20 +997,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       attachDoorNavigationHelper(bot),
       () => {
         clearInterval(timer);
+        bot.off("physicsTick", onPhysicsTick);
         this.checkBreathing = undefined;
-        bot.off("death", recordDeath);
         bot._client.off("respawn", onRespawn);
       },
       this.chatIngest.attach(bot),
       attachWorldEventIngest(bot, this.observationStore, {
         onBodyUpdate: schedule,
-        onSalientStimulus: (stimulus) => {
-          const glanced = this.attention.onStimulus(stimulus, bot);
-          if (glanced && bot.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {
-            this.startIdleGlanceStepper(bot);
-          }
-          if (stimulus.urgency === "alert") void this.emitPerceptionIfReady();
-        },
+        onSalientStimulus: (stimulus) => this.handleSalientStimulus(stimulus),
         onObservedChange: () => {
           void this.emitPerceptionIfReady();
         },
@@ -983,6 +1014,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         onDeath: () => {
           this.cerebellum.stop(bot);
           this.control.invalidate();
+          this.project.remember(this.observationStore);
           this.reporter.reportDeath();
         },
       }),
