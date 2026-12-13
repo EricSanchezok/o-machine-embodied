@@ -9,12 +9,15 @@
  */
 
 import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
 
-import type { ServerRecipeRecord } from "../../knowledge/recipes.js";
+import { estimateMaterials } from "../../knowledge/materials.js";
+import { searchAllRecipes, type ServerRecipeRecord } from "../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { readCarriedItems } from "../../observation/read/inventory.js";
 import { delay } from "../../shared/timing.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../inventory_resync.js";
+import { findNearbyPlacement, placeBlockAtPosition } from "./blocks.js";
 import { approachBlockWithinReach } from "./navigation.js";
 
 function checkCraftingActive(isCancelled: () => boolean): void {
@@ -313,7 +316,9 @@ async function assemblePlanBatchesInWindow(
 
 /**
  * Crafts ANY valid Minecraft recipe (`batches` iterations) using 2x2 inventory or a single open
- * `crafting_table` window, supporting vanilla, mixed-wood/tag, and server-declared recipes.
+ * `crafting_table` window, supporting vanilla, mixed-wood/tag, server-declared recipes, optional
+ * topological recursive crafting of missing intermediate ingredients, and optional automatic
+ * placement of a carried/craftable `crafting_table` when needed for 3x3 recipes.
  */
 export async function craftRecipeBatches(
   bot: Bot,
@@ -326,19 +331,85 @@ export async function craftRecipeBatches(
     serverRecipes?: readonly ServerRecipeRecord[];
     itemTags?: ReadonlyMap<string, readonly string[]>;
     markProgress?: () => void;
+    recursive?: boolean;
+    allowPlaceTable?: boolean;
+    onTemporaryBlockPlaced?: (pos: Vec3) => void;
   } = {},
-): Promise<{ crafted: number; delta: number; total: number }> {
+): Promise<{ crafted: number; delta: number; total: number; steps_executed?: string[] }> {
   const registry = getMinecraftRegistry(bot);
   const itemDefinition = registry.itemsByName[itemName];
   if (!itemDefinition) {
     throw new Error(`Unknown item '${itemName}'`);
   }
 
+  if (
+    bot.currentWindow &&
+    bot.currentWindow.type === "minecraft:crafting" &&
+    !bot.currentWindow.selectedItem &&
+    !bot.inventory.selectedItem
+  ) {
+    bot.closeWindow(bot.currentWindow);
+    await waitForWindowSlotSync(bot, 0, 120);
+  }
   if (bot.currentWindow || bot.inventory.selectedItem) {
     throw new Error("Close the current window and empty the cursor before crafting.");
   }
 
   checkCraftingActive(isCancelled);
+
+  // Recursive topological prerequisite expansion (e.g. `oak_log -> oak_planks -> oak_stairs`).
+  if (options.recursive && !ingredients) {
+    const invCounts: Record<string, number> = {};
+    for (const item of readCarriedItems(bot)) {
+      invCounts[item.name] = (invCounts[item.name] ?? 0) + item.count;
+    }
+    const { results } = searchAllRecipes(bot, options.serverRecipes ?? [], {
+      inventoryCounts: invCounts,
+      detail: true,
+      limit: Number.MAX_SAFE_INTEGER,
+      hasNearbyCraftingTable: true,
+      itemTags: options.itemTags,
+    });
+    const sampleRecipe = results.find((r) => r.item === itemName && !r.unresolved);
+    const goalCount = Math.max(1, batches) * Math.max(1, sampleRecipe?.result_count ?? 1);
+    const plan = estimateMaterials(
+      { [itemName]: goalCount },
+      invCounts,
+      {},
+      results,
+      new Map(),
+      [],
+    );
+    const allStepsCraftable =
+      Object.keys(plan.missing).length === 0 &&
+      plan.steps.length > 1 &&
+      plan.steps.length <= 10 &&
+      plan.steps.every((s) => s.station !== "furnace");
+    if (allStepsCraftable) {
+      const executed: string[] = [];
+      for (let i = 0; i < plan.steps.length - 1; i++) {
+        const step = plan.steps[i]!;
+        checkCraftingActive(isCancelled);
+        await craftRecipeBatches(bot, step.item, step.batches, isCancelled, onSubmitted, undefined, {
+          ...options,
+          recursive: false,
+        });
+        executed.push(`${step.item}x${step.output}`);
+      }
+      const finalStep = plan.steps[plan.steps.length - 1]!;
+      const finalRes = await craftRecipeBatches(
+        bot,
+        finalStep.item,
+        finalStep.batches,
+        isCancelled,
+        onSubmitted,
+        undefined,
+        { ...options, recursive: false },
+      );
+      executed.push(`${finalStep.item}x${finalRes.delta}`);
+      return { ...finalRes, steps_executed: executed };
+    }
+  }
 
   const matchMineflayerRecipe = (candidates: ReturnType<Bot["recipesFor"]>) =>
     candidates.find((candidate) => {
@@ -368,7 +439,12 @@ export async function craftRecipeBatches(
 
   // 2. Try 3x3 crafting table Mineflayer recipes if not craftable in 2x2.
   if (!plan) {
-    craftingTableBlock = await approachCraftingTable(bot, isCancelled);
+    craftingTableBlock = await ensureCraftingTableAvailable(bot, isCancelled, {
+      allowPlaceTable: options.allowPlaceTable && itemName !== "crafting_table",
+      onSubmitted,
+      markProgress: options.markProgress,
+      onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
+    });
     if (craftingTableBlock) {
       const tableRecipes = bot.recipesFor(itemDefinition.id, null, 1, craftingTableBlock);
       const chosenTable = matchMineflayerRecipe(tableRecipes);
@@ -386,7 +462,12 @@ export async function craftRecipeBatches(
       const built = buildPlanFromServerRecipe(bot, serverRecipe, options.itemTags);
       if (!built) continue;
       if (built.requiresTable && !craftingTableBlock) {
-        craftingTableBlock = await approachCraftingTable(bot, isCancelled);
+        craftingTableBlock = await ensureCraftingTableAvailable(bot, isCancelled, {
+          allowPlaceTable: options.allowPlaceTable && itemName !== "crafting_table",
+          onSubmitted,
+          markProgress: options.markProgress,
+          onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
+        });
         if (!craftingTableBlock) continue;
       }
       plan = built;
@@ -447,6 +528,50 @@ export async function craftRecipeBatches(
     delta,
     total: countAfter,
   };
+}
+
+async function ensureCraftingTableAvailable(
+  bot: Bot,
+  isCancelled: () => boolean,
+  options: {
+    allowPlaceTable?: boolean;
+    onSubmitted?: () => void;
+    markProgress?: () => void;
+    onTemporaryBlockPlaced?: (pos: Vec3) => void;
+  },
+) {
+  const existing = await approachCraftingTable(bot, isCancelled);
+  if (existing || !options.allowPlaceTable || isCancelled() || !bot.entity) {
+    return existing;
+  }
+  const hasTableItem = readCarriedItems(bot).some((item) => item.name === "crafting_table");
+  if (!hasTableItem) {
+    // Attempt to craft a crafting_table in 2x2 if we carry >= 4 planks.
+    try {
+      await craftRecipeBatches(bot, "crafting_table", 1, isCancelled, options.onSubmitted, undefined, {
+        recursive: false,
+        allowPlaceTable: false,
+        markProgress: options.markProgress,
+      });
+    } catch {
+      return null;
+    }
+  }
+  const site = findNearbyPlacement(bot, "crafting_table");
+  if (!site) return null;
+  const placed = await placeBlockAtPosition(
+    bot,
+    site,
+    "crafting_table",
+    isCancelled,
+    options.onSubmitted,
+    {},
+    options.markProgress,
+  );
+  if (!placed) return null;
+  options.onTemporaryBlockPlaced?.(site);
+  const current = bot.blockAt(site);
+  return current?.name === "crafting_table" ? current : null;
 }
 
 async function approachCraftingTable(bot: Bot, isCancelled: () => boolean) {

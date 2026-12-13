@@ -51,6 +51,8 @@ export interface AtomicActionContext {
     from: { x: number; y: number; z: number },
     to: { x: number; y: number; z: number },
   ) => void;
+  onTemporaryBlockPlaced?: (pos: Vec3) => void;
+  allowContainerDemolition?: boolean;
   targetChanged?: () => boolean;
 }
 
@@ -309,7 +311,21 @@ export async function executeAtomicAction(
         isCancelled,
       });
 
-    case "mine":
+    case "mine": {
+      if (params.mode === "clear" && params.pos && !context.allowContainerDemolition) {
+        const targetCell = floorPos(params.pos);
+        const liveBlock = bot.blockAt(targetCell);
+        if (liveBlock && (isContainerBlock(liveBlock.name) || isFurnaceBlock(liveBlock.name))) {
+          const remembered = worldRecord.getContainerAt(targetCell);
+          const knownEmpty = Boolean(remembered && Object.keys(remembered.items).length === 0);
+          if (!knownEmpty) {
+            return {
+              ok: false,
+              summary: `Refusing to break ${liveBlock.name} at (${targetCell.x}, ${targetCell.y}, ${targetCell.z}) because its contents are ${remembered ? "non-empty" : "uninspected"}. Inspect and empty it first (or set allow_container_demolition=true).`,
+            };
+          }
+        }
+      }
       return mineTargetBlock(bot, {
         target: params.target,
         pos: params.pos,
@@ -320,6 +336,7 @@ export async function executeAtomicAction(
         unreachable,
         isCancelled,
       });
+    }
 
     case "place": {
       const itemName = params.target?.trim();
@@ -368,6 +385,7 @@ export async function executeAtomicAction(
         context.onSubmitted,
         params.properties,
         markProgress,
+        params.expected_block,
       );
       if (!placed) {
         return {
@@ -407,15 +425,19 @@ export async function executeAtomicAction(
           serverRecipes: store?.serverRecipes.list(),
           itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
           markProgress,
+          recursive: params.recursive ?? !params.ingredients,
+          allowPlaceTable: true,
+          onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
         },
       );
       context.onCue?.(`Crafted ${itemName} (+${result.delta}, total=${result.total})`);
       return {
-        ok: result.crafted === batches,
-        summary: `Crafted ${itemName} (${result.crafted} batch(es), +${result.delta}, inventory total=${result.total}).`,
+        ok: result.crafted > 0,
+        summary: `Crafted ${itemName} (${result.crafted}/${batches} batch(es), +${result.delta}, inventory total=${result.total}).`,
         data: {
           item: itemName,
           batches: result.crafted,
+          requested_batches: batches,
           delta: result.delta,
           total: result.total,
         },

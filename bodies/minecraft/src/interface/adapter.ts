@@ -457,6 +457,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         worldRecord: this.observationStore.worldRecord,
         unreachable: this.unreachableBlocks,
         store: this.observationStore,
+        blueprints: this.blueprints,
+        reserve: (this.assignment?.params?.reserve as Record<string, number> | undefined) ?? undefined,
+        allowContainerDemolition: this.assignment?.params?.allow_container_demolition === true,
+        saveDesign: () => this.project.saveDesign(this.blueprints),
         matches: (target) => this.matches(bot, target),
         submit: (params, id) => this.project.submit(bot, params, id),
         canContinue: (step) =>

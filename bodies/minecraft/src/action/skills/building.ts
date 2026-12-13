@@ -1,239 +1,151 @@
-/** Declarative designs. No site selection, inventory mutation or movement. */
+/**
+ * Action Skill (`action/skills/building.ts`) — Stateful active blueprint manager, unbounded
+ * multi-sector progress evaluator, persistent temporary scaffold ledger, and pre-build linter hook.
+ *
+ * Uses `knowledge/placement.ts` as the single source of truth for `supported` and blockstate
+ * verification (identical to `action/skills/blocks.ts`), eliminating 16-block truncation stalls,
+ * standing-in-cell deadlocks, and wall-attached/directional block conflict loops.
+ */
+
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { z } from "zod";
 import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../knowledge/blocks.js";
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import {
+  blockToInventoryItemName,
+  matchesExpectedBlockState,
+  selectPlacementFace,
+} from "../../knowledge/placement.js";
 import { countInventoryItem } from "../../observation/read/sensors.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { BlueprintProgress } from "../../shared/actions.js";
+import { lintBlueprint, type BlueprintLintReport } from "./blueprint_linter.js";
+import {
+  compileBlueprintDesign,
+  designInputSchema,
+  type BlueprintDefinition,
+  type DesignInput,
+} from "./building_compiler.js";
+import { parseScaffoldCoordKey, scaffoldCoordKey } from "./scaffolding.js";
 
-const integer = z.number().int().min(-30000000).max(30000000);
-const coordinate = z.tuple([integer, integer, integer]);
-const relative = z.number().int().min(-4096).max(4096);
-const block = z
-  .string()
-  .regex(/^[a-z][a-z0-9_]*$/)
-  .max(96);
-const state = z.record(
-  z.string().regex(/^[a-z][a-z0-9_]*$/),
-  z.union([z.string().max(48), z.number().int(), z.boolean()]),
-);
-const cell = z
-  .object({
-    dx: relative,
-    dy: relative,
-    dz: relative,
-    block: block.optional(),
-    properties: state.optional(),
-  })
-  .strict();
-const shape = z
-  .object({
-    shape: z.enum(["box", "shell", "line", "cylinder", "ellipse"]),
-    from: coordinate,
-    to: coordinate,
-    block,
-    properties: state.optional(),
-    repeat: z.number().int().positive().max(4096).optional(),
-    step: coordinate.optional(),
-  })
-  .strict();
-const design = z
-  .object({
-    name: z.string().trim().min(1).max(48),
-    originX: integer,
-    originY: integer,
-    originZ: integer,
-    material: block.optional(),
-    voxels: z.array(cell).max(100000).optional(),
-    shapes: z.array(shape).max(8192).optional(),
-    editRevision: z.number().int().positive().optional(),
-  })
-  .strict();
-type Design = z.infer<typeof design>;
-type VoxelSpec = z.infer<typeof cell> & { block: string };
-interface BlueprintDefinition {
-  name: string;
-  origin: Vec3;
-  material?: string;
-  revision: number;
-  voxels: VoxelSpec[];
-}
-const faces = [
-  [0, -1, 0],
-  [1, 0, 0],
-  [-1, 0, 0],
-  [0, 0, 1],
-  [0, 0, -1],
-  [0, 1, 0],
-] as const;
-
-const key = (v: VoxelSpec) => [v.dx, v.dy, v.dz].join(",");
-
-const BLOCK_TO_ITEM_MAP: Record<string, string> = {
-  wall_torch: "torch",
-  soul_wall_torch: "soul_torch",
-  redstone_wall_torch: "redstone_torch",
-  redstone_wire: "redstone",
-  tripwire: "string",
-  wheat: "wheat_seeds",
-  carrots: "carrot",
-  potatoes: "potato",
-  beetroots: "beetroot_seeds",
-  cocoa: "cocoa_beans",
-  pumpkin_stem: "pumpkin_seeds",
-  melon_stem: "melon_seeds",
-};
-
-/** Maps wall-variant / crop block IDs to the actual inventory item needed to place them. */
-export function blockToInventoryItemName(blockName: string): string {
-  if (BLOCK_TO_ITEM_MAP[blockName]) return BLOCK_TO_ITEM_MAP[blockName]!;
-  if (blockName.endsWith("_wall_sign")) return blockName.replace("_wall_sign", "_sign");
-  if (blockName.endsWith("_wall_hanging_sign")) {
-    return blockName.replace("_wall_hanging_sign", "_hanging_sign");
-  }
-  if (blockName.endsWith("_wall_banner")) return blockName.replace("_wall_banner", "_banner");
-  if (blockName.endsWith("_wall_head")) return blockName.replace("_wall_head", "_head");
-  if (blockName.endsWith("_wall_skull")) return blockName.replace("_wall_skull", "_skull");
-  if (blockName.endsWith("_wall_fan")) return blockName.replace("_wall_fan", "_fan");
-  return blockName;
-}
-
-/** Later writes replace earlier cells, including intentional empty spaces. */
-function compile(bot: Bot, input: Design, base?: BlueprintDefinition) {
-  const cells = new Map(base?.voxels.map((v) => [key(v), v]));
-  const origin = new Vec3(input.originX, input.originY, input.originZ);
-  if (base && (!base.origin.equals(origin) || input.name !== base.name))
-    throw new Error("An edit must keep the design name and origin.");
-  let budget = 500000;
-  const put = (
-    dx: number,
-    dy: number,
-    dz: number,
-    name?: string,
-    properties?: VoxelSpec["properties"],
-  ) => {
-    const material = name ?? input.material;
-    if (
-      !material ||
-      !Object.hasOwn((bot.registry ?? getMinecraftRegistry(bot)).blocksByName, material)
-    )
-      throw new Error("Unknown block: " + (material ?? "missing material"));
-    const y = origin.y + dy;
-    const game = bot.game as { minY?: number; height?: number };
-    const low = game?.minY ?? -64;
-    if (
-      ![dx, dy, dz].every((n) => Number.isInteger(n) && Math.abs(n) <= 4096) ||
-      Math.abs(origin.x + dx) >= 30000000 ||
-      Math.abs(origin.z + dz) >= 30000000 ||
-      y < low ||
-      y >= low + (game?.height ?? 384)
-    )
-      throw new Error("A cell exceeds the local design or world bounds.");
-    const v = { dx, dy, dz, block: material, properties };
-    cells.set(key(v), v);
-    if (cells.size > 100000)
-      throw new Error("Split designs larger than 100000 cells into sections.");
-  };
-  for (const s of input.shapes ?? []) {
-    const [x, y, z] = s.from,
-      [u, v, w] = s.to;
-    const [sx, sy, sz] = s.step ?? [0, 0, 0];
-    const a = Math.abs(x - u),
-      b = Math.abs(y - v),
-      c = Math.abs(z - w);
-    const line = s.shape === "line";
-    const length = Math.max(1, a, b, c);
-    const copies = s.repeat ?? 1;
-    budget -= (line ? length + 1 : (a + 1) * (b + 1) * (c + 1)) * copies;
-    if (budget < 0) throw new Error("Design expansion exceeds 500000 samples. Split the design.");
-    for (let n = 0; n < copies; n++) {
-      const write = (i: number, j: number, k: number) =>
-        put(i + sx * n, j + sy * n, k + sz * n, s.block, s.properties);
-      if (line) {
-        for (let h = 0; h <= length; h++)
-          write(
-            Math.round(x + ((u - x) * h) / length),
-            Math.round(y + ((v - y) * h) / length),
-            Math.round(z + ((w - z) * h) / length),
-          );
-        continue;
-      }
-      const inside = (i: number, k: number) =>
-        ((2 * i - a) / (a + 1)) ** 2 + ((2 * k - c) / (c + 1)) ** 2 <= 1;
-      for (let i = 0; i <= a; i++)
-        for (let j = 0; j <= b; j++)
-          for (let k = 0; k <= c; k++) {
-            if (s.shape === "shell" && i && i < a && j && j < b && k && k < c) continue;
-            if (s.shape === "cylinder" || s.shape === "ellipse") {
-              if (!inside(i, k)) continue;
-              if (
-                s.shape === "ellipse" &&
-                inside(i + 1, k) &&
-                inside(i - 1, k) &&
-                inside(i, k + 1) &&
-                inside(i, k - 1)
-              )
-                continue;
-            }
-            write(Math.min(x, u) + i, Math.min(y, v) + j, Math.min(z, w) + k);
-          }
-    }
-  }
-  for (const v of input.voxels ?? []) put(v.dx, v.dy, v.dz, v.block, v.properties);
-  if (!cells.size || (!input.voxels?.length && !input.shapes?.length))
-    throw new Error("Supply at least one shape or voxel.");
-  return {
-    name: input.name,
-    origin,
-    material: input.material,
-    voxels: [...cells.values()].sort((a, b) => {
-      if (a.block === "air") return b.block === "air" ? b.dy - a.dy : -1;
-      return b.block === "air" ? 1 : a.dy - b.dy || a.dz - b.dz || a.dx - b.dx;
-    }),
-  };
-}
+export { blockToInventoryItemName } from "../../knowledge/placement.js";
+export type { BlueprintLintReport } from "./blueprint_linter.js";
+export type { BlueprintDefinition, DesignInput, VoxelSpec } from "./building_compiler.js";
 
 export class BlueprintBuilder {
   private revision = 0;
   private active: BlueprintDefinition | null = null;
+  private scaffoldCells = new Set<string>();
   private lastSurvey?: {
     plan: BlueprintDefinition;
     store: ObservationStore;
     key: string;
     progress: BlueprintProgress;
   };
-  getActive() {
+
+  getActive(): BlueprintDefinition | null {
+    this.syncActiveScaffoldCells();
     return this.active;
   }
-  clear() {
-    this.active = null;
+
+  getScaffoldCells(): Set<string> {
+    return this.scaffoldCells;
+  }
+
+  private syncActiveScaffoldCells(): void {
+    if (this.active) {
+      this.active.scaffoldCells = [...this.scaffoldCells];
+    }
+  }
+
+  recordScaffoldCell(pos: { x: number; y: number; z: number }): void {
+    this.scaffoldCells.add(scaffoldCoordKey(pos));
+    this.syncActiveScaffoldCells();
     this.lastSurvey = undefined;
   }
-  restore(bot: Bot, saved: BlueprintDefinition) {
-    const { origin, voxels, name, revision, material } = saved;
-    if (!Number.isSafeInteger(revision) || revision <= 0)
+
+  removeScaffoldCell(pos: { x: number; y: number; z: number }): void {
+    this.scaffoldCells.delete(scaffoldCoordKey(pos));
+    this.syncActiveScaffoldCells();
+    this.lastSurvey = undefined;
+  }
+
+  getSolidFootprint(): Set<string> {
+    const out = new Set<string>();
+    const plan = this.active;
+    if (!plan) return out;
+    for (const v of plan.voxels) {
+      if (v.block !== "air") {
+        out.add(
+          scaffoldCoordKey({
+            x: plan.origin.x + v.dx,
+            y: plan.origin.y + v.dy,
+            z: plan.origin.z + v.dz,
+          }),
+        );
+      }
+    }
+    return out;
+  }
+
+  invalidateSurveyCache(): void {
+    this.syncActiveScaffoldCells();
+    this.lastSurvey = undefined;
+  }
+
+  clear(): void {
+    this.active = null;
+    this.scaffoldCells.clear();
+    this.lastSurvey = undefined;
+  }
+
+  restore(bot: Bot, saved: BlueprintDefinition): void {
+    const { origin, voxels, name, revision, material, mode, scaffoldCells } = saved;
+    if (!Number.isSafeInteger(revision) || revision <= 0) {
       throw new Error("Invalid saved revision.");
-    const parsed = design.parse({
+    }
+    const parsed = designInputSchema.parse({
       originX: origin.x,
       originY: origin.y,
       originZ: origin.z,
       voxels,
       name,
       material,
+      mode,
     });
     this.revision = Math.max(this.revision, revision);
-    this.active = { ...compile(bot, parsed), revision };
+    this.scaffoldCells = new Set(Array.isArray(scaffoldCells) ? scaffoldCells : []);
+    this.active = {
+      ...compileBlueprintDesign(bot, parsed),
+      revision,
+      scaffoldCells: [...this.scaffoldCells],
+    };
+    this.lastSurvey = undefined;
   }
-  registerBlueprint(bot: Bot, params: Design) {
-    const input = design.parse(params);
-    if (input.editRevision !== undefined && input.editRevision !== this.active?.revision)
+
+  registerBlueprint(bot: Bot, params: DesignInput): BlueprintDefinition {
+    const input = designInputSchema.parse(params);
+    if (input.editRevision !== undefined && input.editRevision !== this.active?.revision) {
       throw new Error("The design changed. Inspect the current revision before editing.");
-    const compiled = compile(bot, input, input.editRevision ? this.active! : undefined);
-    this.active = { ...compiled, revision: ++this.revision };
+    }
+    const base = input.editRevision ? this.active! : undefined;
+    const compiled = compileBlueprintDesign(bot, input, base);
+    if (!base) {
+      this.scaffoldCells.clear();
+    }
+    this.active = {
+      ...compiled,
+      revision: ++this.revision,
+      scaffoldCells: [...this.scaffoldCells],
+    };
+    this.lastSurvey = undefined;
     return this.active;
   }
+
+  lintActive(bot: Bot, store?: ObservationStore): BlueprintLintReport | null {
+    if (!this.active) return null;
+    return lintBlueprint(bot, this.active, store);
+  }
+
   evaluateProgress(
     bot: Bot,
     store: ObservationStore,
@@ -253,52 +165,95 @@ export class BlueprintBuilder {
       .map(([n, c]) => `${n}:${c}`)
       .join(",");
 
-    // Cache by integer feet cell, world block version, and compact inventory totals (not float coords!).
-    const key =
+    // Prune scaffold entries that are already cleared in the live world.
+    for (const key of [...this.scaffoldCells]) {
+      const pos = parseScaffoldCoordKey(key);
+      if (!pos) {
+        this.scaffoldCells.delete(key);
+        continue;
+      }
+      const blk = bot.blockAt(pos);
+      if (blk && isAirBlock(blk.name)) {
+        this.scaffoldCells.delete(key);
+        this.syncActiveScaffoldCells();
+      }
+    }
+
+    const cacheKey =
       !page && store.channels.has("map_chunk")
-        ? `${store.connection}|${store.world}|${store.blockVersion}|${feet.x},${feet.y},${feet.z}|${invSig}`
+        ? `${store.connection}|${store.world}|${store.blockVersion}|${feet.x},${feet.y},${feet.z}|s:${this.scaffoldCells.size}|${invSig}`
         : undefined;
     if (
-      key &&
+      cacheKey &&
       this.lastSurvey?.plan === plan &&
       this.lastSurvey.store === store &&
-      this.lastSurvey.key === key
-    )
+      this.lastSurvey.key === cacheKey
+    ) {
       return this.lastSurvey.progress;
+    }
 
     const footprint = new Set<string>();
+    const solidFootprint = new Set<string>();
     const cells: BlueprintProgress["cells"] = [];
     const missing: Record<string, number> = {};
-    let placed = 0,
-      unknown = 0,
-      conflicts = 0,
-      clear = 0;
-    const local: Array<{ index: number; distance: number }> = [];
+    let placed = 0;
+    let unknown = 0;
+    let conflicts = 0;
+    let clear = 0;
+    let activeLayerY: number | null = null;
+    let nearestActionableCell: Vec3 | null = null;
+    let nearestActionableDist = Infinity;
+    let nearestUnloadedCell: Vec3 | null = null;
+    let nearestUnloadedDist = Infinity;
+    let needsScaffoldAt: Vec3 | null = null;
+    let nearestScaffoldDist = Infinity;
+    const local: Array<{ index: number; distance: number; worldY: number }> = [];
     const total = plan.voxels.length;
+
+    const isSolidSupportAt = (worldPos: Vec3) => (dx: number, dy: number, dz: number): boolean => {
+      const neighbor = bot.blockAt(worldPos.offset(dx, dy, dz));
+      return Boolean(neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name));
+    };
+
     for (let index = 0; index < total; index++) {
       const v = plan.voxels[index]!;
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
-      if (here.distanceTo(pos) <= 32) footprint.add([pos.x, pos.y, pos.z].join(","));
+      const coordStr = `${pos.x},${pos.y},${pos.z}`;
+      const dist = here.distanceTo(pos);
+      if (dist <= 64) footprint.add(coordStr);
+      if (!isAirBlock(v.block)) solidFootprint.add(coordStr);
+
       const block = bot.blockAt(pos);
       const isAir = Boolean(block && isAirBlock(block.name));
-      // Replaceable terrain (grass, fern, snow, water) counts as placeable empty for solid blocks.
       const isPlaceableSpace = Boolean(
         block && (isAir || (v.block !== "air" && REPLACEABLE_BLOCK_NAMES.has(block.name))),
       );
-      const matches =
+      const matches = Boolean(
         block &&
-        (block.name === v.block || (isAir && v.block === "air")) &&
-        (!v.properties ||
-          Object.entries(v.properties).every(
-            ([k, value]) => (block.getProperties() as Record<string, unknown>)[k] === value,
-          ));
+          matchesExpectedBlockState(
+            block.name,
+            block.getProperties() as Record<string, unknown>,
+            v.block,
+            v.properties,
+          ),
+      );
       if (matches) {
         placed++;
         continue;
       }
-      if (!block) unknown++;
-      else if (v.block === "air") clear++;
-      else if (!isPlaceableSpace) conflicts++;
+
+      if (!block) {
+        unknown++;
+        if (dist < nearestUnloadedDist) {
+          nearestUnloadedDist = dist;
+          nearestUnloadedCell = pos;
+        }
+      } else if (v.block === "air") {
+        clear++;
+      } else if (!isPlaceableSpace) {
+        conflicts++;
+      }
+
       if (
         block &&
         v.block !== "air" &&
@@ -308,19 +263,54 @@ export class BlueprintBuilder {
         const itemName = blockToInventoryItemName(v.block);
         missing[itemName] = (missing[itemName] ?? 0) + 1;
       }
+
+      if (block) {
+        if (plan.mode === "demolish") {
+          activeLayerY = activeLayerY === null ? pos.y : Math.max(activeLayerY, pos.y);
+        } else {
+          activeLayerY = activeLayerY === null ? pos.y : Math.min(activeLayerY, pos.y);
+        }
+        if (dist < nearestActionableDist) {
+          nearestActionableDist = dist;
+          nearestActionableCell = pos;
+        }
+      }
+
       if (page) {
-        if (index >= page.offset && index < page.offset + page.limit)
-          local.push({ index, distance: 0 });
-      } else if (block) {
-        const distance = here.distanceTo(pos);
-        if (distance <= 16) local.push({ index, distance });
+        if (index >= page.offset && index < page.offset + page.limit) {
+          local.push({ index, distance: 0, worldY: pos.y });
+        }
+      } else if (block && dist <= 24) {
+        local.push({ index, distance: dist, worldY: pos.y });
       }
     }
-    if (!page) local.sort((a, b) => a.distance - b.distance || a.index - b.index);
+
+    if (!page) {
+      // Order by topological layer band (bottom-up for build, top-down for demolish), then distance.
+      local.sort((a, b) => {
+        const bandA = Math.floor(a.worldY / 3);
+        const bandB = Math.floor(b.worldY / 3);
+        if (bandA !== bandB) {
+          return plan.mode === "demolish" ? bandB - bandA : bandA - bandB;
+        }
+        return a.distance - b.distance || a.index - b.index;
+      });
+    }
+
     let ready = false;
+    let hasReachableActionNow = false;
+    const bandMinY = activeLayerY ?? feet.y;
+    const bandMaxY = activeLayerY !== null ? activeLayerY + 3 : feet.y + 4;
     for (const { index } of local) {
       const v = plan.voxels[index]!;
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
+      // Enforce strict bottom-up (build) / top-down (demolish) vertical band gating so Cerebellum
+      // finishes lower floors before getting distracted by unreachable upper-story rows.
+      if (!page && activeLayerY !== null) {
+        if (plan.mode === "demolish" ? pos.y < activeLayerY - 3 : pos.y > bandMaxY) {
+          continue;
+        }
+      }
       const block = bot.blockAt(pos);
       const isAir = Boolean(block && isAirBlock(block.name));
       const isPlaceableSpace = Boolean(
@@ -333,36 +323,93 @@ export class BlueprintBuilder {
           : isPlaceableSpace
             ? "empty"
             : "conflict";
-      // Match `placeBlockAtPosition`'s support rule: any non-replaceable adjacent block provides support.
-      const supported =
-        state === "empty" &&
-        faces.some(([x, y, z]) => {
-          const neighbor = bot.blockAt(pos.offset(x, y, z));
-          return Boolean(neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name));
-        });
+      // Single-source support validation matching `placeBlockAtPosition` 1:1.
+      const faceRecord =
+        state === "empty"
+          ? selectPlacementFace(v.block, v.properties ?? {}, isSolidSupportAt(pos))
+          : null;
+      const supported = faceRecord !== null;
       const itemName = blockToInventoryItemName(v.block);
       const buildable =
         supported &&
         v.properties?.half !== "upper" &&
         v.properties?.part !== "head" &&
         countInventoryItem(bot, itemName) > 0;
+      const actionable = buildable || state === "clear" || state === "conflict";
       ready ||= buildable;
-      if (page || cells.length < 24 || buildable || state === "clear" || state === "conflict")
+
+      // Determine whether a side/bottom support face exists (visible from below up to +4y) vs
+      // top-face-only support (requires eyes above `pos.y`, i.e., `pos.y <= feet.y + 1`).
+      const hasNonTopSupport =
+        state === "empty" &&
+        selectPlacementFace(
+          v.block,
+          v.properties ?? {},
+          (dx, dy, dz) => dy !== -1 && isSolidSupportAt(pos)(dx, dy, dz),
+        ) !== null;
+      const maxReachableY =
+        state === "empty" && !hasNonTopSupport ? feet.y + 1 : feet.y + 4;
+      const verticallyReachable = pos.y <= maxReachableY;
+
+      if (actionable) {
+        if (verticallyReachable) {
+          hasReachableActionNow = true;
+        } else {
+          const dist = here.distanceTo(pos);
+          if (dist < nearestScaffoldDist) {
+            nearestScaffoldDist = dist;
+            needsScaffoldAt = pos;
+          }
+        }
+      }
+
+      // When inspecting live construction options (!page), withhold vertically unreachable cells
+      // that require scaffolding so Cerebellum picks reachable lower work or `scaffold_up` cleanly.
+      if (!page && actionable && !verticallyReachable) {
+        continue;
+      }
+
+      if (page || cells.length < 32 || buildable || state === "clear" || state === "conflict") {
         cells.push({
           index,
           pos,
           ref: store.blockRef(pos),
           expected: itemName,
+          expectedBlock: v.block,
           properties: v.properties,
           actual: block?.name ?? null,
           actualProperties: v.properties && block ? block.getProperties() : undefined,
           state,
           supported,
         });
-      if (!page && cells.length >= 80) break;
+      }
+      if (!page && cells.length >= 96) break;
     }
+    void bandMinY;
+
+    // Only request scaffold climbing when elevated cells exist AND no lower reachable work remains.
+    if (hasReachableActionNow) {
+      needsScaffoldAt = null;
+    }
+
+    // Highest temporary scaffold cell for top-down cleanup.
+    let nextScaffoldClearCell: Vec3 | null = null;
+    if (this.scaffoldCells.size > 0) {
+      let bestY = -Infinity;
+      for (const key of this.scaffoldCells) {
+        const pos = parseScaffoldCoordKey(key);
+        if (!pos) continue;
+        if (pos.y > bestY) {
+          bestY = pos.y;
+          nextScaffoldClearCell = pos;
+        }
+      }
+    }
+
+    const complete = placed === total && this.scaffoldCells.size === 0;
     const progress: BlueprintProgress = {
       name: plan.name,
+      mode: plan.mode,
       revision: plan.revision,
       origin: plan.origin.clone(),
       material: plan.material,
@@ -373,13 +420,20 @@ export class BlueprintBuilder {
       conflicts,
       clear,
       missing,
+      activeLayerY,
+      nearestActionableCell,
+      nearestUnloadedCell,
+      needsScaffoldAt,
+      scaffoldCount: this.scaffoldCells.size,
+      nextScaffoldClearCell,
       cells,
       pctDone: Math.floor((100 * placed) / total),
       readyToBuildNow: ready,
-      complete: placed === total,
+      complete,
     };
     Object.defineProperty(progress, "footprint", { value: footprint, enumerable: false });
-    this.lastSurvey = key ? { plan, store, key, progress } : undefined;
+    Object.defineProperty(progress, "solidFootprint", { value: solidFootprint, enumerable: false });
+    this.lastSurvey = cacheKey ? { plan, store, key: cacheKey, progress } : undefined;
     return progress;
   }
 }

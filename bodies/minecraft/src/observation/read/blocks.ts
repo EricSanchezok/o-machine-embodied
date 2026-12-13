@@ -10,7 +10,7 @@ import { detectBiomeName, readLight } from "./sensors.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
 import { readSight } from "./sight.js";
-import { searchRegion, segmentEntry, type Region } from "./spatial.js";
+import { pointToVec3, searchRegion, segmentEntry, type Region } from "./spatial.js";
 
 type Block = NonNullable<ReturnType<Bot["blockAt"]>>;
 interface BlockSearch extends Region {
@@ -174,7 +174,7 @@ export function scanRegion(
     if (!match) throw new Error("Use a block or container ref from a previous search.");
     const point = match.slice(1).map(Number);
     if (!point.every(Number.isSafeInteger)) throw new Error("Use a valid block ref.");
-    params = { ...params, shape: "point", center: [point[0]!, point[1]!, point[2]!] };
+    params = { ...params, shape: "point", center: { x: point[0]!, y: point[1]!, z: point[2]! } };
   }
   const region = searchRegion(params, bot.entity.position, minY, height);
   const { min, max, shape, origin } = region;
@@ -203,8 +203,8 @@ export function scanRegion(
     omitted = false;
   let matchBytes = 0;
   const cursor = new Vec3(0, 0, 0);
-  const end = params.end ? new Vec3(...params.end) : undefined;
-  const path = [origin, ...(params.path ?? []).map((p) => new Vec3(...p)), ...(end ? [end] : [])];
+  const end = params.end ? pointToVec3(params.end) : undefined;
+  const path = [origin, ...(params.path ?? []).map(pointToVec3), ...(end ? [end] : [])];
   const ends = path.slice(1);
   let firstUnknown = Infinity;
   let firstHit: { ref: string; entry: number } | undefined;

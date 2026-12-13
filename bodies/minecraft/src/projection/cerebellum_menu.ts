@@ -8,10 +8,13 @@ import type {
 import { Vec3 } from "vec3";
 import {
   CROP_REPLANT_SEED,
+  isContainerBlock,
+  isFurnaceBlock,
   isProtectedClearBlock,
   MATURE_CROP_MAX_AGE,
 } from "../knowledge/blocks.js";
 import { isValidFuel, pickBestSafeFoodFromCounts } from "../knowledge/items.js";
+import { hasScaffoldBlockInInventory } from "../knowledge/placement.js";
 import {
   COMPASS_DIRECTIONS,
   getCompassDirectionFromDelta,
@@ -54,6 +57,8 @@ export type Operation =
     }
   | { kind: "hold" | "surface" | "escape" | "nod" | "wave" }
   | { kind: "defend"; entity: number; name: string }
+  | { kind: "scaffold_up"; target: Vec3 }
+  | { kind: "scaffold_clear"; target: Vec3 }
   | { kind: "act"; params: AtomicActionParams };
 
 export interface ActionChoice {
@@ -135,6 +140,27 @@ export function buildDecisionMenu(
     building &&
       Object.entries(building.missing).some(([mat, needed]) => available(mat) < needed),
   );
+  const isActiveBuild = Boolean(
+    building && params.build_revision !== undefined && params.build_revision === building.revision,
+  );
+  const neededMaterials = new Map<string, number>();
+  if (isActiveBuild && building) {
+    for (const [mat, needed] of Object.entries(building.missing)) {
+      const gap = needed - Math.max(0, available(mat));
+      if (gap > 0) neededMaterials.set(mat, Math.max(neededMaterials.get(mat) ?? 0, gap));
+    }
+  }
+  const untilInventory = (params.until as { inventory?: Record<string, number> } | undefined)
+    ?.inventory;
+  if (untilInventory) {
+    for (const [mat, targetQty] of Object.entries(untilInventory)) {
+      const gap = targetQty - (view.inventoryCounts[mat] ?? 0);
+      if (gap > 0) neededMaterials.set(mat, Math.max(neededMaterials.get(mat) ?? 0, gap));
+    }
+  }
+  if (item) {
+    neededMaterials.set(item, Math.max(neededMaterials.get(item) ?? 0, count));
+  }
 
   const add = (
     family: string,
@@ -150,7 +176,9 @@ export function buildDecisionMenu(
         ? operation.params.action
         : operation.kind === "move"
           ? operation.mode
-          : operation.kind;
+          : operation.kind === "scaffold_up" || operation.kind === "scaffold_clear"
+            ? "place"
+            : operation.kind;
     // Survival & defensive options are NEVER stripped by `params.allowed`.
     const isSurvivalOption =
       id === "hold_position" ||
@@ -161,7 +189,18 @@ export function buildDecisionMenu(
       id.startsWith("defend:") ||
       id.startsWith("eat:") ||
       ["hold", "escape", "surface", "exit", "defend"].includes(verb);
-    if (allowed && !allowed.has(verb) && !isSurvivalOption) {
+    // Construction mobility, self-scaffold cleanup, and supply restock/craft remain available
+    // during an active build revision unless explicitly disabled.
+    const isBuildSupportOption =
+      isActiveBuild &&
+      (id.startsWith("build_move:") ||
+        operation.kind === "scaffold_up" ||
+        operation.kind === "scaffold_clear" ||
+        (params.allow_chest_restock !== false &&
+          neededMaterials.size > 0 &&
+          (id.startsWith("inspect:") || id.startsWith("take:"))) ||
+        (neededMaterials.size > 0 && id.startsWith("craft:")));
+    if (allowed && !allowed.has(verb) && !isSurvivalOption && !isBuildSupportOption) {
       return;
     }
     const choice: ActionChoice = { id, operation, target, urgent };
@@ -560,7 +599,11 @@ export function buildDecisionMenu(
       };
       const key = entry.entity_id !== undefined ? "e" + entry.entity_id : coordinate(pos);
       const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
-      if (entry.distance_m > 3 && (!dense || (atSite(pos) && site) || entry.kind === "entity"))
+      if (
+        entry.distance_m > 3 &&
+        (!isActiveBuild || entry.kind === "entity" || (atSite(pos) && site)) &&
+        (!dense || (atSite(pos) && site) || entry.kind === "entity")
+      )
         move("approach", "approach:" + key, "Approach " + what, target);
       if (!mutable(pos)) continue;
       // Canonical door mode symmetry: `"open"` | `"closed"`.
@@ -568,24 +611,45 @@ export function buildDecisionMenu(
       if (entry.category === "container") {
         act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
         const remembered = view.containers.find((c) => pos.equals(c.pos));
-        for (const material of Object.keys(view.inventoryCounts)) {
-          if (dense && !site && entry.distance_m > 4 && !remembered && material !== item) continue;
-          if ((item && material !== item) || available(material) < count) continue;
-          act(
-            `store:${key}:${material}`,
-            `Put ${count} ${material} in ${what}`,
-            { action: "chest", mode: "store", pos, target: material, count },
-            target,
-          );
+        const inventoryNames = Object.keys(view.inventoryCounts);
+        const allowBulkStore =
+          Boolean(item) ||
+          Boolean(allowed?.has("chest")) ||
+          Boolean(site) ||
+          view.freeSlots <= 4 ||
+          (!isActiveBuild && !dense && entry.distance_m <= 5 && inventoryNames.length <= 8);
+        if (allowBulkStore) {
+          for (const material of inventoryNames) {
+            if (dense && !site && entry.distance_m > 4 && !remembered && material !== item)
+              continue;
+            if ((item && material !== item) || available(material) < count) continue;
+            act(
+              `store:${key}:${material}`,
+              `Put ${count} ${material} in ${what}`,
+              { action: "chest", mode: "store", pos, target: material, count },
+              target,
+            );
+          }
         }
-        for (const [material, total] of Object.entries(remembered?.items ?? {})) {
-          if ((item && material !== item) || total < count) continue;
-          act(
-            `take:${key}:${material}`,
-            `Take ${count} ${material} from ${what} if still there`,
-            { action: "chest", mode: "take", pos, target: material, count },
-            target,
-          );
+        const allowChestRestock = params.allow_chest_restock !== false;
+        if (allowChestRestock || allowed?.has("chest") || Boolean(item) || !isActiveBuild) {
+          for (const [material, total] of Object.entries(remembered?.items ?? {})) {
+            if (item && material !== item) continue;
+            if (isActiveBuild && !allowed?.has("chest") && !item && !neededMaterials.has(material))
+              continue;
+            const neededQty = neededMaterials.get(material);
+            const takeCount =
+              neededQty !== undefined && !params.once
+                ? Math.min(Math.max(1, neededQty), total, 64)
+                : count;
+            if (total < takeCount) continue;
+            act(
+              `take:${key}:${material}`,
+              `Take ${takeCount} ${material} from ${what} if still there`,
+              { action: "chest", mode: "take", pos, target: material, count: takeCount },
+              target,
+            );
+          }
         }
       } else {
         if (
@@ -622,12 +686,15 @@ export function buildDecisionMenu(
         }
         const location = entry.kind === "entity" ? { entity_id: entry.entity_id } : { pos };
         const actionVerb = mode === "closed" ? "Close" : mode === "open" ? "Open" : "Interact with";
-        act(
-          `interact:${entry.target}:${key}`,
-          `${actionVerb} ${what}`,
-          { action: "interact", target: entry.target, ...location, mode },
-          target,
-        );
+        // `craft:*` uses nearby crafting tables directly without manual GUI interaction.
+        if (!(isActiveBuild && entry.target === "crafting_table" && !site)) {
+          act(
+            `interact:${entry.target}:${key}`,
+            `${actionVerb} ${what}`,
+            { action: "interact", target: entry.target, ...location, mode },
+            target,
+          );
+        }
         if (entry.target === "sheep" && available("shears") > 0)
           act(
             "shear:" + key,
@@ -680,7 +747,13 @@ export function buildDecisionMenu(
 
     for (const name of Object.keys(view.inventoryCounts)) {
       if (available(name) <= 0) continue;
-      if (view.heldItem !== name)
+      const skipNoisyBlockEquip =
+        isActiveBuild &&
+        view.placeable.includes(name) &&
+        name !== item &&
+        !name.includes("torch") &&
+        !name.includes("lantern");
+      if (view.heldItem !== name && !skipNoisyBlockEquip)
         act("equip:" + name, "Hold " + name, { action: "equip", target: name });
       if (name === unreservedSafeFood && (view.food ?? 20) < 20)
         act(
@@ -690,7 +763,16 @@ export function buildDecisionMenu(
           undefined,
           (view.food ?? 20) < 7,
         );
-      else if (view.heldItem === name)
+      else if (
+        view.heldItem === name &&
+        !(
+          isActiveBuild &&
+          (name.endsWith("_pickaxe") ||
+            name.endsWith("_shovel") ||
+            name.endsWith("_axe") ||
+            name.endsWith("_sword"))
+        )
+      )
         act("use:" + name, "Use held " + name, { action: "use", target: name });
       if (params.discard === true && item === name && available(name) >= count)
         act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
@@ -720,19 +802,41 @@ export function buildDecisionMenu(
         );
       }
     }
+    const canAutoPlaceTable =
+      available("crafting_table") > 0 ||
+      Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 4);
     for (const recipe of view.craftableRecipes) {
-      if (
-        !recipe.craftable_now ||
-        recipe.unresolved ||
-        (recipe.needs_table && !view.nearbyCraftingTable)
-      )
+      if (!recipe.craftable_now || recipe.unresolved) continue;
+      if (recipe.needs_table && !view.nearbyCraftingTable && !(isActiveBuild && canAutoPlaceTable))
         continue;
       if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
       if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
+      if (isActiveBuild && neededMaterials.size > 0 && recipe.item !== item) {
+        const isBuildRelevant =
+          neededMaterials.has(recipe.item) ||
+          recipe.item === "crafting_table" ||
+          recipe.item === "stick" ||
+          recipe.item === "torch" ||
+          recipe.item === "scaffolding" ||
+          recipe.item.endsWith("_planks") ||
+          recipe.item.endsWith("_pickaxe") ||
+          recipe.item.endsWith("_axe") ||
+          recipe.item.endsWith("_shovel");
+        if (!isBuildRelevant) continue;
+      }
+      const neededQty = neededMaterials.get(recipe.item);
+      let batches = 1;
+      if (neededQty !== undefined && !params.once && !params.strict_count) {
+        const maxAffordable = Math.min(
+          ...Object.entries(recipe.ingredients).map(([ing, n]) => Math.floor(available(ing) / n)),
+        );
+        const targetBatches = Math.ceil(neededQty / Math.max(1, recipe.result_count));
+        batches = Math.max(1, Math.min(targetBatches, maxAffordable, 16));
+      }
       act(
         "craft:" + recipe.item,
-        `Craft ${recipe.result_count} ${recipe.item} using ${JSON.stringify(recipe.ingredients)}`,
-        { action: "craft", target: recipe.item, count: 1, ingredients: recipe.ingredients },
+        `Craft ${recipe.result_count * batches} ${recipe.item} (${batches}×) using ${JSON.stringify(recipe.ingredients)}`,
+        { action: "craft", target: recipe.item, count: batches, ingredients: recipe.ingredients },
       );
     }
   }
@@ -753,28 +857,59 @@ export function buildDecisionMenu(
           " unknown cells.",
       );
     const canClear = !allowed || allowed.has("mine");
+    const allowContainerDemo = params.allow_container_demolition === true;
+    let localWorkOffered = 0;
+
     for (const cell of building.cells) {
       const { pos, expected, actual } = cell;
       const center = blockCenter(pos);
       if (
         !actual ||
         !mutable(pos) ||
-        view.players.some((p) => point(p.pos).distanceTo(center) < 1.15) ||
-        view.position.distanceTo(center) < 1.05
+        view.players.some((p) => point(p.pos).distanceTo(center) < 1.15)
       )
         continue;
       const target = { pos, ref: cell.ref, block: actual };
-      if (
-        (cell.state === "clear" || cell.state === "conflict") &&
-        canClear &&
-        !isProtectedClearBlock(actual)
-      ) {
+      if ((cell.state === "clear" || cell.state === "conflict") && canClear) {
+        if (isContainerBlock(actual) || isFurnaceBlock(actual)) {
+          const remembered = view.containers.find((c) => pos.equals(c.pos));
+          const key = coordinate(pos);
+          if (!allowContainerDemo && !remembered) {
+            act(
+              "inspect:" + key,
+              `Inspect ${actual} @${key} before clearing`,
+              { action: "chest", mode: "inspect", pos },
+              target,
+            );
+            topics.plan = makeTopic(
+              `Container ${actual} at ${key} blocks ${building.name}; inspect and empty it before clearing.`,
+            );
+            localWorkOffered++;
+            continue;
+          }
+          if (!allowContainerDemo && remembered && Object.keys(remembered.items).length > 0) {
+            for (const [mat, qty] of Object.entries(remembered.items)) {
+              const takeQty = Math.min(Math.max(1, qty), 64);
+              act(
+                `take:${key}:${mat}`,
+                `Empty ${takeQty} ${mat} from ${actual} @${key} before demolition`,
+                { action: "chest", mode: "take", pos, target: mat, count: takeQty },
+                target,
+              );
+            }
+            localWorkOffered++;
+            continue;
+          }
+        } else if (isProtectedClearBlock(actual) && building.mode !== "demolish") {
+          continue;
+        }
         act(
           "clear:" + coordinate(pos),
           "Clear " + actual + " for " + building.name + " @" + coordinate(pos),
           { action: "mine", mode: "clear", target: actual, pos, count: 1 },
           target,
         );
+        localWorkOffered++;
       } else if (
         cell.state === "empty" &&
         cell.supported &&
@@ -785,14 +920,67 @@ export function buildDecisionMenu(
         act(
           "place:" + expected + ":" + coordinate(pos),
           "Build " + building.name + ": " + expected + " @" + coordinate(pos),
-          { action: "place", target: expected, pos, properties: cell.properties },
+          {
+            action: "place",
+            target: expected,
+            expected_block: cell.expectedBlock,
+            pos,
+            properties: cell.properties,
+          },
           target,
+        );
+        localWorkOffered++;
+      }
+    }
+
+    if (building.needsScaffoldAt && hasScaffoldBlockInInventory(view.inventoryCounts, reserve)) {
+      const targetPos = building.needsScaffoldAt;
+      add(
+        "construction",
+        "scaffold_up:" + coordinate(targetPos),
+        `Build temporary scaffold to reach upper layer @${coordinate(targetPos)}`,
+        { kind: "scaffold_up", target: targetPos },
+      );
+      localWorkOffered++;
+    }
+
+    if (
+      building.nextScaffoldClearCell &&
+      (building.placed === building.total || (localWorkOffered === 0 && !building.needsScaffoldAt))
+    ) {
+      const scaffoldPos = building.nextScaffoldClearCell;
+      add(
+        "construction",
+        "scaffold_clear:" + coordinate(scaffoldPos),
+        `Remove temporary scaffold @${coordinate(scaffoldPos)} (${building.scaffoldCount} left)`,
+        { kind: "scaffold_clear", target: scaffoldPos },
+      );
+      localWorkOffered++;
+    }
+
+    if (localWorkOffered === 0) {
+      if (building.nearestActionableCell) {
+        const dest = building.nearestActionableCell;
+        move(
+          "travel",
+          "build_move:" + coordinate(dest),
+          `Move to next construction sector @${coordinate(dest)}`,
+          { pos: dest, ref: null },
+        );
+      } else if (building.nearestUnloadedCell) {
+        const dest = building.nearestUnloadedCell;
+        move(
+          "travel",
+          "build_move:" + coordinate(dest),
+          `Move closer to load blueprint sector @${coordinate(dest)}`,
+          { pos: dest, ref: null },
         );
       }
     }
   }
 
   function offerRuns() {
+    const MAX_RUN_LEN = 16;
     const rows = new Map<string, ActionChoice[]>();
     for (const choice of actions.values()) {
       if (choice.operation.kind !== "act" || !choice.target) continue;
@@ -804,14 +992,20 @@ export function buildDecisionMenu(
       )
         continue;
       const p = choice.target.pos;
-      for (const axis of ["x", "z"] as const) {
+      for (const axis of ["x", "z", "y"] as const) {
+        const ortho =
+          axis === "x"
+            ? `${p.y},${p.z}`
+            : axis === "z"
+              ? `${p.y},${p.x}`
+              : `${p.x},${p.z}`;
         const key = [
           axis,
           choice.id.split(":")[0],
           a.target,
+          a.expected_block ?? "",
           JSON.stringify(a.properties),
-          p.y,
-          p[axis === "x" ? "z" : "x"],
+          ortho,
         ].join("/");
         const row = rows.get(key) ?? [];
         row.push(choice);
@@ -819,20 +1013,31 @@ export function buildDecisionMenu(
       }
     }
     for (const [key, row] of rows) {
-      const axis = key[0] as "x" | "z";
+      const axis = key[0] as "x" | "z" | "y";
       const index = (choice: ActionChoice) => choice.target!.pos[axis];
       row.sort((a, b) => index(a) - index(b));
       for (let start = 0; start < row.length; ) {
         let end = start + 1;
-        while (end < row.length && index(row[end]!) === index(row[end - 1]!) + 1) end++;
+        while (
+          end < row.length &&
+          end - start < MAX_RUN_LEN &&
+          index(row[end]!) === index(row[end - 1]!) + 1
+        )
+          end++;
         const run = row.slice(start, end);
         start = end;
         if (run.length < 2) continue;
-        if (
+        const firstAct = run[0]!.operation;
+        if (firstAct.kind !== "act") continue;
+        if (axis === "y") {
+          // Place columns strictly bottom-up; mine/clear columns strictly top-down.
+          if (firstAct.params.action === "mine") run.reverse();
+        } else if (
           run.at(-1)!.target!.pos.distanceTo(view.position) <
           run[0]!.target!.pos.distanceTo(view.position)
-        )
+        ) {
           run.reverse();
+        }
         const first = run[0]!;
         if (first.operation.kind !== "act") continue;
         const a = first.operation.params;

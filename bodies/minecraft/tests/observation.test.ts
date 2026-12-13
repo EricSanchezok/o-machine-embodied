@@ -635,7 +635,7 @@ it("continues a frozen public result across updates and invalidates it on a worl
     { kind: "blocks", shape: "ray" },
     { kind: "self", radius: 3 },
     { kind: "commands", cursor: "old", query: "a" },
-    { kind: "world", center: [1, 2, 3] },
+    { kind: "world", center: { x: 1, y: 2, z: 3 } },
     { kind: "players", bogus: true },
   ]) {
     expect(() => query(invalid)).toThrow();

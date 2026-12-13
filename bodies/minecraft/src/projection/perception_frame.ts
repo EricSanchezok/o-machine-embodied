@@ -225,7 +225,11 @@ function formatWorldSnapshotToFrame(
 
   const serializedBlueprint = view.blueprintProgress
     ? (() => {
-        const { footprint: _omitFootprint, ...blueprintRest } = view.blueprintProgress;
+        const {
+          footprint: _omitFootprint,
+          solidFootprint: _omitSolidFootprint,
+          ...blueprintRest
+        } = view.blueprintProgress;
         return {
           ...blueprintRest,
           cells: view.blueprintProgress.cells.slice(0, 24),

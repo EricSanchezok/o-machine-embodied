@@ -13,8 +13,10 @@
 import {
   type BodyInvokeToolCommand,
   type BodySessionHandle,
+  type BodyToolPart,
   type BodyToolResult,
   jsonPart,
+  mediaPart,
   readToolBlobJson,
   textPart,
   type ToolCancelToken,
@@ -38,6 +40,10 @@ import { captureHudSnapshot } from "../../observation/read/scans.js";
 import { readServerOverview } from "../../observation/read/server.js";
 import { readWorldSnapshot } from "../../observation/read/snapshot.js";
 import type { ObservationStore } from "../../observation/record/store.js";
+import {
+  renderBlueprintAsciiSummary,
+  renderBlueprintPreviewPng,
+} from "../../observation/view/blueprint_preview.js";
 import type { AtomicActionName, AtomicActionParams } from "../../shared/actions.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 
@@ -350,7 +356,11 @@ export async function dispatchMinecraftTool(
 
         const serializedBlueprint = blueprintProgress
           ? (() => {
-              const { footprint: _omitFootprint, ...rest } = blueprintProgress;
+              const {
+                footprint: _omitFootprint,
+                solidFootprint: _omitSolidFootprint,
+                ...rest
+              } = blueprintProgress;
               return { ...rest, cells: blueprintProgress.cells.slice(0, 12) };
             })()
           : null;
@@ -530,7 +540,10 @@ export async function dispatchMinecraftTool(
       case "query": {
         const bot = requireConnectedBot(host);
         const result = executeWorldQuery(args, { bot, store: host.getObservationStore() });
-        return okToolResult(command.call_id, redactor.scrub(result.summary), result.data);
+        const summary = result.ascii
+          ? `${redactor.scrub(result.summary)}\n\n${redactor.scrub(result.ascii)}`
+          : redactor.scrub(result.summary);
+        return okToolResult(command.call_id, summary, result.data);
       }
 
       case "act": {
@@ -565,6 +578,8 @@ export async function dispatchMinecraftTool(
         const actionParams: AtomicActionParams = {
           action,
           target: typeof args["target"] === "string" ? args["target"] : undefined,
+          expected_block:
+            typeof args["expected_block"] === "string" ? args["expected_block"] : undefined,
           player: typeof args["player"] === "string" ? args["player"] : undefined,
           pos: parseCoordinateArgument(args["pos"]),
           entity_id: typeof args["entity_id"] === "number" ? args["entity_id"] : undefined,
@@ -576,6 +591,7 @@ export async function dispatchMinecraftTool(
               : undefined,
           fuel: typeof args["fuel"] === "string" ? args["fuel"] : undefined,
           replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
+          recursive: typeof args["recursive"] === "boolean" ? args["recursive"] : undefined,
           held_item: typeof args.held_item === "string" ? args.held_item : undefined,
           ingredients: parseIngredientsArgument(args.ingredients),
           properties: parsePropertiesArgument(args.properties),
@@ -608,6 +624,13 @@ export async function dispatchMinecraftTool(
                   receipt ??= host.project.submit(bot, actionParams);
                 },
                 isCancelled,
+                onTemporaryBlockPlaced: (tempPos) => {
+                  const bp = host.getBlueprints();
+                  if (bp.getActive()) {
+                    bp.recordScaffoldCell(tempPos);
+                    host.project.saveDesign(bp);
+                  }
+                },
                 onCue: (text) => host.pushCue(text),
                 onGiftTossed: () => host.notifyGiftTossed(),
               }),
@@ -640,22 +663,19 @@ export async function dispatchMinecraftTool(
       }
 
       case "pin_waypoint": {
-        const bot = requireConnectedBot(host);
+        requireConnectedBot(host);
         const name = String(args["name"] ?? "").trim();
-        const x = Number(args["x"]);
-        const z = Number(args["z"]);
-        const y =
-          typeof args["y"] === "number" ? Number(args["y"]) : Math.floor(bot.entity.position.y);
-        if (!name || !Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(y)) {
+        const pos = parseCoordinateArgument(args["pos"]);
+        if (!name || !pos) {
           return errorToolResult(
             command.call_id,
-            "pin_waypoint requires non-empty name and finite numeric x, z (and optional y).",
+            "pin_waypoint requires non-empty 'name' and coordinate object 'pos' ({ x, y, z }).",
           );
         }
         const note = typeof args["note"] === "string" ? redactor.scrub(args["note"].trim()) : undefined;
         const landmark = host
           .getObservationStore()
-          .worldRecord.setLandmark(name, new Vec3(x, y, z), "waypoint", note);
+          .worldRecord.setLandmark(name, new Vec3(pos.x, pos.y, pos.z), "waypoint", note);
         host.project.remember(host.getObservationStore());
         return okToolResult(
           command.call_id,
@@ -669,14 +689,17 @@ export async function dispatchMinecraftTool(
 
       case "design_blueprint": {
         const bot = requireConnectedBot(host);
+        const store = host.getObservationStore();
         const origin = parseCoordinateArgument(args.origin);
-        if (!origin) throw new Error("Provide an exact origin.");
+        if (!origin) {
+          throw new Error("Provide 'origin' as an integer coordinate object { x, y, z }.");
+        }
         const blobId =
           typeof args.blueprint_blob === "string" && args.blueprint_blob.trim()
             ? args.blueprint_blob.trim()
             : null;
-        if (blobId && (args.shapes || args.voxels)) {
-          throw new Error("Use either one attachment or inline geometry.");
+        if (blobId && (args.shapes || args.voxels || args.layers)) {
+          throw new Error("Use either one attachment or inline geometry (shapes, layers, voxels).");
         }
         let geometry: Record<string, unknown> = args;
         if (blobId) {
@@ -685,8 +708,11 @@ export async function dispatchMinecraftTool(
             throw new Error("The blueprint attachment must be a JSON object.");
           }
           geometry = decoded as Record<string, unknown>;
-          if (Object.keys(geometry).some((key) => key !== "shapes" && key !== "voxels")) {
-            throw new Error("The attachment may contain only shapes and voxels.");
+          const allowedBlobKeys = new Set(["shapes", "layers", "voxels", "mode", "material"]);
+          if (Object.keys(geometry).some((key) => !allowedBlobKeys.has(key))) {
+            throw new Error(
+              "The attachment may contain only shapes, layers, voxels, mode, and material.",
+            );
           }
         }
         const builder = host.getBlueprints();
@@ -695,19 +721,72 @@ export async function dispatchMinecraftTool(
           originX: origin.x,
           originY: origin.y,
           originZ: origin.z,
-          material: args.material,
+          mode: geometry.mode ?? args.mode,
+          material: geometry.material ?? args.material,
           shapes: geometry.shapes,
+          layers: geometry.layers,
           voxels: geometry.voxels,
           editRevision: args.edit_revision,
         } as Parameters<BlueprintBuilder["registerBlueprint"]>[1]);
         host.project.saveDesign(builder);
-        const progress = builder.evaluateProgress(bot, host.getObservationStore())!;
-        const { footprint: _omitFootprint, ...progressRest } = progress;
-        return okToolResult(
-          command.call_id,
-          `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells. No blocks changed. To build, set params.build_revision to ${plan.revision} and include place in params.allowed. Use travel for movement. Inspect before clearing.`,
-          { ...progressRest, cells: progress.cells.slice(0, 12) },
+        const progress = builder.evaluateProgress(bot, store)!;
+        const lint = builder.lintActive(bot, store)!;
+        const previewInput = {
+          name: plan.name,
+          revision: plan.revision,
+          mode: plan.mode,
+          voxels: plan.voxels,
+        };
+        const asciiPreview = renderBlueprintAsciiSummary(previewInput);
+        const {
+          footprint: _omitFootprint,
+          solidFootprint: _omitSolidFootprint,
+          ...progressRest
+        } = progress;
+
+        const [dimW, dimH, dimD] = lint.metrics.bounds.size;
+        const lintSummary =
+          lint.errors.length > 0
+            ? `LINT ERRORS (${lint.errors.length}): ${lint.errors.join(" | ")}`
+            : lint.warnings.length > 0
+              ? `Lint warnings (${lint.warnings.length}): ${lint.warnings.join(" | ")}`
+              : "Lint clean (0 errors, 0 warnings).";
+        const shortageEntries = Object.entries(lint.materials.raw_shortage);
+        const materialsSummary =
+          shortageEntries.length === 0
+            ? "All required materials covered by carried inventory, known chests, or craftables."
+            : `Raw shortage: ${shortageEntries.map(([k, v]) => `${k}×${v}`).join(", ")}`;
+        const summaryLines = [
+          `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells (${plan.mode}, ${dimW}W×${dimH}H×${dimD}D). No blocks changed yet.`,
+          lintSummary,
+          materialsSummary,
+          `To execute, call set_directive with params={ build_revision: ${plan.revision}, until: { built: true } } (omit allowed unless restricting actions; temporary scaffolding, chest restock, and multi-sector travel run automatically).`,
+          "",
+          asciiPreview,
+        ];
+
+        const parts: BodyToolPart[] = [textPart(redactor.scrub(summaryLines.join("\n")))];
+        if (args.preview !== false) {
+          const preview = renderBlueprintPreviewPng(previewInput);
+          parts.push(
+            mediaPart({
+              frame_id: `blueprint_rev_${plan.revision}_${Date.now()}`,
+              stream_id: "blueprint_preview",
+              mime: "image/png",
+              width: preview.width,
+              height: preview.height,
+              data_base64: preview.png.toString("base64"),
+            }),
+          );
+        }
+        parts.push(
+          jsonPart({
+            ...progressRest,
+            cells: progress.cells.slice(0, 12),
+            lint,
+          }),
         );
+        return { call_id: command.call_id, parts, is_error: false };
       }
 
       case "materials": {
@@ -748,26 +827,52 @@ export async function dispatchMinecraftTool(
 
       case "inspect_blueprint": {
         const bot = requireConnectedBot(host);
+        const store = host.getObservationStore();
         const builder = host.getBlueprints();
         const plan = builder.getActive();
         if (!plan) throw new Error("No design is active.");
         const offset = Math.max(0, Number(args.offset ?? 0));
         const limit = Math.min(128, Math.max(1, Number(args.limit ?? 32)));
-        const progress = builder.evaluateProgress(bot, host.getObservationStore(), {
+        const progress = builder.evaluateProgress(bot, store, {
           offset,
           limit,
         })!;
-        const { footprint: _omitFootprint, ...progressRest } = progress;
-        return okToolResult(
-          command.call_id,
-          `${progress.placed}/${progress.total} match. ${progress.unknown} unknown.`,
-          {
+        const lint = builder.lintActive(bot, store)!;
+        const {
+          footprint: _omitFootprint,
+          solidFootprint: _omitSolidFootprint,
+          ...progressRest
+        } = progress;
+        const summaryText = `${progress.placed}/${progress.total} match. ${progress.unknown} unknown. ${progress.scaffoldCount} temporary scaffold(s) active.`;
+        const parts: BodyToolPart[] = [textPart(summaryText)];
+        if (args.include_preview === true) {
+          const preview = renderBlueprintPreviewPng({
+            name: plan.name,
+            revision: plan.revision,
+            mode: plan.mode,
+            voxels: plan.voxels,
+          });
+          parts.push(
+            mediaPart({
+              frame_id: `blueprint_inspect_rev_${plan.revision}_${Date.now()}`,
+              stream_id: "blueprint_preview",
+              mime: "image/png",
+              width: preview.width,
+              height: preview.height,
+              data_base64: preview.png.toString("base64"),
+            }),
+          );
+        }
+        parts.push(
+          jsonPart({
             ...progressRest,
+            lint,
             offset,
             expected: plan.voxels.slice(offset, offset + limit),
             next_offset: offset + limit < progress.total ? offset + limit : null,
-          },
+          }),
         );
+        return { call_id: command.call_id, parts, is_error: false };
       }
 
       default:

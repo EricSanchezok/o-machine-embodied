@@ -1,12 +1,10 @@
 /** Read one version of the world. Only continuations may use a previously captured version. */
 import type { Bot } from "mineflayer";
-import { Vec3 } from "vec3";
-import { isAirBlock } from "../../knowledge/blocks.js";
 import { searchAllRecipes } from "../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
-import { readMapSlice } from "../view/slice.js";
+import { readMapSlice, renderAsciiSlices, renderTerrainHeightmap } from "../view/slice.js";
 import { scanRegion } from "./blocks.js";
 import { readChanges } from "./changes.js";
 import { readEntities, readPlayers } from "./entities.js";
@@ -15,6 +13,7 @@ import { parseQuery } from "./query_params.js";
 import { captureHudSnapshot, summarizeOpenWindow } from "./scans.js";
 import { readSelf } from "./self.js";
 import { readCommandNodes, readServer, readWorld } from "./server.js";
+import { pointToVec3 } from "./spatial.js";
 export type { QueryKind, QueryParams } from "./query_params.js";
 
 type Fields = Record<string, unknown>;
@@ -25,6 +24,7 @@ export interface QueryContext {
 export interface QueryResult {
   summary: string;
   data: Fields;
+  ascii?: string;
 }
 
 function describeResult(data: Fields): QueryResult {
@@ -104,60 +104,47 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
     case "self":
       return fields(readSelf(bot, store), "self");
     case "terrain": {
-      const center = (params.center ? new Vec3(...params.center) : bot.entity.position).floored();
+      const center = (
+        params.center ? pointToVec3(params.center) : bot.entity.position
+      ).floored();
       const radius = params.radius ?? 16;
       const height = params.height ?? 8;
-      const dimension = bot.game as { minY?: number; height?: number };
-      const bottom = dimension.minY ?? -64;
-      const minY = Math.max(bottom, center.y - height);
-      const maxY = Math.min(bottom + (dimension.height ?? 384) - 1, center.y + height);
-      if (maxY < minY) throw new Error("Choose a vertical band inside this dimension.");
-      const spans: Array<{
-        z: number;
-        from_x: number;
-        to_x: number;
-        top_y: number | null;
-        block: string | null;
-        status: string;
-      }> = [];
-      const pos = center.clone();
-      for (pos.z = center.z - radius; pos.z <= center.z + radius; pos.z++) {
-        for (pos.x = center.x - radius; pos.x <= center.x + radius; pos.x++) {
-          let top: number | null = null,
-            name: string | null = null,
-            status = "empty";
-          for (pos.y = maxY; pos.y >= minY; pos.y--) {
-            const block = bot.blockAt(pos, false);
-            if (!block) {
-              status = "unknown";
-              break;
-            }
-            if (isAirBlock(block.name)) continue;
-            name = block.name;
-            top = pos.y;
-            status = top === maxY ? "at_upper_limit" : "observed";
-            break;
-          }
-          const last = spans.at(-1);
-          if (
-            last &&
-            last.z === pos.z &&
-            last.top_y === top &&
-            last.block === name &&
-            last.status === status
-          )
-            last.to_x = pos.x;
-          else
-            spans.push({ z: pos.z, from_x: pos.x, to_x: pos.x, top_y: top, block: name, status });
-        }
-      }
-      return page("spans", spans, {
-        min_y: minY,
-        max_y: maxY,
+      const survey = renderTerrainHeightmap(bot, store, { center, radius, height });
+      const topSurfaceBlocks = Object.fromEntries(
+        Object.entries(survey.coverage_stats.surface_block_counts)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 12),
+      );
+      const res = page("spans", survey.spans, {
+        min_y: survey.min_y,
+        max_y: survey.max_y,
+        base_y: survey.base_y,
+        observed_min_y: survey.observed_min_y,
+        observed_max_y: survey.observed_max_y,
         bounds: "inclusive",
+        coverage_stats: {
+          ...survey.coverage_stats,
+          surface_block_counts: topSurfaceBlocks,
+        },
+        flattest_origins: survey.flattest_origins,
         meaning:
           "Highest non-air block in this band only. Empty means air throughout the band. Unknown columns were not fully observed.",
       });
+      return { ...res, ascii: survey.ascii };
+    }
+    case "slice": {
+      const center = (
+        params.center ? pointToVec3(params.center) : bot.entity.position
+      ).floored();
+      const slice = renderAsciiSlices(bot, store, {
+        center,
+        radius: params.radius ?? 8,
+        axis: params.axis ?? "y",
+        layers: params.layers ?? 1,
+      });
+      const { ascii, ...meta } = slice;
+      const res = fields(meta, "terrain");
+      return { ...res, ascii };
     }
     case "world": {
       if (params.shape === "slice") {
@@ -169,7 +156,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
         const { rows, min } = readMapSlice(
           bot,
           store,
-          params.center ? new Vec3(...params.center) : bot.entity.position,
+          params.center ? pointToVec3(params.center) : bot.entity.position,
           radius,
         );
         const unknown = rows.reduce(

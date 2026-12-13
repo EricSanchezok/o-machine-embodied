@@ -1031,7 +1031,9 @@ describe("@omachine/body-minecraft v0.5", () => {
         .join("\n");
 
     expect(ok.is_error).toBe(false);
-    expect(textPart(ok)).toContain("Saved hut, revision 1. 8 cells.");
+    expect(textPart(ok)).toContain("Saved hut, revision 1. 8 cells");
+    const previewPart = (ok.parts ?? []).find((p) => p.kind === "media");
+    expect(previewPart).toBeDefined();
     expect(args.blueprint_blob).toBe(blobId);
 
     const conflict = await dispatchMinecraftTool(
@@ -1084,7 +1086,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       noCancel,
     );
     expect(extraKey.is_error).toBe(true);
-    expect(textPart(extraKey)).toContain("only shapes and voxels");
+    expect(textPart(extraKey)).toContain("only shapes, layers, voxels, mode, and material");
   });
 
   it("resets directive_revision on transport disconnect so fresh OMS restarts starting at rev 1 are accepted", async () => {

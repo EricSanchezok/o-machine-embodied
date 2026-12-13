@@ -4,9 +4,11 @@ import { BodyArbiter } from "../../action/arbiter.js";
 import { AmbientPresenceController } from "../../action/ambient.js";
 import { AttentionController, type ExplicitGazeTarget } from "../../action/attention.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
+import type { BlueprintBuilder } from "../../action/skills/building.js";
 import { engageHostileBurst } from "../../action/skills/combat.js";
 import { moveContinuously, type MotionControls } from "../../action/skills/locomotion.js";
 import { buildDoorAwareMovements, escapeLava } from "../../action/skills/navigation.js";
+import { executeScaffoldClear, executeScaffoldClimb } from "../../action/skills/scaffolding.js";
 import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social.js";
 import { executeAtomicAction } from "../../action/space.js";
 import type { ObservationStore } from "../../observation/record/store.js";
@@ -18,6 +20,10 @@ export interface CerebellumRuntime {
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
   store?: ObservationStore;
+  blueprints?: BlueprintBuilder;
+  reserve?: Record<string, number>;
+  allowContainerDemolition?: boolean;
+  saveDesign?: () => void;
   submit?: (
     params: import("../../shared/actions.js").AtomicActionParams,
     id: string,
@@ -332,6 +338,51 @@ export class CerebellumExecutor {
               this.attention.setActionLock(false);
             }
           }
+          case "scaffold_up": {
+            this.attention.setActionLock(true);
+            try {
+              const bp = runtime.blueprints;
+              if (!bp) return finish(false, "No active blueprint manager for scaffolding.");
+              const progress = runtime.store ? bp.evaluateProgress(bot, runtime.store) : null;
+              const outcome = await executeScaffoldClimb(bot, {
+                targetPos: operation.target,
+                solidBlueprintCells: bp.getSolidFootprint(),
+                scaffoldCells: bp.getScaffoldCells(),
+                blueprintMissing: progress?.missing,
+                reserve: runtime.reserve,
+                isCancelled,
+                markProgress,
+                onScaffoldChanged: () => {
+                  bp.invalidateSurveyCache();
+                  runtime.saveDesign?.();
+                },
+              });
+              return finish(outcome.ok, outcome.summary);
+            } finally {
+              this.attention.setActionLock(false);
+            }
+          }
+          case "scaffold_clear": {
+            this.attention.setActionLock(true);
+            try {
+              const bp = runtime.blueprints;
+              if (!bp) return finish(false, "No active blueprint manager for scaffold teardown.");
+              const outcome = await executeScaffoldClear(bot, {
+                scaffoldCells: bp.getScaffoldCells(),
+                targetPos: operation.target,
+                unreachable: runtime.unreachable,
+                isCancelled,
+                markProgress,
+                onScaffoldChanged: () => {
+                  bp.invalidateSurveyCache();
+                  runtime.saveDesign?.();
+                },
+              });
+              return finish(outcome.ok, outcome.summary);
+            } finally {
+              this.attention.setActionLock(false);
+            }
+          }
           case "act": {
             this.attention.setActionLock(true);
             try {
@@ -363,6 +414,11 @@ export class CerebellumExecutor {
                     markProgress,
                     isCancelled: params.action === "chest" ? isCancelled : changed,
                     targetChanged: changed,
+                    allowContainerDemolition: runtime.allowContainerDemolition,
+                    onTemporaryBlockPlaced: (tempPos) => {
+                      runtime.blueprints?.recordScaffoldCell(tempPos);
+                      runtime.saveDesign?.();
+                    },
                     onSubmitted: () => {
                       markProgress();
                       receipt ??= runtime.submit?.(params, step.id);

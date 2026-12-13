@@ -139,16 +139,28 @@ export async function transferContainerItems(
       options.onSubmitted?.();
       if (depositing) await openContainer.deposit(stack.type, null, amount);
       else await openContainer.withdraw(stack.type, null, amount);
-      await waitForWindowSlotSync(bot, openContainer.id, 240);
-      options.markProgress?.();
-
-      const inventoryChange = countOpenPlayerItem(bot, itemName) - inventoryBefore;
-      const containerChange =
-        openContainer
-          .containerItems()
-          .filter((it) => it.name === itemName)
-          .reduce((sum, it) => sum + it.count, 0) - containerBefore;
       const expected = depositing ? amount : -amount;
+      const readDeltas = () => ({
+        inventoryChange: countOpenPlayerItem(bot, itemName) - inventoryBefore,
+        containerChange:
+          openContainer
+            .containerItems()
+            .filter((it) => it.name === itemName)
+            .reduce((sum, it) => sum + it.count, 0) - containerBefore,
+      });
+      // Wait for BOTH chest and player-slot `set_slot` updates to arrive (especially over WAN latency).
+      const syncDeadline = Date.now() + 750;
+      let { inventoryChange, containerChange } = readDeltas();
+      while (
+        !isCancelled() &&
+        bot.currentWindow === openContainer &&
+        (inventoryChange !== -expected || containerChange !== expected) &&
+        Date.now() < syncDeadline
+      ) {
+        await waitForWindowSlotSync(bot, openContainer.id, Math.min(200, syncDeadline - Date.now()));
+        ({ inventoryChange, containerChange } = readDeltas());
+      }
+      options.markProgress?.();
       if (
         isCancelled() ||
         bot.currentWindow !== openContainer ||

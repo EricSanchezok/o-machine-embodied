@@ -106,7 +106,13 @@ export class OptionHistory {
       facts.push(distance.toFixed(1) + " blocks from the destination");
     }
     if (until.built) {
-      if (!plan?.complete || plan.revision !== params.build_revision || plan.unknown > 0) return;
+      if (
+        !plan?.complete ||
+        plan.revision !== params.build_revision ||
+        plan.unknown > 0 ||
+        plan.scaffoldCount > 0
+      )
+        return;
       facts.push("revision " + plan.revision + " matches all " + plan.total + " cells");
     }
     if (!facts.length) return;

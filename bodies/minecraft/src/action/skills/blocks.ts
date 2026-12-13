@@ -20,6 +20,13 @@ import {
   MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../knowledge/blocks.js";
+import {
+  blockToInventoryItemName,
+  computePlacementLookAngles,
+  HORIZONTAL_DIRECTIONS,
+  matchesExpectedBlockState,
+  selectPlacementFace,
+} from "../../knowledge/placement.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { isWildTreeLog } from "../../observation/read/sensors.js";
 import { delay } from "../../shared/timing.js";
@@ -30,14 +37,24 @@ import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
 
-const CARDINAL_PLACEMENT_FACES: Array<{ offset: Vec3; face: Vec3 }> = [
-  { offset: new Vec3(0, -1, 0), face: new Vec3(0, 1, 0) },
-  { offset: new Vec3(1, 0, 0), face: new Vec3(-1, 0, 0) },
-  { offset: new Vec3(-1, 0, 0), face: new Vec3(1, 0, 0) },
-  { offset: new Vec3(0, 0, 1), face: new Vec3(0, 0, -1) },
-  { offset: new Vec3(0, 0, -1), face: new Vec3(0, 0, 1) },
-  { offset: new Vec3(0, 1, 0), face: new Vec3(0, -1, 0) },
-];
+async function waitOnePhysicsTick(bot: Bot): Promise<void> {
+  if (typeof bot.once !== "function") {
+    await delay(55);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      bot.off("physicsTick", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 90);
+    bot.once("physicsTick", finish);
+  });
+}
 
 export interface BlockActionOutcome {
   ok: boolean;
@@ -117,75 +134,62 @@ function isReplaceableForPlacement(blockName: string): boolean {
 }
 
 /**
- * Computes the Mineflayer yaw needed so Minecraft places `itemName` with blockstate `facing`
- * pointing in `desiredYaw`:
- * - Away-facing blocks (`stairs`, `door`, `bed`, `fence_gate`, `repeater`, `comparator`): `desiredYaw`
- * - Sideways blocks (`anvil`, `chipped_anvil`, `damaged_anvil`): `desiredYaw + PI/2`
- * - Toward-player blocks (`furnace`, `chest`, `observer`, `piston`, `barrel`, `crafter`, etc.): `desiredYaw + PI`
- */
-function placementYawForFacing(itemName: string, desiredYaw: number): number {
-  if (
-    itemName.endsWith("_stairs") ||
-    itemName.endsWith("_door") ||
-    itemName.endsWith("_bed") ||
-    itemName.endsWith("_fence_gate") ||
-    itemName === "repeater" ||
-    itemName === "comparator"
-  ) {
-    return desiredYaw;
-  }
-  if (itemName === "anvil" || itemName.endsWith("_anvil")) {
-    return desiredYaw + Math.PI / 2;
-  }
-  return desiredYaw + Math.PI;
-}
-
-/**
- * Places `itemName` cleanly at exact coordinate `targetPosition`, supporting replaceable grass/snow,
- * double slabs, directional blocks, beds/doors, and pillar-up underfoot placement.
+ * Places `itemOrBlockName` cleanly at exact coordinate `targetPosition`, supporting replaceable
+ * grass/snow, double slabs, wall-attached blocks (`wall_torch`/`ladder`/`*_wall_sign`/`*_button`),
+ * directional blocks (with 1-physicsTick server yaw flush), beds/doors, safe step-aside when
+ * overlapping self, and pillar-up underfoot placement.
  */
 export async function placeBlockAtPosition(
   bot: Bot,
   targetPosition: Vec3,
-  itemName: string,
+  itemOrBlockName: string,
   isCancelled: () => boolean,
   onSubmitted?: () => void,
   properties: Record<string, string | number | boolean> = {},
   markProgress?: () => void,
+  expectedBlockName?: string,
 ): Promise<boolean> {
   if (isCancelled() || !bot.entity) return false;
+  const targetBlockName = expectedBlockName ?? itemOrBlockName;
+  const itemName = blockToInventoryItemName(itemOrBlockName);
   const floored = targetPosition.floored();
   const existing = bot.blockAt(floored);
   if (!existing) return false;
-  const bed = itemName.endsWith("_bed");
-  const door = itemName.endsWith("_door");
-  const isSlab = itemName.endsWith("_slab");
+  const bed = targetBlockName.endsWith("_bed");
+  const door = targetBlockName.endsWith("_door");
+  const isSlab = targetBlockName.endsWith("_slab");
   if ((bed && properties.part === "head") || (door && properties.half === "upper")) return false;
-  const half = properties.half ?? properties.type;
   const facing = properties.facing === undefined ? undefined : String(properties.facing);
   const observedFacing =
-    existing.name === itemName && bed ? existing.getProperties().facing : facing;
+    existing.name === targetBlockName && bed ? existing.getProperties().facing : facing;
   const direction =
-    bed && existing.name !== itemName
+    bed && existing.name !== targetBlockName
       ? bedDirection(bot, floored, facing)
-      : horizontalDirections.find((d) => d.name === observedFacing);
-  if ((bed || facing !== undefined) && !direction) return false;
-  const yaw = direction?.yaw;
+      : HORIZONTAL_DIRECTIONS.find((d) => d.name === observedFacing);
+  if (bed && !direction) return false;
   const second =
     bed && direction
-      ? floored.offset(direction.x, 0, direction.z)
+      ? floored.offset(direction.dx, 0, direction.dz)
       : door
         ? floored.offset(0, 1, 0)
         : null;
 
   const matches = () => {
     const block = bot.blockAt(floored);
-    if (block?.name !== itemName) return false;
-    const state = block.getProperties() as Record<string, unknown>;
-    if (!Object.entries(properties).every(([key, value]) => state[key] === value)) return false;
+    if (
+      !matchesExpectedBlockState(
+        block?.name,
+        block?.getProperties() as Record<string, unknown> | undefined,
+        targetBlockName,
+        properties,
+      )
+    ) {
+      return false;
+    }
     if (!second) return true;
     const other = bot.blockAt(second);
-    if (other?.name !== itemName) return false;
+    if (other?.name !== targetBlockName) return false;
+    const state = block!.getProperties();
     const continuation = other.getProperties();
     return (
       continuation.facing === state.facing &&
@@ -195,13 +199,13 @@ export async function placeBlockAtPosition(
     );
   };
 
-  if (existing.name === itemName && matches()) return true;
+  if (matches()) return true;
 
   // Allow completing a double slab when an existing single half-slab of the same type occupies `floored`.
   const upgradingDoubleSlab =
     isSlab &&
     properties.type === "double" &&
-    existing.name === itemName &&
+    existing.name === targetBlockName &&
     existing.getProperties().type !== "double";
 
   if (!upgradingDoubleSlab && !isReplaceableForPlacement(existing.name)) return false;
@@ -212,25 +216,69 @@ export async function placeBlockAtPosition(
 
   let referenceBlock: ReturnType<Bot["blockAt"]> = null;
   let placementFace: Vec3 | null = null;
+  let clickHalf: "top" | "bottom" | undefined;
+  let selectedFaceRecord: ReturnType<typeof selectPlacementFace> = null;
   if (upgradingDoubleSlab) {
     referenceBlock = existing;
     const existingType = existing.getProperties().type;
     placementFace = existingType === "top" ? new Vec3(0, -1, 0) : new Vec3(0, 1, 0);
   } else {
-    for (const candidateFace of CARDINAL_PLACEMENT_FACES) {
-      const { x, y, z } = candidateFace.face;
-      if (properties.axis && properties.axis !== (x ? "x" : y ? "y" : "z")) continue;
-      if ((half === "top" && y > 0) || (half === "bottom" && y < 0)) continue;
-      if ((door || bed) && y !== 1) continue;
-      const neighbor = bot.blockAt(floored.plus(candidateFace.offset));
-      if (neighbor && !REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) {
-        referenceBlock = neighbor;
-        placementFace = candidateFace.face;
-        break;
-      }
+    const isThinOrInteractableSupport = (name: string): boolean =>
+      classifyInteractableBlock(name) !== null ||
+      name.endsWith("_pane") ||
+      name.endsWith("_fence") ||
+      name.endsWith("_wall") ||
+      name.endsWith("_door") ||
+      name.endsWith("_trapdoor") ||
+      name === "iron_bars" ||
+      name === "chain" ||
+      name.includes("torch") ||
+      name.includes("lantern");
+    const eyeYNow = bot.entity.position.y + 1.62;
+    const isVisibleFace = (face: readonly [number, number, number]): boolean => {
+      // Paper 1.21.4 rejects back-face clicks: top face (+Y) of (y-1) is hidden when eyeY < y,
+      // and bottom face (-Y) of (y+1) is hidden when eyeY > y + 1.
+      if (face[1] === 1 && eyeYNow < floored.y + 0.02) return false;
+      if (face[1] === -1 && eyeYNow > floored.y + 0.98) return false;
+      return true;
+    };
+    const pickFace = (requireVisible: boolean, requireFullCube: boolean) =>
+      selectPlacementFace(targetBlockName, properties, (dx, dy, dz) => {
+        const face: [number, number, number] = [
+          dx === 0 ? 0 : -dx,
+          dy === 0 ? 0 : -dy,
+          dz === 0 ? 0 : -dz,
+        ];
+        if (requireVisible && !isVisibleFace(face)) return false;
+        const neighbor = bot.blockAt(floored.offset(dx, dy, dz));
+        if (!neighbor || REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) return false;
+        if (requireFullCube && isThinOrInteractableSupport(neighbor.name)) return false;
+        return true;
+      });
+    // Prefer visible full-cube faces -> visible any faces -> full-cube faces -> any legal face.
+    selectedFaceRecord =
+      pickFace(true, true) ??
+      pickFace(true, false) ??
+      pickFace(false, true) ??
+      pickFace(false, false);
+    if (selectedFaceRecord) {
+      const [ox, oy, oz] = selectedFaceRecord.offset;
+      const [fx, fy, fz] = selectedFaceRecord.face;
+      referenceBlock = bot.blockAt(floored.offset(ox, oy, oz));
+      placementFace = new Vec3(fx, fy, fz);
+      clickHalf = selectedFaceRecord.half;
     }
   }
   if (!referenceBlock || !placementFace) return false;
+
+  const effectiveProperties =
+    bed && direction && properties.facing === undefined
+      ? { ...properties, facing: direction.name }
+      : properties;
+  const lookAngles =
+    !upgradingDoubleSlab && selectedFaceRecord
+      ? computePlacementLookAngles(targetBlockName, effectiveProperties, selectedFaceRecord)
+      : null;
 
   const botPosition = bot.entity.position;
   const targetCenter = floored.offset(0.5, 0.5, 0.5);
@@ -241,25 +289,45 @@ export async function placeBlockAtPosition(
     botPosition.y >= floored.y - 1.8 &&
     botPosition.y <= floored.y + 1.0;
 
-  const underfoot = botPosition.floored().equals(floored) && placementFace.y === 1 && !upgradingDoubleSlab;
+  const underfoot =
+    botPosition.floored().equals(floored) &&
+    placementFace.y === 1 &&
+    !upgradingDoubleSlab &&
+    !bed &&
+    !door;
   if (underfoot) {
     const headroom = bot.blockAt(floored.offset(0, 2, 0));
     if (!bot.entity.onGround || !headroom || !isReplaceableForPlacement(headroom.name)) return false;
   } else if (overlapsSelf && !upgradingDoubleSlab) {
-    const stepOffsets = [
-      [1.8, 0],
-      [-1.8, 0],
-      [0, 1.8],
-      [0, -1.8],
-      [1.5, 1.5],
-      [-1.5, -1.5],
-    ] as const;
-    for (const [offsetX, offsetZ] of stepOffsets) {
-      const standTarget = floored.offset(offsetX, 0, offsetZ);
+    // Search a clean 2-ring of verified walkable cells around `floored` so standing in a blueprint
+    // cell never deadlocks placement.
+    const candidates: Vec3[] = [];
+    for (let radius = 1; radius <= 2; radius++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          for (const dy of [0, 1, -1]) {
+            const stand = floored.offset(dx, dy, dz);
+            const feet = bot.blockAt(stand);
+            const head = bot.blockAt(stand.offset(0, 1, 0));
+            const below = bot.blockAt(stand.offset(0, -1, 0));
+            if (
+              feet?.boundingBox === "empty" &&
+              head?.boundingBox === "empty" &&
+              below?.boundingBox === "block"
+            ) {
+              candidates.push(stand);
+            }
+          }
+        }
+      }
+    }
+    candidates.sort((a, b) => a.distanceTo(botPosition) - b.distanceTo(botPosition));
+    for (const stand of candidates.slice(0, 8)) {
       const moved = await navigateToGoal(
         bot,
-        new goals.GoalNear(standTarget.x, floored.y, standTarget.z, 0.8),
-        { timeoutMs: 2_500, isCancelled },
+        new goals.GoalBlock(stand.x, stand.y, stand.z),
+        { timeoutMs: 2_200, isCancelled },
       );
       if (moved) break;
     }
@@ -275,6 +343,54 @@ export async function placeBlockAtPosition(
 
   if (isCancelled() || !bot.entity) return false;
   if (bot.entity.position.distanceTo(targetCenter) > 4.8) return false;
+
+  // Refresh selected placement face using post-approach live eye height so Paper 1.21.4 never
+  // rejects a back-face click after climbing stairs or stepping aside.
+  if (!underfoot && !upgradingDoubleSlab) {
+    const liveEyeY = bot.entity.position.y + 1.62;
+    const isThinOrInteractable = (name: string): boolean =>
+      classifyInteractableBlock(name) !== null ||
+      name.endsWith("_pane") ||
+      name.endsWith("_fence") ||
+      name.endsWith("_wall") ||
+      name.endsWith("_door") ||
+      name.endsWith("_trapdoor") ||
+      name === "iron_bars" ||
+      name === "chain" ||
+      name.includes("torch") ||
+      name.includes("lantern");
+    const isVisibleNow = (face: readonly [number, number, number]): boolean => {
+      if (face[1] === 1 && liveEyeY < floored.y + 0.02) return false;
+      if (face[1] === -1 && liveEyeY > floored.y + 0.98) return false;
+      return true;
+    };
+    const pickNow = (requireVisible: boolean, requireFullCube: boolean) =>
+      selectPlacementFace(targetBlockName, properties, (dx, dy, dz) => {
+        const face: [number, number, number] = [
+          dx === 0 ? 0 : -dx,
+          dy === 0 ? 0 : -dy,
+          dz === 0 ? 0 : -dz,
+        ];
+        if (requireVisible && !isVisibleNow(face)) return false;
+        const neighbor = bot.blockAt(floored.offset(dx, dy, dz));
+        if (!neighbor || REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) return false;
+        if (requireFullCube && isThinOrInteractable(neighbor.name)) return false;
+        return true;
+      });
+    const refreshed =
+      pickNow(true, true) ?? pickNow(true, false) ?? pickNow(false, true) ?? pickNow(false, false);
+    if (refreshed) {
+      const [ox, oy, oz] = refreshed.offset;
+      const [fx, fy, fz] = refreshed.face;
+      const refreshedRef = bot.blockAt(floored.offset(ox, oy, oz));
+      if (refreshedRef) {
+        selectedFaceRecord = refreshed;
+        referenceBlock = refreshedRef;
+        placementFace = new Vec3(fx, fy, fz);
+        clickHalf = refreshed.half;
+      }
+    }
+  }
 
   const item = bot.inventory.items().find((entry) => entry.name === itemName);
   if (!item) return false;
@@ -311,11 +427,13 @@ export async function placeBlockAtPosition(
     if (!liveCell || (!upgradingDoubleSlab && !isReplaceableForPlacement(liveCell.name))) {
       return false;
     }
-    if (yaw !== undefined) {
-      await smoothLookAngles(bot, placementYawForFacing(itemName, yaw), 0, {
+    if (lookAngles) {
+      await smoothLookAngles(bot, lookAngles.yaw, lookAngles.pitch, {
         speed: "purposeful",
         isCancelled,
       });
+      // Flush updated look packet to Paper on a physics tick before sending block placement!
+      await waitOnePhysicsTick(bot);
     }
     const secondBlockNow = second ? bot.blockAt(second) : null;
     if (
@@ -336,7 +454,7 @@ export async function placeBlockAtPosition(
   // Fire `onSubmitted` outside the swallowed catch so callback bugs are never silently masked.
   onSubmitted?.();
   try {
-    if (!underfoot && yaw === undefined && half !== "top" && half !== "bottom") {
+    if (!underfoot && !lookAngles && !clickHalf) {
       await bot.placeBlock(referenceBlock, placementFace);
     } else {
       const oriented = bot as Bot & {
@@ -345,8 +463,8 @@ export async function placeBlockAtPosition(
         ) => Promise<void>;
       };
       await oriented._placeBlockWithOptions(referenceBlock, placementFace, {
-        half: half === "top" || half === "bottom" ? half : undefined,
-        forceLook: underfoot || yaw !== undefined ? "ignore" : undefined,
+        half: clickHalf,
+        forceLook: underfoot || Boolean(lookAngles) ? "ignore" : undefined,
       });
     }
     markProgress?.();
@@ -355,7 +473,7 @@ export async function placeBlockAtPosition(
   } finally {
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
-  if (second && bot.blockAt(second)?.name !== itemName) await delay(120);
+  if (second && bot.blockAt(second)?.name !== targetBlockName) await delay(120);
   return matches();
 }
 
@@ -393,16 +511,9 @@ function clearSite(bot: Bot, site: Vec3) {
   );
 }
 
-const horizontalDirections = [
-  { name: "north", x: 0, z: -1, yaw: 0 },
-  { name: "south", x: 0, z: 1, yaw: Math.PI },
-  { name: "west", x: -1, z: 0, yaw: Math.PI / 2 },
-  { name: "east", x: 1, z: 0, yaw: -Math.PI / 2 },
-];
-
 function bedDirection(bot: Bot, foot: Vec3, facing?: string) {
-  return horizontalDirections.find(
-    (d) => (facing === undefined || facing === d.name) && clearSite(bot, foot.offset(d.x, 0, d.z)),
+  return HORIZONTAL_DIRECTIONS.find(
+    (d) => (facing === undefined || facing === d.name) && clearSite(bot, foot.offset(d.dx, 0, d.dz)),
   );
 }
 

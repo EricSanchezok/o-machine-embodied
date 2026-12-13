@@ -8,7 +8,12 @@ import { ObservationStore } from "../src/observation/record/store.js";
 import type { Bot } from "mineflayer";
 const origin = new Vec3(0, 64, 0);
 it("floors negative coordinates and preserves the actual vertical extent", () => {
-  const column = searchRegion({ shape: "column", center: [-0.1, 0, -16.3] }, origin, -32, 256);
+  const column = searchRegion(
+    { shape: "column", center: { x: -0.1, y: 0, z: -16.3 } },
+    origin,
+    -32,
+    256,
+  );
   expect(column.min).toEqual(new Vec3(-1, -32, -17));
   expect(column.max).toEqual(new Vec3(0, 224, -16));
 });
@@ -21,7 +26,7 @@ it("distinguishes radial, horizontal and direction-limited coverage", () => {
   ).toBe(true);
   expect(searchRegion({ shape: "ring", inner_radius: 3 }, origin).contains(origin)).toBe(false);
   for (const shape of ["sector", "frustum"] as const) {
-    const r = searchRegion({ shape, end: [0, 64, -8] }, origin);
+    const r = searchRegion({ shape, end: { x: 0, y: 64, z: -8 } }, origin);
     expect(r.contains(origin.offset(0, 0, 2))).toBe(false);
     expect(r.contains(origin.offset(0, 0, -2))).toBe(true);
   }
@@ -31,8 +36,8 @@ it("checks the supplied route, including a second segment and head clearance", (
     {
       shape: "path",
       path: [
-        [4, 64, 0],
-        [4, 64, 8],
+        { x: 4, y: 64, z: 0 },
+        { x: 4, y: 64, z: 8 },
       ],
     },
     origin,
@@ -59,7 +64,7 @@ it("counts the three chests in the known half of a partially loaded box", () => 
   const { coverage, matches } = scanRegion(
     bot,
     store,
-    { shape: "box", center: [0, 64, 0], end: [32, 80, 16] },
+    { shape: "box", center: { x: 0, y: 64, z: 0 }, end: { x: 32, y: 80, z: 16 } },
     true,
   );
   expect(coverage).toMatchObject({
@@ -83,8 +88,12 @@ it("keeps the first physical obstruction when filtering ray results by name", ()
       shapes: p.x === 1 || p.x === 3 ? [[0, 0, 0, 1, 1, 1]] : [],
     }),
   } as unknown as Bot;
-  const all = scanRegion(bot, store, { shape: "ray", end: [4, 65.5, 0.5] });
-  const chests = scanRegion(bot, store, { query: "chest", shape: "ray", end: [4, 65.5, 0.5] });
+  const all = scanRegion(bot, store, { shape: "ray", end: { x: 4, y: 65.5, z: 0.5 } });
+  const chests = scanRegion(bot, store, {
+    query: "chest",
+    shape: "ray",
+    end: { x: 4, y: 65.5, z: 0.5 },
+  });
   expect(chests.matches).toHaveLength(1);
   expect(chests.coverage.first_collision).toBe(all.matches.find((b) => b.name === "stone")?.ref);
 });
@@ -141,7 +150,7 @@ it("separates field of view from collision and missing sight evidence", () => {
         : { name: "air", shapes: [] },
   } as unknown as Bot;
   const read = () =>
-    scanRegion(bot, store, { shape: "point", center: [0, 65, -4] }).matches[0]?.sight;
+    scanRegion(bot, store, { shape: "point", center: { x: 0, y: 65, z: -4 } }).matches[0]?.sight;
   expect(read()).toMatchObject({
     in_square_90deg_view: true,
     collision_blocked: true,

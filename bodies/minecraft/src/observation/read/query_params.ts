@@ -1,9 +1,13 @@
 import { z } from "zod/v4";
 import { regionShapes, type Point } from "./spatial.js";
 
+const coord = z.number().min(-30000000).max(30000000);
 const point = z
-  .array(z.number().min(-30000000).max(30000000))
-  .length(3)
+  .strictObject({
+    x: coord,
+    y: coord,
+    z: coord,
+  })
   .transform((coordinates) => coordinates as Point);
 
 /** One definition drives both the published input schema and runtime validation. */
@@ -13,6 +17,7 @@ export const queryParams = z.strictObject({
       "self",
       "world",
       "terrain",
+      "slice",
       "players",
       "entities",
       "blocks",
@@ -26,7 +31,7 @@ export const queryParams = z.strictObject({
       "changes",
     ])
     .describe(
-      "Use terrain to survey the highest non-air cells in a square band. Inspect yourself, the world, listed players, tracked objects, possessions, displays, server features or recent changes.",
+      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
     ),
   query: z
     .string()
@@ -71,35 +76,47 @@ export const queryParams = z.strictObject({
     .describe(
       "Request block geometry, entity metadata, command paths and arguments, item slots, recipe variants, maps or full HUD fields.",
     ),
+  axis: z
+    .enum(["y", "x", "z"])
+    .optional()
+    .describe(
+      "For slice only: 'y' = horizontal floorplan stacked upward from center.y (default); 'x' = vertical N-S cross-section; 'z' = vertical W-E cross-section.",
+    ),
+  layers: z
+    .int()
+    .min(1)
+    .max(8)
+    .optional()
+    .describe("For slice only: number of consecutive layers to render (1..8, default 1)."),
   shape: z
     .enum(regionShapes)
     .optional()
     .describe(
-      "For blocks, containers or entities. Default sphere. Changes accept spatial filters. Use world with slice for a horizontal map, and blocks for surface or connected cells.",
+      "For blocks, containers or entities. Default sphere. Changes accept spatial filters. Use world with slice for raw cell names, or kind='slice' for compact 2D ASCII architectural views.",
     ),
   center: point
     .optional()
     .describe(
-      "World coordinates [x,y,z] for the center, start, or minimum corner. Defaults to your position.",
+      "World coordinates { x, y, z } for the center, start, or minimum corner. Defaults to your position.",
     ),
   end: point
     .optional()
     .describe(
-      "For a box, upper corner [x,y,z] strictly greater on all three axes, excluded. Otherwise end of ray or path, or point facing forward for sector and frustum.",
+      "For a box, upper corner { x, y, z } strictly greater on all three axes, excluded. Otherwise end of ray or path, or point facing forward for sector and frustum.",
     ),
   radius: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Radius in blocks, default 16. Use a focused area for more complete results. World slices allow up to 255. Terrain uses a horizontal half-width of 1 to 64.",
+      "Radius in blocks (default 16; slice default 8, max 24; terrain 1..64; world slice up to 255).",
     ),
   height: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Height of the moving body for path, or vertical reach above and below a cylinder, ring or sector. For terrain use 1 to 32 above and below the center, default 8. Omit for box and column.",
+      "Height of the moving body for path, or vertical reach above and below a cylinder, ring or sector. For terrain use 1 to 32 above and below center, default 8. Omit for box and column.",
     ),
   width: z.number().positive().optional().describe("Body width for a path in blocks, default 0.6."),
   inner_radius: z
@@ -118,7 +135,7 @@ export const queryParams = z.strictObject({
     .min(1)
     .max(64)
     .optional()
-    .describe("Ordered [x,y,z] waypoints after the start for a path."),
+    .describe("Ordered { x, y, z } waypoints after the start for a path."),
   include_air: z
     .boolean()
     .optional()
@@ -142,13 +159,20 @@ export function parseQuery(input: unknown): QueryParams {
   const result = queryParams.safeParse(input);
   if (!result.success) {
     const issue = result.error.issues[0]!;
-    throw new Error("Check " + (issue.path.join(".") || "query") + " — " + issue.message);
+    const path = issue.path.join(".") || "query";
+    const coordHint =
+      path === "center" || path === "end" || path.startsWith("path")
+        ? " Use an object { x, y, z } (for example { x: 10, y: 64, z: -20 })."
+        : "";
+    throw new Error(`Invalid query parameter '${path}': ${issue.message}.${coordHint}`);
   }
   const params = result.data;
   const shape = params.shape ?? "sphere";
   if (params.cursor) {
     if (Object.keys(params).some((k) => !["kind", "limit", "cursor"].includes(k)))
-      throw new Error("Continue with kind, cursor and optional limit only.");
+      throw new Error(
+        "Continue pagination with only kind, cursor, and optional limit; omit other filters.",
+      );
     return params;
   }
   const allowed: Record<string, boolean> = {
@@ -156,6 +180,8 @@ export function parseQuery(input: unknown): QueryParams {
     craftable_only: params.kind === "recipes",
     include_air: params.kind === "blocks",
     interactable_only: params.kind === "blocks",
+    axis: params.kind === "slice",
+    layers: params.kind === "slice",
     ref: ["blocks", "containers", "entities", "changes"].includes(params.kind),
     detail: [
       "blocks",
@@ -168,7 +194,7 @@ export function parseQuery(input: unknown): QueryParams {
       "hud",
       "server",
     ].includes(params.kind),
-    query: !["self", "hud", "world", "terrain"].includes(params.kind),
+    query: !["self", "hud", "world", "terrain", "slice"].includes(params.kind),
     shape:
       ["blocks", "containers", "entities", "changes"].includes(params.kind) ||
       (params.kind === "world" && params.shape === "slice"),
@@ -184,9 +210,14 @@ export function parseQuery(input: unknown): QueryParams {
   for (const field of Object.keys(params)) {
     if (
       allowed[field] === false ||
-      (["center", "radius"].includes(field) && !allowed.shape && params.kind !== "terrain")
+      (["center", "radius"].includes(field) &&
+        !allowed.shape &&
+        params.kind !== "terrain" &&
+        params.kind !== "slice")
     )
-      throw new Error("Omit " + field + " for this search or choose a matching kind and shape.");
+      throw new Error(
+        `Omit '${field}' when querying kind='${params.kind}' (shape='${shape}'), or switch to a matching kind/shape.`,
+      );
   }
   if (
     params.kind === "terrain" &&
@@ -196,16 +227,21 @@ export function parseQuery(input: unknown): QueryParams {
       !Number.isInteger(params.height ?? 8))
   )
     throw new Error("Survey terrain with a whole radius of 1 to 64 and height of 1 to 32.");
+  if (
+    params.kind === "slice" &&
+    ((params.radius ?? 8) > 24 || !Number.isInteger(params.radius ?? 8))
+  )
+    throw new Error("Render kind='slice' with a whole radius of 1 to 24 and layers of 1 to 8.");
   if (["entities", "changes"].includes(params.kind) && ["surface", "connected"].includes(shape))
-    throw new Error("Use blocks or containers for surface and connected searches.");
+    throw new Error("Use kind='blocks' or kind='containers' for surface and connected searches.");
   if (
     params.ref &&
     params.kind !== "changes" &&
     (params.shape || params.radius || params.center || params.query)
   )
-    throw new Error("Look up a ref without a spatial or text filter.");
+    throw new Error("Look up a ref without spatial or text filters.");
   if (params.inner_radius !== undefined && params.inner_radius >= (params.radius ?? 16))
-    throw new Error("Use an inner radius smaller than the outer radius.");
+    throw new Error("Use an inner_radius smaller than radius.");
   if (shape === "frustum" && (params.angle ?? 90) >= 180)
     throw new Error("Use a frustum angle below 180 degrees.");
   return params;

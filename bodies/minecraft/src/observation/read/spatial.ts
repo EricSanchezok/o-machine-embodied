@@ -16,7 +16,11 @@ export const regionShapes = [
   "surface",
 ] as const;
 export type RegionShape = (typeof regionShapes)[number];
-export type Point = [number, number, number];
+export type Point = { x: number; y: number; z: number };
+
+export function pointToVec3(point: Point): Vec3 {
+  return new Vec3(point.x, point.y, point.z);
+}
 export interface Region {
   shape?: RegionShape;
   center?: Point;
@@ -51,8 +55,8 @@ export function searchRegion(
   worldHeight = 384,
 ): SearchRegion {
   const shape = params.shape ?? "sphere";
-  const center = params.center ? new Vec3(...params.center) : origin.clone();
-  const end = params.end ? new Vec3(...params.end) : undefined;
+  const center = params.center ? pointToVec3(params.center) : origin.clone();
+  const end = params.end ? pointToVec3(params.end) : undefined;
   const radius = params.radius ?? 16;
   const extent = Math.ceil(radius);
   const height = Math.ceil(params.height ?? radius);
@@ -118,7 +122,7 @@ export function searchRegion(
   } else if (shape === "ray" || shape === "path") {
     if (shape === "ray" && (params.path?.length || !end))
       throw new Error("Use a single end point for a ray.");
-    const points = [center, ...(params.path ?? []).map((p) => new Vec3(...p))];
+    const points = [center, ...(params.path ?? []).map(pointToVec3)];
     if (end) points.push(end);
     if (points.length < 2) throw new Error("Supply an end or path for this spatial search.");
     const padding = shape === "ray" ? 0 : (params.width ?? 0.6) / 2;

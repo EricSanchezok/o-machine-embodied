@@ -30,6 +30,8 @@ export interface MovementBuildOptions {
   allowOpenClosedDoors?: boolean;
   /** Only true for explicit excavation tasks; movement/approach defaults strictly to false. */
   allowDig?: boolean;
+  /** Optional vertical drop ceiling (blocks); defaults to 2 (cautious) or 3 (normal/urgent). */
+  maxDropDown?: number;
 }
 
 export interface TravelRelayTarget {
@@ -88,7 +90,7 @@ export function buildDoorAwareMovements(
   movements.scafoldingBlocks = [];
   movements.allowSprinting = pace === "urgent";
   movements.allowParkour = pace === "urgent";
-  movements.maxDropDown = pace === "cautious" ? 2 : 3;
+  movements.maxDropDown = options.maxDropDown ?? (pace === "cautious" ? 2 : 3);
 
   // Single-source physical hazard avoidance (+ farmland to avoid trampling crops).
   const registry = getMinecraftRegistry(bot);
@@ -287,6 +289,7 @@ export async function navigateToGoal(
   options: {
     pace?: string;
     allowOpenClosedDoors?: boolean;
+    maxDropDown?: number;
     timeoutMs?: number;
     isCancelled?: () => boolean;
   } = {},
@@ -306,6 +309,7 @@ export async function navigateToGoal(
     buildDoorAwareMovements(bot, options.pace ?? "normal", {
       allowOpenClosedDoors: options.allowOpenClosedDoors ?? true,
       allowDig: false,
+      maxDropDown: options.maxDropDown,
     }),
   );
 
