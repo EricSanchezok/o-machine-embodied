@@ -301,6 +301,7 @@ export class CerebellumExecutor {
             } finally {
               this.attention.setActionLock(false);
             }
+            this.history.recordSocialEmote(Date.now());
             return finish(true, "Nodded.");
           case "wave":
             this.attention.setActionLock(true);
@@ -309,6 +310,7 @@ export class CerebellumExecutor {
             } finally {
               this.attention.setActionLock(false);
             }
+            this.history.recordSocialEmote(Date.now());
             return finish(true, "Waved.");
           case "escape": {
             this.attention.setActionLock(true);

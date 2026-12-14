@@ -13,7 +13,10 @@ import mineflayer, { type Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import toolPkg from "mineflayer-tool";
 
-import { installSneakProtocolCompat } from "../shared/mineflayer_ext.js";
+import {
+  installJava1214InventoryProtocolCompat,
+  installSneakProtocolCompat,
+} from "../shared/mineflayer_ext.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import { type AuthMeResult, isAuthMeSystemMessage, performAuthMeHandshake } from "./authme.js";
 import { type AuthMode, ProfileStore, type ServerProfile } from "./profiles.js";
@@ -166,6 +169,7 @@ export class MinecraftSession {
     bot.loadPlugin(pathfinderPkg.pathfinder);
     bot.loadPlugin(toolPkg.plugin);
     bot.loadPlugin(installSneakProtocolCompat);
+    bot.loadPlugin(installJava1214InventoryProtocolCompat);
 
     this.lastKickReason = null;
     this.lastDisconnectReason = null;

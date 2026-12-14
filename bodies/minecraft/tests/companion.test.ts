@@ -131,11 +131,14 @@ describe("Resource instances and production", () => {
     expect(crops(false)).toEqual(["mine:wheat:2,64,0"]);
     expect(crops(true)).toEqual([]);
   });
-  it("04 preserves the reserved tool and exposes replacement equipment", () => {
+  it("04 preserves the reserved tool and omits ambient equip noise unless explicitly requested", () => {
     const { menu } = world();
     const { actions } = menu({ reserve: { stone_pickaxe: 1 } });
     expect(actions.has("use:stone_pickaxe")).toBe(false);
-    expect(actions.has("equip:torch")).toBe(true);
+    expect(actions.has("equip:torch")).toBe(false);
+    expect(menu({ reserve: { stone_pickaxe: 1 }, allowed: ["equip"] }).actions.has("equip:torch")).toBe(
+      true,
+    );
   });
   it("05 respects a strict single-item limit on multi-output recipes", () => {
     const view = world().view();

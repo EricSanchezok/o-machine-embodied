@@ -32,12 +32,15 @@ export function waitForWindowSlotSync(
       clearTimeout(timeout);
       client.off("window_items", onWindowItems);
       client.off("set_slot", onSetSlot);
+      client.off("set_cursor_item", onCursorOrPlayerSlot);
+      client.off("set_player_inventory", onCursorOrPlayerSlot);
       for (const event of ["close_window", "respawn", "end"]) {
         client.off(event, onCancel);
       }
       resolve(confirmed);
     };
     const onCancel = () => finish(false);
+    const onCursorOrPlayerSlot = () => finish(true);
     const onWindowItems = (packet: { windowId?: number }) => {
       if (packet?.windowId === windowId) finish(true);
     };
@@ -50,6 +53,8 @@ export function waitForWindowSlotSync(
     const timeout = setTimeout(() => finish(false), Math.max(15, timeoutMs));
     client.on("window_items", onWindowItems);
     client.on("set_slot", onSetSlot);
+    client.on("set_cursor_item", onCursorOrPlayerSlot);
+    client.on("set_player_inventory", onCursorOrPlayerSlot);
     for (const event of ["close_window", "respawn", "end"]) {
       client.once(event, onCancel);
     }
@@ -81,12 +86,15 @@ export function syncInventoryWithServer(
       clearTimeout(timeout);
       client.off("window_items", onItems);
       client.off("set_slot", onSetSlot);
+      client.off("set_cursor_item", onPlayerDirectUpdate);
+      client.off("set_player_inventory", onPlayerDirectUpdate);
       for (const event of ["open_window", "open_horse_window", "respawn", "end"]) {
         client.off(event, cancel);
       }
       resolve(received);
     };
     const cancel = () => finish(false);
+    const onPlayerDirectUpdate = () => finish(!bot.currentWindow && bot.inventory === inventory);
     const onItems = (packet: { windowId?: number; items?: unknown[] }) => {
       if (packet?.windowId === 0 && Array.isArray(packet.items)) {
         finish(!bot.currentWindow && bot.inventory === inventory);
@@ -100,6 +108,8 @@ export function syncInventoryWithServer(
     const timeout = setTimeout(cancel, Math.max(15, timeoutMs));
     client.on("window_items", onItems);
     client.on("set_slot", onSetSlot);
+    client.on("set_cursor_item", onPlayerDirectUpdate);
+    client.on("set_player_inventory", onPlayerDirectUpdate);
     for (const event of ["open_window", "open_horse_window", "respawn", "end"]) {
       client.once(event, cancel);
     }

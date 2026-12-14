@@ -24,7 +24,6 @@ import {
   blockToInventoryItemName,
   computePlacementLookAngles,
   HORIZONTAL_DIRECTIONS,
-  isGravityBlock,
   matchesExpectedBlockState,
   selectPlacementFace,
 } from "../../../knowledge/placement.js";
@@ -48,6 +47,19 @@ import {
   navigateToGoal,
 } from "./navigation.js";
 
+import {
+  analyzeDigSafety,
+  isDigSafe,
+  type DigSafetyOptions,
+  type DigSafetyReport,
+} from "./dig_safety.js";
+
+export {
+  analyzeDigSafety,
+  isDigSafe,
+  type DigSafetyOptions,
+  type DigSafetyReport,
+} from "./dig_safety.js";
 export { ensureJava1214DigTimeCompat, estimateAccurateDigTimeMs } from "./loadout.js";
 
 const { goals } = pathfinderPkg;
@@ -56,117 +68,6 @@ export interface BlockActionOutcome {
   ok: boolean;
   summary: string;
   data?: Record<string, unknown>;
-}
-
-export interface DigSafetyOptions {
-  /** Allow digging a regenerating cell adjacent to contained lava (e.g. cobblestone generator). */
-  allowContainedAdjacentLava?: boolean;
-  /** Allow digging obsidian whose underneath lava has already been doused with water. */
-  allowDousedLavaBelow?: boolean;
-  /** Allow digging underwater blocks (caller monitors oxygen/S0 breathing). */
-  allowUnderwater?: boolean;
-  /** Allow digging gravity columns (sand/gravel) when caller handles top-down or torch collapse. */
-  allowGravityAbove?: boolean;
-}
-
-export interface DigSafetyReport {
-  safe: boolean;
-  hazard?:
-    | "underfoot"
-    | "undiggable"
-    | "lava_above"
-    | "lava_side"
-    | "lava_below"
-    | "water_above"
-    | "falling_column_above";
-  mitigation?: "dig_top_down" | "water_douse_below" | "farm_cell_contained";
-  reason?: string;
-}
-
-/**
- * Six-face physics-causal dig safety analyzer:
- * - Distinguishes falling gravity columns (sand/gravel/concrete powder) so callers can mine
- *   top-down instead of deadlocking,
- * - Flags `lava_below` under obsidian so callers can douse before mining,
- * - Permits contained regenerating cells (cobblestone/basalt generators) when the bot stands
- *   safely outside the lava trench (`allowContainedAdjacentLava: true`).
- */
-export function analyzeDigSafety(
-  bot: Bot,
-  targetPosition: Vec3,
-  options: DigSafetyOptions = {},
-): DigSafetyReport {
-  const floored = targetPosition.floored();
-  const targetBlock = bot.blockAt(floored);
-  if (bot.entity && bot.entity.position.floored().offset(0, -1, 0).equals(floored)) {
-    return { safe: false, hazard: "underfoot", reason: "Target block is directly underfoot." };
-  }
-  const blockAbove = bot.blockAt(floored.offset(0, 1, 0));
-  if (blockAbove) {
-    if (blockAbove.name === "lava") {
-      return { safe: false, hazard: "lava_above", reason: "Lava sits directly above target block." };
-    }
-    if (blockAbove.name === "water" && !options.allowUnderwater) {
-      return {
-        safe: false,
-        hazard: "water_above",
-        reason: "Water sits directly above target block.",
-      };
-    }
-    if (isGravityBlock(blockAbove.name) && !options.allowGravityAbove) {
-      return {
-        safe: false,
-        hazard: "falling_column_above",
-        mitigation: "dig_top_down",
-        reason: `Falling block (${blockAbove.name}) sits directly above target; mine from top down.`,
-      };
-    }
-  }
-
-  const blockBelow = bot.blockAt(floored.offset(0, -1, 0));
-  if (blockBelow && blockBelow.name === "lava" && !options.allowDousedLavaBelow) {
-    return {
-      safe: false,
-      hazard: "lava_below",
-      mitigation: targetBlock?.name === "obsidian" ? "water_douse_below" : undefined,
-      reason: "Lava sits directly underneath target block.",
-    };
-  }
-
-  const sideOffsets = [
-    new Vec3(1, 0, 0),
-    new Vec3(-1, 0, 0),
-    new Vec3(0, 0, 1),
-    new Vec3(0, 0, -1),
-  ];
-  for (const offset of sideOffsets) {
-    const neighbor = bot.blockAt(floored.plus(offset));
-    if (neighbor && neighbor.name === "lava") {
-      if (options.allowContainedAdjacentLava) {
-        // Ensure the bot itself is NOT directly adjacent to the lava source or standing at/below its trench.
-        const botFeet = bot.entity?.position.floored();
-        if (botFeet && botFeet.distanceTo(floored.plus(offset)) >= 1.5) {
-          continue;
-        }
-      }
-      return {
-        safe: false,
-        hazard: "lava_side",
-        reason: "Uncontained lava sits horizontally adjacent to target block.",
-      };
-    }
-  }
-
-  return { safe: true };
-}
-
-/** Convenience boolean facade over `analyzeDigSafety`. */
-export function isDigSafe(
-  bot: Bot,
-  targetPosition: Vec3,
-  options: DigSafetyOptions = {},
-): boolean {
-  return analyzeDigSafety(bot, targetPosition, options).safe;
 }
 
 /**

@@ -32,10 +32,49 @@ interface FailureTracker {
   targetRef?: string;
 }
 
+interface OkProgressEntry {
+  optionId: string;
+  digest: string;
+  directiveRevision: number;
+  timestampMs: number;
+}
+
+interface StallNotice {
+  summary: string;
+  directiveRevision: number;
+  expiresAtMs: number;
+}
+
 const MAX_RECENT_OUTCOMES = 12;
 const FAILURE_TABU_DURATION_MS = 35_000;
 const EXPLORE_BLOCKED_TABU_DURATION_MS = 25_000;
+const NO_PROGRESS_LOOP_THRESHOLD = 5;
+const NO_PROGRESS_LOOP_WINDOW_MS = 45_000;
+const NO_PROGRESS_TABU_DURATION_MS = 30_000;
+const SOCIAL_EMOTE_COOLDOWN_MS = 30_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
+
+/**
+ * Pure compact digest of observable goal-relevant progress (coarse 3x2x3 position bucket,
+ * inventory counts, and completed blueprint cells) for universal zero-progress loop detection.
+ */
+export function computeProgressDigest(
+  snapshot: ConnectedWorldSnapshot,
+  blueprintProgress: BlueprintProgress | null,
+): string {
+  const bx = Math.floor(snapshot.position.x / 3);
+  const by = Math.floor(snapshot.position.y / 2);
+  const bz = Math.floor(snapshot.position.z / 3);
+  const inv = Object.entries(snapshot.inventoryCounts)
+    .filter(([, count]) => count > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, count]) => `${name}:${count}`)
+    .join(",");
+  const bp = blueprintProgress
+    ? `${blueprintProgress.revision}:${blueprintProgress.placed}:${blueprintProgress.scaffoldCount}`
+    : "-";
+  return `${bx},${by},${bz}|${bp}|${inv}`;
+}
 
 export class OptionHistory {
   private finished = false;
@@ -43,13 +82,52 @@ export class OptionHistory {
   private readonly pending = new Map<string, { detail: string; submittedAtMs: number }>();
   private readonly recentOutcomes: ActionOutcomeRecord[] = [];
   private readonly optionFailures = new Map<string, FailureTracker>();
+  private readonly okProgressLog: OkProgressEntry[] = [];
+  private lastProgressDigest = "";
+  private stallNotice: StallNotice | null = null;
+  private lastSocialEmoteAtMs = 0;
 
   reset(): void {
     this.recentOutcomes.length = 0;
     this.optionFailures.clear();
+    this.okProgressLog.length = 0;
+    this.lastProgressDigest = "";
+    this.stallNotice = null;
+    this.lastSocialEmoteAtMs = 0;
     this.finished = false;
     this.completed.clear();
     this.pending.clear();
+  }
+
+  observeProgress(digest: string): void {
+    if (digest && digest !== this.lastProgressDigest) {
+      this.lastProgressDigest = digest;
+      this.stallNotice = null;
+    }
+  }
+
+  getActiveStallNotice(directiveRevision: number, nowMs = unixNowMs()): string | undefined {
+    if (!this.stallNotice) return undefined;
+    if (
+      this.stallNotice.expiresAtMs <= nowMs ||
+      (directiveRevision > 0 && this.stallNotice.directiveRevision !== directiveRevision)
+    ) {
+      this.stallNotice = null;
+      return undefined;
+    }
+    return this.stallNotice.summary;
+  }
+
+  recordSocialEmote(nowMs = unixNowMs()): void {
+    this.lastSocialEmoteAtMs = nowMs;
+  }
+
+  resetSocialEmoteCooldown(): void {
+    this.lastSocialEmoteAtMs = 0;
+  }
+
+  isSocialEmoteCoolingDown(nowMs = unixNowMs()): boolean {
+    return this.lastSocialEmoteAtMs > 0 && nowMs - this.lastSocialEmoteAtMs < SOCIAL_EMOTE_COOLDOWN_MS;
   }
 
   markPending(key: string, detail: string, nowMs = unixNowMs()): void {
@@ -131,6 +209,40 @@ export class OptionHistory {
 
     if (ok || isSurvivalOptionId(optionId)) {
       this.optionFailures.delete(optionId);
+      if (ok && !isSurvivalOptionId(optionId) && this.lastProgressDigest) {
+        this.okProgressLog.push({
+          optionId,
+          digest: this.lastProgressDigest,
+          directiveRevision,
+          timestampMs: nowMs,
+        });
+        if (this.okProgressLog.length > MAX_RECENT_OUTCOMES) {
+          this.okProgressLog.splice(0, this.okProgressLog.length - MAX_RECENT_OUTCOMES);
+        }
+        if (this.okProgressLog.length >= NO_PROGRESS_LOOP_THRESHOLD) {
+          const tail = this.okProgressLog.slice(-NO_PROGRESS_LOOP_THRESHOLD);
+          const first = tail[0]!;
+          const sameWindow = nowMs - first.timestampMs <= NO_PROGRESS_LOOP_WINDOW_MS;
+          const sameRev = tail.every((e) => e.directiveRevision === directiveRevision);
+          const sameDigest = tail.every((e) => e.digest === first.digest);
+          const distinctIds = new Set(tail.map((e) => e.optionId));
+          if (sameWindow && sameRev && sameDigest && distinctIds.size <= 2) {
+            for (const loopId of distinctIds) {
+              this.optionFailures.set(loopId, {
+                consecutiveFailures: 2,
+                suppressedUntilMs: nowMs + NO_PROGRESS_TABU_DURATION_MS,
+              });
+            }
+            const summaryIds = [...distinctIds].join(" / ");
+            this.stallNotice = {
+              summary: `Autonomous actions repeated ${NO_PROGRESS_LOOP_THRESHOLD} times without measurable progress (${summaryIds}). Reassess the approach, inspect surroundings, or use a blueprint for structured excavation or building.`,
+              directiveRevision,
+              expiresAtMs: nowMs + NO_PROGRESS_TABU_DURATION_MS,
+            };
+            this.okProgressLog.length = 0;
+          }
+        }
+      }
       return;
     }
     // Never slap a 20s failure tabu on a build/mine run interrupted by combat damage or urgent survival.
@@ -178,6 +290,8 @@ export class OptionHistory {
     this.finished = false;
     this.completed.clear();
     this.optionFailures.clear();
+    this.okProgressLog.length = 0;
+    this.stallNotice = null;
   }
 
   /**

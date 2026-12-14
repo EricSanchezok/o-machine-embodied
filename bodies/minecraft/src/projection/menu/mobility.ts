@@ -9,12 +9,28 @@ import { coordinate, point, type MenuBuilderContext } from "./context.js";
 function isAlreadyAtPoint(
   here: { x: number; y: number; z: number },
   target: { x: number; y: number; z: number },
+  radiusXZ = 2.2,
+  maxDy = 1.5,
 ): boolean {
-  return Math.hypot(target.x - here.x, target.z - here.z) < 1.8 && Math.abs(target.y - here.y) <= 1.5;
+  return (
+    Math.hypot(target.x + 0.5 - here.x, target.z + 0.5 - here.z) < radiusXZ &&
+    Math.abs(target.y - here.y) <= maxDy
+  );
 }
 
 export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
-  const { view, site, destination, allowed, isActiveBuild, gaze, gazeChoices, act, move } = ctx;
+  const {
+    view,
+    site,
+    destination,
+    allowed,
+    isActiveBuild,
+    isActiveGather,
+    gaze,
+    gazeChoices,
+    act,
+    move,
+  } = ctx;
   const suppressOffTaskTravel = isActiveBuild && !allowed?.has("travel") && !destination;
 
   for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
@@ -65,7 +81,10 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
     }
   }
-  if (destination && !isAlreadyAtPoint(view.position, destination)) {
+  const hasUnreachedDestination = Boolean(
+    destination && !isAlreadyAtPoint(view.position, destination, 2.2, 1.5),
+  );
+  if (destination && hasUnreachedDestination) {
     if (view.mobility?.mounted) {
       act(
         "drive:" + coordinate(point(destination)),
@@ -100,10 +119,10 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       { ref: null, pos: portal.pos },
     );
   }
-  if (!suppressOffTaskTravel) {
+  if (!suppressOffTaskTravel && !(isActiveGather && hasUnreachedDestination)) {
     for (const landmark of view.landmarks) {
       if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
-      if (isAlreadyAtPoint(view.position, landmark.pos)) continue;
+      if (isAlreadyAtPoint(view.position, landmark.pos, 3.5, 2.5)) continue;
       move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
         ref: null,
         pos: landmark.pos,

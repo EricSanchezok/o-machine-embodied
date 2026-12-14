@@ -48,6 +48,33 @@ const HELD_USABLE_ITEMS = new Set([
   "shears",
 ]);
 
+function isCombatEquippable(name: string): boolean {
+  return (
+    name === "shield" ||
+    name === "totem_of_undying" ||
+    name === "bow" ||
+    name === "crossbow" ||
+    name === "trident" ||
+    name === "mace" ||
+    name.endsWith("_sword") ||
+    name.endsWith("_axe")
+  );
+}
+
+function isEssentialSupplyItem(name: string): boolean {
+  return (
+    name === "torch" ||
+    name === "crafting_table" ||
+    name === "bread" ||
+    name === "golden_apple" ||
+    name.startsWith("cooked_") ||
+    name.endsWith("_pickaxe") ||
+    name.endsWith("_axe") ||
+    name.endsWith("_shovel") ||
+    name.endsWith("_sword")
+  );
+}
+
 export function offerInteractions(ctx: MenuBuilderContext): void {
   const {
     view,
@@ -58,6 +85,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     allowed,
     dense,
     isActiveBuild,
+    isActiveGather,
     neededMaterials,
     available,
     atSite,
@@ -181,7 +209,10 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     if (entry.category === "container") {
       const remembered = view.containers.find((c) => pos.equals(c.pos));
       const suppressIdleInspect =
-        isActiveBuild && !site && !allowed?.has("chest") && (Boolean(remembered) || neededMaterials.size === 0);
+        (isActiveBuild || isActiveGather) &&
+        !site &&
+        !allowed?.has("chest") &&
+        (Boolean(remembered) || neededMaterials.size === 0);
       if (!suppressIdleInspect) {
         act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
       }
@@ -196,7 +227,11 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       }
       const allowChestRestock = params.allow_chest_restock !== false;
       const skipRedundantBuildTake =
-        isActiveBuild && !item && !site && !allowed?.has("chest") && actions.has("warehouse:restock");
+        (isActiveBuild || isActiveGather) &&
+        !item &&
+        !site &&
+        !allowed?.has("chest") &&
+        actions.has("warehouse:restock");
       if (
         !skipRedundantBuildTake &&
         (!isWarehouseScale || Boolean(item) || Boolean(site)) &&
@@ -204,7 +239,13 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       ) {
         for (const [material, total] of Object.entries(remembered?.items ?? {})) {
           if (item && material !== item) continue;
-          if (isActiveBuild && !allowed?.has("chest") && !item && !neededMaterials.has(material)) {
+          if (
+            (isActiveBuild || isActiveGather) &&
+            !allowed?.has("chest") &&
+            !item &&
+            !neededMaterials.has(material) &&
+            !(isActiveGather && isEssentialSupplyItem(material) && available(material) === 0)
+          ) {
             continue;
           }
           const neededQty = neededMaterials.get(material);
@@ -265,13 +306,16 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       const actionVerb =
         mode === "closed" ? "Close" : mode === "open" ? "Open" : "Interact with";
       // `craft:*` uses nearby crafting tables directly; furnaces use `batch_smelt`/`collect_all`.
-      // During active blueprint builds, suppress ambient door/bed/button/workstation clutter
-      // (pathfinder opens doors automatically along build routes).
-      const suppressBuildInteract =
-        isActiveBuild && !site && !allowed?.has("interact") && !(entry.category === "npc" && allowed?.has("trade"));
+      // During active builds or focused gathering, suppress ambient door/bed/button/workstation clutter
+      // (pathfinder opens doors automatically along routes).
+      const suppressFocusedInteract =
+        (isActiveBuild || isActiveGather) &&
+        !site &&
+        !allowed?.has("interact") &&
+        !(entry.category === "npc" && allowed?.has("trade"));
       if (
-        !suppressBuildInteract &&
-        !(isActiveBuild && entry.target === "crafting_table" && !site) &&
+        !suppressFocusedInteract &&
+        !((isActiveBuild || isActiveGather) && entry.target === "crafting_table" && !site) &&
         !(isWarehouseScale && entry.category === "furnace" && !site)
       ) {
         act(
@@ -348,6 +392,24 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   const harvestList = isFarmScale
     ? [...view.harvestableResources]
     : [...view.matureCrops, ...view.harvestableResources];
+  const focusGatherHarvest = ctx.isActiveGather && !site && !ctx.allowed?.has("mine");
+  const hasVisibleTargetResource =
+    focusGatherHarvest &&
+    harvestList.some(
+      (r) =>
+        !view.isUnreachableBlock?.(r.pos) &&
+        mutable(r.pos) &&
+        !building?.footprint?.has(coordinate(r.pos)) &&
+        !("near_build" in r && r.near_build) &&
+        (r.name === item || ctx.targetSourceBlocks.has(r.name)),
+    );
+  const lacksWoodForTools =
+    !Object.keys(view.inventoryCounts).some(
+      (n) => (n.endsWith("_log") || n.endsWith("_planks")) && available(n) > 0,
+    ) && available("stick") < 2;
+  const lacksLightFuel = available("torch") < 4 && available("coal") < 2;
+  let ambientGatherBlocks = 0;
+
   for (const resource of harvestList) {
     const { name, pos, ref } = resource;
     if (view.isUnreachableBlock?.(pos)) continue;
@@ -359,13 +421,23 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
+    const matchesTargetMaterial = name === item || ctx.targetSourceBlocks.has(name);
+    const isUnderfoot = pos.equals(view.position.floored().offset(0, -1, 0));
     if (
       !mutable(pos) ||
       building?.footprint?.has(coordinate(pos)) ||
       ("near_build" in resource && resource.near_build) ||
-      pos.equals(view.position.floored().offset(0, -1, 0))
+      (isUnderfoot && !matchesTargetMaterial && !site)
     ) {
       continue;
+    }
+    const isNeededPrereqResource =
+      (lacksWoodForTools && name.endsWith("_log")) ||
+      (lacksLightFuel && (name === "coal_ore" || name === "deepslate_coal_ore"));
+    if (focusGatherHarvest && !matchesTargetMaterial && !isNeededPrereqResource && !cropSpec) {
+      if (hasVisibleTargetResource) continue;
+      if (ambientGatherBlocks >= 6 || (perMaterial.get(name) ?? 0) >= 1) continue;
+      ambientGatherBlocks++;
     }
     if (name.endsWith("_ore") && !offeredVeinTargets.has(name)) {
       offeredVeinTargets.add(name);
@@ -385,7 +457,6 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       );
     }
     const seen = perMaterial.get(name) ?? 0;
-    const matchesTargetMaterial = name === item || ctx.targetSourceBlocks.has(name);
     if (seen >= 4 && !matchesTargetMaterial && !site && !cropSpec) {
       continue;
     }
@@ -400,9 +471,15 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
 
   // Offer active hunting (`hunt`) for nearby hostile/mob-drop goals when requested by directive.
   if (ctx.neededMaterials.size > 0 || ctx.allowed?.has("hunt")) {
+    const filterByTargetMobs =
+      ctx.isActiveGather && !ctx.allowed?.has("hunt") && ctx.targetDropMobs.size > 0;
     const seenHuntTargets = new Set<string>();
     for (const h of view.hostiles) {
       if (seenHuntTargets.has(h.name) || h.distance > 28) continue;
+      if (filterByTargetMobs && !ctx.targetDropMobs.has(h.name)) continue;
+      if (ctx.isActiveGather && !ctx.allowed?.has("hunt") && ctx.targetDropMobs.size === 0) {
+        continue;
+      }
       seenHuntTargets.add(h.name);
       act(
         `hunt:${h.name}:${h.id}`,
@@ -422,9 +499,11 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     count,
     reserve,
     site,
+    allowed,
     building,
     hasDanger,
     isActiveBuild,
+    isActiveGather,
     neededMaterials,
     available,
     mutable,
@@ -439,10 +518,19 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
 
   for (const name of Object.keys(view.inventoryCounts)) {
     if (available(name) <= 0) continue;
-    const skipNoisyEquip =
-      (ARROW_ITEM_NAMES.has(name) && name !== item) ||
-      (isActiveBuild && !hasDanger && name !== item);
-    if (view.heldItem !== name && !skipNoisyEquip) {
+    // `mine`/`place`/`defend`/`hunt`/`eat`/`use`/`build_advance` auto-equip internally and
+    // `equip_gear` equips optimal armor/shield/weapon; omit ambient `equip:*` clutter that causes
+    // pointless hand-switching loops (e.g. torch <-> pickaxe).
+    const shouldOfferEquip =
+      Boolean(allowed?.has("equip")) ||
+      item === name ||
+      (hasDanger && isCombatEquippable(name)) ||
+      (!isActiveBuild && !isActiveGather && HELD_USABLE_ITEMS.has(name));
+    if (
+      view.heldItem !== name &&
+      shouldOfferEquip &&
+      !(ARROW_ITEM_NAMES.has(name) && name !== item)
+    ) {
       act("equip:" + name, "Hold " + name, { action: "equip", target: name });
     }
     const foodNow = view.food ?? 20;
@@ -522,7 +610,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     }
     if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
     if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
-    if (isActiveBuild && neededMaterials.size > 0 && recipe.item !== item) {
+    if ((isActiveBuild || isActiveGather) && neededMaterials.size > 0 && recipe.item !== item) {
       const isEmergencyCombatCraft =
         hasDanger &&
         (recipe.item === "shield" ||
@@ -534,7 +622,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
           recipe.item.endsWith("_chestplate") ||
           recipe.item.endsWith("_leggings") ||
           recipe.item.endsWith("_boots"));
-      const isBuildRelevant =
+      const isFocusedRelevant =
         isEmergencyCombatCraft ||
         neededMaterials.has(recipe.item) ||
         recipe.item === "crafting_table" ||
@@ -545,7 +633,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         recipe.item.endsWith("_pickaxe") ||
         recipe.item.endsWith("_axe") ||
         recipe.item.endsWith("_shovel");
-      if (!isBuildRelevant) continue;
+      if (!isFocusedRelevant) continue;
     }
     const neededQty = neededMaterials.get(recipe.item);
     let batches = 1;

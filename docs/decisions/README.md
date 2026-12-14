@@ -92,3 +92,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0022 — Minecraft Semantic Interruption Attribution, Compass Bearings, Honest Arrival & Interactable-Safe Consumption](0022-minecraft-semantic-interruption-compass-bearing-and-action-hardening.md)
 - [0023 — Single-Pass Zero-Allocation Chunk Scanner, Region-Scoped Cache & Java 1.21.4 Sneak Protocol Closure](0023-minecraft-single-pass-chunk-scanner-and-1214-sneak-protocol.md)
 - [0024 — Stack-Batch Crafting/Containers, Focused Blueprint Runner (`build:advance`) & Bind-Mount Hot-Deploy](0024-minecraft-batch-logistics-and-focused-blueprint-builder.md)
+- [0025 — Java 1.21.4 Full-Window Inventory Protocol Closure, Universal No-Progress Loop Guard & Situational Judgment](0025-java1214-inventory-protocol-antiloop-and-situational-judgment.md)

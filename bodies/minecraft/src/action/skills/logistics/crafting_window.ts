@@ -196,7 +196,7 @@ export async function assemblePlanBatchesInWindow(
             }
             returnSlot = src.slot;
             await clickFast(src.slot, 0, 0);
-            if (slowMode) await delay(30);
+            await delay(slowMode ? 30 : 15);
             if (!(await ensureCursorMatches(itemId))) {
               lastDepositFail = `pickup_mismatch src=${src.slot} cursor=${cursor()?.type ?? "null"} expect=${itemId}`;
               return false;
@@ -381,6 +381,7 @@ export async function assemblePlanBatchesInWindow(
 
       if (!depositOk) {
         console.error(`[om-body-minecraft] craft deposit retry=${cursorRecoveries} fail=${lastDepositFail}`);
+        await syncWindowIfSupported();
         await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
         await syncWindowIfSupported();
         if (cursorRecoveries < 1) {

@@ -59,7 +59,11 @@ export function buildDecisionMenu(
   const { params, actions, options, topics, gaze, optionTiers, danger, hasDanger, item, count } =
     ctx;
 
-  if (view.players.length) {
+  const allowSocialEmote =
+    !view.socialEmoteCoolingDown ||
+    Boolean(ctx.allowed?.has("wave")) ||
+    Boolean(ctx.allowed?.has("nod"));
+  if (view.players.length && allowSocialEmote) {
     ctx.add("social", "nod", "Give a friendly double-crouch greeting", { kind: "nod" });
     ctx.add("social", "wave", "Give a brief friendly arm wave", { kind: "wave" });
   }

@@ -7,8 +7,11 @@
  * of the codebase avoids repetitive `as unknown as` casts.
  */
 
+import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+
+const moduleRequire = createRequire(import.meta.url);
 
 export interface RawMinecraftClient {
   write?: (name: string, params: Record<string, unknown>) => void;
@@ -371,4 +374,161 @@ export function getBlockInteractionRange(bot: Bot | null | undefined): number {
   const effective = base * (1 + addMultBase) * multTotal;
   if (!Number.isFinite(effective)) return DEFAULT_BLOCK_INTERACTION_RANGE;
   return Math.min(64.0, Math.max(2.0, effective));
+}
+
+const inventoryCompatInstalled = new WeakSet<Bot>();
+const inventoryCompatDeferred = new WeakSet<Bot>();
+
+function decodeNotchSlot(bot: Bot, rawSlot: unknown): Bot["inventory"]["selectedItem"] {
+  if (!rawSlot || typeof rawSlot !== "object") return null;
+  const slotObj = rawSlot as {
+    itemCount?: number;
+    present?: boolean;
+    blockId?: number;
+    itemId?: number;
+    name?: string;
+    type?: number;
+    count?: number;
+  };
+  if (
+    slotObj.itemCount === 0 ||
+    slotObj.present === false ||
+    slotObj.blockId === -1 ||
+    slotObj.count === 0
+  ) {
+    return null;
+  }
+  if (bot.registry) {
+    try {
+      const ItemFactory = moduleRequire("prismarine-item") as (
+        registry: Bot["registry"],
+      ) => { fromNotch: (raw: unknown) => Bot["inventory"]["selectedItem"] };
+      return ItemFactory(bot.registry).fromNotch(rawSlot);
+    } catch {
+      // Fallback for unit-test mock registries lacking full prismarine-item schema.
+    }
+  }
+  const typeId = slotObj.itemId ?? slotObj.type;
+  const count = slotObj.itemCount ?? slotObj.count ?? 0;
+  if (typeof typeId === "number" && count > 0) {
+    const def = (
+      bot.registry as { items?: Record<number, { name?: string; stackSize?: number }> } | undefined
+    )?.items?.[typeId];
+    return {
+      type: typeId,
+      count,
+      name: slotObj.name ?? def?.name ?? `item_${typeId}`,
+      stackSize: def?.stackSize ?? 64,
+    } as Bot["inventory"]["selectedItem"];
+  }
+  return null;
+}
+
+/**
+ * Installs a single-source Java 1.21.2–1.21.4 inventory/window protocol compatibility layer fixing
+ * three upstream Mineflayer 4.39 defects on Paper 1.21.4:
+ * 1. Per-`windowId` `stateId` isolation (Mineflayer stores one global `stateId`, so opening/closing
+ *    a chest or receiving background `set_slot(windowId=0)` clobbers the active window's `stateId`).
+ * 2. Handling `set_cursor_item` (Java 1.21.2+ replaced `set_slot(windowId=-1)` with
+ *    `set_cursor_item`; Mineflayer 4.39 drops it, leaving stale ghost cursors until reconnect).
+ * 3. Mirroring `set_player_inventory` into an open container's player-inventory slot region.
+ */
+export function installJava1214InventoryProtocolCompat(bot: Bot): void {
+  if (inventoryCompatInstalled.has(bot)) return;
+  const client = getRawClient(bot);
+  if (!client?.on || !client.write) {
+    if (inventoryCompatDeferred.has(bot)) return;
+    inventoryCompatDeferred.add(bot);
+    if (typeof bot.loadPlugin === "function") {
+      bot.loadPlugin(installJava1214InventoryProtocolCompat);
+    } else if (typeof bot.once === "function") {
+      bot.once("inject_allowed", () => installJava1214InventoryProtocolCompat(bot));
+    }
+    return;
+  }
+  inventoryCompatInstalled.add(bot);
+
+  const stateIds = new Map<number, number>();
+  const recordStateId = (packet: unknown) => {
+    if (!packet || typeof packet !== "object") return;
+    const { windowId, stateId } = packet as { windowId?: unknown; stateId?: unknown };
+    if (typeof windowId === "number" && windowId >= 0 && typeof stateId === "number") {
+      stateIds.set(windowId, stateId);
+    }
+  };
+
+  client.on("window_items", recordStateId);
+  client.on("set_slot", (packet: unknown) => {
+    recordStateId(packet);
+    if (!packet || typeof packet !== "object") return;
+    const { windowId, slot, item } = packet as {
+      windowId?: unknown;
+      slot?: unknown;
+      item?: unknown;
+    };
+    if (windowId === -1 && slot === -1) {
+      const decoded = decodeNotchSlot(bot, item);
+      const active = bot.currentWindow ?? bot.inventory;
+      if (active) active.selectedItem = decoded;
+      if (decoded === null && bot.inventory) bot.inventory.selectedItem = null;
+    }
+  });
+  client.on("set_cursor_item", (packet: unknown) => {
+    if (!packet || typeof packet !== "object") return;
+    const decoded = decodeNotchSlot(bot, (packet as { contents?: unknown }).contents);
+    const active = bot.currentWindow ?? bot.inventory;
+    if (active) active.selectedItem = decoded;
+    if (decoded === null && bot.inventory) bot.inventory.selectedItem = null;
+  });
+  client.on("set_player_inventory", (packet: unknown) => {
+    const win = bot.currentWindow;
+    if (!win || !bot.inventory || !packet || typeof packet !== "object") return;
+    const { slotId, contents } = packet as { slotId?: unknown; contents?: unknown };
+    if (typeof slotId !== "number" || slotId < 0 || slotId > 35) return;
+    const invWindowSlot = slotId <= 8 ? slotId + 36 : slotId;
+    const invStart = bot.inventory.inventoryStart ?? 9;
+    const winStart = win.inventoryStart;
+    const winEnd = win.inventoryEnd;
+    if (typeof winStart !== "number" || typeof winEnd !== "number") return;
+    const containerSlot = winStart + (invWindowSlot - invStart);
+    if (containerSlot >= winStart && containerSlot < winEnd) {
+      const decoded = decodeNotchSlot(bot, contents);
+      if (typeof win.updateSlot === "function") {
+        win.updateSlot(containerSlot, decoded as Parameters<typeof win.updateSlot>[1]);
+      } else {
+        win.slots[containerSlot] = decoded;
+      }
+    }
+  });
+  client.on("close_window", (packet: unknown) => {
+    const windowId = (packet as { windowId?: unknown } | null)?.windowId;
+    if (typeof windowId === "number" && windowId > 0) {
+      stateIds.delete(windowId);
+    }
+  });
+  const resetStateIds = () => {
+    stateIds.clear();
+  };
+  client.on("login", resetStateIds);
+  client.on("respawn", resetStateIds);
+
+  const originalWrite = client.write.bind(client);
+  client.write = (name: string, params: Record<string, unknown>) => {
+    if (name === "close_window") {
+      const windowId = params?.windowId;
+      if (typeof windowId === "number" && windowId > 0) {
+        stateIds.delete(windowId);
+      }
+    } else if (name === "window_click" && params && typeof params.windowId === "number") {
+      // Preserve explicit `stateId: -1` sync probes (`bot._syncWindow`).
+      if (params.stateId !== -1) {
+        const tracked = stateIds.get(params.windowId);
+        if (tracked !== undefined && tracked !== params.stateId) {
+          originalWrite(name, { ...params, stateId: tracked });
+          return;
+        }
+      }
+    }
+    originalWrite(name, params);
+  };
 }

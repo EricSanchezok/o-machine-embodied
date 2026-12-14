@@ -54,7 +54,11 @@ import {
   type MinecraftToolHost,
 } from "../policy/brain/tools.js";
 import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
-import { filterTabuOptions, OptionHistory } from "../policy/cerebellum/option_history.js";
+import {
+  computeProgressDigest,
+  filterTabuOptions,
+  OptionHistory,
+} from "../policy/cerebellum/option_history.js";
 import { canContinueActionStep, verifyActionPreflight } from "../policy/cerebellum/preflight.js";
 import { LocalProtectionCoordinator } from "../policy/reflex/reflex.js";
 import { projectBrainView } from "../projection/brain_view.js";
@@ -739,38 +743,29 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         allowedList.includes("hold") &&
         allowedList.every((k) => stationaryHoldVerbs.has(k)));
     const hasDanger = snapshot.connected && evaluateActiveDanger(snapshot).hasDanger;
-    this.cerebellum.setAmbientContext({
-      allowAmbientDrift: !isPinnedHold && !hasDanger,
-      hasDanger,
-    });
+    this.cerebellum.setAmbientContext({ allowAmbientDrift: !isPinnedHold && !hasDanger, hasDanger });
     const agreement = this.assignment;
+    const rev = this.cerebellum.getDirectiveRevision();
     if (
       bot?.entity &&
       snapshot.connected &&
       agreement?.params?.until &&
-      agreement.directive_revision === this.cerebellum.getDirectiveRevision() &&
+      agreement.directive_revision === rev &&
       (agreement.expires_at_ms ?? Infinity) > unixNowMs() &&
       !this.control.held &&
       !this.arbiter.isBrainActionActive() &&
       !this.arbiter.isReflexActive() &&
       !this.cerebellum.isActing()
     ) {
-      const evidence = this.optionHistory.finishIfObserved(
-        agreement.params,
-        snapshot,
-        blueprintProgress,
-      );
+      const evidence = this.optionHistory.finishIfObserved(agreement.params, snapshot, blueprintProgress);
       if (evidence) {
         this.menus.clear();
         this.cerebellum.stop(bot);
         this.reporter.reportMilestone(evidence);
       }
     }
-    const recentOutcomes = this.optionHistory.getRecentOutcomes(
-      6,
-      this.cerebellum.getDirectiveRevision(),
-      35_000,
-    );
+    const recentOutcomes = this.optionHistory.getRecentOutcomes(6, rev, 35_000);
+    if (snapshot.connected) this.optionHistory.observeProgress(computeProgressDigest(snapshot, blueprintProgress));
     return projectPerceptionFrame({
       assignment: this.assignment,
       movement: this.cerebellum.getMovement(),
@@ -783,17 +778,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       snapshot,
       blueprintProgress,
       activeExecution: this.arbiter.getActiveExecution(),
-      interruption: this.arbiter.lastInterruption
-        ? { ...this.arbiter.lastInterruption }
-        : undefined,
+      interruption: this.arbiter.lastInterruption ? { ...this.arbiter.lastInterruption } : undefined,
       recentOutcomes,
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
       isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),
+      stallNotice: this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs),
+      socialEmoteCoolingDown: this.optionHistory.isSocialEmoteCoolingDown(snapshot.nowMs),
       filterOptions: (candidates, nowMs) =>
         filterTabuOptions(candidates, this.optionHistory, nowMs).filter(
-          (option) =>
-            !this.optionHistory.blocks(option.id) || option.id === this.arbiter.getActiveOptionId(),
+          (option) => !this.optionHistory.blocks(option.id) || option.id === this.arbiter.getActiveOptionId(),
         ),
     });
   }
@@ -854,6 +848,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private handleSalientStimulus(
     stimulus: import("../observation/record/store.js").SalientStimulus,
   ): void {
+    if (stimulus.kind.startsWith("player_")) this.optionHistory.resetSocialEmoteCooldown();
     const bot = this.session.getBot();
     const glanced = this.attention.onStimulus(stimulus, bot);
     if (glanced && bot?.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {

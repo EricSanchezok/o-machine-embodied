@@ -41,6 +41,7 @@ export interface ProjectedWorldView
   vantage: string;
   lastGiftTossAtMs?: number;
   isUnreachableBlock?: (pos: Vec3) => boolean;
+  socialEmoteCoolingDown?: boolean;
 }
 
 export type Target = {
@@ -131,6 +132,7 @@ export interface MenuBuilderContext {
   readonly optionTiers: Map<string, OptionPriorityTier>;
   readonly item: string | null;
   readonly targetSourceBlocks: ReadonlySet<string>;
+  readonly targetDropMobs: ReadonlySet<string>;
   readonly count: number;
   readonly reserve: Record<string, number>;
   readonly site: Vec3 | undefined;
@@ -142,6 +144,7 @@ export interface MenuBuilderContext {
   readonly hasDanger: boolean;
   readonly hasBlueprintMaterialGap: boolean;
   readonly isActiveBuild: boolean;
+  readonly isActiveGather: boolean;
   readonly neededMaterials: Map<string, number>;
   available(name: string): number;
   atSite(pos: Vec3): boolean;
@@ -185,20 +188,6 @@ export function createMenuContext(
   const optionTiers = new Map<string, OptionPriorityTier>();
   const params = (assignment?.params ?? {}) as Record<string, unknown>;
   const item = typeof params.material === "string" ? params.material : null;
-  const targetSourceBlocks = new Set<string>();
-  if (item) {
-    targetSourceBlocks.add(item);
-    for (const route of resolveResourceRoutes(item)) {
-      if (
-        route.kind === "mine_vein" ||
-        route.kind === "mine_special" ||
-        route.kind === "mine_tree" ||
-        route.kind === "mine_surface"
-      ) {
-        targetSourceBlocks.add(route.sourceName);
-      }
-    }
-  }
   const count = typeof params.count === "number" ? params.count : 1;
   const reserve = (params.reserve ?? {}) as Record<string, number>;
   const available = (name: string) => (view.inventoryCounts[name] ?? 0) - (reserve[name] ?? 0);
@@ -238,6 +227,24 @@ export function createMenuContext(
   }
   if (item) {
     neededMaterials.set(item, Math.max(neededMaterials.get(item) ?? 0, count));
+  }
+  const isActiveGather = !isActiveBuild && neededMaterials.size > 0;
+  const targetSourceBlocks = new Set<string>();
+  const targetDropMobs = new Set<string>();
+  for (const mat of neededMaterials.keys()) {
+    targetSourceBlocks.add(mat);
+    for (const route of resolveResourceRoutes(mat)) {
+      if (
+        route.kind === "mine_vein" ||
+        route.kind === "mine_special" ||
+        route.kind === "mine_tree" ||
+        route.kind === "mine_surface"
+      ) {
+        targetSourceBlocks.add(route.sourceName);
+      } else if (route.kind === "hunt_mob") {
+        targetDropMobs.add(route.sourceName);
+      }
+    }
   }
 
   const add: MenuBuilderContext["add"] = (
@@ -369,6 +376,7 @@ export function createMenuContext(
     optionTiers,
     item,
     targetSourceBlocks,
+    targetDropMobs,
     count,
     reserve,
     site,
@@ -380,6 +388,7 @@ export function createMenuContext(
     hasDanger,
     hasBlueprintMaterialGap,
     isActiveBuild,
+    isActiveGather,
     neededMaterials,
     available,
     atSite,
