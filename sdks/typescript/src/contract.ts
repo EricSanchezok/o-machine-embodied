@@ -218,6 +218,7 @@ export const BodyHandshakeSchema = z.object({
   decision_axes: z.array(DecisionAxisSpecSchema).default([]),
   escalation_codes: z.array(z.string()).default([]),
   domain_tools: z.array(CapabilitySpecSchema).default([]),
+  non_actuating_tools: z.array(z.string().min(1)).optional(),
   tool_blob_inputs: z.array(ToolBlobInputSpecSchema).default([]),
   skills: z.array(BodySkillSpecSchema).default([]),
   disconnect_policy: z.enum(["stop", "local_protection"]).default("stop"),
@@ -564,6 +565,17 @@ export function validateHandshake(raw: BodyHandshake): string[] {
         `domain_tool '${tool.name}' params_schema exceeds ${MAX_HANDSHAKE_SCHEMA_BYTES} bytes`,
       );
     }
+  }
+
+  const seenNonActuating = new Set<string>();
+  for (const toolName of hs.non_actuating_tools ?? []) {
+    if (!seenTools.has(toolName)) {
+      errors.push(`non_actuating_tools references unknown domain_tool '${toolName}'`);
+    }
+    if (seenNonActuating.has(toolName)) {
+      errors.push(`duplicate non_actuating_tools entry '${toolName}'`);
+    }
+    seenNonActuating.add(toolName);
   }
 
   const seenBlobInputs = new Set<string>();

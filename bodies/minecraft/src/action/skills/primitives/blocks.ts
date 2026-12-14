@@ -30,7 +30,7 @@ import {
 } from "../../../knowledge/placement.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import type { ServerItemRegistries } from "../../../observation/decode/items.js";
-import { isWildTreeLog } from "../../../observation/read/sensors.js";
+import { findNearbyDrops, isWildTreeLog } from "../../../observation/read/sensors.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
@@ -41,7 +41,11 @@ import {
   selectSmartToolForBlock,
   type SmartToolSelection,
 } from "./loadout.js";
-import { approachBlockWithinReach, navigateToGoal } from "./navigation.js";
+import {
+  approachBlockWithinReach,
+  collectNearbyDrops,
+  navigateToGoal,
+} from "./navigation.js";
 
 export { ensureJava1214DigTimeCompat, estimateAccurateDigTimeMs } from "./loadout.js";
 
@@ -835,6 +839,35 @@ export async function mineTargetBlock(
       await bot.equip(seedItem, "hand").catch(() => {});
       if (isCancelled()) return missing;
       await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
+    }
+  }
+
+  // Lightweight loot pickup after non-`clear` single-block mining so drops don't sit scattered.
+  if (options.mode !== "clear" && !isCancelled() && bot.entity) {
+    let drops = findNearbyDrops(bot, undefined, 5).filter(
+      (d) => d.pos.distanceTo(targetPosition.offset(0.5, 0.5, 0.5)) <= 4.5,
+    );
+    if (drops.length === 0) {
+      await delay(160);
+      if (!isCancelled() && bot.entity) {
+        drops = findNearbyDrops(bot, undefined, 5).filter(
+          (d) => d.pos.distanceTo(targetPosition.offset(0.5, 0.5, 0.5)) <= 4.5,
+        );
+      }
+    }
+    const needsPickupStep =
+      bot.entity &&
+      drops.some(
+        (d) =>
+          Math.hypot(d.pos.x - bot.entity.position.x, d.pos.z - bot.entity.position.z) > 0.75,
+      );
+    if (needsPickupStep && !isCancelled()) {
+      await collectNearbyDrops(bot, targetPosition, {
+        maxRadius: 5,
+        timeoutMs: 3_000,
+        isCancelled,
+        markProgress: options.markProgress,
+      });
     }
   }
 

@@ -645,3 +645,134 @@ it("calls buildHandshake once per connection and inlines event media on stdio", 
   expect(ev?.frame_id).toBe("ev_1");
   expect(ev?.frame?.data_base64).toBe(Buffer.from([1, 2, 3, 4]).toString("base64"));
 });
+
+it("allows read_only tools during hold/revision drift and non_actuating_tools across motor revision drift", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const emitted: Record<string, unknown>[] = [];
+  let buf = "";
+  output.on("data", (chunk: Buffer) => {
+    buf += chunk.toString("utf8");
+    let nl = buf.indexOf("\n");
+    while (nl >= 0) {
+      const s = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (s) emitted.push(JSON.parse(s) as Record<string, unknown>);
+      nl = buf.indexOf("\n");
+    }
+  });
+  const invoked: string[] = [];
+  class GatedToolBody extends DummyBody {
+    override buildHandshake() {
+      return {
+        ...super.buildHandshake(),
+        domain_tools: [
+          {
+            name: "query",
+            description: "Read-only sensor snapshot",
+            params_schema: { type: "object", properties: {}, additionalProperties: false },
+            effect: { type: "read_only" as const, reads: ["world"] },
+          },
+          {
+            name: "chat",
+            description: "Non-actuating social chat",
+            params_schema: { type: "object", properties: {}, additionalProperties: false },
+          },
+          {
+            name: "act",
+            description: "Physical motor tool",
+            params_schema: { type: "object", properties: {}, additionalProperties: false },
+          },
+        ],
+        non_actuating_tools: ["chat"],
+      };
+    }
+    override async onInvokeTool(toolCmd: BodyInvokeToolCommand) {
+      invoked.push(toolCmd.call_id);
+      return {
+        result: {
+          call_id: toolCmd.call_id,
+          is_error: false,
+          parts: [{ kind: "text" as const, text: `ok:${toolCmd.tool_name}` }],
+        },
+      };
+    }
+  }
+  const body = new GatedToolBody();
+  const run = new StdioTransport(body, { input, output, logger: () => {} }).run();
+  input.write(
+    `${JSON.stringify({
+      type: "body.handshake_ack",
+      protocol_version: "om-body/0-beta",
+      body_id: "dummy_ts_body",
+      negotiated_media_streams: [],
+      negotiated_max_rate_hz: 5,
+      heartbeat_ms: 15_000,
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Bump motor control revision without holding (simulates local reflex preemption).
+  body.control.invalidate();
+  const staleRev = body.control.revision - 1;
+  for (const [callId, toolName] of [
+    ["c_ro_drift", "query"],
+    ["c_na_drift", "chat"],
+    ["c_phys_drift", "act"],
+  ] as const) {
+    input.write(
+      `${JSON.stringify({
+        type: "body.invoke_tool",
+        control_revision: staleRev,
+        call_id: callId,
+        tool_name: toolName,
+        args: {},
+        timeout_ms: 5000,
+      })}\n`,
+    );
+  }
+  await new Promise((r) => setTimeout(r, 60));
+
+  // Enter emergency_hold -> read_only still works; non_actuating & physical tools are blocked.
+  input.write(
+    `${JSON.stringify({
+      type: "body.control",
+      mode: "emergency_hold",
+      directive_revision: 1,
+      reason: "test emergency",
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  for (const [callId, toolName] of [
+    ["c_ro_held", "query"],
+    ["c_na_held", "chat"],
+    ["c_phys_held", "act"],
+  ] as const) {
+    input.write(
+      `${JSON.stringify({
+        type: "body.invoke_tool",
+        control_revision: body.control.revision,
+        call_id: callId,
+        tool_name: toolName,
+        args: {},
+        timeout_ms: 5000,
+      })}\n`,
+    );
+  }
+  await new Promise((r) => setTimeout(r, 60));
+  input.end();
+  await run;
+
+  expect(invoked).toEqual(["c_ro_drift", "c_na_drift", "c_ro_held"]);
+  const resultByCallId = new Map(
+    emitted
+      .filter((m) => m["type"] === "body.tool_result")
+      .map((m) => [m["call_id"] as string, m["is_error"] as boolean]),
+  );
+  expect(resultByCallId.get("c_ro_drift")).toBe(false);
+  expect(resultByCallId.get("c_na_drift")).toBe(false);
+  expect(resultByCallId.get("c_phys_drift")).toBe(true);
+  expect(resultByCallId.get("c_ro_held")).toBe(false);
+  expect(resultByCallId.get("c_na_held")).toBe(true);
+  expect(resultByCallId.get("c_phys_held")).toBe(true);
+});

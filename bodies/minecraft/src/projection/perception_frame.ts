@@ -17,6 +17,7 @@ import type {
   DiscreteOption,
   SensoryCue,
 } from "@omachine/body-sdk";
+import type { Vec3 } from "vec3";
 
 import { publicEvidence } from "../observation/decode/evidence.js";
 import {
@@ -73,18 +74,24 @@ export interface ProjectionContext {
   redactor: SecretRedactor;
   /** Optional policy-layer candidate menu filter (e.g. Cerebellum failure tabu suppression). */
   filterOptions?: (candidates: DiscreteOption[], nowMs: number) => DiscreteOption[];
+  /** Optional reachability predicate supplied by adapter to hide confirmed-unreachable blocks/veins. */
+  isUnreachableBlock?: (pos: Vec3) => boolean;
 }
 
 export function buildProjectedWorldView(
   snapshot: ConnectedWorldSnapshot,
   blueprintProgress: BlueprintProgress | null,
   lastGiftTossAtMs?: number,
+  isUnreachableBlock?: (pos: Vec3) => boolean,
 ): ProjectedWorldView {
   const recentKeywords = extractRecentKeywords(snapshot.events, snapshot.nowMs);
   const players = enrichPlayersWithGaze(snapshot.players, snapshot.position, snapshot.timePhase);
   const interactables = rankNearbyInteractables(snapshot.interactables);
+  const reachableHarvestables = isUnreachableBlock
+    ? snapshot.harvestableBlocks.filter((b) => !isUnreachableBlock(b.pos))
+    : snapshot.harvestableBlocks;
   const harvestableResources = rankHarvestables(
-    snapshot.harvestableBlocks,
+    reachableHarvestables,
     recentKeywords,
     Infinity,
   );
@@ -121,6 +128,7 @@ export function buildProjectedWorldView(
     skyMood,
     vantage,
     lastGiftTossAtMs,
+    isUnreachableBlock,
   };
 }
 
@@ -425,6 +433,7 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
     snapshot,
     context.blueprintProgress,
     context.lastGiftTossAtMs,
+    context.isUnreachableBlock,
   );
   const menu = buildDecisionMenu(projectedView, context.assignment);
   if (context.filterOptions)

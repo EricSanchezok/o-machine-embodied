@@ -97,6 +97,8 @@ class SessionController implements BodySessionHandle {
   private writeChain: Promise<void> = Promise.resolve();
   private controlChain: Promise<void> = Promise.resolve();
   private readonly activeTools = new Map<string, (reason: string) => void>();
+  private readonly readOnlyTools: ReadonlySet<string>;
+  private readonly nonActuatingTools: ReadonlySet<string>;
 
   constructor(
     private readonly adapter: BodyAdapter,
@@ -107,6 +109,12 @@ class SessionController implements BodySessionHandle {
     adapter.control.connect(handshake);
     this.negotiatedRateHz = ack.negotiated_max_rate_hz;
     this.negotiatedStreams = ack.negotiated_media_streams;
+    this.readOnlyTools = new Set(
+      (handshake.domain_tools ?? [])
+        .filter((tool) => tool.effect?.type === "read_only")
+        .map((tool) => tool.name),
+    );
+    this.nonActuatingTools = new Set(handshake.non_actuating_tools ?? []);
   }
 
   private enqueueOrdered(fn: () => Promise<void>): Promise<void> {
@@ -302,7 +310,14 @@ class SessionController implements BodySessionHandle {
 
       case "body.invoke_tool": {
         const cmd = BodyInvokeToolCommandSchema.parse(msg);
-        if (this.adapter.control.held || cmd.control_revision !== this.adapter.control.revision) {
+        const isReadOnly = this.readOnlyTools.has(cmd.tool_name);
+        const isNonActuating = this.nonActuatingTools.has(cmd.tool_name);
+        const blockedByHold = !isReadOnly && this.adapter.control.held;
+        const blockedByRevision =
+          !isReadOnly &&
+          !isNonActuating &&
+          cmd.control_revision !== this.adapter.control.revision;
+        if (blockedByHold || blockedByRevision) {
           await this.enqueueWrite(() =>
             this.sender.sendJson(
               toToolResultWire({

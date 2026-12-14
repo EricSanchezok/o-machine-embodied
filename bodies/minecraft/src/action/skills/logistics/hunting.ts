@@ -24,8 +24,7 @@ import { aimImmediate } from "../../kinematics.js";
 import { engageHostileBurst, type CombatEffectCallbacks } from "../combat/combat.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { equipBestMeleeWeapon, syncCombatEquipment } from "../primitives/loadout.js";
-import { navigateToGoal } from "../primitives/navigation.js";
-import { sweepNearbyDrops } from "./harvest.js";
+import { collectNearbyDrops, navigateToGoal } from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -137,11 +136,12 @@ export async function huntForResource(
       await delay(260);
       options.callbacks?.markProgress?.();
       await syncInventoryWithServer(bot, 220);
-      await sweepNearbyDrops(bot, entity.position, {
+      await collectNearbyDrops(bot, entity.position, {
         store,
-        maxRadius: 5,
-        maxPickups: 3,
+        maxRadius: 6,
+        timeoutMs: 5_000,
         isCancelled,
+        markProgress: options.callbacks?.markProgress,
       });
       return {
         ok: true,
@@ -190,11 +190,12 @@ export async function huntForResource(
     }
 
     await delay(280);
-    await sweepNearbyDrops(bot, lastKnownPos, {
+    await collectNearbyDrops(bot, lastKnownPos, {
       store,
-      maxRadius: 8,
-      maxPickups: 6,
+      maxRadius: 9,
+      timeoutMs: 8_000,
       isCancelled,
+      markProgress: options.callbacks?.markProgress,
     });
     await syncInventoryWithServer(bot, 220);
 
@@ -238,11 +239,12 @@ export async function huntForResource(
 
   const killed = !entity.isValid;
   await delay(280);
-  await sweepNearbyDrops(bot, lastKnownPos, {
+  await collectNearbyDrops(bot, lastKnownPos, {
     store,
-    maxRadius: 8,
-    maxPickups: 6,
+    maxRadius: 9,
+    timeoutMs: 8_000,
     isCancelled,
+    markProgress: options.callbacks?.markProgress,
   });
   await syncInventoryWithServer(bot, 220);
 

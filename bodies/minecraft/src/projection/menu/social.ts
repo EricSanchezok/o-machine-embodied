@@ -5,6 +5,62 @@
 
 import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
 
+/** Raw bulk mining/terrain rubble suppressed from unrequested `give:<player>:<item>` menu noise. */
+const UNREQUESTED_GIFT_RUBBLE = new Set([
+  "cobblestone",
+  "cobbled_deepslate",
+  "dirt",
+  "coarse_dirt",
+  "rooted_dirt",
+  "mud",
+  "gravel",
+  "sand",
+  "red_sand",
+  "stone",
+  "deepslate",
+  "granite",
+  "diorite",
+  "andesite",
+  "tuff",
+  "calcite",
+  "dripstone_block",
+  "netherrack",
+  "basalt",
+  "blackstone",
+  "soul_sand",
+  "soul_soil",
+  "end_stone",
+  "rotten_flesh",
+  "spider_eye",
+  "poisonous_potato",
+  "wheat_seeds",
+  "beetroot_seeds",
+  "melon_seeds",
+  "pumpkin_seeds",
+  "flint",
+  "clay_ball",
+  "snowball",
+]);
+
+function isGiftWorthyOption(
+  material: string,
+  explicitItem: string | null,
+  heldItem: string | null,
+  distinctInventoryCount: number,
+): boolean {
+  if (explicitItem === material || heldItem === material || distinctInventoryCount <= 4) {
+    return true;
+  }
+  if (
+    UNREQUESTED_GIFT_RUBBLE.has(material) ||
+    material.endsWith("_leaves") ||
+    material.endsWith("_sapling")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function offerCompanionship(ctx: MenuBuilderContext): void {
   const { view, params, item, count, gaze, gazeChoices, available, act, move } = ctx;
 
@@ -32,8 +88,10 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
       (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 2_000) &&
       (!params.partner || params.partner === name)
     ) {
-      for (const material of Object.keys(view.inventoryCounts)) {
+      const inventoryKeys = Object.keys(view.inventoryCounts);
+      for (const material of inventoryKeys) {
         if ((item && material !== item) || available(material) < count) continue;
+        if (!isGiftWorthyOption(material, item, view.heldItem, inventoryKeys.length)) continue;
         act(
           `give:${name}:${material}`,
           `Offer ${count} ${material} to ${name} by tossing`,

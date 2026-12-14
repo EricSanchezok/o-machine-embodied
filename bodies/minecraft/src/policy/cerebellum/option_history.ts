@@ -33,7 +33,7 @@ interface FailureTracker {
 }
 
 const MAX_RECENT_OUTCOMES = 12;
-const FAILURE_TABU_DURATION_MS = 20_000;
+const FAILURE_TABU_DURATION_MS = 35_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
 export class OptionHistory {
@@ -150,7 +150,14 @@ export class OptionHistory {
   isTabu(optionId: string, nowMs = unixNowMs(), targetRef?: string): boolean {
     if (isSurvivalOptionId(optionId)) return false;
     const tracker = this.optionFailures.get(optionId);
-    if (!tracker || tracker.targetRef !== targetRef) return false;
+    if (!tracker) return false;
+    if (
+      tracker.targetRef !== undefined &&
+      targetRef !== undefined &&
+      tracker.targetRef !== targetRef
+    ) {
+      return false;
+    }
     if (tracker.suppressedUntilMs <= nowMs) {
       if (tracker.suppressedUntilMs > 0) {
         this.optionFailures.delete(optionId);

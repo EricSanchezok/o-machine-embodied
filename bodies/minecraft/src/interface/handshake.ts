@@ -762,6 +762,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     decision_axes: [],
     escalation_codes: [],
     domain_tools: buildMinecraftDomainTools(),
+    non_actuating_tools: ["chat", "pin_waypoint", "update_project", "design_blueprint"],
     tool_blob_inputs: [
       {
         tool_name: "design_blueprint",

@@ -785,6 +785,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       recentOutcomes,
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
+      isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),
       filterOptions: (candidates, nowMs) =>
         filterTabuOptions(candidates, this.optionHistory, nowMs).filter(
           (option) =>

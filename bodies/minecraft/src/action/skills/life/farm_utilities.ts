@@ -26,7 +26,11 @@ import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { placeBlockAtPosition, type BlockActionOutcome } from "../primitives/blocks.js";
-import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
+import {
+  approachBlockWithinReach,
+  navigateToGoal,
+  nudgeTowardPointSafely,
+} from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -78,33 +82,6 @@ function findSafeAdjacentStandCells(bot: Bot, targetCell: Vec3, preferNear?: Vec
   return candidates;
 }
 
-async function nudgeTowardPointSafely(
-  bot: Bot,
-  target: Vec3,
-  stopDist: number,
-  isCancelled: () => boolean,
-): Promise<void> {
-  if (!bot.entity || isCancelled()) return;
-  const deadline = Date.now() + 700;
-  try {
-    while (!isCancelled() && bot.entity && Date.now() < deadline) {
-      const dx = target.x - bot.entity.position.x;
-      const dz = target.z - bot.entity.position.z;
-      const horiz = Math.hypot(dx, dz);
-      if (horiz <= stopDist) break;
-      // Never step onto a hazardous block (campfire / cactus / lava).
-      const probe = bot.entity.position.offset((dx / horiz) * 0.55, 0, (dz / horiz) * 0.55).floored();
-      const probeBlk = bot.blockAt(probe);
-      if (isHazardousFloorBlock(probeBlk?.name)) break;
-      await aimImmediate(bot, new Vec3(target.x, bot.entity.position.y + 1.2, target.z));
-      bot.setControlState("forward", true);
-      await delay(80);
-    }
-  } finally {
-    bot.setControlState("forward", false);
-  }
-}
-
 async function sweepAroundSafePerimeter(
   bot: Bot,
   baseCell: Vec3,
@@ -120,7 +97,7 @@ async function sweepAroundSafePerimeter(
       isCancelled,
     });
     // GoalNear uses floored integer grid; sub-block nudge brings us to ~0.9m of the rim safely!
-    await nudgeTowardPointSafely(bot, centerPoint, 0.92, isCancelled);
+    await nudgeTowardPointSafely(bot, centerPoint, { stopDist: 0.92, isCancelled });
     await delay(140);
   }
 }
@@ -154,7 +131,7 @@ async function sweepNearbyUtilityDrops(
           timeoutMs: 2_400,
           isCancelled,
         });
-        await nudgeTowardPointSafely(bot, drop.position, 0.88, isCancelled);
+        await nudgeTowardPointSafely(bot, drop.position, { stopDist: 0.88, isCancelled });
         await delay(160);
       }
       continue;
@@ -166,7 +143,7 @@ async function sweepNearbyUtilityDrops(
       { timeoutMs: 2_800, isCancelled },
     );
     if (drop.isValid && bot.entity.position.distanceTo(drop.position) > 0.65) {
-      await nudgeTowardPointSafely(bot, drop.position, 0.55, isCancelled);
+      await nudgeTowardPointSafely(bot, drop.position, { stopDist: 0.55, isCancelled });
     }
     await delay(140);
   }

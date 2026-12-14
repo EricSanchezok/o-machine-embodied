@@ -11,6 +11,7 @@ import type {
 } from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
 
+import { resolveResourceRoutes } from "../../knowledge/resources.js";
 import type { NearbyInteractable } from "../../observation/read/sensors.js";
 import {
   evaluateActiveDanger,
@@ -39,6 +40,7 @@ export interface ProjectedWorldView
   skyMood: string;
   vantage: string;
   lastGiftTossAtMs?: number;
+  isUnreachableBlock?: (pos: Vec3) => boolean;
 }
 
 export type Target = {
@@ -129,6 +131,7 @@ export interface MenuBuilderContext {
   readonly gazeChoices: Record<string, string>;
   readonly optionTiers: Map<string, OptionPriorityTier>;
   readonly item: string | null;
+  readonly targetSourceBlocks: ReadonlySet<string>;
   readonly count: number;
   readonly reserve: Record<string, number>;
   readonly site: Vec3 | undefined;
@@ -183,6 +186,20 @@ export function createMenuContext(
   const optionTiers = new Map<string, OptionPriorityTier>();
   const params = (assignment?.params ?? {}) as Record<string, unknown>;
   const item = typeof params.material === "string" ? params.material : null;
+  const targetSourceBlocks = new Set<string>();
+  if (item) {
+    targetSourceBlocks.add(item);
+    for (const route of resolveResourceRoutes(item)) {
+      if (
+        route.kind === "mine_vein" ||
+        route.kind === "mine_special" ||
+        route.kind === "mine_tree" ||
+        route.kind === "mine_surface"
+      ) {
+        targetSourceBlocks.add(route.sourceName);
+      }
+    }
+  }
   const count = typeof params.count === "number" ? params.count : 1;
   const reserve = (params.reserve ?? {}) as Record<string, number>;
   const available = (name: string) => (view.inventoryCounts[name] ?? 0) - (reserve[name] ?? 0);
@@ -345,6 +362,7 @@ export function createMenuContext(
     gazeChoices,
     optionTiers,
     item,
+    targetSourceBlocks,
     count,
     reserve,
     site,

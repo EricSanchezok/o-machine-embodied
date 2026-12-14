@@ -17,11 +17,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import {
-  HAZARD_BLOCK_NAMES,
-  isAirBlock,
-  isLogBlock,
-} from "../../../knowledge/blocks.js";
+import { isAirBlock, isLogBlock } from "../../../knowledge/blocks.js";
 import { isGravityBlock } from "../../../knowledge/placement.js";
 import { resolveResourceRoutes } from "../../../knowledge/resources.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
@@ -32,7 +28,6 @@ import type { ObservationStore } from "../../../observation/record/store.js";
 import { formatBlockKey } from "../../../shared/coords.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
-import { aimImmediate } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import {
   analyzeDigSafety,
@@ -43,72 +38,108 @@ import {
   type BlockActionOutcome,
 } from "../primitives/blocks.js";
 import { pourFluidAtPosition, scoopFluidSource } from "../primitives/fluids_and_signs.js";
-import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
+import {
+  approachBlockWithinReach,
+  collectNearbyDrops,
+  navigateToGoal,
+} from "../primitives/navigation.js";
 import { ensureExpendableTool } from "./crafting.js";
 
 const { goals } = pathfinderPkg;
 
-/** Walks briefly across nearby item drops around `center` so mined/hunted loot enters inventory. */
-export async function sweepNearbyDrops(
+/** Natural cave/terrain blocks safe to clear for 1x2 headroom above mined vein cells to collect trapped drops. */
+const NATURAL_POCKET_CEILING_BLOCKS = new Set([
+  "stone",
+  "deepslate",
+  "cobblestone",
+  "cobbled_deepslate",
+  "andesite",
+  "diorite",
+  "granite",
+  "tuff",
+  "dirt",
+  "coarse_dirt",
+  "grass_block",
+  "netherrack",
+  "blackstone",
+  "basalt",
+  "calcite",
+  "dripstone_block",
+]);
+
+/**
+ * When a mined ore vein leaves drops trapped inside a 1-block-tall floor recess beneath natural
+ * stone/deepslate, clears up to 4 safe overhead rock cells right above the mined vein so the bot
+ * can walk in and collect 100% of the ore drops.
+ */
+async function clearHeadroomForTrappedVeinDrops(
   bot: Bot,
-  center: Vec3,
+  veinPositions: readonly Vec3[],
   options: {
     store?: ObservationStore;
-    maxRadius?: number;
-    maxPickups?: number;
+    serverRegistries?: ReturnType<ObservationStore["getServerItemRegistries"]>;
     isCancelled: () => boolean;
+    markProgress?: () => void;
   },
-): Promise<number> {
-  if (!bot.entity || options.isCancelled()) return 0;
-  const maxRadius = options.maxRadius ?? 7;
-  const maxPickups = options.maxPickups ?? 6;
-  let visited = 0;
+): Promise<boolean> {
+  if (!bot.entity || options.isCancelled()) return false;
+  const remaining = findNearbyDrops(bot, options.store, 11).filter((d) =>
+    veinPositions.some((vp) => d.pos.distanceTo(vp.offset(0.5, 0.5, 0.5)) <= 1.8),
+  );
+  if (remaining.length === 0) return false;
 
-  for (let round = 0; round < maxPickups; round++) {
-    if (options.isCancelled() || !bot.entity) break;
-    const readSafeDrops = () =>
-      findNearbyDrops(bot, options.store, maxRadius)
-        .filter((d) => d.pos.distanceTo(center) <= maxRadius + 1.5)
-        .filter((d) => {
-          const at = bot.blockAt(d.pos.floored());
-          const below = bot.blockAt(d.pos.floored().offset(0, -1, 0));
-          return !HAZARD_BLOCK_NAMES.has(at?.name ?? "") && !HAZARD_BLOCK_NAMES.has(below?.name ?? "");
-        });
-    let drops = readSafeDrops();
-    if (drops.length === 0 && round === 0) {
-      // Allow Paper WAN latency for newly spawned item-drop entities to arrive before giving up.
-      await delay(280);
-      if (options.isCancelled() || !bot.entity) break;
-      drops = readSafeDrops();
+  // Identify mined vein cells (now air) whose ceiling (+1 Y) is solid natural cave rock.
+  const headroomCells: Vec3[] = [];
+  const seenKeys = new Set<string>();
+  const addIfSafeCeiling = (cell: Vec3) => {
+    const headPos = cell.offset(0, 1, 0);
+    const key = formatBlockKey(headPos);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const feetBlk = bot.blockAt(cell);
+    const headBlk = bot.blockAt(headPos);
+    if (!feetBlk || !isAirBlock(feetBlk.name)) return;
+    if (!headBlk || !NATURAL_POCKET_CEILING_BLOCKS.has(headBlk.name)) return;
+    if (!analyzeDigSafety(bot, headPos).safe) return;
+    headroomCells.push(headPos);
+  };
+
+  for (const vp of veinPositions) {
+    // Only clear ceilings along the path to remaining trapped drops (within 2.2m of any drop).
+    if (remaining.some((d) => d.pos.distanceTo(vp.offset(0.5, 0.5, 0.5)) <= 2.4)) {
+      addIfSafeCeiling(vp);
     }
-    if (drops.length === 0) break;
-    const nearest = drops[0]!;
-    if (bot.entity.position.distanceTo(nearest.pos) <= 1.2) {
-      await delay(140);
-      visited++;
-      continue;
-    }
-    const reached = await navigateToGoal(
-      bot,
-      new goals.GoalNear(nearest.pos.x, nearest.pos.y, nearest.pos.z, 0.8),
-      { timeoutMs: 3_500, isCancelled: options.isCancelled },
-    );
-    if (!reached && bot.entity.position.distanceTo(nearest.pos) <= maxRadius) {
-      // Underwater / tight-tank fallback: swim directly toward floating/nearby drop item.
-      await aimImmediate(bot, nearest.pos);
-      bot.setControlState("forward", true);
-      if (nearest.pos.y > bot.entity.position.y + 0.5) bot.setControlState("jump", true);
-      try {
-        await delay(550);
-      } finally {
-        bot.setControlState("forward", false);
-        bot.setControlState("jump", false);
-      }
-    }
-    await delay(120);
-    visited++;
   }
-  return visited;
+  if (headroomCells.length === 0) return false;
+
+  // Sort closest-to-bot first so outer alcove ceiling opens before inner ceiling!
+  headroomCells.sort(
+    (a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position),
+  );
+  let clearedAny = false;
+  for (const headPos of headroomCells.slice(0, 4)) {
+    if (options.isCancelled() || !bot.entity) break;
+    const live = bot.blockAt(headPos);
+    if (!live || !NATURAL_POCKET_CEILING_BLOCKS.has(live.name)) continue;
+    if (!analyzeDigSafety(bot, headPos).safe) continue;
+    const reached = await approachBlockWithinReach(bot, headPos, {
+      walkThreshold: 3.5,
+      standDistance: 2.2,
+      maxReach: 4.5,
+      timeoutMs: 4_000,
+      isCancelled: options.isCancelled,
+    });
+    if (!reached || options.isCancelled()) continue;
+    const fresh = bot.blockAt(headPos);
+    if (!fresh || !NATURAL_POCKET_CEILING_BLOCKS.has(fresh.name)) continue;
+    await equipBestToolForBlock(bot, fresh, { serverRegistries: options.serverRegistries });
+    const dug = await digBlockWithTimeout(bot, fresh, options.isCancelled, options.serverRegistries);
+    if (dug) {
+      clearedAny = true;
+      options.markProgress?.();
+    }
+  }
+  return clearedAny;
 }
 
 /** Places a torch on solid floor at the bot's feet when underground light hits 0. */
@@ -428,11 +459,12 @@ export async function mineSpecialOrSmartBlock(
     if (isUnderwaterTarget) {
       await ensureUnderwaterOxygen(bot, options.isCancelled);
     }
-    await sweepNearbyDrops(bot, targetPos, {
+    await collectNearbyDrops(bot, targetPos, {
       store: options.store,
-      maxRadius: 6,
-      maxPickups: 4,
+      maxRadius: 7,
+      timeoutMs: 6_000,
       isCancelled: options.isCancelled,
+      markProgress: options.markProgress,
     });
     if (!options.isCancelled()) await syncInventoryWithServer(bot, 200);
   }
@@ -500,120 +532,197 @@ export async function mineOreVein(
   let minedCount = 0;
   let skippedHazardous = 0;
   let torchesPlaced = 0;
+  let sinceLastSweep = 0;
   let lastCenter = selectedVein.positions[0]!;
+  const veinCentroid = selectedVein.positions
+    .reduce((acc, p) => acc.plus(p), new Vec3(0, 0, 0))
+    .scaled(1 / Math.max(1, selectedVein.positions.length));
 
   // Light up a pitch-dark starting chamber immediately before mining/tunneling.
   if (await maybePlaceSafetyTorch(bot, options.isCancelled, options.markProgress)) {
     torchesPlaced++;
   }
 
-  for (const pos of selectedVein.positions.slice(0, maxBlocks)) {
-    if (options.isCancelled() || !bot.entity) break;
-    const live = bot.blockAt(pos);
-    if (!live || !targetBlocks.includes(live.name)) continue;
+  let earlyReturn: BlockActionOutcome | null = null;
+  try {
+    for (const pos of selectedVein.positions.slice(0, maxBlocks)) {
+      if (options.isCancelled() || !bot.entity) break;
+      const live = bot.blockAt(pos);
+      if (!live || !targetBlocks.includes(live.name)) continue;
 
-    const safety = analyzeDigSafety(bot, pos);
-    if (!safety.safe) {
-      skippedHazardous++;
-      continue;
-    }
-
-    // Walk within reach WITH clear line of sight, or safely tunnel 1x2 up to 8 blocks if buried inside stone.
-    const targetCenter = pos.offset(0.5, 0.5, 0.5);
-    const hasInitialReachAndLos = () =>
-      Boolean(
-        bot.entity &&
-          bot.entity.position.offset(0, 1.62, 0).distanceTo(targetCenter) <= 4.3 &&
-          readSight(bot, targetCenter, false).collision_blocked !== true,
-      );
-    if (!hasInitialReachAndLos()) {
-      await approachBlockWithinReach(bot, pos, {
-        walkThreshold: 3.4,
-        standDistance: 2.0,
-        maxReach: 4.3,
-        timeoutMs: 5_000,
-        isCancelled: options.isCancelled,
-      });
-    }
-    if (!hasInitialReachAndLos()) {
-      const tun = await tunnelSafelyToward(bot, pos, {
-        maxSteps: 8,
-        serverRegistries,
-        isCancelled: options.isCancelled,
-        markProgress: options.markProgress,
-        onSubmitted: options.onSubmitted,
-      });
-      torchesPlaced += tun.torchesPlaced;
-      if (!tun.reached) {
-        if (tun.abortHazard) skippedHazardous++;
+      const safety = analyzeDigSafety(bot, pos);
+      if (!safety.safe) {
+        skippedHazardous++;
         continue;
       }
-    }
 
-    if (await maybePlaceSafetyTorch(bot, options.isCancelled, options.markProgress)) {
-      torchesPlaced++;
-    }
+      // Walk within reach WITH clear line of sight, or safely tunnel 1x2 up to 8 blocks if buried inside stone.
+      const targetCenter = pos.offset(0.5, 0.5, 0.5);
+      const hasInitialReachAndLos = () =>
+        Boolean(
+          bot.entity &&
+            bot.entity.position.offset(0, 1.62, 0).distanceTo(targetCenter) <= 4.3 &&
+            readSight(bot, targetCenter, false).collision_blocked !== true,
+        );
+      if (!hasInitialReachAndLos()) {
+        await approachBlockWithinReach(bot, pos, {
+          walkThreshold: 3.4,
+          standDistance: 2.0,
+          maxReach: 4.3,
+          timeoutMs: 5_000,
+          isCancelled: options.isCancelled,
+        });
+      }
+      if (!hasInitialReachAndLos()) {
+        const tun = await tunnelSafelyToward(bot, pos, {
+          maxSteps: 8,
+          serverRegistries,
+          isCancelled: options.isCancelled,
+          markProgress: options.markProgress,
+          onSubmitted: options.onSubmitted,
+        });
+        torchesPlaced += tun.torchesPlaced;
+        if (!tun.reached) {
+          if (tun.abortHazard) skippedHazardous++;
+          continue;
+        }
+      }
 
-    const fresh = bot.blockAt(pos);
-    if (!fresh || !targetBlocks.includes(fresh.name)) continue;
-    const liveSafety = analyzeDigSafety(bot, pos);
-    if (!liveSafety.safe) {
-      skippedHazardous++;
-      continue;
-    }
+      if (await maybePlaceSafetyTorch(bot, options.isCancelled, options.markProgress)) {
+        torchesPlaced++;
+      }
 
-    let toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
-    if (!toolPick.ok) {
-      // Try crafting a backup stone pickaxe only if stone tier can harvest this block.
-      const crafted = await ensureExpendableTool(bot, "pickaxe", {
+      const fresh = bot.blockAt(pos);
+      if (!fresh || !targetBlocks.includes(fresh.name)) continue;
+      const liveSafety = analyzeDigSafety(bot, pos);
+      if (!liveSafety.safe) {
+        skippedHazardous++;
+        continue;
+      }
+
+      let toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
+      if (!toolPick.ok) {
+        // Try crafting a backup stone pickaxe only if stone tier can harvest this block.
+        const crafted = await ensureExpendableTool(bot, "pickaxe", {
+          isCancelled: options.isCancelled,
+          markProgress: options.markProgress,
+        });
+        if (crafted) {
+          toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
+        }
+        if (!toolPick.ok) {
+          earlyReturn = {
+            ok: minedCount > 0,
+            summary:
+              minedCount > 0
+                ? `Mined ${minedCount} ${selectedVein.block} before stopping: ${toolPick.reason}`
+                : toolPick.reason,
+            data: {
+              block: selectedVein.block,
+              mined: minedCount,
+              skipped_hazardous: skippedHazardous,
+              torches_placed: torchesPlaced,
+              ...(toolPick.blockedValuableTool
+                ? { blocked_valuable_tool: toolPick.blockedValuableTool }
+                : {}),
+            },
+          };
+          break;
+        }
+      }
+
+      options.onSubmitted?.();
+      const dug = await digBlockWithTimeout(bot, fresh, options.isCancelled, serverRegistries);
+      if (dug) {
+        minedCount++;
+        sinceLastSweep++;
+        lastCenter = pos;
+        options.markProgress?.();
+        // Incremental loot sweep on long veins so early ore drops never stay behind out of reach.
+        if (
+          sinceLastSweep >= 6 ||
+          findNearbyDrops(bot, options.store, 7).length >= 4
+        ) {
+          await collectNearbyDrops(bot, pos, {
+            store: options.store,
+            maxRadius: 7,
+            timeoutMs: 4_500,
+            isCancelled: options.isCancelled,
+            markProgress: options.markProgress,
+          });
+          sinceLastSweep = 0;
+        }
+      }
+    }
+  } finally {
+    const clearedSoFar = selectedVein.positions.filter(
+      (p) => !targetBlocks.includes(bot.blockAt(p)?.name ?? ""),
+    ).length;
+    if ((minedCount > 0 || clearedSoFar > 0) && !options.isCancelled() && bot.entity) {
+      await collectNearbyDrops(bot, lastCenter, {
+        store: options.store,
+        maxRadius: 11,
+        timeoutMs: 12_000,
         isCancelled: options.isCancelled,
         markProgress: options.markProgress,
       });
-      if (crafted) {
-        toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
+      const anchorVec = new Vec3(
+        selectedVein.anchor.x,
+        selectedVein.anchor.y,
+        selectedVein.anchor.z,
+      );
+      if (
+        (veinCentroid.distanceTo(lastCenter) > 2.2 || anchorVec.distanceTo(lastCenter) > 2.5) &&
+        !options.isCancelled()
+      ) {
+        await collectNearbyDrops(bot, veinCentroid, {
+          store: options.store,
+          maxRadius: 10,
+          timeoutMs: 5_000,
+          isCancelled: options.isCancelled,
+          markProgress: options.markProgress,
+        });
       }
-      if (!toolPick.ok) {
-        return {
-          ok: minedCount > 0,
-          summary:
-            minedCount > 0
-              ? `Mined ${minedCount} ${selectedVein.block} before stopping: ${toolPick.reason}`
-              : toolPick.reason,
-          data: {
-            block: selectedVein.block,
-            mined: minedCount,
-            skipped_hazardous: skippedHazardous,
-            torches_placed: torchesPlaced,
-            ...(toolPick.blockedValuableTool
-              ? { blocked_valuable_tool: toolPick.blockedValuableTool }
-              : {}),
-          },
-        };
+      // If drops remain trapped in a 1-block-tall floor pocket inside the mined vein, clear safe
+      // natural rock headroom above the pocket and do one final sweep.
+      if (!options.isCancelled()) {
+        const opened = await clearHeadroomForTrappedVeinDrops(bot, selectedVein.positions, {
+          store: options.store,
+          serverRegistries,
+          isCancelled: options.isCancelled,
+          markProgress: options.markProgress,
+        });
+        if (opened && !options.isCancelled()) {
+          await collectNearbyDrops(bot, lastCenter, {
+            store: options.store,
+            maxRadius: 11,
+            timeoutMs: 6_000,
+            isCancelled: options.isCancelled,
+            markProgress: options.markProgress,
+          });
+        }
       }
-    }
-
-    options.onSubmitted?.();
-    const dug = await digBlockWithTimeout(bot, fresh, options.isCancelled, serverRegistries);
-    if (dug) {
-      minedCount++;
-      lastCenter = pos;
-      options.markProgress?.();
+      if (!options.isCancelled()) await syncInventoryWithServer(bot, 220);
     }
   }
+
+  if (earlyReturn) return earlyReturn;
 
   const clearedOre = selectedVein.positions.filter(
     (p) => !targetBlocks.includes(bot.blockAt(p)?.name ?? ""),
   ).length;
   const effectiveMined = Math.max(minedCount, clearedOre);
 
-  if (effectiveMined > 0) {
-    await sweepNearbyDrops(bot, lastCenter, {
-      store: options.store,
-      maxRadius: 8,
-      maxPickups: 8,
-      isCancelled: options.isCancelled,
-    });
-    if (!options.isCancelled()) await syncInventoryWithServer(bot, 220);
+  // Mark buried / completely unreachable veins in UnreachableBlocks so S1 stops looping on them!
+  if (effectiveMined === 0 && !options.isCancelled()) {
+    options.unreachable.mark(
+      new Vec3(selectedVein.anchor.x, selectedVein.anchor.y, selectedVein.anchor.z),
+    );
+    if (options.pos) {
+      options.unreachable.mark(
+        new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z)),
+      );
+    }
   }
 
   return {
@@ -769,18 +878,22 @@ export async function chopWildTree(
     }
   }
 
-  if (mined > 0) {
-    await sweepNearbyDrops(bot, basePos, {
-      store: options.store,
-      maxRadius: 8,
-      maxPickups: 8,
-      isCancelled: options.isCancelled,
-    });
-    if (!options.isCancelled()) await syncInventoryWithServer(bot, 220);
-  }
-
   // Account for server Timber/TreeCapitator plugins that fell the whole trunk on the first swing.
   const clearedLogs = tree.positions.filter((p) => bot.blockAt(p)?.name !== tree.block).length;
+
+  if ((mined > 0 || clearedLogs > 0) && !options.isCancelled()) {
+    await collectNearbyDrops(bot, basePos, {
+      store: options.store,
+      maxRadius: 9,
+      timeoutMs: 12_000,
+      settleFallingMs: 900,
+      isCancelled: options.isCancelled,
+      markProgress: options.markProgress,
+    });
+    if (!options.isCancelled()) await syncInventoryWithServer(bot, 220);
+  } else if (mined === 0 && clearedLogs === 0 && !options.isCancelled()) {
+    options.unreachable.mark(basePos);
+  }
 
   return {
     ok: mined > 0 || clearedLogs > 0,

@@ -22,14 +22,16 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       "survival",
     );
   }
-  if (
-    (view.onFire && !view.hasFireResistance) ||
-    view.hazards.includes("hazard_block_contact") ||
-    view.freezing
-  ) {
+  // Only offer `extinguish_self` when physically executable (water bucket or nearby water for fire,
+  // or stepping off a hazardous block/powder snow) — prevents dry-land fire spin loops.
+  const canDouseFire =
+    view.onFire && !view.hasFireResistance && (view.hasWaterBucket || view.waterNearby);
+  const canStepOffHazard =
+    view.hazards.includes("hazard_block_contact") || view.freezing;
+  if (canDouseFire || canStepOffHazard) {
     act(
       "extinguish_self",
-      view.onFire
+      canDouseFire
         ? "URGENT: Extinguish fire (step into water or quick water-bucket douse & scoop)"
         : "URGENT: Step off hazardous surface block immediately",
       { action: "extinguish" },

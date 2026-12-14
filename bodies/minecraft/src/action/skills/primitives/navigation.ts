@@ -21,12 +21,15 @@ import {
 } from "../../../knowledge/blocks.js";
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { findNearbyDrops } from "../../../observation/read/sensors.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
 import {
   getBlockProperties,
   getBlockShapes,
   getPathfinderEx,
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
+import { aimImmediate } from "../../kinematics.js";
 
 const { Movements, goals } = pathfinderPkg;
 
@@ -411,4 +414,227 @@ export async function approachBlockWithinReach(
   }
   if (!bot.entity || options.isCancelled?.()) return false;
   return eyeDist() <= maxReach;
+}
+
+/**
+ * Tier-0 sub-block horizontal nudge toward `target` with floor/hazard/cliff safety checks.
+ * Bridges the ~0.6–1.35m integer-grid dead zone where `mineflayer-pathfinder`'s `GoalNear` stops
+ * just outside Minecraft's true 1.0m horizontal item pickup box.
+ */
+export async function nudgeTowardPointSafely(
+  bot: Bot,
+  target: Vec3,
+  options: {
+    stopDist?: number;
+    maxMs?: number;
+    isCancelled?: () => boolean;
+  } = {},
+): Promise<void> {
+  if (!bot.entity || options.isCancelled?.()) return;
+  const stopDist = options.stopDist ?? 0.45;
+  const deadline = Date.now() + (options.maxMs ?? 750);
+  try {
+    while (!options.isCancelled?.() && bot.entity && Date.now() < deadline) {
+      const dx = target.x - bot.entity.position.x;
+      const dz = target.z - bot.entity.position.z;
+      const horiz = Math.hypot(dx, dz);
+      if (horiz <= stopDist) break;
+      const probePos = bot.entity.position
+        .offset((dx / horiz) * 0.55, 0, (dz / horiz) * 0.55)
+        .floored();
+      const probeFeet = bot.blockAt(probePos);
+      const probeFloor = bot.blockAt(probePos.offset(0, -1, 0));
+      const probeTwoBelow = bot.blockAt(probePos.offset(0, -2, 0));
+      if (
+        !probeFeet ||
+        !probeFloor ||
+        HAZARD_BLOCK_NAMES.has(probeFeet.name) ||
+        HAZARD_BLOCK_NAMES.has(probeFloor.name) ||
+        (probeFloor.boundingBox === "empty" &&
+          probeFloor.name !== "water" &&
+          (!probeTwoBelow || (probeTwoBelow.boundingBox === "empty" && probeTwoBelow.name !== "water")))
+      ) {
+        break;
+      }
+      await aimImmediate(bot, new Vec3(target.x, bot.entity.position.y + 1.2, target.z));
+      bot.setControlState("forward", true);
+      await delay(65);
+    }
+  } finally {
+    try {
+      bot.setControlState("forward", false);
+    } catch {
+      // Ignore disconnect control errors.
+    }
+  }
+}
+
+export interface CollectNearbyDropsOptions {
+  store?: ObservationStore;
+  maxRadius?: number;
+  timeoutMs?: number;
+  /** Optional wait for elevated/falling drops (e.g. felled tall trees) to settle before sweeping. */
+  settleFallingMs?: number;
+  isCancelled?: () => boolean;
+  markProgress?: () => void;
+}
+
+/**
+ * Tier-0 thorough item-drop collector:
+ * - Evaluates true Minecraft pickup geometry (`horiz <= 0.55m && |dy| <= 0.85m`), fixing the old
+ *   1.2m 3D dead zone where drops sat just outside pickup range uncollected.
+ * - Uses two-stage approach (`GoalNear(..., 0.35)` + `nudgeTowardPointSafely`) to step onto drops.
+ * - Caps per-entity attempts (`attemptedCounts < 2`) so a single leaf-stuck or cliff-perched drop
+ *   NEVER starves the remaining ground loot.
+ */
+export async function collectNearbyDrops(
+  bot: Bot,
+  center: Vec3,
+  options: CollectNearbyDropsOptions = {},
+): Promise<number> {
+  if (!bot.entity || options.isCancelled?.()) return 0;
+  const maxRadius = options.maxRadius ?? 8;
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const settleFallingMs = options.settleFallingMs ?? 0;
+  const isCancelled = options.isCancelled ?? (() => false);
+  const deadline = Date.now() + timeoutMs;
+
+  const isSafeDropPos = (pos: Vec3): boolean => {
+    const cell = pos.floored();
+    const at = bot.blockAt(cell);
+    const below = bot.blockAt(cell.offset(0, -1, 0));
+    return !HAZARD_BLOCK_NAMES.has(at?.name ?? "") && !HAZARD_BLOCK_NAMES.has(below?.name ?? "");
+  };
+
+  const readCandidates = (attemptedCounts: Map<number, number>) => {
+    if (!bot.entity) return [];
+    const botPos = bot.entity.position;
+    return findNearbyDrops(bot, options.store, maxRadius + 2)
+      .filter((d) => {
+        if ((attemptedCounts.get(d.id) ?? 0) >= 2) return false;
+        const fromCenter = Math.hypot(d.pos.x - center.x, d.pos.z - center.z);
+        const fromBot = Math.hypot(d.pos.x - botPos.x, d.pos.z - botPos.z);
+        if (fromCenter > maxRadius + 2 && fromBot > maxRadius) return false;
+        if (Math.abs(d.pos.y - botPos.y) > 6) return false;
+        return isSafeDropPos(d.pos);
+      })
+      .sort((a, b) => {
+        const scoreA =
+          Math.hypot(a.pos.x - botPos.x, a.pos.z - botPos.z) + Math.abs(a.pos.y - botPos.y) * 1.5;
+        const scoreB =
+          Math.hypot(b.pos.x - botPos.x, b.pos.z - botPos.z) + Math.abs(b.pos.y - botPos.y) * 1.5;
+        return scoreA - scoreB;
+      });
+  };
+
+  // Optional fall-settle wait (e.g. felled tall trees / Timber plugins) or brief WAN spawn grace.
+  if (settleFallingMs > 0) {
+    const settleDeadline = Math.min(deadline, Date.now() + settleFallingMs);
+    await delay(Math.min(240, Math.max(0, settleDeadline - Date.now())));
+    while (!isCancelled() && bot.entity && Date.now() < settleDeadline) {
+      const raw = findNearbyDrops(bot, options.store, maxRadius + 2);
+      const anyFalling = raw.some((d) => {
+        const ent = bot.entities?.[d.id];
+        return Boolean(ent?.isValid && Math.abs(ent.velocity?.y ?? 0) >= 0.05);
+      });
+      if (raw.length > 0 && !anyFalling) break;
+      await delay(100);
+    }
+  } else {
+    const initial = findNearbyDrops(bot, options.store, maxRadius + 2);
+    if (initial.length === 0) {
+      await delay(Math.min(260, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  const attemptedCounts = new Map<number, number>();
+  let collected = 0;
+
+  while (!isCancelled() && bot.entity && Date.now() < deadline) {
+    const candidates = readCandidates(attemptedCounts);
+    if (candidates.length === 0) break;
+
+    const drop = candidates[0]!;
+    attemptedCounts.set(drop.id, (attemptedCounts.get(drop.id) ?? 0) + 1);
+
+    const horiz = Math.hypot(drop.pos.x - bot.entity.position.x, drop.pos.z - bot.entity.position.z);
+    const dy = Math.abs(drop.pos.y - bot.entity.position.y);
+
+    // True Minecraft horizontal/vertical pickup box: only wait in place when genuinely inside it.
+    if (horiz <= 0.55 && dy <= 0.85) {
+      await delay(130);
+      if (!bot.entities?.[drop.id]?.isValid) {
+        collected++;
+        options.markProgress?.();
+      }
+      continue;
+    }
+
+    let reached = false;
+    if (horiz > 1.35 || dy > 1.1) {
+      reached = await navigateToGoal(
+        bot,
+        new goals.GoalNear(drop.pos.x, drop.pos.y, drop.pos.z, 0.35),
+        {
+          timeoutMs: Math.min(3_200, Math.max(400, deadline - Date.now())),
+          isCancelled,
+        },
+      );
+      // 1-block-tall ore alcove fallback: when a drop sits under a 1-block stone ceiling where a
+      // 1.8m-tall player cannot enter `0.35m`, walk right up to the open lip (`GoalNear(..., 1.0)`)
+      // so the sub-block nudge brings the drop inside Minecraft's 1.0m horizontal pickup box!
+      if (!reached && !isCancelled() && bot.entities?.[drop.id]?.isValid) {
+        reached = await navigateToGoal(
+          bot,
+          new goals.GoalNear(drop.pos.x, drop.pos.y, drop.pos.z, 1.05),
+          {
+            timeoutMs: Math.min(2_600, Math.max(400, deadline - Date.now())),
+            isCancelled,
+          },
+        );
+      }
+    }
+
+    if (isCancelled() || !bot.entity) break;
+    const live = bot.entities?.[drop.id];
+    if (!live || !live.isValid) {
+      collected++;
+      options.markProgress?.();
+      continue;
+    }
+
+    const horiz2 = Math.hypot(
+      live.position.x - bot.entity.position.x,
+      live.position.z - bot.entity.position.z,
+    );
+    const dy2 = Math.abs(live.position.y - bot.entity.position.y);
+    const inWater = Boolean((bot.entity as { isInWater?: boolean }).isInWater);
+
+    if (horiz2 > 0.5 && horiz2 <= 2.2 && dy2 <= 1.25) {
+      await nudgeTowardPointSafely(bot, live.position, {
+        stopDist: 0.45,
+        maxMs: 750,
+        isCancelled,
+      });
+    } else if (!reached && inWater && horiz2 <= maxRadius) {
+      // Underwater / floating drop fallback: swim directly onto item entity.
+      await aimImmediate(bot, live.position);
+      bot.setControlState("forward", true);
+      if (live.position.y > bot.entity.position.y + 0.4) bot.setControlState("jump", true);
+      try {
+        await delay(500);
+      } finally {
+        bot.setControlState("forward", false);
+        bot.setControlState("jump", false);
+      }
+    }
+
+    await delay(120);
+    if (!bot.entities?.[drop.id]?.isValid) {
+      collected++;
+      options.markProgress?.();
+    }
+  }
+
+  return collected;
 }

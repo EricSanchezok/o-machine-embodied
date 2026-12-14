@@ -164,8 +164,11 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     };
     const key = entry.entity_id !== undefined ? "e" + entry.entity_id : coordinate(pos);
     const what = `${entry.display_name ?? entry.target} @${key} ${entry.distance_m}m`;
+    // `interact`/`inspect`/`check` already walk within reach for mutable blocks; only emit
+    // `approach:*` for entities (animals/villagers) or non-mutable blocks to eliminate 2x duplicates.
     if (
       entry.distance_m > 3 &&
+      (entry.kind === "entity" || !mutable(pos)) &&
       (!isWarehouseScale || entry.category !== "container") &&
       (!isActiveBuild || entry.kind === "entity" || (atSite(pos) && site)) &&
       (!dense || (atSite(pos) && site) || entry.kind === "entity")
@@ -335,6 +338,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     : [...view.matureCrops, ...view.harvestableResources];
   for (const resource of harvestList) {
     const { name, pos, ref } = resource;
+    if (view.isUnreachableBlock?.(pos)) continue;
     const cropSpec = getCropSpec(name);
     if (
       cropSpec?.replantItem &&
@@ -369,7 +373,8 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       );
     }
     const seen = perMaterial.get(name) ?? 0;
-    if (seen >= 4 && name !== item && !site && !cropSpec) {
+    const matchesTargetMaterial = name === item || ctx.targetSourceBlocks.has(name);
+    if (seen >= 4 && !matchesTargetMaterial && !site && !cropSpec) {
       continue;
     }
     perMaterial.set(name, seen + 1);

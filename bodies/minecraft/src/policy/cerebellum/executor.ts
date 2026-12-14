@@ -293,6 +293,7 @@ export class CerebellumExecutor {
               },
               () => this.motion(),
               isCancelled,
+              { continuousExplore: id.startsWith("explore:"), clearOnCancel: false },
             );
             return finish(result.ok, result.detail);
           }

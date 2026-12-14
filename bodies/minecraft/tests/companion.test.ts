@@ -227,7 +227,7 @@ describe("Resource instances and production", () => {
     for (const t of [1, 100]) history.recordOutcome("east", false, "blocked", 1, t);
     expect(history.isTabu("east", 101)).toBe(true);
     expect(history.isTabu("west", 101)).toBe(false);
-    expect(history.isTabu("east", 21000)).toBe(false);
+    expect(history.isTabu("east", 35_200)).toBe(false);
   });
 });
 

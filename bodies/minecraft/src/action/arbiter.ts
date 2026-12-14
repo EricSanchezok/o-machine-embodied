@@ -55,6 +55,8 @@ function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
 export class BodyArbiter {
   private current: Execution | null = null;
   private activeReflexRelease: (() => void) | null = null;
+  private brainLockHeld = false;
+  private readonly brainQueue: Array<() => void> = [];
   lastInterruption: {
     control_revision: number;
     reason: string;
@@ -120,7 +122,10 @@ export class BodyArbiter {
     // when preempting unless the incoming action is explicitly operating on that open window.
     const closeWindow = Boolean(bot.currentWindow) && !continuingExplicitWindowClick;
     this.stopAll(bot, { closeWindow });
-    if (owner !== "cerebellum") this.control.invalidate();
+    // `control.revision` tracks safety/authority boundary transitions (remote control, disconnect,
+    // interlock, and reflex preemption) — NEVER Brain's own tool invocations, so same-turn
+    // parallel Brain calls never self-sabotage with `Control changed`.
+    if (owner === "reflex") this.control.invalidate();
     const now = unixNowMs();
     this.current = {
       owner,
@@ -136,7 +141,7 @@ export class BodyArbiter {
     const wasReflex = this.isReflexActive();
     const previousId = this.current?.actionId ?? null;
     if (wasReflex && this.lastInterruption) this.lastInterruption.outcome = "cancelled";
-    if (this.current && this.current.owner !== "cerebellum") this.control.invalidate();
+    if (this.current && this.current.owner === "reflex") this.control.invalidate();
     this.current = null;
 
     const releaseReflex = this.activeReflexRelease;
@@ -198,31 +203,79 @@ export class BodyArbiter {
     action: (isCancelled: () => boolean, markProgress: () => void) => Promise<T>,
     externalCancelled?: () => boolean,
   ): Promise<T> {
-    if (
-      this.control.held ||
-      this.isReflexActive() ||
-      this.isBrainActionActive() ||
-      externalCancelled?.()
-    ) {
+    const isBlocked = () =>
+      this.control.held || this.isReflexActive() || Boolean(externalCancelled?.());
+    if (isBlocked()) {
       throw new Error("Cannot start this action now. Check the current situation before retrying.");
     }
-    const execution = this.begin(bot, "brain", `brain:${label}`);
-    const isCancelled = () => this.current !== execution || !bot.entity || !!externalCancelled?.();
-    const markProgress = () => {
-      if (this.current === execution) {
-        execution.lastProgressAtMs = unixNowMs();
-      }
-    };
+
+    // Cancel-aware FIFO Brain action queue: concurrent same-turn physical `act` calls execute
+    // sequentially in arrival order without colliding or self-sabotaging `control.revision`.
+    let acquiredLock = false;
+    if (!this.brainLockHeld) {
+      this.brainLockHeld = true;
+      acquiredLock = true;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const wake = () => {
+          if (settled) return;
+          settled = true;
+          clearInterval(poll);
+          acquiredLock = true;
+          resolve();
+        };
+        const poll = setInterval(() => {
+          if (settled || !isBlocked()) return;
+          settled = true;
+          clearInterval(poll);
+          const idx = this.brainQueue.indexOf(wake);
+          if (idx >= 0) this.brainQueue.splice(idx, 1);
+          reject(
+            new Error("Cannot start this action now. Check the current situation before retrying."),
+          );
+        }, 25);
+        this.brainQueue.push(wake);
+      });
+    }
+
     try {
-      const result = await action(isCancelled, markProgress);
-      if (isCancelled()) throw new Error("Action interrupted. Check its effect before retrying.");
-      return result;
+      if (isBlocked() || this.isBrainActionActive()) {
+        throw new Error(
+          "Cannot start this action now. Check the current situation before retrying.",
+        );
+      }
+      const execution = this.begin(bot, "brain", `brain:${label}`);
+      const isCancelled = () =>
+        this.current !== execution || !bot.entity || Boolean(externalCancelled?.());
+      const markProgress = () => {
+        if (this.current === execution) {
+          execution.lastProgressAtMs = unixNowMs();
+        }
+      };
+      try {
+        const result = await action(isCancelled, markProgress);
+        if (isCancelled()) throw new Error("Action interrupted. Check its effect before retrying.");
+        return result;
+      } finally {
+        if (this.current === execution) {
+          const cancelled = Boolean(externalCancelled?.());
+          this.current = null;
+          clearActuators(
+            bot,
+            cancelled && Boolean(bot.currentWindow) && !execution.actionId.startsWith("brain:window"),
+          );
+        }
+      }
     } finally {
-      if (this.current === execution) {
-        const cancelled = Boolean(externalCancelled?.());
-        this.current = null;
-        this.control.invalidate();
-        clearActuators(bot, cancelled && Boolean(bot.currentWindow) && !execution.actionId.startsWith("brain:window"));
+      if (acquiredLock) {
+        const nextWake = this.brainQueue.shift();
+        if (nextWake) {
+          // Hand off lock ownership directly to the next queued FIFO waiter.
+          nextWake();
+        } else {
+          this.brainLockHeld = false;
+        }
       }
     }
   }

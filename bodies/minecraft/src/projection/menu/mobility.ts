@@ -6,6 +6,13 @@
 import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta } from "../../shared/coords.js";
 import { coordinate, point, type MenuBuilderContext } from "./context.js";
 
+function isAlreadyAtPoint(
+  here: { x: number; y: number; z: number },
+  target: { x: number; y: number; z: number },
+): boolean {
+  return Math.hypot(target.x - here.x, target.z - here.z) < 1.8 && Math.abs(target.y - here.y) <= 1.5;
+}
+
 export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
   const { view, site, destination, gaze, gazeChoices, act, move } = ctx;
 
@@ -55,7 +62,7 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
     }
   }
-  if (destination) {
+  if (destination && !isAlreadyAtPoint(view.position, destination)) {
     if (view.mobility?.mounted) {
       act(
         "drive:" + coordinate(point(destination)),
@@ -92,6 +99,7 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
   }
   for (const landmark of view.landmarks) {
     if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
+    if (isAlreadyAtPoint(view.position, landmark.pos)) continue;
     move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
       ref: null,
       pos: landmark.pos,
