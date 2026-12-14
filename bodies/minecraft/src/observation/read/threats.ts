@@ -23,6 +23,13 @@ import { getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
 import { extractEntityDisplayName } from "../decode/entities.js";
 import type { ObservationStore } from "../record/store.js";
 import { readSight } from "./sight.js";
+import {
+  hasLineOfSightBetween,
+  hasOpenPathWithoutBarrier,
+  type HostileAccessKind,
+} from "./tactical_terrain.js";
+
+export type { HostileAccessKind };
 
 export interface NearbyPlayerFact {
   ref: string | null;
@@ -59,6 +66,7 @@ export interface HostileInfo {
   is_neutral: boolean;
   is_provoked: boolean;
   has_los: boolean;
+  access: HostileAccessKind;
   is_swelling: boolean;
   swell_elapsed_ms: number | null;
   is_charging_ranged: boolean;
@@ -160,11 +168,29 @@ export function findNearestHostiles(
     const distance = entity.position.distanceTo(origin);
     if (distance > maxDistance) continue;
 
+    const sightTarget = entity.position.offset(0, (entity.height ?? 1.8) * 0.65, 0);
+    const hasLos = readSight(bot, sightTarget, false).collision_blocked !== true;
+    const access: HostileAccessKind = hasLos
+      ? "direct_los"
+      : distance <= 16 && hasOpenPathWithoutBarrier(bot, origin, entity.position, 18)
+        ? "open_path"
+        : "blocked_by_barrier";
+
     let nearPlayer: string | null = null;
+    let nearPlayerAccessible = false;
     for (const playerEntry of otherPlayerPositions) {
       if (entity.position.distanceTo(playerEntry.pos) <= 7.5) {
-        nearPlayer = playerEntry.username;
-        break;
+        const playerAccessible =
+          hasLineOfSightBetween(bot, sightTarget, playerEntry.pos.offset(0, 1.4, 0)) ||
+          hasOpenPathWithoutBarrier(bot, playerEntry.pos, entity.position, 10);
+        if (playerAccessible) {
+          nearPlayer = playerEntry.username;
+          nearPlayerAccessible = true;
+          break;
+        }
+        if (nearPlayer === null) {
+          nearPlayer = playerEntry.username;
+        }
       }
     }
     const confirmedAttackingPlayer = companionAttackers.get(entity.id) ?? null;
@@ -184,19 +210,20 @@ export function findNearestHostiles(
     const hasAxe = entityHoldsAxe(entity);
     const isNeutralUnprovoked =
       isPassivelyNeutralMob(entity.name) && !isProvoked && !meta?.endermanAggro;
+    // Never fabricate `targeting_player` through solid walls or closed doors: require either a
+    // confirmed observed hit/attack event OR unobstructed physical access to that player.
     const targetingPlayer =
-      confirmedAttackingPlayer ?? (!isNeutralUnprovoked && nearPlayer ? nearPlayer : null);
+      confirmedAttackingPlayer ??
+      (!isNeutralUnprovoked && nearPlayer && nearPlayerAccessible ? nearPlayer : null);
 
-    // 360° protocol omniscience: keep occluded / behind-wall mobs visible with `has_los: false`
-    // so the bot has full corner/ambush awareness while ranking direct-LOS threats highest.
-    const sightTarget = entity.position.offset(0, (entity.height ?? 1.8) * 0.65, 0);
-    const hasLos = readSight(bot, sightTarget, false).collision_blocked !== true;
     const profile = getMobCombatProfile(entity.name, hasAxe);
     let threatScore = (28 - Math.min(28, distance)) * profile.dangerWeight;
-    if (hasLos) threatScore += 14;
+    if (access === "direct_los") threatScore += 16;
+    else if (access === "open_path") threatScore += 8;
+    else threatScore *= 0.25;
     if (confirmedAttackingPlayer) threatScore += 28;
     else if (targetingPlayer) threatScore += 10;
-    if (isSwelling) threatScore += 40;
+    if (isSwelling && access !== "blocked_by_barrier") threatScore += 40;
     if (isChargingRanged && hasLos) threatScore += 14;
     if (isProvoked || meta?.endermanAggro) threatScore += 12;
     if (isNeutralUnprovoked) threatScore *= 0.15;
@@ -219,6 +246,7 @@ export function findNearestHostiles(
       is_neutral: isNeutralUnprovoked,
       is_provoked: isProvoked || Boolean(meta?.endermanAggro),
       has_los: hasLos,
+      access,
       is_swelling: isSwelling,
       swell_elapsed_ms: swellElapsedMs,
       is_charging_ranged: isChargingRanged,

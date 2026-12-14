@@ -95,3 +95,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0025 — Java 1.21.4 Full-Window Inventory Protocol Closure, Universal No-Progress Loop Guard & Situational Judgment](0025-java1214-inventory-protocol-antiloop-and-situational-judgment.md)
 - [0026 — Baritone-Grade 3D Subterranean Mining Planner, Survival Reach Decoupling & Zero-Ambiguity Underground Menus](0026-3d-subterranean-mining-planner-and-zero-ambiguity-menus.md)
 - [0027 — Unified 3D Tactical Terrain EQS, Combat Footwork, Shield-Weave & Mobile Recovery](0027-unified-3d-tactical-terrain-combat-and-footwork.md)
+- [0028 — Dual-Brain Stage Cadence, Pure-Voxel Barrier Accessibility & Unbiased S1 Menus](0028-dual-brain-stage-cadence-barrier-accessibility-and-unbiased-s1-menus.md)

@@ -57,6 +57,9 @@ const HELD_USABLE_ITEMS = new Set([
 function isEssentialSupplyItem(name: string): boolean {
   return (
     name === "torch" ||
+    name === "arrow" ||
+    name === "shield" ||
+    name === "bow" ||
     name === "crafting_table" ||
     name === "bread" ||
     name === "golden_apple" ||
@@ -66,6 +69,13 @@ function isEssentialSupplyItem(name: string): boolean {
     name.endsWith("_shovel") ||
     name.endsWith("_sword")
   );
+}
+
+function isLowStockEssential(name: string, carried: number): boolean {
+  if (!isEssentialSupplyItem(name)) return false;
+  if (name === "torch" || name === "bread" || name.startsWith("cooked_")) return carried < 8;
+  if (name === "arrow") return carried < 16;
+  return carried === 0;
 }
 
 export function offerInteractions(ctx: MenuBuilderContext): void {
@@ -96,11 +106,8 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
   const containerEntries = accessibleInteractables.filter((e) => e.category === "container");
   const isWarehouseScale = containerEntries.length >= 4 && !site;
 
-  const suppressOffTaskInteractions =
-    ctx.activeCombatFocus && !site && !allowed?.has("chest") && !allowed?.has("interact");
-
   // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam!
-  if (containerEntries.length > 0 && !suppressOffTaskInteractions) {
+  if (containerEntries.length > 0) {
     const nearestContainer = containerEntries[0]!;
     const nearestPos = point(nearestContainer.pos);
     const nearestTarget: Target = {
@@ -184,9 +191,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
   }
 
   for (const entry of accessibleInteractables) {
-    // Under immediate combat pressure, keep physical doorways reachable for tactical shelter
-    // while omitting off-task chest/furnace/animal chores unless explicitly requested.
-    if (suppressOffTaskInteractions && entry.category !== "door") continue;
     const pos = point(entry.pos);
     const target: Target = {
       ref: entry.ref,
@@ -250,7 +254,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
             !allowed?.has("chest") &&
             !item &&
             !neededMaterials.has(material) &&
-            !(isActiveGather && isEssentialSupplyItem(material) && available(material) === 0)
+            !isLowStockEssential(material, available(material))
           ) {
             continue;
           }
@@ -321,12 +325,15 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       const actionVerb =
         mode === "closed" ? "Close" : mode === "open" ? "Open" : "Interact with";
       // `craft:*` uses nearby crafting tables directly; furnaces use `batch_smelt`/`collect_all`.
-      // During active builds or focused gathering, suppress ambient door/bed/button/workstation clutter
-      // (pathfinder opens doors automatically along routes).
+      // Keep physical doors/gates and night/dusk beds reachable even during build/gather so
+      // shelter control stays available without redundant crafting-table click clutter.
+      const keepDoorOrNightBed =
+        entry.category === "door" || (entry.category === "bed" && view.isNightOrDusk);
       const suppressFocusedInteract =
         (isActiveBuild || isActiveGather) &&
         !site &&
         !allowed?.has("interact") &&
+        !keepDoorOrNightBed &&
         !(entry.category === "npc" && allowed?.has("trade"));
       if (
         !suppressFocusedInteract &&
@@ -358,25 +365,17 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
 
   // During active construction, still allow harvesting whenever blueprint materials are short.
   if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
-  // Under immediate combat pressure, suppress ambient non-requested block/ore/crop harvesting
-  // chores so S1 focuses sharply on combat, evasion, healing, and cover.
-  if (ctx.activeCombatFocus && !site && !ctx.isActiveGather && !ctx.allowed?.has("mine")) return;
-  // During pure travel / return-to-surface directives (unreached destination set, no gather/mine intent),
-  // suppress ambient nearby mining clutter so travel and `return_surface` menus stay crisp.
   const hasUnreachedDestination = Boolean(
     ctx.destination &&
       (Math.hypot(ctx.destination.x + 0.5 - view.position.x, ctx.destination.z + 0.5 - view.position.z) >= 2.2 ||
         Math.abs(ctx.destination.y - view.position.y) > 1.5),
   );
-  if (
+  const travelHarvestCapOnly =
     hasUnreachedDestination &&
     !ctx.isActiveGather &&
     !ctx.isActiveBuild &&
     !site &&
-    !ctx.allowed?.has("mine")
-  ) {
-    return;
-  }
+    !ctx.allowed?.has("mine");
 
   // High-leverage regenerating contraption farming when directive targets an exact farm cell.
   if (site && (item === "cobblestone" || item === "stone" || item === "basalt" || ctx.neededMaterials.has("cobblestone"))) {
@@ -529,10 +528,21 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     const isNeededPrereqResource =
       (lacksWoodForTools && name.endsWith("_log")) ||
       (lacksLightFuel && (name === "coal_ore" || name === "deepslate_coal_ore"));
-    if (focusGatherHarvest && !matchesTargetMaterial && !isNeededPrereqResource && !cropSpec) {
-      if (hasVisibleTargetResource) continue;
-      if (ambientGatherBlocks >= 6 || (perMaterial.get(name) ?? 0) >= 1) continue;
-      ambientGatherBlocks++;
+    if (travelHarvestCapOnly) {
+      // During open travel, keep nearest low-supply essentials (wood/coal/crops) gently available
+      // without flooding the menu with ambient stone/ore blocks.
+      if (!isNeededPrereqResource && !cropSpec) continue;
+      if ((perMaterial.get(name) ?? 0) >= 1) continue;
+    } else if (focusGatherHarvest && !matchesTargetMaterial && !isNeededPrereqResource && !cropSpec) {
+      if (hasVisibleTargetResource) {
+        // Keep at most 1 nearest exposed wood/coal support resource gently accessible instead of hard-zeroing.
+        const isGeneralSupport = name.endsWith("_log") || name === "coal_ore" || name === "deepslate_coal_ore";
+        if (!isGeneralSupport || (perMaterial.get(name) ?? 0) >= 1) continue;
+      } else if (ambientGatherBlocks >= 6 || (perMaterial.get(name) ?? 0) >= 1) {
+        continue;
+      } else {
+        ambientGatherBlocks++;
+      }
     }
     if (name.endsWith("_ore") && !offeredVeinTargets.has(name)) {
       if (!canHarvestOreVeinNow(name)) continue;
@@ -631,12 +641,12 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
   for (const name of Object.keys(view.inventoryCounts)) {
     if (available(name) <= 0) continue;
     // `mine`/`place`/`defend`/`hunt`/`eat`/`use`/`build_advance` auto-equip internally and
-    // `equip_gear` equips optimal armor/shield/weapon; omit ambient & redundant mid-combat
-    // `equip:*` clutter (e.g. torch <-> pickaxe or wasted `equip:bow` turns during combat).
+    // `equip_gear` equips optimal armor/shield/weapon; keep high-utility held tools (water bucket,
+    // ender pearl, wind charge, shears, spyglass, etc.) accessible across all modes.
     const shouldOfferEquip =
       Boolean(allowed?.has("equip")) ||
       item === name ||
-      (!hasDanger && !isActiveBuild && !isActiveGather && HELD_USABLE_ITEMS.has(name));
+      HELD_USABLE_ITEMS.has(name);
     if (
       view.heldItem !== name &&
       shouldOfferEquip &&
@@ -664,8 +674,8 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
           ? ", fast regen needs 20/20"
           : "";
       const eatLabel = urgentEat
-        ? `URGENT: Eat ${name} (HP=${Math.round(healthNow)}/20, food=${foodNow}/20${regenNote}; retreats/takes cover while eating)`
-        : "Eat " + name;
+        ? `Eat ${name} (HP=${Math.round(healthNow)}/20, food=${foodNow}/20${regenNote}; moves to cover while eating)`
+        : `Eat ${name} (food=${foodNow}/20)`;
       act(
         "eat:" + name,
         eatLabel,
@@ -735,31 +745,23 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     }
     if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
     if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
-    if (
-      ((isActiveBuild || isActiveGather) && neededMaterials.size > 0 && recipe.item !== item) ||
-      (ctx.activeCombatFocus &&
-        !isActiveBuild &&
-        !isActiveGather &&
-        !allowed?.has("craft") &&
-        recipe.item !== item)
-    ) {
-      const isEmergencyCombatCraft =
-        hasDanger &&
-        (recipe.item === "shield" ||
-          recipe.item === "arrow" ||
-          recipe.item === "bow" ||
-          recipe.item === "bread" ||
-          recipe.item === "golden_apple" ||
-          recipe.item.endsWith("_sword") ||
-          recipe.item.endsWith("_helmet") ||
-          recipe.item.endsWith("_chestplate") ||
-          recipe.item.endsWith("_leggings") ||
-          recipe.item.endsWith("_boots"));
-      if (ctx.activeCombatFocus && !isActiveBuild && !isActiveGather && !isEmergencyCombatCraft) {
-        continue;
-      }
+    if ((isActiveBuild || isActiveGather) && neededMaterials.size > 0 && recipe.item !== item) {
+      const isSurvivalOrUtilityCraft =
+        recipe.item === "shield" ||
+        recipe.item === "arrow" ||
+        recipe.item === "bow" ||
+        recipe.item === "bread" ||
+        recipe.item === "golden_apple" ||
+        recipe.item === "bucket" ||
+        recipe.item.endsWith("_boat") ||
+        recipe.item.endsWith("_door") ||
+        recipe.item.endsWith("_sword") ||
+        recipe.item.endsWith("_helmet") ||
+        recipe.item.endsWith("_chestplate") ||
+        recipe.item.endsWith("_leggings") ||
+        recipe.item.endsWith("_boots");
       const isFocusedRelevant =
-        isEmergencyCombatCraft ||
+        isSurvivalOrUtilityCraft ||
         neededMaterials.has(recipe.item) ||
         recipe.item === "crafting_table" ||
         recipe.item === "stick" ||

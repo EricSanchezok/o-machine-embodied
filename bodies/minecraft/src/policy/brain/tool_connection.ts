@@ -12,6 +12,8 @@ import { readServerOverview } from "../../observation/read/server.js";
 import { readWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
   projectLastDeathSummary,
+  projectNearbyDoors,
+  projectTacticalFooting,
   projectThreats,
 } from "../../projection/perception_frame.js";
 import {
@@ -134,6 +136,7 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
     bot,
     serverLabel: host.getServerLabel(),
     store,
+    includeTacticalFooting: true,
   });
   const blueprintProgress = host.getBlueprints().evaluateProgress(bot, store);
   const worldRecord = store.worldRecord;
@@ -168,6 +171,9 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
     username: bot.username,
     version: bot.version,
     dimension: snapshot.connected ? snapshot.dimension : (bot.game?.dimension ?? null),
+    depth_band: snapshot.connected ? snapshot.depthBand : "unknown",
+    light_level: snapshot.connected ? snapshot.lightLevel : null,
+    sky_light: snapshot.connected ? snapshot.skyLight : null,
     pos: { x: position.x, y: position.y, z: position.z },
     feet_cell: snapshot.connected ? snapshot.feetCell : position.floored(),
     facing: snapshot.connected ? snapshot.facing : null,
@@ -192,6 +198,12 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
     breathing: snapshot.connected ? snapshot.breathing : null,
     hazards: snapshot.connected ? snapshot.hazards : [],
     threats: snapshot.connected ? projectThreats(snapshot.hostiles, 6) : [],
+    ...(snapshot.connected && snapshot.tacticalFooting
+      ? { tactical_footing: projectTacticalFooting(snapshot.tacticalFooting, snapshot.food) }
+      : {}),
+    ...(snapshot.connected && projectNearbyDoors(snapshot.interactables, 6).length > 0
+      ? { nearby_doors: projectNearbyDoors(snapshot.interactables, 6) }
+      : {}),
     ...(snapshot.connected && snapshot.companionUnderAttack
       ? { companion_under_attack: snapshot.companionUnderAttack }
       : {}),

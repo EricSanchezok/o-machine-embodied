@@ -525,8 +525,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(combatIds).toContain("evade");
     expect(combatIds).toContain("interact:acacia_door:2,64,0");
     expect(combatIds).toContain("follow:Eric");
-    expect(combatIds.some((id) => id.startsWith("explore:"))).toBe(false);
-    expect(combatIds).not.toContain("mine:wheat:-2,64,2");
+    // ADR 0028: Unbiased S1 menu keeps everyday options alongside factual combat choices (no activeCombatFocus hide switch).
+    expect(combatIds.some((id) => id.startsWith("explore:"))).toBe(true);
+    expect(combatIds).toContain("mine:wheat:-2,64,2");
 
     const state = frame.state as Record<string, unknown>;
     expect((state["hud"] as { action_bar: string | null }).action_bar).toBe(

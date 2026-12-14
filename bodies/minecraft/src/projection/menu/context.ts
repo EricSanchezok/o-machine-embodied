@@ -142,7 +142,6 @@ export interface MenuBuilderContext {
   readonly dense: boolean;
   readonly danger: ReturnType<typeof evaluateActiveDanger>;
   readonly hasDanger: boolean;
-  readonly activeCombatFocus: boolean;
   readonly hasBlueprintMaterialGap: boolean;
   readonly isActiveBuild: boolean;
   readonly isActiveGather: boolean;
@@ -203,13 +202,6 @@ export function createMenuContext(
 
   const danger = evaluateActiveDanger(view);
   const hasDanger = danger.hasDanger;
-  // Immediate active combat focus: at least one active threat has clear LOS or presses <= 8.5m,
-  // or an airborne hostile projectile is incoming. Suppresses off-task peacetime chores while
-  // keeping all combat, survival, doorway cover, companion aid, and directive-requested options.
-  const activeCombatFocus =
-    hasDanger &&
-    (danger.immediateThreats.some((h) => h.has_los || h.distance <= 8.5) ||
-      view.incomingProjectiles.length > 0);
 
   const hasBlueprintMaterialGap = Boolean(
     building &&
@@ -394,7 +386,6 @@ export function createMenuContext(
     dense,
     danger,
     hasDanger,
-    activeCombatFocus,
     hasBlueprintMaterialGap,
     isActiveBuild,
     isActiveGather,

@@ -126,7 +126,10 @@ export async function consumeSurvivalItem(
   // clear ranged LOS within 14m, quickly peel to cover/separation (or drop 1 safe temporary
   // obstacle if cornered with <=2 exits) before starting the 1.6s eat animation!
   const nearbyThreats = findNearestHostiles(bot, 14, options.store).filter(
-    (h) => (!h.is_neutral || h.is_provoked) && (h.has_los || h.distance <= 6.5),
+    (h) =>
+      (!h.is_neutral || h.is_provoked) &&
+      h.access !== "blocked_by_barrier" &&
+      (h.has_los || h.distance <= 6.5),
   );
   const closeThreat = nearbyThreats[0];
   const exposedToRangedLos = nearbyThreats.some((h) => h.is_ranged && h.has_los && h.distance <= 14);
@@ -181,7 +184,7 @@ export async function consumeSurvivalItem(
   const steerRetreatWhileEating = () => {
     if (!bot.entity || nearbyThreats.length === 0) return;
     const live = findNearestHostiles(bot, 10, options.store).filter(
-      (h) => !h.is_neutral || h.is_provoked,
+      (h) => (!h.is_neutral || h.is_provoked) && h.access !== "blocked_by_barrier",
     );
     const primary = live[0];
     if (!primary || primary.distance > 7.5) {

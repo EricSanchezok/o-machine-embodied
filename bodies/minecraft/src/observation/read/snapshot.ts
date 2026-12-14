@@ -83,6 +83,8 @@ export interface WorldSnapshotInput {
   store: ObservationStore;
   assignmentParams?: Record<string, unknown> | null;
   blueprintMissing?: Record<string, number> | null;
+  /** Always compute `tacticalFooting` (used by on-demand Brain `observe` / `server_status`). */
+  includeTacticalFooting?: boolean;
 }
 
 export interface ConnectedWorldSnapshot {
@@ -504,11 +506,15 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const hasRelevantTacticalThreat =
     incomingProjectiles.length > 0 ||
     hostiles.some(
-      (h) => (!h.is_neutral || h.is_provoked) && (h.has_los || h.distance <= 14),
+      (h) =>
+        (!h.is_neutral || h.is_provoked) &&
+        (h.access !== "blocked_by_barrier" || h.targeting_player !== null) &&
+        (h.has_los || h.distance <= 16),
     );
-  const tacticalFooting = hasRelevantTacticalThreat
-    ? assessCurrentFooting(bot, position, hostiles, interactables)
-    : null;
+  const tacticalFooting =
+    input.includeTacticalFooting || hasRelevantTacticalThreat
+      ? assessCurrentFooting(bot, position, hostiles, interactables)
+      : null;
 
   const selfPosture = decodeSelfPosture(bot);
   return {
@@ -684,12 +690,17 @@ export function evaluateActiveDanger(
   const occludedThreats: HostileInfo[] = [];
   for (const h of view.hostiles) {
     if (h.is_neutral && !h.is_provoked) continue;
+    // Physical barrier separation: a mob behind a solid wall, glass window, closed door, or
+    // sealed ceiling/floor with no open walk path stays in `occludedThreats` instead of raising
+    // a false immediate-danger alarm — zero house/base hardcoding, pure voxel connectivity.
+    const physicallyAccessible =
+      h.access === "direct_los" ||
+      h.access === "open_path" ||
+      (h.access === undefined && h.has_los);
     const isImmediate =
-      h.has_los ||
-      h.is_swelling ||
+      physicallyAccessible ||
       h.targeting_player !== null ||
-      h.is_provoked ||
-      h.distance <= 8.5;
+      (h.is_swelling && h.has_los);
     if (isImmediate && h.distance <= 20) {
       immediateThreats.push(h);
     } else {

@@ -7,6 +7,7 @@ import {
 } from "../knowledge/combat.js";
 import { PROJECTILE_ENTITY_NAMES } from "../knowledge/entities.js";
 import type { readBodyVolume, readBreathing } from "../observation/read/self.js";
+import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { getEntityPhysicsFlags, getMountedVehicle } from "../shared/mineflayer_ext.js";
 
@@ -224,7 +225,10 @@ export function projectImminentImpactBraceInput(
     if (dist > 4.6) continue;
     const meta = store.combat.getEntityCombatMeta(other.id);
     const swelling = (meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited === true;
-    if (swelling) {
+    if (
+      swelling &&
+      hasLineOfSightBetween(bot, selfPos.offset(0, 1.2, 0), other.position.offset(0, 1.0, 0))
+    ) {
       return {
         triggered: true,
         reason: "creeper_blast",
@@ -273,7 +277,10 @@ export function projectImminentImpactBraceInput(
     const norm = toBot.norm();
     if (norm < 0.1) continue;
     const closingPerTick = (toBot.x * vel.x + toBot.y * vel.y + toBot.z * vel.z) / norm;
-    if (closingPerTick > 0.25) {
+    if (
+      closingPerTick > 0.25 &&
+      hasLineOfSightBetween(bot, selfPos.offset(0, 1.4, 0), other.position.offset(0, 0.3, 0))
+    ) {
       const etaMs = Math.round(((Math.max(0, norm - 0.8)) / closingPerTick) * 50);
       if (etaMs <= 400) {
         return {

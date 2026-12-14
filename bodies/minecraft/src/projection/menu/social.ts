@@ -161,30 +161,31 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
           : "";
     const evadeLabel =
       swellingCount > 0
-        ? `URGENT: Evade ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} threat(s) toward safe cover${terrainHint}`
+        ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) toward safe cover${terrainHint}`
         : top
-          ? `Evade ${danger.immediateThreats.length} active threat(s) (closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})${terrainHint}`
-          : `Evade incoming ${view.incomingProjectiles[0]!.name}${terrainHint}`;
-    add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, true, "survival");
+          ? `Reposition to safer footing/cover (${danger.immediateThreats.length} exposed threat(s); closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir}, ${top.access === "open_path" ? "open path" : "direct LOS"})${terrainHint}`
+          : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name}${terrainHint}`;
+    add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, swellingCount > 0 || view.incomingProjectiles.length > 0, "survival");
   }
 
-  // Strictly cap `defend:<id>` to top 6 immediate threats matching `state.threats` 1:1.
+  // Expose `defend:<id>` strictly for physically reachable (`direct_los` | `open_path`) threats
+  // (up to 6) matching `state.threats` so sealed-wall mobs never emit unexecutable dead options.
   for (const threat of danger.immediateThreats.slice(0, 6)) {
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
     const tags: string[] = [];
-    if (threat.targeting_player) tags.push(`attacking ${threat.targeting_player} — peel/assist!`);
-    if (threat.is_swelling) tags.push("SWELLING!");
+    if (threat.targeting_player) tags.push(`engaged near ${threat.targeting_player}`);
+    if (threat.is_swelling) tags.push("swelling");
     if (threat.is_charging_ranged) tags.push("drawing ranged");
-    if (threat.has_axe) tags.push("axe-wielder");
+    if (threat.has_axe) tags.push("axe");
     if (threat.is_provoked) tags.push("provoked");
-    if (!threat.has_los) tags.push("behind cover");
+    tags.push(threat.access === "open_path" ? "open path" : threat.has_los ? "direct LOS" : "occluded");
     const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
     act(
       "defend:" + threat.id,
       `Defend vs ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})${detail}`,
       { action: "defend", entity_id: threat.id, target: threat.name },
       target,
-      true,
+      threat.is_swelling || Boolean(threat.targeting_player),
       threat.targeting_player ? "aid" : "survival",
     );
     // Fulfill gaze axis promise: expose top 2 immediate threats as explicit gaze targets.
@@ -230,12 +231,6 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   );
   const trappedValuableDrops: typeof view.drops = [];
   for (const drop of view.drops) {
-    if (
-      ctx.activeCombatFocus &&
-      (!drop.item_name || (drop.item_name !== ctx.item && !ctx.neededMaterials.has(drop.item_name)))
-    ) {
-      continue;
-    }
     if (corpseSweepActive && view.lastDeath && drop.pos.distanceTo(view.lastDeath.pos) <= 10) {
       continue;
     }

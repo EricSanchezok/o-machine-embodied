@@ -3,6 +3,8 @@ import { publicEvidence } from "../observation/decode/evidence.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import {
   projectLastDeathSummary,
+  projectNearbyDoors,
+  projectTacticalFooting,
   projectThreats,
   type ProjectionContext,
 } from "./perception_frame.js";
@@ -18,11 +20,19 @@ export function projectBrainView(
   death: ObservationStore["lastDeath"],
 ): BodyPerceptionFrame {
   const { snapshot: s, blueprintProgress: plan, assignment } = context;
+  const nearbyDoors = s.connected ? projectNearbyDoors(s.interactables, 6) : [];
+  const directiveTtlRemainingS =
+    s.connected && assignment?.expires_at_ms !== undefined
+      ? Math.max(0, Math.round((assignment.expires_at_ms - s.nowMs) / 1_000))
+      : null;
   const state: Record<string, unknown> = s.connected
     ? {
         connected: true,
         server: s.serverLabel,
         dimension: s.dimension,
+        depth_band: s.depthBand,
+        light_level: s.lightLevel,
+        sky_light: s.skyLight,
         pos: { x: s.position.x, y: s.position.y, z: s.position.z },
         feet_cell: s.feetCell,
         facing: s.facing,
@@ -64,6 +74,10 @@ export function projectBrainView(
         biome: s.biome,
         hud: s.hud,
         threats: projectThreats(s.hostiles, 8),
+        ...(s.tacticalFooting
+          ? { tactical_footing: projectTacticalFooting(s.tacticalFooting, s.food) }
+          : {}),
+        ...(nearbyDoors.length > 0 ? { nearby_doors: nearbyDoors } : {}),
         ...(s.incomingProjectiles.length > 0
           ? {
               incoming_projectiles: s.incomingProjectiles.slice(0, 4).map((p) => ({
@@ -89,6 +103,12 @@ export function projectBrainView(
         free_slots: s.freeSlots,
         open_window: s.openWindowTitle,
         interactables: rankNearbyInteractables(s.interactables).slice(0, 8),
+        stations: {
+          crafting_table_m: s.nearbyTableDistance !== null ? Math.round(s.nearbyTableDistance) : null,
+          furnace_m: s.nearbyFurnaceDistance !== null ? Math.round(s.nearbyFurnaceDistance) : null,
+          bed_m: s.nearbyBedDistance !== null ? Math.round(s.nearbyBedDistance) : null,
+          chest_m: s.nearbyContainerDistance !== null ? Math.round(s.nearbyContainerDistance) : null,
+        },
         ...(s.nearbyPortals.length > 0 ? { nearby_portals: s.nearbyPortals } : {}),
         ...(s.portalLinks.length > 0 ? { portal_links: s.portalLinks } : {}),
         landmarks: s.landmarks.slice(0, 8).map((landmark) => ({
@@ -99,6 +119,9 @@ export function projectBrainView(
           note: landmark.note ?? null,
         })),
         activity: assignment?.intent,
+        ...(directiveTtlRemainingS !== null
+          ? { directive_ttl_remaining_s: directiveTtlRemainingS }
+          : {}),
         settings: assignment?.params,
         constraints: assignment?.rules,
         last_interruption: context.interruption,

@@ -121,11 +121,11 @@ export function buildDecisionMenu(
 
   if (hasDanger) {
     const threatSummaries = danger.immediateThreats.slice(0, 4).map((h) => {
-      const tags: string[] = [];
+      const tags: string[] = [h.access === "open_path" ? "open_path" : "direct_los"];
       if (h.is_swelling) tags.push("swelling");
-      if (h.targeting_player) tags.push(`attacking ${h.targeting_player}`);
+      if (h.targeting_player) tags.push(`near ${h.targeting_player}`);
       else if (h.is_charging_ranged) tags.push("drawing");
-      return `${h.display_name ?? h.name}@${h.distance.toFixed(0)}m${tags.length ? `(${tags.join(",")})` : ""}`;
+      return `${h.display_name ?? h.name}@${h.distance.toFixed(0)}m(${tags.join(",")})`;
     });
     const parts = [
       ...danger.activeHazards,
@@ -137,7 +137,7 @@ export function buildDecisionMenu(
         : []),
     ];
     topics.danger = makeTopic(
-      `Active danger near ${coordinate(view.position.floored())}: ${parts.join(", ")}.`,
+      `Exposed threats/hazards near ${coordinate(view.position.floored())}: ${parts.join(", ")}.`,
       "high",
       false,
     );

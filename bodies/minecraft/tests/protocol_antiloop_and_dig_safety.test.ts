@@ -240,7 +240,8 @@ describe("Menu de-noising, gather focus, landmark hysteresis, and social emote c
     expect(gatherMenu.actions.has("equip:torch")).toBe(false);
     expect(gatherMenu.actions.has("equip:stone_pickaxe")).toBe(false);
     expect(gatherMenu.actions.has("equip:cooked_beef")).toBe(false);
-    expect(gatherMenu.actions.has("equip:spyglass")).toBe(false);
+    // ADR 0028: High-utility held tools (spyglass, water_bucket, ender_pearl, etc.) stay available across modes.
+    expect(gatherMenu.actions.has("equip:spyglass")).toBe(true);
 
     // Free roam still allows held-usable items (spyglass), never ambient torch/pickaxe spam.
     const roamMenu = buildDecisionMenu(view);

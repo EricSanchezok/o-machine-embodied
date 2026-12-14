@@ -351,7 +351,10 @@ describe("hardening regressions", () => {
       redactor: new SecretRedactor(),
     });
     expect(lavaFrame.summary_text).toContain("HAZARDS: in_lava");
-    expect(lavaFrame.options?.find((o) => o.id === "escape_lava")?.label).toMatch(/URGENT: Escape lava/i);
+    const escapeOpt = lavaFrame.options?.find((o) => o.id === "escape_lava");
+    expect(escapeOpt?.label).toMatch(/^Escape lava onto/i);
+    expect(escapeOpt?.label).not.toContain("URGENT:");
+    expect(escapeOpt?.preempt_hysteresis).toBe(true);
   });
 
   it("expands 16-yield recipes (glass_pane, rail) in estimateMaterials without blocking them as compression", () => {

@@ -192,15 +192,25 @@ function formatWorldSnapshotToFrame(
           .join(", ")}`
       : "no players nearby";
 
+  const exposedHostiles = view.hostiles.filter((h) => h.access !== "blocked_by_barrier");
+  const barrierHostiles = view.hostiles.filter((h) => h.access === "blocked_by_barrier");
   const hostileBrief =
-    view.hostiles.length > 0
-      ? `HOSTILES: ${view.hostiles
+    exposedHostiles.length > 0
+      ? `HOSTILES(exposed): ${exposedHostiles
           .slice(0, 3)
           .map(
-            (hostile) => `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m`,
+            (hostile) =>
+              `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m(${hostile.access})`,
           )
-          .join(", ")}`
-      : "no hostiles";
+          .join(", ")}${barrierHostiles.length > 0 ? ` (+${barrierHostiles.length} behind_barrier)` : ""}`
+      : barrierHostiles.length > 0
+        ? `behind_barrier: ${barrierHostiles
+            .slice(0, 3)
+            .map(
+              (hostile) => `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m`,
+            )
+            .join(", ")} (no exposed hostiles)`
+        : "no hostiles";
 
   const topInventory = Object.entries(view.inventoryCounts)
     .sort((a, b) => b[1] - a[1])
@@ -331,43 +341,7 @@ function formatWorldSnapshotToFrame(
     online_players: view.onlinePlayers,
     threats: projectThreats(view.hostiles, 6),
     ...(view.tacticalFooting
-      ? {
-          tactical_footing: {
-            exits: view.tacticalFooting.walkableExits8Dir,
-            pit_or_pocket: view.tacticalFooting.isPitOrPocket,
-            overhead: view.tacticalFooting.overhead,
-            elevation_vs_threats: view.tacticalFooting.elevationVsThreats,
-            ranged_los_threats: view.tacticalFooting.rangedLosThreatCount,
-            adjacent_drop_edges: view.tacticalFooting.adjacentDropEdges,
-            regen_active: (view.food ?? 20) >= 18,
-            ...(view.tacticalFooting.nearestOpenHighGround
-              ? {
-                  nearby_open_high_ground: {
-                    pos: {
-                      x: view.tacticalFooting.nearestOpenHighGround.pos.x,
-                      y: view.tacticalFooting.nearestOpenHighGround.pos.y,
-                      z: view.tacticalFooting.nearestOpenHighGround.pos.z,
-                    },
-                    dy: view.tacticalFooting.nearestOpenHighGround.dy,
-                    distance_m: view.tacticalFooting.nearestOpenHighGround.distance_m,
-                  },
-                }
-              : {}),
-            ...(view.tacticalFooting.nearestPhysicalDoorway
-              ? {
-                  nearby_doorway: {
-                    pos: {
-                      x: view.tacticalFooting.nearestPhysicalDoorway.pos.x,
-                      y: view.tacticalFooting.nearestPhysicalDoorway.pos.y,
-                      z: view.tacticalFooting.nearestPhysicalDoorway.pos.z,
-                    },
-                    dy: view.tacticalFooting.nearestPhysicalDoorway.dy,
-                    distance_m: view.tacticalFooting.nearestPhysicalDoorway.distance_m,
-                  },
-                }
-              : {}),
-          },
-        }
+      ? { tactical_footing: projectTacticalFooting(view.tacticalFooting, view.food) }
       : {}),
     ...(view.incomingProjectiles.length > 0
       ? {
@@ -552,6 +526,63 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
   return frame;
 }
 
+export function projectTacticalFooting(
+  footing: NonNullable<ConnectedWorldSnapshot["tacticalFooting"]>,
+  food: number | null,
+) {
+  return {
+    exits: footing.walkableExits8Dir,
+    pit_or_pocket: footing.isPitOrPocket,
+    overhead: footing.overhead,
+    elevation_vs_threats: footing.elevationVsThreats,
+    ranged_los_threats: footing.rangedLosThreatCount,
+    adjacent_drop_edges: footing.adjacentDropEdges,
+    regen_active: (food ?? 20) >= 18,
+    ...(footing.nearestOpenHighGround
+      ? {
+          nearby_open_high_ground: {
+            pos: {
+              x: footing.nearestOpenHighGround.pos.x,
+              y: footing.nearestOpenHighGround.pos.y,
+              z: footing.nearestOpenHighGround.pos.z,
+            },
+            dy: footing.nearestOpenHighGround.dy,
+            distance_m: footing.nearestOpenHighGround.distance_m,
+          },
+        }
+      : {}),
+    ...(footing.nearestPhysicalDoorway
+      ? {
+          nearby_doorway: {
+            pos: {
+              x: footing.nearestPhysicalDoorway.pos.x,
+              y: footing.nearestPhysicalDoorway.pos.y,
+              z: footing.nearestPhysicalDoorway.pos.z,
+            },
+            dy: footing.nearestPhysicalDoorway.dy,
+            distance_m: footing.nearestPhysicalDoorway.distance_m,
+          },
+        }
+      : {}),
+  };
+}
+
+export function projectNearbyDoors(
+  interactables: ConnectedWorldSnapshot["interactables"],
+  limit = 6,
+) {
+  return interactables
+    .filter((entry) => entry.category === "door")
+    .sort((a, b) => a.distance_m - b.distance_m)
+    .slice(0, limit)
+    .map((entry) => ({
+      block: entry.target,
+      pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
+      distance_m: entry.distance_m,
+      open: entry.open ?? null,
+    }));
+}
+
 export function projectThreats(
   hostiles: ConnectedWorldSnapshot["hostiles"],
   limit = 6,
@@ -561,9 +592,15 @@ export function projectThreats(
     id: hostile.id,
     name: hostile.name,
     ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
+    pos: {
+      x: Number(hostile.pos.x.toFixed(1)),
+      y: Number(hostile.pos.y.toFixed(1)),
+      z: Number(hostile.pos.z.toFixed(1)),
+    },
     distance_m: Number(hostile.distance.toFixed(1)),
     relative_dir: hostile.relative_dir,
     has_los: hostile.has_los,
+    access: hostile.access,
     is_ranged: hostile.is_ranged,
     is_neutral: hostile.is_neutral,
     ...(hostile.is_provoked ? { is_provoked: true } : {}),

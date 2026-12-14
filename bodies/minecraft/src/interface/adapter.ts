@@ -541,6 +541,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           bot: freshBot,
           serverLabel: this.session.getServerLabel(),
           store,
+          includeTacticalFooting: true,
         }),
         controlRevision: this.control.revision,
         assignment: this.assignment,

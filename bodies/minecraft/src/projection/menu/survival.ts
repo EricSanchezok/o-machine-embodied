@@ -15,7 +15,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
     add(
       "survival",
       "escape_lava",
-      "URGENT: Escape lava immediately onto the nearest safe dry ground or water",
+      "Escape lava onto the nearest safe dry ground or water",
       { kind: "escape" },
       undefined,
       true,
@@ -32,8 +32,8 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
     act(
       "extinguish_self",
       canDouseFire
-        ? "URGENT: Extinguish fire (step into water or quick water-bucket douse & scoop)"
-        : "URGENT: Step off hazardous surface block immediately",
+        ? "Extinguish fire (step into water or quick water-bucket douse & scoop)"
+        : "Step off hazardous surface block",
       { action: "extinguish" },
       undefined,
       true,
@@ -46,7 +46,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
         "survival",
         "surface",
         view.hazards.includes("low_oxygen")
-          ? "URGENT: Swim up to the surface for air immediately"
+          ? "Swim up to the surface for air (low oxygen)"
           : "Swim up for air",
         { kind: "surface" },
         undefined,
@@ -73,7 +73,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
   if (view.mountedVehicle) {
     act(
       "dismount",
-      hasDanger ? "URGENT: Dismount vehicle to fight or evade" : "Dismount",
+      hasDanger ? "Dismount vehicle (exposed threats nearby)" : "Dismount",
       { action: "dismount" },
       undefined,
       hasDanger,
@@ -111,11 +111,11 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       );
     }
   }
-  // L2 Suffocation / Entanglement urgent self-rescue (gravel cave-in, cobweb, powder snow, leaves).
+  // L2 Suffocation / Entanglement self-rescue (gravel cave-in, cobweb, powder snow, leaves).
   if (view.mobility?.suffocating_or_trapped?.blocked) {
     act(
       "escape_entrapment",
-      `URGENT: Break entrapping ${view.mobility.suffocating_or_trapped.block_name ?? "block"} to avoid suffocation`,
+      `Break entrapping ${view.mobility.suffocating_or_trapped.block_name ?? "block"} to avoid suffocation`,
       { action: "move_to", mode: "escape_entrapment" },
       undefined,
       true,
@@ -129,7 +129,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       if (available(apple) > 0) {
         act(
           `consume:${apple}`,
-          `URGENT: Eat ${apple} for absorption & regeneration (HP=${Math.round(hp)}/20)`,
+          `Eat ${apple} for absorption & regeneration (HP=${Math.round(hp)}/20)`,
           { action: "consume", target: apple },
           undefined,
           hp <= 10,
@@ -142,7 +142,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
   if (available("potion") > 0 && (hp <= 13 || (view.onFire && !view.hasFireResistance))) {
     act(
       "consume:potion",
-      "URGENT: Drink healing/fire-resistance potion",
+      "Drink healing/fire-resistance potion",
       { action: "consume", target: "potion" },
       undefined,
       hp <= 10 || view.onFire,

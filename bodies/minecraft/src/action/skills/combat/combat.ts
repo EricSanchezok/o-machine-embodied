@@ -27,6 +27,7 @@ import {
   countWalkableExits8Dir,
   evaluateLocalCombatStep,
   evaluateTacticalPositions,
+  hasLineOfSightBetween,
   hostilesToTacticalThreats,
 } from "../../../observation/read/tactical_terrain.js";
 import { findIncomingProjectiles, findNearestHostiles } from "../../../observation/read/threats.js";
@@ -168,6 +169,7 @@ function findPointBlankMeleeAmbush(
   for (const h of nearby) {
     if (h.id === activeEntityId) continue;
     if (h.is_neutral && !h.is_provoked) continue;
+    if (h.access === "blocked_by_barrier") continue;
     if (h.name === "creeper") continue; // Handled separately by swelling-creeper defuse logic.
     const ent = bot.entities[h.id];
     if (!ent || !ent.isValid) continue;
@@ -495,7 +497,7 @@ export async function engageHostileBurst(
     .sort((a, b) => a.entity!.position.distanceTo(bot.entity.position) - b.entity!.position.distanceTo(bot.entity.position))[0];
 
   const movements = buildDoorAwareMovements(bot, "urgent", {
-    allowOpenClosedDoors: true,
+    allowOpenClosedDoors: false, // Never unilaterally unlock/open closed shelter doors during autonomous combat pursuit.
     allowDig: false,
     maxDropDown: 2, // Never jump blindly down into 3-block pits during combat pursuit!
   });
@@ -664,8 +666,14 @@ export async function engageHostileBurst(
       // Drop shield immediately when ready to strike or move full speed!
       setShield(false);
 
-      // C. Melee engagement window (true Java 1.21.4 eye-to-AABB reach <= 2.95m, cooldown ready).
-      if (hitboxDist <= 2.95 && elapsedSinceAttack >= attackCooldownMs) {
+      const hasDirectMeleeLos = hasLineOfSightBetween(
+        bot,
+        bot.entity.position.offset(0, 1.4, 0),
+        aimTarget,
+      );
+
+      // C. Melee engagement window (true Java 1.21.4 eye-to-AABB reach <= 2.95m, direct LOS, cooldown ready).
+      if (hitboxDist <= 2.95 && hasDirectMeleeLos && elapsedSinceAttack >= attackCooldownMs) {
         if (isAllyInMeleeCone(bot, aimTarget)) {
           const step = evaluateLocalCombatStep(bot, bot.entity.position, {
             primaryTargetPos: liveEntity.position,
@@ -742,8 +750,10 @@ export async function engageHostileBurst(
             }
           }
         }
-      } else if (hitboxDist <= 5.2 && !activeProfile.isAerial) {
+      } else if (hitboxDist <= 5.2 && hasDirectMeleeLos && !activeProfile.isAerial) {
         // D1. Close-quarters 20Hz EQS Footwork: anti-pit kiting, high-ground control & anti-surround!
+        //     Only engages when direct LOS is clear; if a doorway jamb, wall corner, or pillar
+        //     obstructs the target, D2's A* pathfinder routes cleanly around the obstacle first.
         clearFollowGoal();
         await aimImmediate(bot, aimTarget);
         if (!cachedStep || nowMs - lastFootworkEvalMs >= 150) {

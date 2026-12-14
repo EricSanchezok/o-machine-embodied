@@ -4,15 +4,17 @@ import { describe, expect, it } from "vitest";
 
 import { getMobCombatProfile, isAerialHostile, predictProjectileImpact } from "../src/knowledge/combat.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
-import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
+import { evaluateActiveDanger, readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import {
   assessCurrentFooting,
   countAdjacentDropEdges,
   evaluateLocalCombatStep,
   evaluateTacticalPositions,
   hasLineOfSightBetween,
+  hasOpenPathWithoutBarrier,
 } from "../src/observation/read/tactical_terrain.js";
 import { ObservationStore } from "../src/observation/record/store.js";
+import { projectBrainView } from "../src/projection/brain_view.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { projectImminentImpactBraceInput } from "../src/projection/reflex.js";
@@ -23,6 +25,7 @@ function createVoxelArenaBot(options: {
   startPos: Vec3;
   floorY?: number;
   overrides?: Map<string, string>;
+  blockProperties?: Map<string, Record<string, unknown>>;
   health?: number;
   food?: number;
   saturation?: number;
@@ -92,15 +95,17 @@ function createVoxelArenaBot(options: {
       }
     }
     const def = (bot.registry.blocksByName as Record<string, { id?: number }>)[name];
+    const customProps = options.blockProperties?.get(`${x},${y},${z}`) ?? {};
+    const doorOpen = name.includes("door") && customProps.open === true;
     return {
       name,
       type: def?.id ?? (isEmpty ? 0 : 1),
       position: new Vec3(x, y, z),
       boundingBox: isEmpty ? "empty" : "block",
-      shapes: isEmpty ? [] : [[0, 0, 0, 1, 1, 1]],
+      shapes: isEmpty || doorOpen ? [] : [[0, 0, 0, 1, 1, 1]],
       skyLight: openSky ? 15 : 0,
       light: openSky ? 15 : 0,
-      getProperties: () => ({}),
+      getProperties: () => customProps,
     };
   };
 
@@ -338,18 +343,18 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     expect(ids).not.toContain("wave");
     expect(ids).not.toContain("nod");
     expect(ids).not.toContain("equip:bow");
-    // Combat eat option is urgently promoted because HP=14.4 & food=16 (<18 regen halted)!
+    // Neutral factual combat eat option (no URGENT shouting, clear physiological facts + hysteresis preemption).
     const eatOpt = frame.options.find((o) => o.id === "eat:cooked_mutton");
     expect(eatOpt).toBeDefined();
-    expect(eatOpt!.label).toContain("URGENT:");
+    expect(eatOpt!.label).not.toContain("URGENT:");
     expect(eatOpt!.label).toContain("regen stopped <18");
-    // Evade option accurately reflects pit/overhang terrain context!
+    expect(eatOpt!.preempt_hysteresis).toBe(true);
+    // Evade option accurately reflects pit/overhang terrain context without shouting!
     const evadeOpt = frame.options.find((o) => o.id === "evade");
     expect(evadeOpt).toBeDefined();
     expect(evadeOpt!.label).toContain("pit/pocket");
+    expect(evadeOpt!.label).not.toContain("URGENT:");
     expect(builtMenu).not.toBeNull();
-    // Zero off-task compass explore:* clutter during active immediate combat pressure!
-    expect(ids.some((id) => id.startsWith("explore:"))).toBe(false);
     // Factual tactical_footing surfaced cleanly in perception state!
     const tf = (frame.state as Record<string, unknown>).tactical_footing as Record<string, unknown>;
     expect(tf).toBeDefined();
@@ -413,5 +418,145 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     // Standing at z=0 with a solid stone parapet wall on z=-1 shields North drop -> 0 drop edges!
     overrides.set("0,107,-1", "stone_bricks");
     expect(countAdjacentDropEdges(bot, new Vec3(0, 107, 0))).toBe(0);
+  });
+
+  it("distinguishes sealed shelter walls/closed doors from open doorways and outdoor pillar corners purely by 3D voxel connectivity (ADR 0028)", () => {
+    const overrides = new Map<string, string>();
+    const blockProperties = new Map<string, Record<string, unknown>>();
+    // Build a 7x7 enclosed room (x=-3..3, z=-3..3, walls at perimeter y=100..103, roof at y=104)
+    // with a closed oak_door at (3,100,0)/(3,101,0) and glass window at (3,101,1).
+    for (let x = -3; x <= 3; x++) {
+      for (let z = -3; z <= 3; z++) {
+        overrides.set(`${x},104,${z}`, "oak_planks");
+        if (Math.abs(x) === 3 || Math.abs(z) === 3) {
+          for (let y = 100; y <= 103; y++) {
+            overrides.set(`${x},${y},${z}`, "stone_bricks");
+          }
+        }
+      }
+    }
+    overrides.set("3,100,0", "oak_door");
+    overrides.set("3,101,0", "oak_door");
+    blockProperties.set("3,100,0", { open: false, half: "lower" });
+    blockProperties.set("3,101,0", { open: false, half: "upper" });
+    overrides.set("3,101,1", "glass");
+
+    const ericEntity = { id: 50, username: "Eric", type: "player", position: new Vec3(1, 100, 0) };
+    const outsideZombie = { id: 88, name: "zombie", type: "mob", position: new Vec3(5, 100, 0), height: 1.95 };
+    const outsideCreeper = { id: 89, name: "creeper", type: "mob", position: new Vec3(4.5, 100, 1), height: 1.7 };
+    const bot = createVoxelArenaBot({
+      startPos: new Vec3(0, 100, 0),
+      floorY: 100,
+      overrides,
+      blockProperties,
+      offhand: { name: "shield", count: 1 },
+      entities: { "50": ericEntity, "88": outsideZombie, "89": outsideCreeper },
+      players: { Eric: { username: "Eric", entity: ericEntity } },
+    });
+    const store = new ObservationStore();
+    store.combat.updateEntityCombatMeta(89, { creeperSwellDir: 1 }, Date.now());
+
+    // 1. With closed door: mobs 4.5-5m outside MUST be blocked_by_barrier, ZERO false targeting_player,
+    //    ZERO active danger alarm, ZERO dead defend:* options, and ZERO S0 creeper shield brace!
+    expect(hasOpenPathWithoutBarrier(bot, new Vec3(0, 100, 0), new Vec3(5, 100, 0), 14)).toBe(false);
+    const closedSnap = readWorldSnapshot({
+      sequence: 1,
+      bot,
+      serverLabel: "shelter-test",
+      store,
+      includeTacticalFooting: true,
+    });
+    expect(closedSnap.connected).toBe(true);
+    if (!closedSnap.connected) return;
+    const zClosed = closedSnap.hostiles.find((h) => h.id === 88)!;
+    expect(zClosed.access).toBe("blocked_by_barrier");
+    expect(zClosed.targeting_player).toBeNull();
+    const closedDanger = evaluateActiveDanger(closedSnap);
+    expect(closedDanger.hasDanger).toBe(false);
+    expect(closedDanger.immediateThreats).toHaveLength(0);
+    expect(closedDanger.occludedThreats.length).toBeGreaterThanOrEqual(2);
+    expect(projectImminentImpactBraceInput(bot, store).triggered).toBe(false);
+
+    const closedFrame = projectPerceptionFrame({
+      snapshot: closedSnap,
+      controlRevision: 1,
+      blueprintProgress: null,
+      activeExecution: null,
+      redactor: new SecretRedactor(),
+    });
+    expect(closedFrame.summary_text).toContain("behind_barrier:");
+    expect(closedFrame.summary_text).toContain("no exposed hostiles");
+    expect(closedFrame.options.some((o) => o.id === "defend:88")).toBe(false);
+    expect(closedFrame.options.some((o) => o.id === "evade")).toBe(false);
+
+    // Brain view (`observe`) exposes full footing, sky_light, depth_band, nearby_doors, and threat access/pos!
+    const brainFrame = projectBrainView(
+      {
+        snapshot: closedSnap,
+        controlRevision: 1,
+        assignment: {
+          directive_revision: 1,
+          intent: "Stay indoors and sort chests",
+          rules: [],
+          params: {},
+          expires_at_ms: closedSnap.nowMs + 42_000,
+        },
+        blueprintProgress: null,
+        activeExecution: null,
+        redactor: new SecretRedactor(),
+      },
+      null,
+    );
+    const brainState = brainFrame.state as Record<string, unknown>;
+    expect(brainState.tactical_footing).toBeDefined();
+    expect((brainState.tactical_footing as Record<string, unknown>).overhead).toBe("high_cover");
+    expect(brainState.depth_band).toBeDefined();
+    expect(brainState).toHaveProperty("sky_light");
+    expect(brainState.directive_ttl_remaining_s).toBe(42);
+    const brainThreats = brainState.threats as Array<Record<string, unknown>>;
+    expect(brainThreats[0]!.access).toBe("blocked_by_barrier");
+    expect(brainThreats[0]!.pos).toBeDefined();
+
+    // 2. Open the oak door -> immediately flips to open_path/direct_los even from the back corner
+    //    (13+ Manhattan steps around the doorway) and exposes defend:88!
+    blockProperties.set("3,100,0", { open: true, half: "lower" });
+    blockProperties.set("3,101,0", { open: true, half: "upper" });
+    expect(hasOpenPathWithoutBarrier(bot, new Vec3(0, 100, 0), new Vec3(5, 100, 0), 18)).toBe(true);
+    expect(hasOpenPathWithoutBarrier(bot, new Vec3(-2, 100, -2), new Vec3(5, 100, 3), 18)).toBe(true);
+    const openSnap = readWorldSnapshot({
+      sequence: 2,
+      bot,
+      serverLabel: "shelter-test",
+      store,
+    });
+    expect(openSnap.connected).toBe(true);
+    if (!openSnap.connected) return;
+    const zOpen = openSnap.hostiles.find((h) => h.id === 88)!;
+    expect(zOpen.access).not.toBe("blocked_by_barrier");
+    expect(evaluateActiveDanger(openSnap).hasDanger).toBe(true);
+
+    // 3. Outdoor 1x1 stone pillar corner ambush (has_los=false, open walkable path around pillar -> open_path!).
+    const pillarOverrides = new Map<string, string>();
+    for (let y = 100; y <= 103; y++) pillarOverrides.set(`2,${y},0`, "stone");
+    const pillarBot = createVoxelArenaBot({
+      startPos: new Vec3(0, 100, 0),
+      floorY: 100,
+      overrides: pillarOverrides,
+      entities: {
+        "77": { id: 77, name: "zombie", type: "mob", position: new Vec3(4, 100, 0), height: 1.95 },
+      },
+    });
+    const pillarSnap = readWorldSnapshot({
+      sequence: 1,
+      bot: pillarBot,
+      serverLabel: "pillar-test",
+      store: new ObservationStore(),
+    });
+    expect(pillarSnap.connected).toBe(true);
+    if (!pillarSnap.connected) return;
+    const zPillar = pillarSnap.hostiles.find((h) => h.id === 77)!;
+    expect(zPillar.has_los).toBe(false);
+    expect(zPillar.access).toBe("open_path");
+    expect(evaluateActiveDanger(pillarSnap).hasDanger).toBe(true);
   });
 });
