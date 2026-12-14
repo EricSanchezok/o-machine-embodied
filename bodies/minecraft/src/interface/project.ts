@@ -324,9 +324,15 @@ export class WorldProject {
     this.reconcileAndExpire(now);
 
     const p = operation.pos;
+    const itemsKey = operation.items
+      ? Object.entries(operation.items)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join(",")
+      : "";
     const key = [
       operation.action,
-      operation.target,
+      operation.target || itemsKey,
       operation.player,
       operation.entity_id,
       operation.mode,

@@ -170,7 +170,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       entry.distance_m > 3 &&
       (entry.kind === "entity" || !mutable(pos)) &&
       (!isWarehouseScale || entry.category !== "container") &&
-      (!isActiveBuild || entry.kind === "entity" || (atSite(pos) && site)) &&
+      (!isActiveBuild || (atSite(pos) && site)) &&
       (!dense || (atSite(pos) && site) || entry.kind === "entity")
     ) {
       move("approach", "approach:" + key, "Approach " + what, target);
@@ -268,7 +268,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       // During active blueprint builds, suppress ambient door/bed/button/workstation clutter
       // (pathfinder opens doors automatically along build routes).
       const suppressBuildInteract =
-        isActiveBuild && !site && !allowed?.has("interact") && entry.kind === "block";
+        isActiveBuild && !site && !allowed?.has("interact") && !(entry.category === "npc" && allowed?.has("trade"));
       if (
         !suppressBuildInteract &&
         !(isActiveBuild && entry.target === "crafting_table" && !site) &&

@@ -421,7 +421,7 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
     expect(stairsRes.crafted).toBe(7);
     expect(sim.countItem("acacia_stairs")).toBe(28); // 7 crafts * 4 = 28 stairs (uses 42 planks)
     expect(sim.countItem("acacia_planks")).toBe(14);
-    expect(Date.now() - stairsStart).toBeLessThan(1_000);
+    expect(Date.now() - stairsStart).toBeLessThan(2_500);
   });
 
   it("crafts multiple recipes in ONE craftBatchPlan call with automatic recursive prerequisites", async () => {

@@ -58,9 +58,9 @@ export async function executeAtomicAction(
 
   if (
     params.count !== undefined &&
-    (!Number.isInteger(params.count) || params.count < 1 || params.count > 64)
+    (!Number.isInteger(params.count) || params.count < 1 || params.count > 2304)
   ) {
-    return { ok: false, summary: "Choose a positive whole count up to 64." };
+    return { ok: false, summary: "Choose a positive whole count up to 2304." };
   }
   if (
     params.action === "mine" &&
@@ -76,12 +76,16 @@ export async function executeAtomicAction(
     };
   }
   const bulkChestModes = new Set(["inspect", "deposit_sorted", "restock", "audit"]);
+  const hasBatchItems = Boolean(params.items && Object.keys(params.items).length > 0);
   if (
     params.action === "chest" &&
     !bulkChestModes.has((params.mode ?? "inspect").toLowerCase()) &&
-    (!params.pos || !params.target)
+    (!params.pos || (!params.target && !hasBatchItems))
   ) {
-    return { ok: false, summary: "Choose an exact container position and item to transfer." };
+    return {
+      ok: false,
+      summary: "Choose an exact container position and item (or items map) to transfer.",
+    };
   }
 
   const mobilityResult = await dispatchMobilityAction(bot, params, context);
