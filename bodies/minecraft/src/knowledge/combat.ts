@@ -59,6 +59,8 @@ export function solveBallisticLead(options: {
   shooterVel?: Vec3Like;
   weapon?: "bow" | "crossbow" | "trident";
   chargeRatio?: number;
+  /** Optional horizontal lead damping (default `1.0`; use ~`0.55` for tightly circling aerial mobs). */
+  leadDamping?: number;
 }): BallisticSolution | null {
   const spec = PROJECTILE_PHYSICS_1_21_4[options.weapon ?? "bow"]!;
   const charge = Math.max(0.2, Math.min(1, options.chargeRatio ?? 1));
@@ -104,12 +106,17 @@ export function solveBallisticLead(options: {
     z: options.targetPos.z,
   };
 
-  // 5 outer iterations converge target lead and tick flight time cleanly even for sprinting mobs.
+  // 5 outer iterations converge target lead and tick flight time cleanly; callers may damp
+  // horizontal lead for tightly circling aerial mobs (phantoms) while keeping exact linear lead
+  // for sprinting ground mobs.
+  const leadScale = options.leadDamping ?? 1.0;
   for (let outer = 0; outer < 5; outer++) {
+    const horizLeadTicks =
+      leadScale < 1 ? Math.min(flightTicks, 5.5) * leadScale : flightTicks;
     predicted = {
-      x: options.targetPos.x + tVel.x * flightTicks,
+      x: options.targetPos.x + tVel.x * horizLeadTicks,
       y: options.targetPos.y + targetHeight * 0.58 + tVel.y * Math.min(flightTicks, 8) * 0.5,
-      z: options.targetPos.z + tVel.z * flightTicks,
+      z: options.targetPos.z + tVel.z * horizLeadTicks,
     };
     const dx = predicted.x - origin.x;
     const dz = predicted.z - origin.z;
@@ -275,6 +282,34 @@ export function predictProjectileImpact(options: {
   const halfHeight = (options.targetHeight ?? 1.8) * 0.5;
   const centerY = options.targetPos.y + halfHeight;
   const hitRadius = options.targetRadius ?? 0.95;
+
+  // Exclude outgoing projectiles (e.g., the bot's own freshly-fired bow arrow spawning at eye
+  // height and moving away from the target center across any pitch or yaw, even after stepping 0.4m).
+  const initDist = Math.hypot(
+    options.pos.x - options.targetPos.x,
+    options.pos.y - centerY,
+    options.pos.z - options.targetPos.z,
+  );
+  if (initDist < 2.6) {
+    const probeQuarter = Math.hypot(
+      options.pos.x + options.vel.x * 0.25 - options.targetPos.x,
+      options.pos.y + options.vel.y * 0.25 - centerY,
+      options.pos.z + options.vel.z * 0.25 - options.targetPos.z,
+    );
+    const probeFull = Math.hypot(
+      options.pos.x + options.vel.x - options.targetPos.x,
+      options.pos.y + options.vel.y - centerY,
+      options.pos.z + options.vel.z - options.targetPos.z,
+    );
+    if (probeQuarter >= initDist || probeFull >= initDist) {
+      return {
+        willHit: false,
+        etaMs: Number.POSITIVE_INFINITY,
+        closestDistance: initDist,
+        impactPoint: { ...options.pos },
+      };
+    }
+  }
 
   let px = options.pos.x;
   let py = options.pos.y;
@@ -531,6 +566,10 @@ export interface MobCombatProfile {
   allowArrows: boolean;
   aimHeightRatio: number;
   shieldAgainstAttacks: boolean;
+  /** True when offhand shield safely blocks close melee/dive attacks (false for axe/warden/sonic). */
+  meleeShieldRecommended: boolean;
+  /** True for flying/hovering hostiles that require open sky or overhead cover awareness. */
+  isAerial: boolean;
   axeBreaksShield: boolean;
   hitAndRunFuse: boolean;
   deflectFireballs: boolean;
@@ -544,6 +583,8 @@ const DEFAULT_MELEE_PROFILE: MobCombatProfile = {
   allowArrows: true,
   aimHeightRatio: 0.65,
   shieldAgainstAttacks: false,
+  meleeShieldRecommended: true,
+  isAerial: false,
   axeBreaksShield: false,
   hitAndRunFuse: false,
   deflectFireballs: false,
@@ -551,11 +592,22 @@ const DEFAULT_MELEE_PROFILE: MobCombatProfile = {
 };
 
 const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> = {
+  phantom: {
+    preferRanged: true,
+    rangedMinDist: 4.5,
+    rangedMaxDist: 28,
+    aimHeightRatio: 0.45,
+    shieldAgainstAttacks: true,
+    meleeShieldRecommended: true,
+    isAerial: true,
+    dangerWeight: 1.55,
+  },
   creeper: {
     preferRanged: true,
     rangedMinDist: 4.5,
     rangedMaxDist: 24,
     shieldAgainstAttacks: true,
+    meleeShieldRecommended: true,
     hitAndRunFuse: true,
     dangerWeight: 2.2,
   },
@@ -592,6 +644,7 @@ const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> =
     rangedMinDist: 5.0,
     rangedMaxDist: 22,
     shieldAgainstAttacks: false,
+    meleeShieldRecommended: false,
     axeBreaksShield: true,
     dangerWeight: 2.1,
   },
@@ -600,6 +653,7 @@ const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> =
     rangedMinDist: 5.0,
     rangedMaxDist: 22,
     shieldAgainstAttacks: false,
+    meleeShieldRecommended: false,
     axeBreaksShield: true,
     dangerWeight: 2.4,
   },
@@ -613,6 +667,7 @@ const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> =
     preferRanged: true,
     rangedMinDist: 4.0,
     rangedMaxDist: 36,
+    isAerial: true,
     deflectFireballs: true,
     dangerWeight: 1.9,
   },
@@ -620,8 +675,94 @@ const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> =
     preferRanged: true,
     rangedMinDist: 6.0,
     rangedMaxDist: 26,
+    isAerial: true,
     shieldAgainstAttacks: true,
     dangerWeight: 1.7,
+  },
+  vex: {
+    preferRanged: false,
+    rangedMinDist: 5.5,
+    rangedMaxDist: 18,
+    aimHeightRatio: 0.5,
+    isAerial: true,
+    meleeShieldRecommended: true,
+    dangerWeight: 1.85,
+  },
+  evoker: {
+    preferRanged: true,
+    rangedMinDist: 6.0,
+    rangedMaxDist: 24,
+    meleeShieldRecommended: false,
+    dangerWeight: 2.0,
+  },
+  illusioner: {
+    preferRanged: true,
+    rangedMinDist: 6.5,
+    rangedMaxDist: 24,
+    shieldAgainstAttacks: true,
+    dangerWeight: 1.7,
+  },
+  shulker: {
+    preferRanged: true,
+    rangedMinDist: 5.0,
+    rangedMaxDist: 24,
+    shieldAgainstAttacks: true,
+    dangerWeight: 1.65,
+  },
+  guardian: {
+    preferRanged: true,
+    rangedMinDist: 5.0,
+    rangedMaxDist: 22,
+    meleeShieldRecommended: false,
+    dangerWeight: 1.7,
+  },
+  elder_guardian: {
+    preferRanged: true,
+    rangedMinDist: 6.0,
+    rangedMaxDist: 24,
+    meleeShieldRecommended: false,
+    dangerWeight: 2.3,
+  },
+  wither_skeleton: {
+    preferRanged: true,
+    rangedMinDist: 5.5,
+    rangedMaxDist: 22,
+    meleeShieldRecommended: true,
+    dangerWeight: 2.0,
+  },
+  hoglin: {
+    preferRanged: true,
+    rangedMinDist: 5.5,
+    rangedMaxDist: 22,
+    meleeShieldRecommended: true,
+    dangerWeight: 1.8,
+  },
+  zoglin: {
+    preferRanged: true,
+    rangedMinDist: 5.5,
+    rangedMaxDist: 22,
+    meleeShieldRecommended: true,
+    dangerWeight: 1.9,
+  },
+  cave_spider: {
+    preferRanged: true,
+    rangedMinDist: 4.5,
+    rangedMaxDist: 18,
+    aimHeightRatio: 0.45,
+    meleeShieldRecommended: true,
+    dangerWeight: 1.45,
+  },
+  slime: {
+    preferRanged: false,
+    aimHeightRatio: 0.45,
+    dangerWeight: 1.1,
+  },
+  magma_cube: {
+    preferRanged: true,
+    rangedMinDist: 5.0,
+    rangedMaxDist: 20,
+    aimHeightRatio: 0.45,
+    dangerWeight: 1.45,
   },
   breeze: {
     preferRanged: false,
@@ -633,12 +774,14 @@ const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> =
     preferRanged: true,
     rangedMinDist: 5.0,
     rangedMaxDist: 22,
+    meleeShieldRecommended: false,
     dangerWeight: 1.7,
   },
   warden: {
     preferRanged: true,
     rangedMinDist: 10.0,
     rangedMaxDist: 28,
+    meleeShieldRecommended: false,
     axeBreaksShield: true,
     dangerWeight: 4.0,
   },
@@ -647,6 +790,7 @@ const MOB_COMBAT_PROFILES: Readonly<Record<string, Partial<MobCombatProfile>>> =
     rangedMinDist: 6.0,
     rangedMaxDist: 24,
     shieldAgainstAttacks: true,
+    meleeShieldRecommended: true,
     dangerWeight: 2.5,
   },
 };
@@ -657,8 +801,13 @@ export function getMobCombatProfile(mobName: string, holdsAxe = false): MobComba
   if (holdsAxe) {
     merged.axeBreaksShield = true;
     merged.shieldAgainstAttacks = false;
+    merged.meleeShieldRecommended = false;
   }
   return merged;
+}
+
+export function isAerialHostile(mobName: string): boolean {
+  return getMobCombatProfile(mobName).isAerial;
 }
 
 /** Consumables usable even at full hunger (20/20). */

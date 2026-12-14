@@ -60,7 +60,7 @@ export function buildDecisionMenu(
     ctx;
 
   const allowSocialEmote =
-    !view.socialEmoteCoolingDown ||
+    (!hasDanger && !view.socialEmoteCoolingDown) ||
     Boolean(ctx.allowed?.has("wave")) ||
     Boolean(ctx.allowed?.has("nod"));
   if (view.players.length && allowSocialEmote) {

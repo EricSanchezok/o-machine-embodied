@@ -330,6 +330,45 @@ function formatWorldSnapshotToFrame(
     players: view.players,
     online_players: view.onlinePlayers,
     threats: projectThreats(view.hostiles, 6),
+    ...(view.tacticalFooting
+      ? {
+          tactical_footing: {
+            exits: view.tacticalFooting.walkableExits8Dir,
+            pit_or_pocket: view.tacticalFooting.isPitOrPocket,
+            overhead: view.tacticalFooting.overhead,
+            elevation_vs_threats: view.tacticalFooting.elevationVsThreats,
+            ranged_los_threats: view.tacticalFooting.rangedLosThreatCount,
+            adjacent_drop_edges: view.tacticalFooting.adjacentDropEdges,
+            regen_active: (view.food ?? 20) >= 18,
+            ...(view.tacticalFooting.nearestOpenHighGround
+              ? {
+                  nearby_open_high_ground: {
+                    pos: {
+                      x: view.tacticalFooting.nearestOpenHighGround.pos.x,
+                      y: view.tacticalFooting.nearestOpenHighGround.pos.y,
+                      z: view.tacticalFooting.nearestOpenHighGround.pos.z,
+                    },
+                    dy: view.tacticalFooting.nearestOpenHighGround.dy,
+                    distance_m: view.tacticalFooting.nearestOpenHighGround.distance_m,
+                  },
+                }
+              : {}),
+            ...(view.tacticalFooting.nearestPhysicalDoorway
+              ? {
+                  nearby_doorway: {
+                    pos: {
+                      x: view.tacticalFooting.nearestPhysicalDoorway.pos.x,
+                      y: view.tacticalFooting.nearestPhysicalDoorway.pos.y,
+                      z: view.tacticalFooting.nearestPhysicalDoorway.pos.z,
+                    },
+                    dy: view.tacticalFooting.nearestPhysicalDoorway.dy,
+                    distance_m: view.tacticalFooting.nearestPhysicalDoorway.distance_m,
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
     ...(view.incomingProjectiles.length > 0
       ? {
           incoming_projectiles: view.incomingProjectiles.slice(0, 4).map((p) => ({

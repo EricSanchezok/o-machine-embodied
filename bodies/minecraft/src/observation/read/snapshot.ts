@@ -60,6 +60,7 @@ import {
   type NearbyWorldLabel,
 } from "./sensors.js";
 import { scanOreVeinsCached, type OreVeinCluster } from "./resources.js";
+import { assessCurrentFooting, type TacticalFootingAssessment } from "./tactical_terrain.js";
 import {
   findIncomingProjectiles,
   findNearbyPlayers,
@@ -101,6 +102,7 @@ export interface ConnectedWorldSnapshot {
   terrain: ReturnType<typeof readLocalTerrain>;
   blockedCompassDirs?: string[];
   deepOreVeins?: OreVeinCluster[];
+  tacticalFooting?: TacticalFootingAssessment | null;
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
   posture: AvatarPosture;
   serverCrouching: boolean;
@@ -499,6 +501,14 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       ? scanOreVeinsCached(bot, input.store, requestedOreBlocks, { maxDistance: 44, maxVeins: 6 })
       : [];
   const blockedCompassDirs = readBlockedCompassDirections(bot);
+  const hasRelevantTacticalThreat =
+    incomingProjectiles.length > 0 ||
+    hostiles.some(
+      (h) => (!h.is_neutral || h.is_provoked) && (h.has_los || h.distance <= 14),
+    );
+  const tacticalFooting = hasRelevantTacticalThreat
+    ? assessCurrentFooting(bot, position, hostiles, interactables)
+    : null;
 
   const selfPosture = decodeSelfPosture(bot);
   return {
@@ -524,6 +534,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     terrain: readLocalTerrain(bot),
     blockedCompassDirs,
     deepOreVeins,
+    tacticalFooting,
     controls: {
       walk: !!bot.controlState?.forward,
       sprint: !!bot.controlState?.sprint,

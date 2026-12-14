@@ -409,6 +409,7 @@ async function dispatchCombatAndSurvivalAction(
         };
       }
       return consumeSurvivalItem(bot, params.target, {
+        store,
         isCancelled,
         markProgress,
         onSubmitted: context.onSubmitted,

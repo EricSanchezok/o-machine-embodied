@@ -144,6 +144,7 @@ export class LocalProtectionCoordinator {
   private fallSaveInFlight = false;
   private activeBrace: ActiveBrace | null = null;
   private braceCooldownUntilMs = 0;
+  private lastBraceReason: string | null = null;
 
   constructor(
     private readonly arbiter: BodyArbiter,
@@ -214,9 +215,14 @@ export class LocalProtectionCoordinator {
     }
 
     // 2. Imminent Blast / Projectile Millisecond Shield Brace Reflex (<=650ms, zero movement hijack).
-    if (!this.fallSaveInFlight && !arbiter.isReflexActive() && now >= this.braceCooldownUntilMs) {
+    //    Lethal creeper blasts bypass a prior non-creeper brace cooldown (e.g. arrow -> creeper),
+    //    while the same creeper blast still honors the post-brace release window cleanly.
+    if (!this.fallSaveInFlight && !arbiter.isReflexActive()) {
       const braceInput = projectImminentImpactBraceInput(bot, store, now);
-      if (braceInput.triggered && braceInput.facePos) {
+      const cooldownOk =
+        now >= this.braceCooldownUntilMs ||
+        (braceInput.reason === "creeper_blast" && this.lastBraceReason !== "creeper_blast");
+      if (braceInput.triggered && braceInput.facePos && cooldownOk) {
         const facePos = braceInput.facePos;
         const holdMs = Math.min(650, Math.max(300, braceInput.holdMs ?? 550));
         const release = arbiter.startReflex(
@@ -225,6 +231,7 @@ export class LocalProtectionCoordinator {
           () => startImminentShieldBrace(bot, facePos),
         );
         if (release) {
+          this.lastBraceReason = braceInput.reason ?? "impact";
           this.activeBrace = { release, expiresAtMs: now + holdMs };
           return;
         }

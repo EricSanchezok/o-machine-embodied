@@ -14,11 +14,13 @@ import {
   isFurnaceBlock,
   isSignBlock,
 } from "../knowledge/blocks.js";
-import { isPlaceableItem } from "../knowledge/items.js";
+import { ALWAYS_CONSUMABLE_ITEMS } from "../knowledge/combat.js";
+import { isEdibleItem, isPlaceableItem } from "../knowledge/items.js";
 import { getMinecraftRegistry } from "../knowledge/registry.js";
 import { countInventoryItem } from "../observation/read/inventory.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { AtomicActionParams } from "../shared/actions.js";
+import { consumeSurvivalItem } from "./skills/combat/consume.js";
 import { interactWithOpenWindow, transferContainerItems } from "./skills/logistics/containers.js";
 import {
   compressCarryInventory,
@@ -521,6 +523,18 @@ export async function dispatchWorldAndInventoryAction(
           isCancelled,
           onSubmitted: context.onSubmitted,
           markProgress,
+        });
+      }
+      if (
+        targetName &&
+        !params.pos &&
+        (isEdibleItem(bot, targetName) || ALWAYS_CONSUMABLE_ITEMS.has(targetName))
+      ) {
+        return consumeSurvivalItem(bot, targetName, {
+          store,
+          isCancelled,
+          markProgress,
+          onSubmitted: context.onSubmitted,
         });
       }
       return useEquippedItem(bot, {

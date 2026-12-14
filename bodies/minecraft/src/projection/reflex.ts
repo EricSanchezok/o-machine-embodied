@@ -191,7 +191,7 @@ export function projectFallCushionInput(
 
 export interface ImminentImpactBraceInput {
   triggered: boolean;
-  reason?: "creeper_blast" | "incoming_projectile";
+  reason?: "creeper_blast" | "incoming_projectile" | "phantom_dive";
   facePos?: Vec3;
   holdMs?: number;
 }
@@ -257,6 +257,32 @@ export function projectImminentImpactBraceInput(
         facePos: other.position.clone(),
         holdMs: Math.min(600, Math.max(320, pred.etaMs + 220)),
       };
+    }
+  }
+
+  // 3. Check imminent diving phantom closing on the bot's hitbox within <=400ms.
+  const botCenter = selfPos.offset(0, 1.0, 0);
+  for (const other of Object.values(bot.entities ?? {})) {
+    if (!other || other === entity || other.name !== "phantom") continue;
+    const dist = other.position.distanceTo(botCenter);
+    if (dist > 5.2) continue;
+    if (other.position.y < selfPos.y - 0.6) continue;
+    const vel = other.velocity;
+    if (!vel) continue;
+    const toBot = botCenter.minus(other.position);
+    const norm = toBot.norm();
+    if (norm < 0.1) continue;
+    const closingPerTick = (toBot.x * vel.x + toBot.y * vel.y + toBot.z * vel.z) / norm;
+    if (closingPerTick > 0.25) {
+      const etaMs = Math.round(((Math.max(0, norm - 0.8)) / closingPerTick) * 50);
+      if (etaMs <= 400) {
+        return {
+          triggered: true,
+          reason: "phantom_dive",
+          facePos: other.position.offset(0, 0.3, 0),
+          holdMs: Math.min(550, Math.max(340, etaMs + 200)),
+        };
+      }
     }
   }
 

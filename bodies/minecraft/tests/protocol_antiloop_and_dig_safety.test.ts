@@ -256,7 +256,8 @@ describe("Menu de-noising, gather focus, landmark hysteresis, and social emote c
     });
     expect(explicitMenu.actions.has("equip:torch")).toBe(true);
 
-    // Combat danger restores combat weapon equip (iron_sword), still not torch.
+    // Combat danger exposes defend:<id> directly (which auto-equips optimal weapons/shield)
+    // and keeps ambient equip:* noise out of the combat menu unless explicitly allowed.
     const combatView = buildView((bot) => {
       (bot.entities as Record<number, unknown>)[99] = {
         id: 99,
@@ -272,7 +273,8 @@ describe("Menu de-noising, gather focus, landmark hysteresis, and social emote c
       rules: [],
       params: { until: { inventory: { raw_iron: 16 } } },
     });
-    expect(combatMenu.actions.has("equip:iron_sword")).toBe(true);
+    expect(combatMenu.actions.has("defend:99")).toBe(true);
+    expect(combatMenu.actions.has("equip:iron_sword")).toBe(false);
     expect(combatMenu.actions.has("equip:torch")).toBe(false);
   });
 

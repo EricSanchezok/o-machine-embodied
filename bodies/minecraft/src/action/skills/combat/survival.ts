@@ -24,12 +24,8 @@ import { giveItemToPlayer } from "../logistics/inventory_ops.js";
 import { travelToTarget } from "../mobility/travel.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { equipFallCushionItem, syncCombatEquipment } from "../primitives/loadout.js";
-import { buildDoorAwareMovements, navigateToGoal } from "../primitives/navigation.js";
-import {
-  hostilesToRetreatThreats,
-  planRetreatWaypoint,
-  safeDescend,
-} from "../primitives/traversal_primitives.js";
+import { navigateToGoal } from "../primitives/navigation.js";
+import { repositionTactically } from "./tactical_reposition.js";
 
 const { goals } = pathfinderPkg;
 
@@ -442,8 +438,10 @@ export async function extinguishSelf(
 }
 
 /**
- * Multi-threat tactical retreat (`evade` S1 option): descends safely if trapped on an elevated
- * scaffold/pillar, then sprints to the highest-clearance waypoint away from all active threats.
+ * Multi-threat 3D tactical retreat (`evade` S1 option): evaluates 3D footing/cover/high-ground EQS,
+ * descends safely if stranded on a narrow pillar, sprints to higher/clearer ground, and climbs out
+ * of pits/overhangs via fast block step-up or natural-lip cuts when walkable egress is blocked.
+ * Strictly truthful: returns `ok: false` if no positional/tactical improvement occurred.
  */
 export async function executeGroupEvade(
   bot: Bot,
@@ -452,46 +450,17 @@ export async function executeGroupEvade(
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
-): Promise<boolean> {
-  if (!bot.entity || options.isCancelled()) return false;
-  const hostiles = findNearestHostiles(bot, 22, options.store);
-  const threats = hostilesToRetreatThreats(hostiles);
-  if (threats.length === 0) return false;
-
-  const nearest = hostiles[0]!;
-  // If trapped >3 blocks up on a scaffold pillar while ranged mobs shoot us, descend first!
-  if (bot.entity.position.y - nearest.pos.y > 3.2 && nearest.distance <= 14) {
-    await safeDescend(bot, {
-      targetY: Math.floor(nearest.pos.y),
-      isCancelled: options.isCancelled,
-      markProgress: options.markProgress,
-    });
-    if (options.isCancelled() || !bot.entity) return false;
-  }
-
-  const shelterPos = options.store?.worldRecord.getLandmark("respawn")?.pos ?? null;
-  const companionEntity = Object.values(bot.players ?? {}).find(
-    (p) => p.username !== bot.username && p.entity,
-  )?.entity;
-  const movements = buildDoorAwareMovements(bot, "urgent", {
-    allowOpenClosedDoors: true,
-    allowDig: false,
-  });
-  const waypoint = planRetreatWaypoint(bot, bot.entity.position, threats, {
-    movements,
+): Promise<{ ok: boolean; summary: string }> {
+  const result = await repositionTactically(bot, {
+    store: options.store,
+    goalMode: "evade",
     desiredDistance: 12,
-    shelterPos,
-    companionPos: companionEntity?.position ?? null,
+    timeoutMs: 2_800,
+    allowTerrainEscape: true,
+    isCancelled: options.isCancelled,
+    markProgress: options.markProgress,
   });
-  if (!waypoint) return false;
-
-  const reached = await navigateToGoal(
-    bot,
-    new goals.GoalNear(waypoint.x, waypoint.y, waypoint.z, 1.8),
-    { pace: "urgent", timeoutMs: 2_600, isCancelled: options.isCancelled },
-  );
-  options.markProgress?.();
-  return reached || !options.isCancelled();
+  return { ok: result.ok, summary: result.summary };
 }
 
 /**

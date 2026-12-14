@@ -11,9 +11,17 @@ import { classifyInteractableBlock } from "../../../knowledge/blocks.js";
 import { ALWAYS_CONSUMABLE_ITEMS } from "../../../knowledge/combat.js";
 import { isEdibleItem } from "../../../knowledge/items.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
+import {
+  assessCurrentFooting,
+  evaluateLocalCombatStep,
+  hostilesToTacticalThreats,
+} from "../../../observation/read/tactical_terrain.js";
+import { findNearestHostiles } from "../../../observation/read/threats.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate } from "../../kinematics.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { repositionTactically, tryPlaceTacticalObstacle } from "./tactical_reposition.js";
 
 const RIGHT_CLICK_INTERACTABLE_ENTITIES = new Set([
   "villager",
@@ -88,11 +96,18 @@ async function aimClearOfInteractablesForConsume(bot: Bot): Promise<boolean> {
 /**
  * Consumes combat/survival items including always-edible items (`golden_apple`,
  * `enchanted_golden_apple`, `potion`, `milk_bucket`, `honey_bottle`) even when hunger is 20/20.
+ * Under active combat pressure, creates brief separation/cover first and walks smoothly away from
+ * close threats while eating instead of standing frozen as a stationary target.
  */
 export async function consumeSurvivalItem(
   bot: Bot,
   itemName: string,
-  options: { isCancelled: () => boolean; markProgress?: () => void; onSubmitted?: () => void },
+  options: {
+    store?: ObservationStore;
+    isCancelled: () => boolean;
+    markProgress?: () => void;
+    onSubmitted?: () => void;
+  },
 ): Promise<BlockActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
     return { ok: false, summary: "Consume cancelled." };
@@ -107,14 +122,54 @@ export async function consumeSurvivalItem(
     return { ok: false, summary: `Hunger is full (20/20); cannot eat ${itemName}.` };
   }
 
+  // Combat safety pre-step: if an active hostile is pressing close (<= 4.5m) OR an archer has
+  // clear ranged LOS within 14m, quickly peel to cover/separation (or drop 1 safe temporary
+  // obstacle if cornered with <=2 exits) before starting the 1.6s eat animation!
+  const nearbyThreats = findNearestHostiles(bot, 14, options.store).filter(
+    (h) => (!h.is_neutral || h.is_provoked) && (h.has_los || h.distance <= 6.5),
+  );
+  const closeThreat = nearbyThreats[0];
+  const exposedToRangedLos = nearbyThreats.some((h) => h.is_ranged && h.has_los && h.distance <= 14);
+  if (
+    ((closeThreat && closeThreat.distance <= 4.5) || exposedToRangedLos) &&
+    !options.isCancelled() &&
+    bot.entity
+  ) {
+    const footing = assessCurrentFooting(bot, bot.entity.position, nearbyThreats);
+    if (closeThreat && closeThreat.distance <= 4.5 && footing.walkableExits8Dir <= 2) {
+      await tryPlaceTacticalObstacle(bot, closeThreat.pos, {
+        store: options.store,
+        isCancelled: options.isCancelled,
+        markProgress: options.markProgress,
+      });
+    }
+    if (!options.isCancelled() && bot.entity) {
+      await repositionTactically(bot, {
+        store: options.store,
+        threats: hostilesToTacticalThreats(nearbyThreats),
+        goalMode: "cover",
+        desiredDistance: 8,
+        timeoutMs: 950,
+        allowTerrainEscape: footing.isPitOrPocket,
+        isCancelled: options.isCancelled,
+        markProgress: options.markProgress,
+      });
+    }
+    if (options.isCancelled() || !bot.entity) {
+      return { ok: false, summary: `Consumption of ${itemName} interrupted while repositioning.` };
+    }
+  }
+
   const countBefore = carried.filter((i) => i.name === itemName).reduce((s, i) => s + i.count, 0);
-  await bot.equip(item, "hand").catch(() => {});
+  const foodBefore = bot.food ?? 20;
+  const freshItem = readCarriedItems(bot).find((i) => i.name === itemName) ?? item;
+  await bot.equip(freshItem, "hand").catch(() => {});
   await delay(50);
-  if (options.isCancelled()) {
+  if (options.isCancelled() || !bot.entity) {
     return { ok: false, summary: `Consumption of ${itemName} interrupted before starting.` };
   }
   await aimClearOfInteractablesForConsume(bot);
-  if (options.isCancelled()) {
+  if (options.isCancelled() || !bot.entity) {
     return { ok: false, summary: `Consumption of ${itemName} interrupted before starting.` };
   }
   options.onSubmitted?.();
@@ -122,46 +177,125 @@ export async function consumeSurvivalItem(
     readCarriedItems(bot)
       .filter((i) => i.name === itemName)
       .reduce((s, i) => s + i.count, 0);
+
+  const steerRetreatWhileEating = () => {
+    if (!bot.entity || nearbyThreats.length === 0) return;
+    const live = findNearestHostiles(bot, 10, options.store).filter(
+      (h) => !h.is_neutral || h.is_provoked,
+    );
+    const primary = live[0];
+    if (!primary || primary.distance > 7.5) {
+      bot.setControlState("forward", false);
+      bot.setControlState("back", false);
+      bot.setControlState("left", false);
+      bot.setControlState("right", false);
+      return;
+    }
+    const step = evaluateLocalCombatStep(bot, bot.entity.position, {
+      primaryTargetPos: primary.pos,
+      allThreats: hostilesToTacticalThreats(live),
+      mode: "retreat",
+    });
+    if (step.stayInPlace) {
+      bot.setControlState("forward", false);
+      bot.setControlState("back", false);
+      bot.setControlState("left", false);
+      bot.setControlState("right", false);
+      return;
+    }
+    const dx = step.cell.x + 0.5 - bot.entity.position.x;
+    const dz = step.cell.z + 0.5 - bot.entity.position.z;
+    const horiz = Math.hypot(dx, dz);
+    if (horiz < 0.2) return;
+    const yaw = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : 0;
+    const fwdProj = (dx * -Math.sin(yaw) + dz * -Math.cos(yaw)) / horiz;
+    const rightProj = (dx * Math.cos(yaw) + dz * -Math.sin(yaw)) / horiz;
+    bot.setControlState("forward", fwdProj > 0.3);
+    bot.setControlState("back", fwdProj < -0.3);
+    bot.setControlState("right", rightProj > 0.3);
+    bot.setControlState("left", rightProj < -0.3);
+  };
+
   const manualHoldConsume = async () => {
     // Java 1.21.4 eating/drinking takes 32 ticks (1600ms) + WAN RTT; allow 2450ms hold.
     bot.activateItem();
     try {
       const deadline = Date.now() + 2_450;
-      while (!options.isCancelled() && Date.now() < deadline) {
+      let lastSteerMs = 0;
+      while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
         if (countNow() < countBefore) break;
+        const now = Date.now();
+        if (nearbyThreats.length > 0 && now - lastSteerMs >= 160) {
+          lastSteerMs = now;
+          steerRetreatWhileEating();
+        }
         await delay(50);
       }
     } finally {
       try {
         bot.deactivateItem();
+        bot.setControlState("forward", false);
+        bot.setControlState("back", false);
+        bot.setControlState("left", false);
+        bot.setControlState("right", false);
       } catch {
         // Ignore release errors.
       }
     }
   };
 
-  // Mineflayer's `bot.consume()` rejects always-edible items like `golden_apple` when food == 20.
-  if (canAlwaysConsume && (bot.food ?? 20) >= 20) {
+  // In combat (or always-edible at 20/20 food), use `manualHoldConsume` so we can walk away while
+  // eating; outside combat, race `bot.consume()` against cancellation & timeout so a hanging
+  // Mineflayer consume promise never wedges the action executor or leaks inFlight state.
+  if (nearbyThreats.length > 0 || (canAlwaysConsume && (bot.food ?? 20) >= 20)) {
     await manualHoldConsume();
     options.markProgress?.();
   } else {
-    try {
-      await bot.consume();
-      options.markProgress?.();
-    } catch {
+    let consumeSettled = false;
+    let consumeErrored = false;
+    const consumePromise = bot
+      .consume()
+      .then(() => {
+        consumeSettled = true;
+      })
+      .catch(() => {
+        consumeSettled = true;
+        consumeErrored = true;
+      });
+    const deadline = Date.now() + 3_200;
+    while (!consumeSettled && !options.isCancelled() && Date.now() < deadline && bot.entity) {
+      await delay(25);
+    }
+    if (!consumeSettled) {
+      try {
+        bot.deactivateItem();
+      } catch {
+        // Ignore release errors during cancel/timeout.
+      }
+      if (options.isCancelled()) {
+        return { ok: false, summary: `Consumption of ${itemName} interrupted before finishing.` };
+      }
       await manualHoldConsume();
+      options.markProgress?.();
+    } else if (consumeErrored && !options.isCancelled()) {
+      await manualHoldConsume();
+      options.markProgress?.();
+    } else {
+      await consumePromise;
+      options.markProgress?.();
     }
   }
   // Allow up to 250ms for the server's `set_slot` packet to settle over WAN before verifying count.
   let countAfter = countNow();
-  if (countAfter >= countBefore && !options.isCancelled()) {
+  const foodRose = () => !canAlwaysConsume && (bot.food ?? 20) > foodBefore;
+  if (countAfter >= countBefore && !foodRose() && !options.isCancelled()) {
     const settleDeadline = Date.now() + 250;
-    while (Date.now() < settleDeadline && countAfter >= countBefore) {
+    while (Date.now() < settleDeadline && countAfter >= countBefore && !foodRose()) {
       await delay(50);
       countAfter = countNow();
     }
   }
-  if (countAfter < countBefore) {
+  if (countAfter < countBefore || foodRose()) {
     return {
       ok: true,
       summary: `Consumed ${itemName}.`,

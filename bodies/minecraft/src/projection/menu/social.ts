@@ -147,16 +147,24 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
 export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const { view, danger, gaze, gazeChoices, available, add, act, move } = ctx;
 
-  // Single group-aware tactical retreat option (replaces noisy 2xN per-mob `evade:<id>` flood).
+  // Single group-aware 3D tactical reposition/retreat option (replaces noisy 2xN `evade:<id>` flood).
   if (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0) {
     const top = danger.immediateThreats[0];
     const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
+    const footing = view.tacticalFooting;
+    const terrainHint = footing?.isPitOrPocket
+      ? " — climb out of pit/pocket to open high ground"
+      : footing?.overhead === "low_overhang"
+        ? " — step clear of low overhang"
+        : footing && footing.rangedLosThreatCount > 0
+          ? " — break ranged line of sight / take cover"
+          : "";
     const evadeLabel =
       swellingCount > 0
-        ? `URGENT: Evade ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} threat(s) toward safe cover`
+        ? `URGENT: Evade ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} threat(s) toward safe cover${terrainHint}`
         : top
-          ? `Evade ${danger.immediateThreats.length} active threat(s) (closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})`
-          : `Evade incoming ${view.incomingProjectiles[0]!.name}`;
+          ? `Evade ${danger.immediateThreats.length} active threat(s) (closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})${terrainHint}`
+          : `Evade incoming ${view.incomingProjectiles[0]!.name}${terrainHint}`;
     add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, true, "survival");
   }
 
@@ -222,6 +230,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   );
   const trappedValuableDrops: typeof view.drops = [];
   for (const drop of view.drops) {
+    if (
+      ctx.activeCombatFocus &&
+      (!drop.item_name || (drop.item_name !== ctx.item && !ctx.neededMaterials.has(drop.item_name)))
+    ) {
+      continue;
+    }
     if (corpseSweepActive && view.lastDeath && drop.pos.distanceTo(view.lastDeath.pos) <= 10) {
       continue;
     }

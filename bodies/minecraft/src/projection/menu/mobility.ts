@@ -31,7 +31,8 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
     act,
     move,
   } = ctx;
-  const suppressOffTaskTravel = isActiveBuild && !allowed?.has("travel") && !destination;
+  const suppressOffTaskTravel =
+    (isActiveBuild || ctx.activeCombatFocus) && !allowed?.has("travel") && !destination;
   const blockedDirs = new Set(view.blockedCompassDirs ?? []);
   const isUnderground =
     view.depthBand !== "surface" ||

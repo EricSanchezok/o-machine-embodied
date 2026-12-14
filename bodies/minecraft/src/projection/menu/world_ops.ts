@@ -54,19 +54,6 @@ const HELD_USABLE_ITEMS = new Set([
   "shears",
 ]);
 
-function isCombatEquippable(name: string): boolean {
-  return (
-    name === "shield" ||
-    name === "totem_of_undying" ||
-    name === "bow" ||
-    name === "crossbow" ||
-    name === "trident" ||
-    name === "mace" ||
-    name.endsWith("_sword") ||
-    name.endsWith("_axe")
-  );
-}
-
 function isEssentialSupplyItem(name: string): boolean {
   return (
     name === "torch" ||
@@ -109,8 +96,11 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
   const containerEntries = accessibleInteractables.filter((e) => e.category === "container");
   const isWarehouseScale = containerEntries.length >= 4 && !site;
 
+  const suppressOffTaskInteractions =
+    ctx.activeCombatFocus && !site && !allowed?.has("chest") && !allowed?.has("interact");
+
   // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam!
-  if (containerEntries.length > 0) {
+  if (containerEntries.length > 0 && !suppressOffTaskInteractions) {
     const nearestContainer = containerEntries[0]!;
     const nearestPos = point(nearestContainer.pos);
     const nearestTarget: Target = {
@@ -194,6 +184,9 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
   }
 
   for (const entry of accessibleInteractables) {
+    // Under immediate combat pressure, keep physical doorways reachable for tactical shelter
+    // while omitting off-task chest/furnace/animal chores unless explicitly requested.
+    if (suppressOffTaskInteractions && entry.category !== "door") continue;
     const pos = point(entry.pos);
     const target: Target = {
       ref: entry.ref,
@@ -365,6 +358,9 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
 
   // During active construction, still allow harvesting whenever blueprint materials are short.
   if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
+  // Under immediate combat pressure, suppress ambient non-requested block/ore/crop harvesting
+  // chores so S1 focuses sharply on combat, evasion, healing, and cover.
+  if (ctx.activeCombatFocus && !site && !ctx.isActiveGather && !ctx.allowed?.has("mine")) return;
   // During pure travel / return-to-surface directives (unreached destination set, no gather/mine intent),
   // suppress ambient nearby mining clutter so travel and `return_surface` menus stay crisp.
   const hasUnreachedDestination = Boolean(
@@ -635,13 +631,12 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
   for (const name of Object.keys(view.inventoryCounts)) {
     if (available(name) <= 0) continue;
     // `mine`/`place`/`defend`/`hunt`/`eat`/`use`/`build_advance` auto-equip internally and
-    // `equip_gear` equips optimal armor/shield/weapon; omit ambient `equip:*` clutter that causes
-    // pointless hand-switching loops (e.g. torch <-> pickaxe).
+    // `equip_gear` equips optimal armor/shield/weapon; omit ambient & redundant mid-combat
+    // `equip:*` clutter (e.g. torch <-> pickaxe or wasted `equip:bow` turns during combat).
     const shouldOfferEquip =
       Boolean(allowed?.has("equip")) ||
       item === name ||
-      (hasDanger && isCombatEquippable(name)) ||
-      (!isActiveBuild && !isActiveGather && HELD_USABLE_ITEMS.has(name));
+      (!hasDanger && !isActiveBuild && !isActiveGather && HELD_USABLE_ITEMS.has(name));
     if (
       view.heldItem !== name &&
       shouldOfferEquip &&
@@ -651,15 +646,29 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     }
     const foodNow = view.food ?? 20;
     const healthNow = view.health ?? 20;
+    const satNow = view.saturation ?? 0;
     const shouldOfferEat =
       name === unreservedSafeFood && (foodNow <= 18 || (healthNow < 18 && foodNow < 20));
-    const urgentEat = foodNow < 7 || (healthNow <= 12 && foodNow < 18);
+    // Java 1.21.4 physics: natural health regen halts completely below food=18, and fast combat
+    // regen (8x faster, +2 HP/s) requires full food=20 & saturation>0.
+    const regenStopped = foodNow < 18;
+    const needsFastCombatRegen = hasDanger && healthNow <= 13 && foodNow >= 18 && foodNow < 20;
+    const needsCombatRegen =
+      hasDanger && healthNow < 17 && (regenStopped || satNow <= 0.1) && foodNow < 20;
+    const urgentEat =
+      foodNow < 7 || (healthNow <= 13 && foodNow < 20) || needsCombatRegen;
     if (shouldOfferEat) {
+      const regenNote = regenStopped
+        ? ", regen stopped <18"
+        : needsFastCombatRegen
+          ? ", fast regen needs 20/20"
+          : "";
+      const eatLabel = urgentEat
+        ? `URGENT: Eat ${name} (HP=${Math.round(healthNow)}/20, food=${foodNow}/20${regenNote}; retreats/takes cover while eating)`
+        : "Eat " + name;
       act(
         "eat:" + name,
-        urgentEat
-          ? `URGENT: Eat ${name} (HP=${Math.round(healthNow)}/20, food=${foodNow}/20)`
-          : "Eat " + name,
+        eatLabel,
         { action: "use", target: name },
         undefined,
         urgentEat,
@@ -726,18 +735,29 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     }
     if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
     if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
-    if ((isActiveBuild || isActiveGather) && neededMaterials.size > 0 && recipe.item !== item) {
+    if (
+      ((isActiveBuild || isActiveGather) && neededMaterials.size > 0 && recipe.item !== item) ||
+      (ctx.activeCombatFocus &&
+        !isActiveBuild &&
+        !isActiveGather &&
+        !allowed?.has("craft") &&
+        recipe.item !== item)
+    ) {
       const isEmergencyCombatCraft =
         hasDanger &&
         (recipe.item === "shield" ||
           recipe.item === "arrow" ||
           recipe.item === "bow" ||
           recipe.item === "bread" ||
+          recipe.item === "golden_apple" ||
           recipe.item.endsWith("_sword") ||
           recipe.item.endsWith("_helmet") ||
           recipe.item.endsWith("_chestplate") ||
           recipe.item.endsWith("_leggings") ||
           recipe.item.endsWith("_boots"));
+      if (ctx.activeCombatFocus && !isActiveBuild && !isActiveGather && !isEmergencyCombatCraft) {
+        continue;
+      }
       const isFocusedRelevant =
         isEmergencyCombatCraft ||
         neededMaterials.has(recipe.item) ||

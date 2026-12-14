@@ -17,6 +17,7 @@ import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
 import { planMacroTerrainRoute } from "../../../observation/read/terrain_graph.js";
 import { getPathfinderEx, getWeatherState } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
@@ -34,7 +35,6 @@ import {
   buildDoorAwareMovements,
   normalizeDoorWaypoints,
 } from "../primitives/navigation.js";
-import { planRetreatWaypoint } from "../primitives/traversal_primitives.js";
 import { escapeSuffocation } from "./entrapment.js";
 
 export interface MotionControls {
@@ -762,10 +762,13 @@ export async function moveContinuously(
           });
           let plannedGoal = desiredGoal;
           if (mode === "away") {
-            plannedGoal = planRetreatWaypoint(bot, here, [{ pos: destination.pos }], {
-              movements,
-              desiredDistance: safeAwayDistance,
-            });
+            plannedGoal =
+              evaluateTacticalPositions(bot, here, [{ pos: destination.pos }], {
+                goalMode: "away",
+                desiredDistance: safeAwayDistance,
+                maxDropDown: movements.maxDropDown,
+                maxResults: 1,
+              })[0]?.pos ?? null;
           }
           if (plannedGoal) {
             const route = getPathfinderEx(bot)?.getPathTo?.(

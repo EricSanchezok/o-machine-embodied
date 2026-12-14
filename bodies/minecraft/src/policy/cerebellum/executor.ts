@@ -332,12 +332,7 @@ export class CerebellumExecutor {
                 isCancelled,
                 markProgress,
               });
-              return finish(
-                evaded,
-                evaded
-                  ? "Evaded active threats to safer ground. Recheck surroundings."
-                  : "Could not find a clear evade route right now.",
-              );
+              return finish(evaded.ok, evaded.summary);
             } finally {
               this.attention.setActionLock(false);
             }

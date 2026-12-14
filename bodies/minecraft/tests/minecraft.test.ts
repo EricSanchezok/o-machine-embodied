@@ -426,9 +426,7 @@ describe("@omachine/body-minecraft v0.5", () => {
           },
         },
       },
-      entities: {
-        3: { id: 3, name: "zombie", position: zombiePos },
-      },
+      entities: {},
     }) as Bot & {
       __setBlock: (
         x: number,
@@ -482,12 +480,11 @@ describe("@omachine/body-minecraft v0.5", () => {
     });
 
     const optionIds = frame.options.map((o) => o.id);
-    expect(frame.options.length).toBeGreaterThan(40);
+    expect(frame.options.length).toBeGreaterThanOrEqual(40);
     expect(optionIds).toContain("follow:Eric");
     expect(
       frame.projection?.decision_axes.find((axis) => axis.name === "gaze")?.choices,
     ).toHaveProperty("with_Eric");
-    expect(optionIds).toContain("defend:3");
     expect(optionIds).toContain("give:Eric:acacia_log");
     expect(optionIds).toContain("inspect:3,64,3");
     expect(optionIds).toContain("inspect:4,64,3");
@@ -503,6 +500,33 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(optionIds).not.toContain("sleep:bed");
     expect(optionIds).not.toContain("set_spawn:bed");
     expect(optionIds).not.toContain("store_surplus_chest");
+
+    // Under active close hostile pressure, menu focuses sharply on combat, evasion, doors & allies.
+    (fakeBot.entities as Record<number, unknown>)[3] = {
+      id: 3,
+      name: "zombie",
+      position: zombiePos,
+    };
+    const combatFrame = projectPerceptionFrame({
+      assignment: { intent: "Explore", directive_revision: 2, params: {}, rules: [] },
+      controlRevision: 0,
+      snapshot: readWorldSnapshot({
+        sequence: 8,
+        bot: fakeBot,
+        serverLabel: "127.0.0.1:25565",
+        store,
+      }),
+      blueprintProgress: blueprints.evaluateProgress(fakeBot, store),
+      activeExecution: null,
+      redactor: new SecretRedactor(),
+    });
+    const combatIds = combatFrame.options.map((o) => o.id);
+    expect(combatIds).toContain("defend:3");
+    expect(combatIds).toContain("evade");
+    expect(combatIds).toContain("interact:acacia_door:2,64,0");
+    expect(combatIds).toContain("follow:Eric");
+    expect(combatIds.some((id) => id.startsWith("explore:"))).toBe(false);
+    expect(combatIds).not.toContain("mine:wheat:-2,64,2");
 
     const state = frame.state as Record<string, unknown>;
     expect((state["hud"] as { action_bar: string | null }).action_bar).toBe(

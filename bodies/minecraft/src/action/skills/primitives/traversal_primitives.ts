@@ -1,8 +1,7 @@
 /**
  * Strict Tier-0 Action Skill (`action/skills/primitives/traversal_primitives.ts`) —
  * General low-level vertical/horizontal mobility primitives (`isSafeTemporaryPlacementCell`,
- * `pillarUp`, zero-damage `safeDescend`, `bridgeGap`, `reclaimTemporaryTraversalBlocks`) and
- * unified multi-threat tactical retreat planning (`planRetreatWaypoint`).
+ * `pillarUp`, zero-damage `safeDescend`, `bridgeGap`, `reclaimTemporaryTraversalBlocks`).
  *
  * Boundary: STRICT Tier-0 — may ONLY import sibling `primitives/*`, `action/kinematics`,
  * `observation/*`, `knowledge/*`, and `shared/*`. NEVER imports Tier-1/Tier-2 skill directories.
@@ -21,8 +20,6 @@ import {
   isDoorLikeBlock,
   isFurnaceBlock,
 } from "../../../knowledge/blocks.js";
-import { getMobCombatProfile } from "../../../knowledge/combat.js";
-import type { HostileInfo } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { formatBlockKey } from "../../../shared/coords.js";
 import { getEntityPhysicsFlags } from "../../../shared/mineflayer_ext.js";
@@ -30,11 +27,7 @@ import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
 import { equipBestToolForBlock, placeBlockAtPosition } from "./blocks.js";
 import { equipFallCushionItem } from "./loadout.js";
-import {
-  buildDoorAwareMovements,
-  navigateToGoal,
-  type DoorAwareMovementInstance,
-} from "./navigation.js";
+import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
 
@@ -420,124 +413,4 @@ export async function reclaimTemporaryTraversalBlocks(
     }
   }
   return reclaimed;
-}
-
-export interface RetreatThreatInput {
-  pos: Vec3;
-  name?: string;
-  is_swelling?: boolean;
-  is_ranged?: boolean;
-  has_axe?: boolean;
-}
-
-/**
- * Single-source multi-threat tactical retreat planner. Computes a safe walkable waypoint maximizing
- * weighted clearance from ALL active threats (heavily weighting swelling creepers), avoiding
- * hazards and cliffs, and gently biasing toward shelter or nearby companions.
- */
-export function planRetreatWaypoint(
-  bot: Bot,
-  origin: Vec3,
-  threats: readonly RetreatThreatInput[],
-  options: {
-    movements?: DoorAwareMovementInstance;
-    desiredDistance?: number;
-    shelterPos?: Vec3 | null;
-    companionPos?: Vec3 | null;
-  } = {},
-): Vec3 | null {
-  if (threats.length === 0) return null;
-  const desiredDistance = options.desiredDistance ?? 11;
-  const movements =
-    options.movements ??
-    buildDoorAwareMovements(bot, "urgent", { allowOpenClosedDoors: true, allowDig: false });
-  const maxDrop = Math.max(2, movements.maxDropDown);
-
-  let repelX = 0;
-  let repelZ = 0;
-  for (const threat of threats) {
-    const dx = origin.x - threat.pos.x;
-    const dz = origin.z - threat.pos.z;
-    const dist = Math.max(0.5, Math.hypot(dx, dz));
-    const profile = threat.name ? getMobCombatProfile(threat.name, threat.has_axe) : null;
-    const weight =
-      ((profile?.dangerWeight ?? 1.0) * (threat.is_swelling ? 3.5 : 1.0)) / (dist * dist);
-    repelX += (dx / dist) * weight;
-    repelZ += (dz / dist) * weight;
-  }
-
-  const baseAngle =
-    Math.hypot(repelX, repelZ) > 0.001
-      ? Math.atan2(repelZ, repelX)
-      : Math.atan2(-Math.cos(bot.entity.yaw), -Math.sin(bot.entity.yaw));
-
-  let best: { pos: Vec3; score: number } | null = null;
-  const angleOffsets = [0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.55, -1.55, Math.PI];
-
-  for (const offset of angleOffsets) {
-    const angle = baseAngle + offset;
-    for (const radius of [Math.min(desiredDistance, 12), 8, 5]) {
-      const cx = Math.floor(origin.x + Math.cos(angle) * radius);
-      const cz = Math.floor(origin.z + Math.sin(angle) * radius);
-
-      for (let dy = 2; dy >= -maxDrop; dy--) {
-        const candidate = new Vec3(cx, Math.floor(origin.y) + dy, cz);
-        const floor = bot.blockAt(candidate.offset(0, -1, 0));
-        const feet = bot.blockAt(candidate);
-        const head = bot.blockAt(candidate.offset(0, 1, 0));
-        if (
-          !floor ||
-          floor.boundingBox !== "block" ||
-          HAZARD_BLOCK_NAMES.has(floor.name) ||
-          !feet ||
-          feet.boundingBox !== "empty" ||
-          HAZARD_BLOCK_NAMES.has(feet.name) ||
-          !head ||
-          head.boundingBox !== "empty" ||
-          HAZARD_BLOCK_NAMES.has(head.name)
-        ) {
-          continue;
-        }
-
-        let minThreatDist = Number.POSITIVE_INFINITY;
-        let threatScore = 0;
-        for (const threat of threats) {
-          const d = candidate.distanceTo(threat.pos);
-          if (d < minThreatDist) minThreatDist = d;
-          const mult = threat.is_swelling ? 2.8 : 1.0;
-          threatScore += Math.min(14, d) * mult;
-        }
-        const shelterBonus =
-          options.shelterPos &&
-          candidate.distanceTo(options.shelterPos) < origin.distanceTo(options.shelterPos)
-            ? 3.0
-            : 0;
-        const companionBonus =
-          options.companionPos && candidate.distanceTo(options.companionPos) <= 10 ? 1.5 : 0;
-        const heightPenalty = Math.abs(dy) * 0.7;
-        const score =
-          minThreatDist * 2.5 + threatScore * 0.5 + shelterBonus + companionBonus - heightPenalty;
-        if (!best || score > best.score) {
-          best = { pos: candidate, score };
-        }
-        break;
-      }
-    }
-  }
-
-  return best?.pos ?? null;
-}
-
-/** Converts live `HostileInfo[]` into threat inputs for `planRetreatWaypoint`. */
-export function hostilesToRetreatThreats(hostiles: readonly HostileInfo[]): RetreatThreatInput[] {
-  return hostiles
-    .filter((h) => !h.is_neutral || h.is_provoked)
-    .slice(0, 8)
-    .map((h) => ({
-      pos: h.pos,
-      name: h.name,
-      is_swelling: h.is_swelling,
-      is_ranged: h.is_ranged,
-      has_axe: h.has_axe,
-    }));
 }
