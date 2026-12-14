@@ -425,7 +425,7 @@ export async function assemblePlanBatchesInWindow(
       // Mark action submitted right before taking the crafting result (never during input setup!).
       onSubmitted?.();
       // Shift-Click (mode=1) on slot 0 crafts the entire loaded stack (up to 64 batches) atomically!
-      const resyncPromise = waitForWindowItemsSync(bot, window.id, 340);
+      const resyncPromise = waitForWindowItemsSync(bot, window.id, 300);
       await bot.clickWindow(0, 0, 1);
       await resyncPromise;
       check();
@@ -433,17 +433,29 @@ export async function assemblePlanBatchesInWindow(
         await clickFast(targetSlot, 0, 0);
       }
 
-      // Compute exact batches actually consumed this round (handles both real Paper 1.21.4 full-stack
-      // Shift-Click AND simple single-batch test mocks cleanly!).
-      const resultAfter = countInventoryMatchingId(plan.resultId);
-      const deltaItems = Math.max(0, resultAfter - resultBefore);
-      const maxRemainingInGrid = plan.slotCandidates.reduce(
-        (max, req) => Math.max(max, window.slots[req.slot]?.count ?? 0),
-        0,
-      );
-      const batchesFromGrid = Math.max(0, chunkBatches - maxRemainingInGrid);
-      const batchesFromDelta = Math.floor(deltaItems / Math.max(1, plan.resultCount));
-      const actualBatches = Math.max(batchesFromDelta, batchesFromGrid);
+      // Compute exact batches actually consumed this round — wait briefly for trailing Paper 1.21.4
+      // `set_slot` / `window_items` packets over WAN before declaring failure, and force `_syncWindow`
+      // once if the local model still hasn't reflected the Shift-Click output.
+      const readCraftedNow = () => {
+        const resultAfter = countInventoryMatchingId(plan.resultId);
+        const deltaItems = Math.max(0, resultAfter - resultBefore);
+        const maxRemainingInGrid = plan.slotCandidates.reduce(
+          (max, req) => Math.max(max, window.slots[req.slot]?.count ?? 0),
+          0,
+        );
+        const batchesFromGrid = Math.max(0, chunkBatches - maxRemainingInGrid);
+        const batchesFromDelta = Math.floor(deltaItems / Math.max(1, plan.resultCount));
+        return Math.max(batchesFromDelta, batchesFromGrid);
+      };
+      let actualBatches = readCraftedNow();
+      if (actualBatches <= 0) {
+        await syncWindowIfSupported();
+        const confirmDeadline = Date.now() + 450;
+        while (!cancelled() && actualBatches <= 0 && Date.now() < confirmDeadline) {
+          await delay(30);
+          actualBatches = readCraftedNow();
+        }
+      }
 
       // Clear any leftover remainders (e.g. glass bottles from `honey_block`, buckets from `cake`,
       // or partial stacks when a mock only consumed 1 batch).

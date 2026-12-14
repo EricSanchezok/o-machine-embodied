@@ -19,7 +19,12 @@ import { countInventoryItem, readCarriedItems } from "../../../observation/read/
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
 import { findNearbyPlacement, placeBlockAtPosition } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
-import { assemblePlanBatchesInWindow, checkCraftingActive, type ResolvedCraftPlan } from "./crafting_window.js";
+import {
+  assemblePlanBatchesInWindow,
+  checkCraftingActive,
+  recoverCraftingGridAndCursor,
+  type ResolvedCraftPlan,
+} from "./crafting_window.js";
 
 
 function buildPlanFromMineflayerRecipe(
@@ -133,14 +138,14 @@ export async function craftRecipeBatches(
     throw new Error(`Unknown item '${itemName}'`);
   }
 
-  if (
-    bot.currentWindow &&
-    bot.currentWindow.type === "minecraft:crafting" &&
-    !bot.currentWindow.selectedItem &&
-    !bot.inventory.selectedItem
-  ) {
+  if (bot.currentWindow && bot.currentWindow.type === "minecraft:crafting") {
+    await recoverCraftingGridAndCursor(bot, bot.currentWindow, 9);
     bot.closeWindow(bot.currentWindow);
     await waitForWindowSlotSync(bot, 0, 120);
+  }
+  if (!bot.currentWindow && bot.inventory.selectedItem) {
+    await recoverCraftingGridAndCursor(bot, bot.inventory, 4);
+    await syncInventoryWithServer(bot, 150);
   }
   if (bot.currentWindow || bot.inventory.selectedItem) {
     throw new Error("Close the current window and empty the cursor before crafting.");

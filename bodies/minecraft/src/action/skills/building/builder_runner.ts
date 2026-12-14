@@ -498,10 +498,16 @@ export async function executeBlueprintAdvance(
       }
     }
 
-    // 4. Elevated layer requiring temporary scaffold climbing (`needsScaffoldAt`).
-    if (progress.needsScaffoldAt) {
+    // 4. Elevated layer (including overhanging upper roof courses) requiring temporary scaffold climbing.
+    const elevatedTarget =
+      progress.needsScaffoldAt ??
+      candidates
+        .filter((c) => c.pos.y >= Math.floor(bot.entity.position.y) + 2)
+        .sort(sortByBuildOrder)[0]?.pos ??
+      null;
+    if (elevatedTarget) {
       const climb = await executeScaffoldClimb(bot, {
-        targetPos: progress.needsScaffoldAt,
+        targetPos: elevatedTarget,
         solidBlueprintCells: blueprints.getSolidFootprint(),
         scaffoldCells: blueprints.getScaffoldCells(),
         blueprintMissing: progress.missing,

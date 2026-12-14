@@ -72,7 +72,7 @@ export const ATOMIC_ACTION_SPEC = {
     directiveAllowedRank: 90,
   },
   craft: {
-    nonLocking: false,
+    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
