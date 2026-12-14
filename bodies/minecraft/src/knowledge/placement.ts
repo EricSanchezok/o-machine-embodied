@@ -456,16 +456,33 @@ export const PREFERRED_SCAFFOLD_MATERIALS: readonly string[] = [
   "diorite",
   "granite",
   "stone",
+  "sandstone",
+  "terracotta",
   "oak_planks",
   "spruce_planks",
   "birch_planks",
+  "acacia_planks",
+  "jungle_planks",
+  "dark_oak_planks",
+  "mangrove_planks",
+  "cherry_planks",
+  "bamboo_planks",
+  "pale_oak_planks",
+  "crimson_planks",
+  "warped_planks",
 ];
+
+/** True for any cheap solid non-gravity material suitable for temporary scaffolding (incl. any `*_planks`). */
+export function isScaffoldMaterial(name: string): boolean {
+  if (!name || isGravityBlock(name)) return false;
+  return PREFERRED_SCAFFOLD_MATERIALS.includes(name) || name.endsWith("_planks");
+}
 
 export function hasScaffoldBlockInInventory(
   inventoryCounts: Record<string, number>,
   reserve: Record<string, number> = {},
 ): boolean {
-  return PREFERRED_SCAFFOLD_MATERIALS.some(
-    (material) => (inventoryCounts[material] ?? 0) - (reserve[material] ?? 0) > 0,
+  return Object.entries(inventoryCounts).some(
+    ([material, count]) => isScaffoldMaterial(material) && count - (reserve[material] ?? 0) > 0,
   );
 }

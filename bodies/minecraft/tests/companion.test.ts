@@ -319,7 +319,7 @@ describe("Building and self-care", () => {
   it("24 night does not remove the last buildable cell", () => {
     const w = construction();
     expect(
-      w.menu({ build_revision: 1, allowed: ["place"] }).actions.get("place:birch_planks:2,64,0")
+      w.menu({ build_revision: 1, allowed: ["place"] }).actions.get("build:advance")
         ?.blueprintRevision,
     ).toBe(1);
   });
@@ -778,7 +778,7 @@ describe("Design geometry, limits and permission", () => {
     const options = [...w.menu({ build_revision: 7, allowed: ["mine", "place"] }).actions.keys()];
     expect(options.some((id) => id.startsWith("mine:") || id.startsWith("place:"))).toBe(false);
   });
-  it("exposes a variable run only under the corresponding revision and splits at protections", () => {
+  it("exposes focused build:advance only under the matching revision and forwards protections, once, and reserves", () => {
     const w = world();
     w.plan.registerBlueprint(w.bot, {
       name: "sill",
@@ -787,18 +787,23 @@ describe("Design geometry, limits and permission", () => {
       originZ: 0,
       shapes: [{ shape: "line", from: [2, 0, 0], to: [7, 0, 0], block: "birch_planks" }],
     });
-    const rows = (params: Record<string, unknown>) =>
-      [...w.menu({ allowed: ["place"], ...params }).actions.values()].filter((a) => a.continuation);
-    expect(rows({})).toHaveLength(0);
-    expect(rows({ build_revision: 2 })).toHaveLength(0);
-    expect(rows({ build_revision: 1 })[0]?.continuation).toHaveLength(5);
+    const adv = (params: Record<string, unknown>) =>
+      w.menu({ allowed: ["place"], ...params }).actions.get("build:advance");
+    expect(adv({})).toBeUndefined();
+    expect(adv({ build_revision: 2 })).toBeUndefined();
+    const active = adv({ build_revision: 1 });
+    expect(active?.blueprintRevision).toBe(1);
+    const withProtected = adv({ build_revision: 1, protected: [new Vec3(4, 64, 0)] });
     expect(
-      rows({ build_revision: 1, protected: [new Vec3(4, 64, 0)] }).map(
-        (r) => r.continuation!.length,
-      ),
-    ).toEqual([1, 2]);
-    expect(rows({ build_revision: 1, once: true })).toHaveLength(0);
-    expect(rows({ build_revision: 1, reserve: { birch_planks: 31 } })).toHaveLength(0);
+      withProtected?.operation.kind === "build_advance" &&
+        withProtected.operation.protectedCells?.map((p) => `${p.x},${p.y},${p.z}`),
+    ).toEqual(["4,64,0"]);
+    const withOnce = adv({ build_revision: 1, once: true });
+    expect(
+      withOnce?.operation.kind === "build_advance" && withOnce.operation.maxOps,
+    ).toBe(1);
+    // Reserving all 32 planks removes build:advance cleanly (0 unreserved stock).
+    expect(adv({ build_revision: 1, reserve: { birch_planks: 32 } })).toBeUndefined();
   });
 });
 

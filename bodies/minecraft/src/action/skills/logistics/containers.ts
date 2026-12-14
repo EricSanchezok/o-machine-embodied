@@ -43,6 +43,7 @@ export async function transferContainerItems(
     mode?: string;
     target?: string;
     count?: number;
+    items?: Record<string, number>;
     pos?: { x: number; y: number; z: number };
     worldRecord: WorldRecord;
     store?: ObservationStore;
@@ -58,14 +59,21 @@ export async function transferContainerItems(
   const serverRegistries = store?.getServerItemRegistries();
   const mode = (options.mode ?? "inspect").toLowerCase();
   const itemName = options.target?.trim();
+  const batchEntries = options.items
+    ? Object.entries(options.items)
+        .map(([k, v]) => [k.trim(), Math.floor(v)] as const)
+        .filter(([k, v]) => k.length > 0 && Number.isInteger(v) && v > 0)
+    : [];
+  const isBatchMode = batchEntries.length > 0;
+  const lookupItem = itemName || batchEntries[0]?.[0];
 
   let containerBlock: ReturnType<Bot["blockAt"]> = null;
   if (options.pos) {
     containerBlock = bot.blockAt(
       new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z)),
     );
-  } else if (mode === "take" && itemName) {
-    const remembered = worldRecord.findContainerWithItem(itemName, bot.entity.position, 28);
+  } else if (mode === "take" && lookupItem) {
+    const remembered = worldRecord.findContainerWithItem(lookupItem, bot.entity.position, 28);
     if (remembered) containerBlock = bot.blockAt(remembered.pos);
   }
   if (!options.pos && (!containerBlock || !isContainerBlock(containerBlock.name))) {
@@ -136,33 +144,48 @@ export async function transferContainerItems(
     }
 
     let movedCount = 0;
-    if (mode !== "inspect") {
-      if (!itemName) throw new Error("Choose an item to store or take.");
-      const inventoryBefore = countInventoryItem(bot, itemName);
+    const transferred: Record<string, number> = {};
+    const shortages: Record<string, number> = {};
+    const transferOneItem = async (
+      targetItem: string,
+      requestedCount: number | undefined,
+      strict: boolean,
+    ): Promise<BlockActionOutcome | null> => {
+      const inventoryBefore = countInventoryItem(bot, targetItem);
       const containerBefore = openContainer
         .containerItems()
-        .filter((it) => it.name === itemName)
+        .filter((it) => it.name === targetItem)
         .reduce((sum, it) => sum + it.count, 0);
       const depositing = mode === "store";
       const source = depositing ? readCarriedItems(bot) : openContainer.containerItems();
-      const stack = source.find((it) => it.name === itemName);
+      const stack = source.find((it) => it.name === targetItem);
       const available = depositing ? inventoryBefore : containerBefore;
-      const amount = options.count ?? (depositing ? available : Math.min(16, available));
+      const desired = requestedCount ?? (depositing ? available : Math.min(16, available));
+      const amount = strict ? desired : Math.min(desired, available);
+
       if (!stack || !Number.isInteger(amount) || amount < 1 || available < amount) {
-        throw new Error(
-          `Need ${amount} ${itemName}, only ${available} available. Nothing transferred.`,
-        );
+        if (strict) {
+          throw new Error(
+            `Need ${desired} ${targetItem}, only ${available} available. Nothing transferred.`,
+          );
+        }
+        if (desired > 0) shortages[targetItem] = desired;
+        return null;
       }
+      if (amount < desired) {
+        shortages[targetItem] = desired - amount;
+      }
+
       options.onSubmitted?.();
       if (depositing) await openContainer.deposit(stack.type, null, amount);
       else await openContainer.withdraw(stack.type, null, amount);
       const expected = depositing ? amount : -amount;
       const readDeltas = () => ({
-        inventoryChange: countInventoryItem(bot, itemName) - inventoryBefore,
+        inventoryChange: countInventoryItem(bot, targetItem) - inventoryBefore,
         containerChange:
           openContainer
             .containerItems()
-            .filter((it) => it.name === itemName)
+            .filter((it) => it.name === targetItem)
             .reduce((sum, it) => sum + it.count, 0) - containerBefore,
       });
       // Wait for BOTH chest and player-slot `set_slot` updates to arrive (especially over WAN latency).
@@ -186,7 +209,7 @@ export async function transferContainerItems(
       ) {
         return {
           ok: false,
-          summary: `Transfer unconfirmed. ${itemName} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
+          summary: `Transfer unconfirmed. ${targetItem} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
           data: {
             unconfirmed: true,
             inventory_change: inventoryChange,
@@ -194,7 +217,31 @@ export async function transferContainerItems(
           },
         };
       }
-      movedCount = amount;
+      movedCount += amount;
+      transferred[targetItem] = (transferred[targetItem] ?? 0) + amount;
+      return null;
+    };
+
+    if (mode !== "inspect") {
+      if (isBatchMode) {
+        for (const [mat, qty] of batchEntries) {
+          checkContainerActive(isCancelled);
+          const errOutcome = await transferOneItem(mat, qty, false);
+          if (errOutcome) return errOutcome;
+        }
+        if (movedCount === 0) {
+          const shortStr = Object.entries(shortages)
+            .map(([k, v]) => `${k}×${v}`)
+            .join(", ");
+          throw new Error(
+            `None of the requested items were available to ${mode} (${shortStr}). Nothing transferred.`,
+          );
+        }
+      } else {
+        if (!itemName) throw new Error("Choose an item (or items map) to store or take.");
+        const errOutcome = await transferOneItem(itemName, options.count, true);
+        if (errOutcome) return errOutcome;
+      }
     }
 
     const snapshotTotals: Record<string, number> = {};
@@ -228,12 +275,21 @@ export async function transferContainerItems(
       Object.entries(snapshotTotals)
         .map(([name, qty]) => `${name}=${qty}`)
         .join(", ") || "empty";
+    const batchSummary = Object.entries(transferred)
+      .map(([name, qty]) => `${name}×${qty}`)
+      .join(", ");
+    const shortageNote =
+      Object.keys(shortages).length > 0
+        ? ` (short: ${Object.entries(shortages)
+            .map(([k, v]) => `${k}×${v}`)
+            .join(", ")})`
+        : "";
 
     const summary =
       mode === "store"
-        ? `Deposited ${movedCount}x ${itemName ?? "items"} into ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z}). Container now holds: ${contentsSummary}.`
+        ? `Deposited ${isBatchMode ? batchSummary : `${movedCount}x ${itemName ?? "items"}`} into ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
         : mode === "take"
-          ? `Withdrew ${movedCount}x ${itemName} from ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z}). Container now holds: ${contentsSummary}.`
+          ? `Withdrew ${isBatchMode ? batchSummary : `${movedCount}x ${itemName}`} from ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
           : `Inspected ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z}) (${emptySlots} empty slot(s)): ${contentsSummary}.`;
 
     return {
@@ -244,6 +300,7 @@ export async function transferContainerItems(
         block: containerBlock.name,
         pos: positionPayload,
         moved: movedCount,
+        ...(isBatchMode ? { transferred, shortages } : {}),
         empty_slots: emptySlots,
         totals: snapshotTotals,
         items: richItems,

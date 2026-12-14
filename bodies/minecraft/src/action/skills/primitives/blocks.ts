@@ -203,17 +203,43 @@ export function findReachableBlocks(
   return reachable;
 }
 
+const isThinOrInteractableSupport = (name: string): boolean =>
+  classifyInteractableBlock(name) !== null ||
+  isSignBlock(name) ||
+  name.endsWith("_pane") ||
+  name.endsWith("_fence") ||
+  name.endsWith("_wall") ||
+  name.endsWith("_door") ||
+  name.endsWith("_trapdoor") ||
+  name === "iron_bars" ||
+  name === "chain" ||
+  name.includes("torch") ||
+  name.includes("lantern");
+
 function isReplaceableForPlacement(blockName: string): boolean {
   return isAirBlock(blockName) || REPLACEABLE_BLOCK_NAMES.has(blockName);
 }
 
+export type PlacementFailureCode =
+  | "cancelled"
+  | "unloaded"
+  | "invalid_part"
+  | "occupied"
+  | "no_support"
+  | "headroom_blocked"
+  | "out_of_reach"
+  | "no_item"
+  | "server_rejected";
+
+export type PlacementOutcome =
+  | { ok: true }
+  | { ok: false; code: PlacementFailureCode; detail: string };
+
 /**
- * Places `itemOrBlockName` cleanly at exact coordinate `targetPosition`, supporting replaceable
- * grass/snow, double slabs, wall-attached blocks (`wall_torch`/`ladder`/`*_wall_sign`/`*_button`),
- * directional blocks (with 1-physicsTick server yaw flush), beds/doors, safe step-aside when
- * overlapping self, and pillar-up underfoot placement.
+ * Places `itemOrBlockName` cleanly at exact coordinate `targetPosition` and returns a structured
+ * outcome with exact failure diagnostics (`no_support`, `out_of_reach`, `occupied`, etc.).
  */
-export async function placeBlockAtPosition(
+export async function placeBlockAtPositionDetailed(
   bot: Bot,
   targetPosition: Vec3,
   itemOrBlockName: string,
@@ -222,17 +248,25 @@ export async function placeBlockAtPosition(
   properties: Record<string, string | number | boolean> = {},
   markProgress?: () => void,
   expectedBlockName?: string,
-): Promise<boolean> {
-  if (isCancelled() || !bot.entity) return false;
+): Promise<PlacementOutcome> {
+  const fail = (code: PlacementFailureCode, detail: string): PlacementOutcome => ({
+    ok: false,
+    code,
+    detail,
+  });
+  if (isCancelled() || !bot.entity) return fail("cancelled", "Placement cancelled.");
   const targetBlockName = expectedBlockName ?? itemOrBlockName;
   const itemName = blockToInventoryItemName(itemOrBlockName);
   const floored = targetPosition.floored();
+  const coordStr = `(${floored.x}, ${floored.y}, ${floored.z})`;
   const existing = bot.blockAt(floored);
-  if (!existing) return false;
+  if (!existing) return fail("unloaded", `Chunk at ${coordStr} is not loaded.`);
   const bed = targetBlockName.endsWith("_bed");
   const door = targetBlockName.endsWith("_door");
   const isSlab = targetBlockName.endsWith("_slab");
-  if ((bed && properties.part === "head") || (door && properties.half === "upper")) return false;
+  if ((bed && properties.part === "head") || (door && properties.half === "upper")) {
+    return fail("invalid_part", `Place bed at foot or door at lower half instead of ${coordStr}.`);
+  }
   const facing = properties.facing === undefined ? undefined : String(properties.facing);
   const observedFacing =
     existing.name === targetBlockName && bed ? existing.getProperties().facing : facing;
@@ -240,7 +274,9 @@ export async function placeBlockAtPosition(
     bed && existing.name !== targetBlockName
       ? bedDirection(bot, floored, facing)
       : HORIZONTAL_DIRECTIONS.find((d) => d.name === observedFacing);
-  if (bed && !direction) return false;
+  if (bed && !direction) {
+    return fail("occupied", `No clear adjacent cell for bed head at ${coordStr}.`);
+  }
   const second =
     bed && direction
       ? floored.offset(direction.dx, 0, direction.dz)
@@ -273,7 +309,7 @@ export async function placeBlockAtPosition(
     );
   };
 
-  if (matches()) return true;
+  if (matches()) return { ok: true };
 
   // Allow completing a double slab when an existing single half-slab of the same type occupies `floored`.
   const upgradingDoubleSlab =
@@ -282,10 +318,17 @@ export async function placeBlockAtPosition(
     existing.name === targetBlockName &&
     existing.getProperties().type !== "double";
 
-  if (!upgradingDoubleSlab && !isReplaceableForPlacement(existing.name)) return false;
+  if (!upgradingDoubleSlab && !isReplaceableForPlacement(existing.name)) {
+    return fail("occupied", `Cell ${coordStr} is already occupied by '${existing.name}'.`);
+  }
   if (second) {
     const secondBlock = bot.blockAt(second);
-    if (!secondBlock || !isReplaceableForPlacement(secondBlock.name)) return false;
+    if (!secondBlock || !isReplaceableForPlacement(secondBlock.name)) {
+      return fail(
+        "occupied",
+        `Second cell (${second.x}, ${second.y}, ${second.z}) is blocked by '${secondBlock?.name ?? "unloaded"}'.`,
+      );
+    }
   }
 
   let referenceBlock: ReturnType<Bot["blockAt"]> = null;
@@ -297,17 +340,6 @@ export async function placeBlockAtPosition(
     const existingType = existing.getProperties().type;
     placementFace = existingType === "top" ? new Vec3(0, -1, 0) : new Vec3(0, 1, 0);
   } else {
-    const isThinOrInteractableSupport = (name: string): boolean =>
-      classifyInteractableBlock(name) !== null ||
-      name.endsWith("_pane") ||
-      name.endsWith("_fence") ||
-      name.endsWith("_wall") ||
-      name.endsWith("_door") ||
-      name.endsWith("_trapdoor") ||
-      name === "iron_bars" ||
-      name === "chain" ||
-      name.includes("torch") ||
-      name.includes("lantern");
     const eyeYNow = bot.entity.position.y + 1.62;
     const isVisibleFace = (face: readonly [number, number, number]): boolean => {
       // Paper 1.21.4 rejects back-face clicks: top face (+Y) of (y-1) is hidden when eyeY < y,
@@ -343,7 +375,12 @@ export async function placeBlockAtPosition(
       clickHalf = selectedFaceRecord.half;
     }
   }
-  if (!referenceBlock || !placementFace) return false;
+  if (!referenceBlock || !placementFace) {
+    return fail(
+      "no_support",
+      `Cannot place '${itemName}' at ${coordStr}: no valid adjacent solid support face (add a temporary support block first).`,
+    );
+  }
 
   const effectiveProperties =
     bed && direction && properties.facing === undefined
@@ -371,7 +408,9 @@ export async function placeBlockAtPosition(
     !door;
   if (underfoot) {
     const headroom = bot.blockAt(floored.offset(0, 2, 0));
-    if (!bot.entity.onGround || !headroom || !isReplaceableForPlacement(headroom.name)) return false;
+    if (!bot.entity.onGround || !headroom || !isReplaceableForPlacement(headroom.name)) {
+      return fail("headroom_blocked", `Cannot pillar underfoot at ${coordStr}: headroom blocked or airborne.`);
+    }
   } else if (overlapsSelf && !upgradingDoubleSlab) {
     // Search a clean 2-ring of verified walkable cells around `floored` so standing in a blueprint
     // cell never deadlocks placement.
@@ -415,25 +454,19 @@ export async function placeBlockAtPosition(
     });
   }
 
-  if (isCancelled() || !bot.entity) return false;
-  if (bot.entity.position.distanceTo(targetCenter) > 4.8) return false;
+  if (isCancelled() || !bot.entity) return fail("cancelled", "Placement cancelled.");
+  const liveDist = bot.entity.position.distanceTo(targetCenter);
+  if (liveDist > 4.8) {
+    return fail(
+      "out_of_reach",
+      `Cannot place '${itemName}' at ${coordStr}: ${liveDist.toFixed(1)}m away (max reach 4.8m; path or scaffold closer first).`,
+    );
+  }
 
   // Refresh selected placement face using post-approach live eye height so Paper 1.21.4 never
   // rejects a back-face click after climbing stairs or stepping aside.
   if (!underfoot && !upgradingDoubleSlab) {
     const liveEyeY = bot.entity.position.y + 1.62;
-    const isThinOrInteractable = (name: string): boolean =>
-      classifyInteractableBlock(name) !== null ||
-      isSignBlock(name) ||
-      name.endsWith("_pane") ||
-      name.endsWith("_fence") ||
-      name.endsWith("_wall") ||
-      name.endsWith("_door") ||
-      name.endsWith("_trapdoor") ||
-      name === "iron_bars" ||
-      name === "chain" ||
-      name.includes("torch") ||
-      name.includes("lantern");
     const isVisibleNow = (face: readonly [number, number, number]): boolean => {
       if (face[1] === 1 && liveEyeY < floored.y + 0.02) return false;
       if (face[1] === -1 && liveEyeY > floored.y + 0.98) return false;
@@ -449,7 +482,10 @@ export async function placeBlockAtPosition(
         if (requireVisible && !isVisibleNow(face)) return false;
         const neighbor = bot.blockAt(floored.offset(dx, dy, dz));
         if (!neighbor || REPLACEABLE_BLOCK_NAMES.has(neighbor.name)) return false;
-        if (requireFullCube && (neighbor.boundingBox !== "block" || isThinOrInteractable(neighbor.name))) {
+        if (
+          requireFullCube &&
+          (neighbor.boundingBox !== "block" || isThinOrInteractableSupport(neighbor.name))
+        ) {
           return false;
         }
         return true;
@@ -470,25 +506,29 @@ export async function placeBlockAtPosition(
   }
 
   const item = bot.inventory.items().find((entry) => entry.name === itemName);
-  if (!item) return false;
+  if (!item) return fail("no_item", `No '${itemName}' in inventory to place at ${coordStr}.`);
 
   await bot.equip(item, "hand");
-  if (isCancelled()) return false;
+  if (isCancelled()) return fail("cancelled", "Placement cancelled.");
 
   if (underfoot) {
-    if (!bot.entity.onGround || !bot.entity.position.floored().equals(floored)) return false;
+    if (!bot.entity.onGround || !bot.entity.position.floored().equals(floored)) {
+      return fail("headroom_blocked", `Moved off ${coordStr} before underfoot pillar jump.`);
+    }
     // 1-tick programmatic-precision downward aim before pillar jump.
     await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
     if (isCancelled() || !bot.entity.onGround || !bot.entity.position.floored().equals(floored)) {
-      return false;
+      return fail("cancelled", "Underfoot pillar cancelled.");
     }
     bot.setControlState("jump", true);
     try {
       for (let i = 0; i < 14 && bot.entity.position.y < floored.y + 1.01; i++) {
-        if (isCancelled()) return false;
+        if (isCancelled()) return fail("cancelled", "Underfoot pillar cancelled.");
         await delay(25);
       }
-      if (isCancelled() || bot.entity.position.y < floored.y + 1.01) return false;
+      if (isCancelled() || bot.entity.position.y < floored.y + 1.01) {
+        return fail("headroom_blocked", `Jump failed to clear ${coordStr} for underfoot placement.`);
+      }
     } finally {
       bot.setControlState("jump", false);
     }
@@ -504,7 +544,7 @@ export async function placeBlockAtPosition(
   try {
     const liveCell = bot.blockAt(floored);
     if (!liveCell || (!upgradingDoubleSlab && !isReplaceableForPlacement(liveCell.name))) {
-      return false;
+      return fail("occupied", `Cell ${coordStr} changed to '${liveCell?.name ?? "unloaded"}' before click.`);
     }
     if (lookAngles) {
       // 1-tick programmatic-precision placement orientation + 1-tick flush to Paper 1.21.4.
@@ -521,7 +561,7 @@ export async function placeBlockAtPosition(
       bot.blockAt(floored)?.stateId !== existing.stateId ||
       bot.blockAt(referenceBlock.position)?.stateId !== referenceBlock.stateId
     ) {
-      return false;
+      return fail("occupied", `Target or support at ${coordStr} changed before placement click.`);
     }
     readyToPlace = true;
   } finally {
@@ -553,7 +593,38 @@ export async function placeBlockAtPosition(
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
   if (second && bot.blockAt(second)?.name !== targetBlockName) await delay(120);
-  return matches();
+  if (matches()) return { ok: true };
+  const liveAfter = bot.blockAt(floored);
+  return fail(
+    "server_rejected",
+    liveAfter && liveAfter.name !== "air"
+      ? `Placed '${liveAfter.name}' at ${coordStr}, but blockstate did not match requested ${targetBlockName} ${JSON.stringify(properties)}.`
+      : `Server rejected placing '${itemName}' at ${coordStr} (check line of sight, support face visibility, or entity overlap).`,
+  );
+}
+
+/** Boolean convenience wrapper around `placeBlockAtPositionDetailed`. */
+export async function placeBlockAtPosition(
+  bot: Bot,
+  targetPosition: Vec3,
+  itemOrBlockName: string,
+  isCancelled: () => boolean,
+  onSubmitted?: () => void,
+  properties: Record<string, string | number | boolean> = {},
+  markProgress?: () => void,
+  expectedBlockName?: string,
+): Promise<boolean> {
+  const res = await placeBlockAtPositionDetailed(
+    bot,
+    targetPosition,
+    itemOrBlockName,
+    isCancelled,
+    onSubmitted,
+    properties,
+    markProgress,
+    expectedBlockName,
+  );
+  return res.ok;
 }
 
 /** Choose the site before sending any interaction. */

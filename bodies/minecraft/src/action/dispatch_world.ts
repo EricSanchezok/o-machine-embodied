@@ -20,7 +20,11 @@ import { countInventoryItem } from "../observation/read/inventory.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { AtomicActionParams } from "../shared/actions.js";
 import { interactWithOpenWindow, transferContainerItems } from "./skills/logistics/containers.js";
-import { compressCarryInventory, craftRecipeBatches } from "./skills/logistics/crafting.js";
+import {
+  compressCarryInventory,
+  craftBatchPlan,
+  craftRecipeBatches,
+} from "./skills/logistics/crafting.js";
 import { farmRegeneratingCell } from "./skills/logistics/farm_cell.js";
 import { operateFurnace } from "./skills/logistics/furnace.js";
 import {
@@ -44,7 +48,7 @@ import {
 import {
   findNearbyPlacement,
   mineTargetBlock,
-  placeBlockAtPosition,
+  placeBlockAtPositionDetailed,
 } from "./skills/primitives/blocks.js";
 import {
   createSignOpenWaiter,
@@ -127,6 +131,7 @@ export async function dispatchWorldAndInventoryAction(
         markProgress,
         target: params.target,
         count: params.count,
+        items: params.items,
         pos: params.pos,
         worldRecord,
         store,
@@ -282,9 +287,9 @@ export async function dispatchWorldAndInventoryAction(
         Boolean(params.sign_text && params.sign_text.length > 0) &&
         (isSignBlock(itemName) || Boolean(params.expected_block && isSignBlock(params.expected_block)));
       const signWaiter = wantsSignWrite ? createSignOpenWaiter(bot, placedPosition) : undefined;
-      let placed = false;
+      let placeOutcome: Awaited<ReturnType<typeof placeBlockAtPositionDetailed>>;
       try {
-        placed = await placeBlockAtPosition(
+        placeOutcome = await placeBlockAtPositionDetailed(
           bot,
           placedPosition,
           itemName,
@@ -298,11 +303,16 @@ export async function dispatchWorldAndInventoryAction(
         signWaiter?.dispose();
         throw err;
       }
-      if (!placed) {
+      if (!placeOutcome.ok) {
         signWaiter?.dispose();
         return {
           ok: false,
-          summary: `Could not confirm '${itemName}' at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z}). Check support, clearance, orientation and inventory before retrying.`,
+          summary: placeOutcome.detail,
+          data: {
+            code: placeOutcome.code,
+            item: itemName,
+            pos: { x: placedPosition.x, y: placedPosition.y, z: placedPosition.z },
+          },
         };
       }
       let signSummary = "";
@@ -352,9 +362,22 @@ export async function dispatchWorldAndInventoryAction(
           onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
         });
       }
+      if (params.items && Object.keys(params.items).length > 0) {
+        const batchResult = await craftBatchPlan(bot, params.items, {
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+          serverRecipes: store?.serverRecipes.list(),
+          itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
+          allowPlaceTable: true,
+          onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
+        });
+        if (batchResult.ok) context.onCue?.(batchResult.summary);
+        return batchResult;
+      }
       const itemName = params.target?.trim();
       if (!itemName) {
-        return { ok: false, summary: "craft requires 'target' (recipe output item name)." };
+        return { ok: false, summary: "craft requires 'target' (recipe output item name) or 'items' map." };
       }
       const batches = params.count ?? 1;
       const result = await craftRecipeBatches(

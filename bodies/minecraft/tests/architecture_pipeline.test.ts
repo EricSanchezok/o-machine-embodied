@@ -397,7 +397,7 @@ describe("2D ASCII slices and terrain heightmap with flattest_origins", () => {
 });
 
 describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and container-safe demolition", () => {
-  it("never skips standing cell, routes across >16m sectors via build_move, offers scaffolding, and requires 0 scaffolds for until.built", () => {
+  it("never skips standing cell, collapses active build across near/far/tall/scaffold-clear phases into build:advance, and requires 0 scaffolds for until.built", () => {
     const store = new ObservationStore();
     const bot = createTestBot({
       pos: new Vec3(0.5, 64, 0.5),
@@ -410,7 +410,8 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
     });
     const builder = new BlueprintBuilder();
 
-    // 1. Standing right on top of cell (0,64,0) MUST still offer place:stone_bricks:0,64,0!
+    // 1. Standing right on top of cell (0,64,0) MUST stay actionable in progress.cells
+    // and active build collapses into one focused `build:advance` choice without equip clutter.
     builder.registerBlueprint(bot, {
       name: "floor_strip",
       originX: 0,
@@ -419,6 +420,7 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
       shapes: [{ shape: "box", from: [0, 0, 0], to: [19, 0, 0], block: "stone_bricks" }],
     });
     const progress1 = builder.evaluateProgress(bot, store)!;
+    expect(progress1.cells.some((c) => c.pos.x === 0 && c.pos.y === 64 && c.pos.z === 0)).toBe(true);
     const snap1 = readWorldSnapshot({ sequence: 1, bot, serverLabel: "test", store });
     if (!snap1.connected) throw new Error("expected connected");
     const menu1 = buildDecisionMenu(buildProjectedWorldView(snap1, progress1), {
@@ -427,16 +429,12 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
       rules: [],
       params: { build_revision: 1, until: { built: true } },
     });
-    expect(menu1.actions.has("place:stone_bricks:0,64,0")).toBe(true);
-    // Run coalescing builds up to 16 cells in a single row run.
-    const rowRun = [...menu1.actions.values()].find((a) => a.id.startsWith("row:x:"));
-    expect(rowRun).toBeDefined();
-    expect((rowRun!.continuation?.length ?? 0) + 1).toBeLessThanOrEqual(16);
-    expect((rowRun!.continuation?.length ?? 0) + 1).toBeGreaterThanOrEqual(2);
+    expect(menu1.actions.has("build:advance")).toBe(true);
+    expect([...menu1.actions.keys()].filter((k) => k.startsWith("place:") || k.startsWith("row:"))).toHaveLength(0);
     // Plain building block equip is suppressed during active construction.
     expect(menu1.actions.has("equip:stone_bricks")).toBe(false);
 
-    // 2. Distant blueprint 30 blocks away emits `build_move` (no 16m truncation deadlock).
+    // 2. Distant blueprint 30 blocks away keeps nearestActionableCell and emits `build:advance` (no 16m truncation deadlock).
     builder.registerBlueprint(bot, {
       name: "far_bridge",
       originX: 30,
@@ -452,9 +450,9 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
       rules: [],
       params: { build_revision: 2, allowed: ["place"], until: { built: true } },
     });
-    expect([...menuFar.actions.keys()].some((id) => id.startsWith("build_move:"))).toBe(true);
+    expect(menuFar.actions.has("build:advance")).toBe(true);
 
-    // 3. Tall tower with base already built (y=64..69) and upper cell at y=70 (> feet+4) triggers `scaffold_up`.
+    // 3. Tall tower with base already built (y=64..69) and upper cell at y=70 (> feet+4) sets needsScaffoldAt and emits `build:advance`.
     const tallBot = createTestBot({
       pos: new Vec3(0.5, 64, 0.5),
       inventory: [
@@ -484,9 +482,10 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
       rules: [],
       params: { build_revision: 3, until: { built: true } },
     });
-    expect(menuTall.actions.has("scaffold_up:2,70,0")).toBe(true);
+    expect(menuTall.actions.has("build:advance")).toBe(true);
+    expect(menuTall.options.find((o) => o.id === "build:advance")?.label).toMatch(/scaffold/i);
 
-    // 4. Finished structure with a leftover scaffold block refuses `until.built` completion and offers `scaffold_clear`.
+    // 4. Finished structure with a leftover scaffold block refuses `until.built` completion and offers `build:advance` teardown.
     const doneWithScaffoldBot = createTestBot({
       pos: new Vec3(0.5, 64, 0.5),
       inventory: [{ name: "stone_bricks", count: 10 }],
@@ -532,7 +531,8 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
       rules: [],
       params: { build_revision: 3, until: { built: true } },
     });
-    expect(menuClear.actions.has("scaffold_clear:1,64,0")).toBe(true);
+    expect(menuClear.actions.has("build:advance")).toBe(true);
+    expect(menuClear.options.find((o) => o.id === "build:advance")?.label).toMatch(/scaffold/i);
   });
 
   it("protects uninspected and non-empty chests during demolition and de-noises chest menus with smart batch restock", async () => {
@@ -598,7 +598,7 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
     expect(demoMenu.actions.has("clear:2,64,0")).toBe(false);
     expect(demoMenu.actions.has("take:2,64,0:diamond")).toBe(true);
 
-    // 3. During active build missing 20 stone_bricks, supply chest offers batch take=20 for stone_bricks ONLY (not feather, not 9× store bloat!).
+    // 3. During active build missing 20 stone_bricks, menu offers consolidated warehouse:restock for stone_bricks=20 ONLY (not feather, not per-chest duplicates, not 9× store bloat!).
     builder.registerBlueprint(bot, {
       name: "wall_build",
       originX: 4,
@@ -613,9 +613,12 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
       rules: [],
       params: { build_revision: 2, until: { built: true } },
     });
-    const takeChoice = buildMenu.actions.get("take:-2,64,0:stone_bricks");
-    expect(takeChoice).toBeDefined();
-    expect(takeChoice?.operation.kind === "act" && takeChoice.operation.params.count).toBe(20);
+    const restockChoice = buildMenu.actions.get("warehouse:restock");
+    expect(restockChoice).toBeDefined();
+    expect(
+      restockChoice?.operation.kind === "act" &&
+        restockChoice.operation.params.items,
+    ).toEqual({ stone_bricks: 20 });
     expect(buildMenu.actions.has("take:-2,64,0:feather")).toBe(false);
     expect([...buildMenu.actions.keys()].filter((k) => k.startsWith("store:"))).toHaveLength(0);
   });

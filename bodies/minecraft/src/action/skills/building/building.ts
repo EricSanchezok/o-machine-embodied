@@ -473,12 +473,19 @@ export class BlueprintBuilder {
       }
 
       // When inspecting live construction options (!page), withhold vertically unreachable cells
-      // that require scaffolding so Cerebellum picks reachable lower work or `scaffold_up` cleanly.
+      // that require scaffolding so the blueprint runner can place lower work or climb cleanly.
       if (!page && actionable && !verticallyReachable) {
         continue;
       }
 
-      if (page || cells.length < 32 || buildable || state === "clear" || state === "conflict") {
+      if (
+        page ||
+        cells.length < 32 ||
+        buildable ||
+        (state === "empty" && countInventoryItem(bot, itemName) > 0) ||
+        state === "clear" ||
+        state === "conflict"
+      ) {
         cells.push({
           index,
           pos,

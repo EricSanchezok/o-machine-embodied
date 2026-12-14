@@ -19,7 +19,11 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
-import { isGravityBlock, PREFERRED_SCAFFOLD_MATERIALS } from "../../../knowledge/placement.js";
+import {
+  isGravityBlock,
+  isScaffoldMaterial,
+  PREFERRED_SCAFFOLD_MATERIALS,
+} from "../../../knowledge/placement.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { getToolPlugin } from "../../../shared/mineflayer_ext.js";
 import type { UnreachableBlocks } from "../../reachability.js";
@@ -54,12 +58,19 @@ export function pickScaffoldMaterial(
   const spare = (name: string) =>
     (counts.get(name) ?? 0) - (reserve[name] ?? 0) - (blueprintMissing[name] ?? 0);
 
-  for (const candidate of PREFERRED_SCAFFOLD_MATERIALS) {
+  const orderedCandidates = [
+    ...PREFERRED_SCAFFOLD_MATERIALS,
+    ...[...counts.keys()].filter(
+      (name) => isScaffoldMaterial(name) && !PREFERRED_SCAFFOLD_MATERIALS.includes(name),
+    ),
+  ];
+
+  for (const candidate of orderedCandidates) {
     if (spare(candidate) > 0) return candidate;
   }
-  // Fallback: prefer preferred scaffold materials even if also used in blueprint (scaffolds are
-  // recovered after dismantling!).
-  for (const candidate of PREFERRED_SCAFFOLD_MATERIALS) {
+  // Fallback: prefer scaffold materials even if also used in blueprint (temporary scaffolds are
+  // reclaimed top-down after construction finishes!).
+  for (const candidate of orderedCandidates) {
     if ((counts.get(candidate) ?? 0) - (reserve[candidate] ?? 0) > 0 && !isGravityBlock(candidate)) {
       return candidate;
     }

@@ -173,7 +173,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(bot.activateItem).not.toHaveBeenCalled();
   });
 
-  it("exposes Decision 2A recover_corpse, always-edible golden_apple at 20/20 food, and build_sphere rapid batching", () => {
+  it("exposes Decision 2A recover_corpse, always-edible golden_apple at 20/20 food, and focused build:advance", () => {
     const origin = new Vec3(0, 64, 0);
     const view = {
       connected: true,
@@ -325,9 +325,9 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     // 2. Decision 2A: recover_corpse appears in menu prioritized ahead of routine build actions!
     expect(menu.actions.has("recover_corpse")).toBe(true);
     const recoverIdx = menu.options.findIndex((o) => o.id === "recover_corpse");
-    const sphereIdx = menu.options.findIndex((o) => o.id === "build_sphere:3");
-    expect(sphereIdx).toBeGreaterThan(-1);
-    expect(recoverIdx).toBeLessThan(sphereIdx);
+    const buildIdx = menu.options.findIndex((o) => o.id === "build:advance");
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(recoverIdx).toBeLessThan(buildIdx);
   });
 
   it("restores full armor + offhand death snapshot from 2.5s peak alive loadout when Paper/AxGraves strips slots pre-death", () => {

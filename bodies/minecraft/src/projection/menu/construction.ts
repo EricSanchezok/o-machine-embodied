@@ -1,7 +1,11 @@
 /**
- * Projection Menu (`projection/menu/construction.ts`) — Active blueprint placement/demolition,
- * scaffolding up/clear, sector traversal, linear `row:*` continuations, and `build_sphere:*`
- * rapid reach-sphere batching.
+ * Projection Menu (`projection/menu/construction.ts`) — Focused active-blueprint progression
+ * (`build:advance`) and non-blueprint linear `row:*` continuation runs.
+ *
+ * When `params.build_revision` matches an active blueprint, emits ONE cohesive `build:advance`
+ * option backed by `executeBlueprintAdvance` instead of 96+ coordinate-level `place:*` / `row:*`
+ * fragments (eliminating 100-option entropy collapse and `hold_position` stalls) while keeping
+ * fine-grained `place:*` / `row:*` 100% intact outside blueprint mode.
  */
 
 import {
@@ -31,7 +35,6 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
     mutable,
     add,
     act,
-    move,
   } = ctx;
 
   if (!building || params.build_revision === undefined) return;
@@ -41,17 +44,18 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
   }
   if (building.conflicts || building.unknown) {
     topics.plan = makeTopic(
-      building.name +
-        " has " +
-        building.conflicts +
-        " conflicts and " +
-        building.unknown +
-        " unknown cells.",
+      `${building.name} has ${building.conflicts} conflicts and ${building.unknown} unknown cells.`,
     );
   }
+
   const canClear = !allowed || allowed.has("mine");
   const allowContainerDemo = params.allow_container_demolition === true;
-  let localWorkOffered = 0;
+  const hasScaffoldStock = hasScaffoldBlockInInventory(view.inventoryCounts, reserve);
+
+  let readyLocalCells = 0;
+  let overhangStockedCells = 0;
+  let clearableLocalCells = 0;
+  let containerPrepOffered = 0;
 
   for (const cell of building.cells) {
     const { pos, expected, actual } = cell;
@@ -78,12 +82,12 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
           topics.plan = makeTopic(
             `Container ${actual} at ${key} blocks ${building.name}; inspect and empty it before clearing.`,
           );
-          localWorkOffered++;
+          containerPrepOffered++;
           continue;
         }
         if (!allowContainerDemo && remembered && Object.keys(remembered.items).length > 0) {
           for (const [mat, qty] of Object.entries(remembered.items)) {
-            const takeQty = Math.min(Math.max(1, qty), 64);
+            const takeQty = Math.min(Math.max(1, qty), 2304);
             act(
               `take:${key}:${mat}`,
               `Empty ${takeQty} ${mat} from ${actual} @${key} before demolition`,
@@ -91,104 +95,81 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
               target,
             );
           }
-          localWorkOffered++;
+          containerPrepOffered++;
           continue;
         }
       } else if (isProtectedClearBlock(actual) && building.mode !== "demolish") {
         continue;
       }
-      act(
-        "clear:" + coordinate(pos),
-        "Clear " + actual + " for " + building.name + " @" + coordinate(pos),
-        { action: "mine", mode: "clear", target: actual, pos, count: 1 },
-        target,
-      );
-      localWorkOffered++;
+      clearableLocalCells++;
     } else if (cell.state === "sign_text" && cell.signText && cell.signText.length > 0) {
-      act(
-        "sign_text:" + coordinate(pos),
-        `Write sign text for ${building.name} @${coordinate(pos)}: ${cell.signText.join(" / ")}`,
-        {
-          action: "interact",
-          target: cell.expectedBlock,
-          pos,
-          sign_text: cell.signText,
-        },
-        target,
-      );
-      localWorkOffered++;
+      readyLocalCells++;
     } else if (
       cell.state === "empty" &&
-      cell.supported &&
       available(expected) > 0 &&
       cell.properties?.half !== "upper" &&
       cell.properties?.part !== "head"
     ) {
-      act(
-        "place:" + expected + ":" + coordinate(pos),
-        "Build " + building.name + ": " + expected + " @" + coordinate(pos),
-        {
-          action: "place",
-          target: expected,
-          expected_block: cell.expectedBlock,
-          pos,
-          properties: cell.properties,
-          ...(cell.signText ? { sign_text: cell.signText } : {}),
-        },
-        target,
-      );
-      localWorkOffered++;
+      if (cell.supported) {
+        readyLocalCells++;
+      } else if (hasScaffoldStock) {
+        overhangStockedCells++;
+      }
     }
   }
 
-  if (building.needsScaffoldAt && hasScaffoldBlockInInventory(view.inventoryCounts, reserve)) {
-    const targetPos = building.needsScaffoldAt;
-    add(
-      "construction",
-      "scaffold_up:" + coordinate(targetPos),
-      `Build temporary scaffold to reach upper layer @${coordinate(targetPos)}`,
-      { kind: "scaffold_up", target: targetPos },
-    );
-    localWorkOffered++;
-  }
+  const needsScaffoldCleanupOnly =
+    building.placed === building.total && building.scaffoldCount > 0;
+  const canClimbScaffold = Boolean(building.needsScaffoldAt && hasScaffoldStock);
+  const hasUnreservedBuildStock =
+    building.mode === "demolish" ||
+    (canClear && (building.clear > 0 || building.conflicts > 0)) ||
+    Object.keys(building.missing).some((mat) => available(mat) > 0);
+  const sectorTarget = building.nearestActionableCell ?? building.nearestUnloadedCell;
+  const hasDistantSector = Boolean(
+    sectorTarget &&
+      hasUnreservedBuildStock &&
+      (building.cells.length === 0 || point(view.position).distanceTo(sectorTarget) > 15),
+  );
+  const canAdvance =
+    readyLocalCells > 0 ||
+    overhangStockedCells > 0 ||
+    clearableLocalCells > 0 ||
+    canClimbScaffold ||
+    needsScaffoldCleanupOnly ||
+    (hasDistantSector && containerPrepOffered === 0);
 
-  if (
-    building.nextScaffoldClearCell &&
-    (building.placed === building.total || (localWorkOffered === 0 && !building.needsScaffoldAt))
-  ) {
-    const scaffoldPos = building.nextScaffoldClearCell;
-    add(
-      "construction",
-      "scaffold_clear:" + coordinate(scaffoldPos),
-      `Remove temporary scaffold @${coordinate(scaffoldPos)} (${building.scaffoldCount} left)`,
-      { kind: "scaffold_clear", target: scaffoldPos },
-    );
-    localWorkOffered++;
-  }
+  if (!canAdvance) return;
 
-  if (localWorkOffered === 0) {
-    if (building.nearestActionableCell) {
-      const dest = building.nearestActionableCell;
-      move(
-        "travel",
-        "build_move:" + coordinate(dest),
-        `Move to next construction sector @${coordinate(dest)}`,
-        { pos: dest, ref: null },
-      );
-    } else if (building.nearestUnloadedCell) {
-      const dest = building.nearestUnloadedCell;
-      move(
-        "travel",
-        "build_move:" + coordinate(dest),
-        `Move closer to load blueprint sector @${coordinate(dest)}`,
-        { pos: dest, ref: null },
-      );
-    }
-  }
+  const progressTag = `${building.placed}/${building.total}, ${building.pctDone}%`;
+  const phaseHint = needsScaffoldCleanupOnly
+    ? `dismantle ${building.scaffoldCount} remaining temporary scaffold(s)`
+    : canClimbScaffold && readyLocalCells === 0 && clearableLocalCells === 0
+      ? `climb temporary scaffold to y=${building.needsScaffoldAt!.y} and continue ${building.mode}`
+      : readyLocalCells > 0 || overhangStockedCells > 0 || clearableLocalCells > 0
+        ? `batch-${building.mode} next cluster (${readyLocalCells + clearableLocalCells} ready${overhangStockedCells > 0 ? `, +${overhangStockedCells} overhang auto-backed` : ""})`
+        : `move to next sector @${coordinate((building.nearestActionableCell ?? building.nearestUnloadedCell)!)} and continue ${building.mode}`;
+
+  const protectedCells = (params.protected ?? []) as import("vec3").Vec3[];
+  add(
+    "construction",
+    "build:advance",
+    `Advance ${building.name} (${progressTag}): ${phaseHint}`,
+    { kind: "build_advance", protectedCells, ...(params.once ? { maxOps: 1 } : {}) },
+    undefined,
+    false,
+    "assignment_primary",
+  );
 }
 
+/**
+ * Combines contiguous non-blueprint `mine` / free-form `place` actions into linear `row:*` runs.
+ * Skipped during active blueprint builds because `build:advance` handles multi-block bursts directly.
+ */
 export function offerRuns(ctx: MenuBuilderContext): void {
   const { view, actions, isActiveBuild, available, act } = ctx;
+  if (isActiveBuild) return;
+
   const MAX_RUN_LEN = 16;
   const rows = new Map<string, ActionChoice[]>();
 
@@ -278,77 +259,6 @@ export function offerRuns(ctx: MenuBuilderContext): void {
       );
       const choice = actions.get(id);
       if (choice) choice.continuation = run.slice(1);
-    }
-  }
-
-  // Reach-Sphere Rapid Batch Placement: during active construction, let Cerebellum rapid-place
-  // up to 24 stocked, supported blueprint cells currently inside the bot's legal 4.5m reach sphere
-  // in one high-throughput burst (5x-10x faster than single-row slow-turn stepping).
-  if (!isActiveBuild) return;
-  const reachableBuildChoices: ActionChoice[] = [];
-  for (const choice of actions.values()) {
-    if (
-      !choice.id.startsWith("place:") ||
-      choice.operation.kind !== "act" ||
-      choice.operation.params.action !== "place" ||
-      (choice.operation.params.sign_text && choice.operation.params.sign_text.length > 0) ||
-      choice.operation.params.target === "water_bucket" ||
-      choice.operation.params.target === "lava_bucket" ||
-      choice.operation.params.target === "powder_snow_bucket" ||
-      !choice.target
-    ) {
-      continue;
-    }
-    const cellPos = choice.target.pos;
-    if (cellPos.equals(view.position.floored())) continue;
-    if (cellPos.offset(0.5, 0.5, 0.5).distanceTo(view.position) <= 4.5) {
-      reachableBuildChoices.push(choice);
-    }
-  }
-  if (reachableBuildChoices.length < 2) return;
-  reachableBuildChoices.sort(
-    (a, b) =>
-      a.target!.pos.y - b.target!.pos.y ||
-      a.target!.pos.distanceTo(view.position) - b.target!.pos.distanceTo(view.position),
-  );
-  const budget = new Map<string, number>();
-  const batch: ActionChoice[] = [];
-  for (const c of reachableBuildChoices) {
-    if (batch.length >= 24) break;
-    if (c.operation.kind !== "act" || !c.operation.params.target) continue;
-    const mat = c.operation.params.target;
-    const remainingStock = budget.has(mat) ? budget.get(mat)! : Math.max(0, available(mat));
-    if (remainingStock <= 0) continue;
-    budget.set(mat, remainingStock - 1);
-    batch.push(c);
-  }
-  if (batch.length < 2) return;
-  // Only emit `build_sphere` when it strictly improves over a single-axis `row:`
-  // (spans >1 axis, mixes materials, or batches more cells than the longest single row).
-  const xs = new Set(batch.map((c) => c.target!.pos.x)).size;
-  const ys = new Set(batch.map((c) => c.target!.pos.y)).size;
-  const zs = new Set(batch.map((c) => c.target!.pos.z)).size;
-  const mats = new Set(
-    batch.map((c) => (c.operation.kind === "act" ? c.operation.params.target : "")),
-  ).size;
-  const spansMultiAxis = [xs > 1, ys > 1, zs > 1].filter(Boolean).length >= 2;
-  const longestRowLen = [...actions.values()]
-    .filter((c) => c.id.startsWith("row:") && c.continuation)
-    .reduce((max, c) => Math.max(max, 1 + (c.continuation?.length ?? 0)), 0);
-  if (spansMultiAxis || mats > 1 || batch.length > longestRowLen) {
-    const first = batch[0]!;
-    if (first.operation.kind === "act") {
-      const sphereId = `build_sphere:${batch.length}`;
-      act(
-        sphereId,
-        `Rapid-place ${batch.length} reachable blueprint blocks within 4.5m reach (bottom-up)`,
-        first.operation.params,
-        first.target,
-        false,
-        "assignment_primary",
-      );
-      const sphereChoice = actions.get(sphereId);
-      if (sphereChoice) sphereChoice.continuation = batch.slice(1);
     }
   }
 }

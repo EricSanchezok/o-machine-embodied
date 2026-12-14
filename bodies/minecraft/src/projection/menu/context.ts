@@ -60,8 +60,7 @@ export type Operation =
       target: Target;
     }
   | { kind: "hold" | "surface" | "escape" | "evade" | "nod" | "wave" }
-  | { kind: "scaffold_up"; target: Vec3 }
-  | { kind: "scaffold_clear"; target: Vec3 }
+  | { kind: "build_advance"; protectedCells?: readonly Vec3[]; maxOps?: number }
   | { kind: "act"; params: AtomicActionParams };
 
 export const TIER_ORDER: Readonly<Record<OptionPriorityTier, number>> = {
@@ -256,7 +255,7 @@ export function createMenuContext(
         ? operation.params.action
         : operation.kind === "move"
           ? operation.mode
-          : operation.kind === "scaffold_up" || operation.kind === "scaffold_clear"
+          : operation.kind === "build_advance"
             ? "place"
             : operation.kind;
     // Survival & immediate-aid options are NEVER stripped by `params.allowed` or `isActiveBuild`.
@@ -264,20 +263,23 @@ export function createMenuContext(
       isSurvivalOptionId(id) ||
       (id === "dismount" && hasDanger) ||
       SURVIVAL_ACTION_VERBS.has(verb);
-    // Construction mobility, self-scaffold cleanup, and supply restock/craft remain available
-    // during an active build revision unless explicitly disabled.
+    // Construction progress and supply restock/craft remain available during an active build.
+    const isBuildPrimaryOption = isActiveBuild && operation.kind === "build_advance";
     const isBuildSupportOption =
       isActiveBuild &&
-      (id.startsWith("build_move:") ||
-        operation.kind === "scaffold_up" ||
-        operation.kind === "scaffold_clear" ||
-        (params.allow_chest_restock !== false &&
-          neededMaterials.size > 0 &&
-          (id.startsWith("inspect:") ||
-            id.startsWith("take:") ||
-            id === "warehouse:restock")) ||
+      ((params.allow_chest_restock !== false &&
+        neededMaterials.size > 0 &&
+        (id.startsWith("inspect:") ||
+          id.startsWith("take:") ||
+          id === "warehouse:restock")) ||
         (neededMaterials.size > 0 && id.startsWith("craft:")));
-    if (allowed && !allowed.has(verb) && !isSurvivalOption && !isBuildSupportOption) {
+    if (
+      allowed &&
+      !allowed.has(verb) &&
+      !isSurvivalOption &&
+      !isBuildPrimaryOption &&
+      !isBuildSupportOption
+    ) {
       return;
     }
     const resolvedTier: OptionPriorityTier =
@@ -334,6 +336,10 @@ export function createMenuContext(
       if (building && ["place", "mine", "craft"].includes(action.action)) {
         choice.blueprintRevision = building.revision;
       }
+    } else if (operation.kind === "build_advance" && building) {
+      choice.blueprintRevision = building.revision;
+      choice.finishAssignment = params.once === true;
+      choice.once = params.once === true;
     }
     actions.set(id, choice);
     options.push({

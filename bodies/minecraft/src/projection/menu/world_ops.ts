@@ -62,6 +62,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     available,
     atSite,
     mutable,
+    actions,
     act,
     move,
   } = ctx;
@@ -82,10 +83,9 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     const hasDepositableInventory = Object.keys(view.inventoryCounts).some((n) => available(n) > 0);
     const wantWarehouseDeposit =
       hasDepositableInventory &&
-      (view.freeSlots <= 6 ||
-        Boolean(allowed?.has("chest")) ||
-        Boolean(site) ||
-        (!isActiveBuild && !item));
+      (isActiveBuild
+        ? view.freeSlots <= 2
+        : view.freeSlots <= 6 || Boolean(allowed?.has("chest")) || Boolean(site) || !item);
     if (wantWarehouseDeposit) {
       act(
         "warehouse:deposit_sorted",
@@ -179,8 +179,12 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     // Canonical door mode symmetry: `"open"` | `"closed"`.
     const mode = entry.open === undefined ? undefined : entry.open ? "closed" : "open";
     if (entry.category === "container") {
-      act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
       const remembered = view.containers.find((c) => pos.equals(c.pos));
+      const suppressIdleInspect =
+        isActiveBuild && !site && !allowed?.has("chest") && (Boolean(remembered) || neededMaterials.size === 0);
+      if (!suppressIdleInspect) {
+        act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
+      }
       // Targeted single-chest store ONLY when directive pins a specific item + exact site (zero M x N spam!).
       if (item && site && atSite(pos) && available(item) >= count) {
         act(
@@ -191,7 +195,10 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         );
       }
       const allowChestRestock = params.allow_chest_restock !== false;
+      const skipRedundantBuildTake =
+        isActiveBuild && !item && !site && !allowed?.has("chest") && actions.has("warehouse:restock");
       if (
+        !skipRedundantBuildTake &&
         (!isWarehouseScale || Boolean(item) || Boolean(site)) &&
         (allowChestRestock || allowed?.has("chest") || Boolean(item) || !isActiveBuild)
       ) {
@@ -203,7 +210,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
           const neededQty = neededMaterials.get(material);
           const takeCount =
             neededQty !== undefined && !params.once
-              ? Math.min(Math.max(1, neededQty), total, 64)
+              ? Math.min(Math.max(1, neededQty), total, 2304)
               : count;
           if (total < takeCount) continue;
           act(
@@ -222,7 +229,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       ) {
         continue;
       }
-      if (entry.category === "furnace") {
+      if (entry.category === "furnace" && (!isActiveBuild || Boolean(site) || allowed?.has("smelt"))) {
         if (!isWarehouseScale || Boolean(site)) {
           act(
             "check:" + key,
@@ -258,7 +265,12 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       const actionVerb =
         mode === "closed" ? "Close" : mode === "open" ? "Open" : "Interact with";
       // `craft:*` uses nearby crafting tables directly; furnaces use `batch_smelt`/`collect_all`.
+      // During active blueprint builds, suppress ambient door/bed/button/workstation clutter
+      // (pathfinder opens doors automatically along build routes).
+      const suppressBuildInteract =
+        isActiveBuild && !site && !allowed?.has("interact") && entry.kind === "block";
       if (
+        !suppressBuildInteract &&
         !(isActiveBuild && entry.target === "crafting_table" && !site) &&
         !(isWarehouseScale && entry.category === "furnace" && !site)
       ) {
@@ -312,7 +324,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     );
   });
   const isFarmScale = matureActionable.length >= 4 && !site;
-  if (matureActionable.length > 0 && !site) {
+  if (matureActionable.length > 0 && !site && (!ctx.isActiveBuild || matureActionable.some((c) => ctx.neededMaterials.has(c.name)))) {
     const firstCrop = matureActionable[0]!;
     const cropTypes = [...new Set(matureActionable.map((c) => c.name))].slice(0, 4).join(", ");
     act(
@@ -429,11 +441,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     if (available(name) <= 0) continue;
     const skipNoisyEquip =
       (ARROW_ITEM_NAMES.has(name) && name !== item) ||
-      (isActiveBuild &&
-        view.placeable.includes(name) &&
-        name !== item &&
-        !name.includes("torch") &&
-        !name.includes("lantern"));
+      (isActiveBuild && !hasDanger && name !== item);
     if (view.heldItem !== name && !skipNoisyEquip) {
       act("equip:" + name, "Hold " + name, { action: "equip", target: name });
     }
@@ -546,7 +554,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         ...Object.entries(recipe.ingredients).map(([ing, n]) => Math.floor(available(ing) / n)),
       );
       const targetBatches = Math.ceil(neededQty / Math.max(1, recipe.result_count));
-      batches = Math.max(1, Math.min(targetBatches, maxAffordable, 16));
+      batches = Math.max(1, Math.min(targetBatches, maxAffordable, 64));
     }
     act(
       "craft:" + recipe.item,

@@ -265,8 +265,8 @@ describe("hardening regressions", () => {
       rules: [],
       params: { build_revision: 1, allowed: ["place", "mine"] },
     });
-    // Conflict clearing is offered, and missing materials allow harvesting oak_log!
-    expect(menu.actions.has("clear:3,64,0")).toBe(true);
+    // Focused blueprint build:advance covers conflict clearing, and missing materials still allow harvesting oak_log!
+    expect(menu.actions.has("build:advance")).toBe(true);
     expect(menu.actions.has("mine:oak_log:7,64,0")).toBe(true);
 
     // Perception frame never leaks unserializable Set footprint or principles prose.

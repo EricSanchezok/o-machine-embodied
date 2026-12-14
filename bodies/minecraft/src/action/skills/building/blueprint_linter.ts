@@ -261,7 +261,9 @@ export function lintBlueprint(
     const queue: VoxelSpec[] = [];
     for (const v of plan.voxels) {
       if (isAirBlock(v.block)) continue;
-      let isAnchored = v.dy === minSolidY;
+      // Only treat `dy === minSolidY` as anchored automatically when offline (`!hasBlockAt`).
+      // In a live world, check actual 6-neighbor solid contact so overhanging eaves are detected accurately.
+      let isAnchored = !hasBlockAt && v.dy === minSolidY;
       if (!isAnchored && hasBlockAt) {
         for (const [nx, ny, nz] of NEIGHBORS_6) {
           if (cellMap.has(cellKey(v.dx + nx, v.dy + ny, v.dz + nz))) continue;
@@ -293,7 +295,7 @@ export function lintBlueprint(
     floatingCells = solidCells - anchored.size;
     if (floatingCells > 0) {
       warnings.push(
-        `${floatingCells} solid cell(s) are detached/floating from the base structure; verify supports or add pillars/scaffolding.`,
+        `${floatingCells} floating solid cell(s) have no direct 6-neighbor anchor to the live world (e.g. overhanging eaves or diagonal stair courses — the builder will auto-place temporary scaffold backing when scaffold blocks are carried, or anchor them explicitly).`,
       );
     }
   }

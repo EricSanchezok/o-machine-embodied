@@ -15,6 +15,7 @@ import {
   canHarvestBlockDynamic,
   isAirBlock,
   isHandOpenableTrapdoor,
+  isProtectedClearBlock,
 } from "../../../knowledge/blocks.js";
 import {
   CLIMBABLE_BLOCK_NAMES,
@@ -22,6 +23,7 @@ import {
   getBestTemporaryTraversalMaterial,
   isRawNaturalTerrainBlock,
   isSoftEntrapmentBlock,
+  isSuffocatingHeadBlock,
 } from "../../../knowledge/mobility.js";
 import { readInventory } from "../../../observation/read/inventory.js";
 import { detectSealedCavity } from "../../../observation/read/terrain_graph.js";
@@ -53,16 +55,49 @@ export async function escapeSuffocation(
   }
   const feet = bot.entity.position.floored();
   const head = feet.offset(0, 1, 0);
-  const targets = [head, feet]
-    .map((p) => bot.blockAt(p))
-    .filter((b): b is NonNullable<typeof b> => b !== null && isSoftEntrapmentBlock(b.name));
+  const headBlk = bot.blockAt(head);
+  const feetBlk = bot.blockAt(feet);
+  const softTargets = [headBlk, feetBlk].filter(
+    (b): b is NonNullable<typeof b> => b !== null && isSoftEntrapmentBlock(b.name),
+  );
 
-  if (targets.length === 0) {
-    return { ok: false, summary: "Avatar is not entangled in any soft suffocating block." };
+  if (softTargets.length === 0) {
+    // If genuinely suffocating inside a full opaque solid cube at head height (aligned 1:1 with
+    // `isSuffocatingHeadBlock`), first try stepping 1 block to open air; only break if sealed.
+    if (!headBlk || !isSuffocatingHeadBlock(headBlk.name, headBlk.boundingBox)) {
+      return { ok: false, summary: "Avatar is not suffocating or entangled." };
+    }
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ] as const) {
+      const adj = feet.offset(dx, 0, dz);
+      const af = bot.blockAt(adj);
+      const ah = bot.blockAt(adj.offset(0, 1, 0));
+      if (af?.boundingBox === "empty" && ah?.boundingBox === "empty") {
+        const stepped = await navigateToGoal(bot, new goals.GoalBlock(adj.x, adj.y, adj.z), {
+          timeoutMs: 1_500,
+          isCancelled: options.isCancelled,
+        });
+        if (stepped) {
+          options.markProgress?.();
+          return {
+            ok: true,
+            summary: `Stepped out of suffocating ${headBlk.name} to (${adj.x},${adj.y},${adj.z}).`,
+          };
+        }
+      }
+    }
+    if (isProtectedClearBlock(headBlk.name)) {
+      return { ok: false, summary: `Head overlaps protected block ${headBlk.name}; step aside manually.` };
+    }
+    softTargets.push(headBlk);
   }
 
   const cleared: string[] = [];
-  for (const blk of targets) {
+  for (const blk of softTargets) {
     if (options.isCancelled() || !bot.entity) break;
     try {
       await equipBestToolForBlock(bot, blk);

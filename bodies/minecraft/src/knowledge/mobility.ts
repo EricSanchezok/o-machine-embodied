@@ -233,6 +233,104 @@ export function isSoftEntrapmentBlock(blockName: string | null | undefined): boo
   return SOFT_ENTRAPMENT_BLOCK_NAMES.has(blockName) || blockName.endsWith("_leaves");
 }
 
+const NON_SUFFOCATING_PARTIAL_EXACT = new Set([
+  "iron_bars",
+  "chain",
+  "ladder",
+  "scaffolding",
+  "chest",
+  "trapped_chest",
+  "ender_chest",
+  "barrel",
+  "lantern",
+  "soul_lantern",
+  "torch",
+  "soul_torch",
+  "redstone_torch",
+  "lever",
+  "glass",
+  "tinted_glass",
+  "ice",
+  "packed_ice",
+  "blue_ice",
+  "frosted_ice",
+  "slime_block",
+  "honey_block",
+  "bamboo",
+  "bell",
+  "anvil",
+  "chipped_anvil",
+  "damaged_anvil",
+  "grindstone",
+  "stonecutter",
+  "lectern",
+  "composter",
+  "cauldron",
+  "water_cauldron",
+  "lava_cauldron",
+  "powder_snow_cauldron",
+  "hopper",
+  "brewing_stand",
+  "enchanting_table",
+  "campfire",
+  "soul_campfire",
+  "farmland",
+  "dirt_path",
+  "soul_sand",
+  "daylight_detector",
+  "end_rod",
+  "lightning_rod",
+  "flower_pot",
+  "cake",
+  "beacon",
+  "conduit",
+  "decorated_pot",
+]);
+
+const NON_SUFFOCATING_PARTIAL_SUFFIXES: readonly string[] = [
+  "_door",
+  "_trapdoor",
+  "_stairs",
+  "_slab",
+  "_fence",
+  "_fence_gate",
+  "_wall",
+  "_pane",
+  "_sign",
+  "_hanging_sign",
+  "_carpet",
+  "_bed",
+  "_button",
+  "_pressure_plate",
+  "_stained_glass",
+  "_glass_pane",
+  "_banner",
+  "_head",
+  "_skull",
+  "_candle",
+  "_anvil",
+  "_amethyst_bud",
+  "_amethyst_cluster",
+];
+
+/**
+ * True when `blockName` at the avatar's head cell actually causes Minecraft suffocation or
+ * entanglement — explicitly excluding doors, stairs, slabs, fences, panes, glass, and partial
+ * blocks that Mineflayer reports with `boundingBox === "block"` but NEVER suffocate a player.
+ * Shared 1:1 by `observation/read/self.ts` and `action/skills/mobility/entrapment.ts`.
+ */
+export function isSuffocatingHeadBlock(
+  blockName: string | null | undefined,
+  boundingBox?: string | null,
+): boolean {
+  if (!blockName) return false;
+  if (isSoftEntrapmentBlock(blockName)) return true;
+  if (boundingBox !== "block") return false;
+  if (NON_SUFFOCATING_PARTIAL_EXACT.has(blockName)) return false;
+  if (NON_SUFFOCATING_PARTIAL_SUFFIXES.some((s) => blockName.endsWith(s))) return false;
+  return true;
+}
+
 const RAW_NATURAL_TERRAIN_EXACT = new Set([
   "stone",
   "deepslate",

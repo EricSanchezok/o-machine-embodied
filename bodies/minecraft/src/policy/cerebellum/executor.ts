@@ -5,10 +5,7 @@ import { AmbientPresenceController } from "../../action/ambient.js";
 import { AttentionController, type ExplicitGazeTarget } from "../../action/attention.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
-import {
-  executeScaffoldClear,
-  executeScaffoldClimb,
-} from "../../action/skills/building/scaffolding.js";
+import { executeBlueprintAdvance } from "../../action/skills/building/builder_runner.js";
 import { escapeLava, executeGroupEvade } from "../../action/skills/combat/survival.js";
 import { moveContinuously, type MotionControls } from "../../action/skills/mobility/locomotion.js";
 import { buildDoorAwareMovements } from "../../action/skills/primitives/navigation.js";
@@ -340,39 +337,22 @@ export class CerebellumExecutor {
               this.attention.setActionLock(false);
             }
           }
-          case "scaffold_up": {
+          case "build_advance": {
             this.attention.setActionLock(true);
             try {
               const bp = runtime.blueprints;
-              if (!bp) return finish(false, "No active blueprint manager for scaffolding.");
-              const progress = runtime.store ? bp.evaluateProgress(bot, runtime.store) : null;
-              const outcome = await executeScaffoldClimb(bot, {
-                targetPos: operation.target,
-                solidBlueprintCells: bp.getSolidFootprint(),
-                scaffoldCells: bp.getScaffoldCells(),
-                blueprintMissing: progress?.missing,
-                reserve: runtime.reserve,
-                isCancelled,
-                markProgress,
-                onScaffoldChanged: () => {
-                  bp.invalidateSurveyCache();
-                  runtime.saveDesign?.();
-                },
-              });
-              return finish(outcome.ok, outcome.summary);
-            } finally {
-              this.attention.setActionLock(false);
-            }
-          }
-          case "scaffold_clear": {
-            this.attention.setActionLock(true);
-            try {
-              const bp = runtime.blueprints;
-              if (!bp) return finish(false, "No active blueprint manager for scaffold teardown.");
-              const outcome = await executeScaffoldClear(bot, {
-                scaffoldCells: bp.getScaffoldCells(),
-                targetPos: operation.target,
+              const store = runtime.store;
+              if (!bp || !store) {
+                return finish(false, "No active blueprint manager or observation store.");
+              }
+              const outcome = await executeBlueprintAdvance(bot, {
+                blueprints: bp,
+                store,
                 unreachable: runtime.unreachable,
+                reserve: runtime.reserve,
+                allowContainerDemolition: runtime.allowContainerDemolition,
+                protectedCells: operation.protectedCells,
+                ...(operation.maxOps !== undefined ? { maxOps: operation.maxOps } : {}),
                 isCancelled,
                 markProgress,
                 onScaffoldChanged: () => {

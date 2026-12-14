@@ -14,14 +14,17 @@ function isAlreadyAtPoint(
 }
 
 export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
-  const { view, site, destination, gaze, gazeChoices, act, move } = ctx;
+  const { view, site, destination, allowed, isActiveBuild, gaze, gazeChoices, act, move } = ctx;
+  const suppressOffTaskTravel = isActiveBuild && !allowed?.has("travel") && !destination;
 
   for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
     const pos = view.position.offset(dx * 8, 0, dz * 8);
-    move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
-      ref: null,
-      pos,
-    });
+    if (!suppressOffTaskTravel) {
+      move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
+        ref: null,
+        pos,
+      });
+    }
     const scenery = [...new Set(view.terrain[name]?.filter(Boolean))].join(", ");
     gazeChoices[name] = `Look ${name} · ${scenery} · ${view.headings[name] ?? "horizon"}`;
     // Store pure directional angles for compass gaze so walking past 8 m never triggers a 180° whip.
@@ -97,12 +100,14 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       { ref: null, pos: portal.pos },
     );
   }
-  for (const landmark of view.landmarks) {
-    if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
-    if (isAlreadyAtPoint(view.position, landmark.pos)) continue;
-    move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
-      ref: null,
-      pos: landmark.pos,
-    });
+  if (!suppressOffTaskTravel) {
+    for (const landmark of view.landmarks) {
+      if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
+      if (isAlreadyAtPoint(view.position, landmark.pos)) continue;
+      move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
+        ref: null,
+        pos: landmark.pos,
+      });
+    }
   }
 }

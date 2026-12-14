@@ -8,6 +8,7 @@ import {
   isBoatItemName,
   isSafeElytraFirework,
   isSoftEntrapmentBlock,
+  isSuffocatingHeadBlock,
   type VehicleControlKind,
 } from "../../knowledge/mobility.js";
 import type { ObservationStore } from "../record/store.js";
@@ -326,7 +327,7 @@ export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMo
     const headPos = bot.entity.position.offset(0, eyeHeight(bot), 0).floored();
     const headBlk = bot.blockAt(headPos);
     const feetBlk = bot.blockAt(feetPos);
-    if (headBlk && (isSoftEntrapmentBlock(headBlk.name) || headBlk.boundingBox === "block")) {
+    if (headBlk && isSuffocatingHeadBlock(headBlk.name, headBlk.boundingBox)) {
       blocked = true;
       blockName = headBlk.name;
       blockPos = headPos;
