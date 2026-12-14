@@ -195,8 +195,9 @@ export async function assemblePlanBatchesInWindow(
               return false;
             }
             returnSlot = src.slot;
+            const pickupSync = waitForWindowSlotSync(bot, window.id, slowMode ? 180 : 120);
             await clickFast(src.slot, 0, 0);
-            await delay(slowMode ? 30 : 15);
+            await pickupSync;
             if (!(await ensureCursorMatches(itemId))) {
               lastDepositFail = `pickup_mismatch src=${src.slot} cursor=${cursor()?.type ?? "null"} expect=${itemId}`;
               return false;
@@ -215,7 +216,13 @@ export async function assemblePlanBatchesInWindow(
       }
       if (cursor()) {
         const dest = returnSlot >= startSlot && !window.slots[returnSlot] ? returnSlot : window.slots.findIndex((s, i) => i >= startSlot && i < endSlot && !s);
-        if (dest >= startSlot) await clickFast(dest, 0, 0);
+        if (dest >= startSlot) {
+          // Await server `set_cursor_item(empty)` before picking up the next ingredient so an
+          // in-flight WAN empty-cursor echo from this putback can never wipe the next pickup!
+          const putbackSync = waitForWindowSlotSync(bot, window.id, slowMode ? 180 : 120);
+          await clickFast(dest, 0, 0);
+          await putbackSync;
+        }
       }
       return true;
     }
@@ -275,7 +282,11 @@ export async function assemblePlanBatchesInWindow(
             await clickFast(targetSlot, 1, 0);
             if (slowMode) await delay(25);
           }
-          if (cursor()) await clickFast(srcSlot, 0, 0);
+          if (cursor()) {
+            const putbackSync = waitForWindowSlotSync(bot, window.id, slowMode ? 180 : 120);
+            await clickFast(srcSlot, 0, 0);
+            await putbackSync;
+          }
         }
       }
       if ((window.slots[targetSlot]?.count ?? 0) < desiredQty) {
@@ -301,6 +312,7 @@ export async function assemblePlanBatchesInWindow(
 
   let craftedBatches = 0;
   let cursorRecoveries = 0;
+  let failed = false;
   try {
     check();
     if (window.selectedItem || window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
@@ -475,9 +487,20 @@ export async function assemblePlanBatchesInWindow(
       craftedBatches += actualBatches;
       markProgress?.();
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    // Always return any cursor item and 2x2 grid items on error/cancel so inventory never locks!
+    // Always return any cursor item and grid items on error/cancel, and resync the window on
+    // failure so Mineflayer's `closeWindow -> copyInventory` can never overwrite `bot.inventory`
+    // with stale optimistic empty slots!
+    if (failed) {
+      await syncWindowIfSupported();
+    }
     await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
+    if (failed) {
+      await syncWindowIfSupported();
+    }
   }
 
   return craftedBatches;

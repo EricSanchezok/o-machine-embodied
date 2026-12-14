@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it } from "vitest";
 
+import { assemblePlanBatchesInWindow } from "../src/action/skills/logistics/crafting_window.js";
 import { analyzeDigSafety } from "../src/action/skills/primitives/dig_safety.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { ObservationStore } from "../src/observation/record/store.js";
@@ -98,6 +99,106 @@ describe("Java 1.21.4 full-window inventory protocol compatibility", () => {
     client.emit("set_player_inventory", { slotId: 0, contents: { itemId: 304, itemCount: 16 } });
     expect((craftingWindow.slots[37] as { name?: string; count?: number })?.name).toBe("torch");
     expect((craftingWindow.slots[37] as { count?: number })?.count).toBe(16);
+  });
+
+  it("awaits WAN set_cursor_item putback echoes between ingredients so delayed empty-cursor packets never wipe the next pickup", async () => {
+    const client = new EventEmitter() as EventEmitter & {
+      write: (name: string, params: Record<string, unknown>) => void;
+    };
+    client.write = () => {};
+
+    type SlotItem = { type: number; count: number; name: string; stackSize: number; slot: number } | null;
+    const slots: SlotItem[] = new Array(46).fill(null);
+    slots[10] = { type: 35, count: 3, name: "cobblestone", stackSize: 64, slot: 10 };
+    slots[11] = { type: 879, count: 11, name: "stick", stackSize: 64, slot: 11 };
+
+    const win = {
+      id: 6,
+      type: "minecraft:crafting",
+      inventoryStart: 10,
+      inventoryEnd: 46,
+      selectedItem: null as SlotItem,
+      slots,
+      updateSlot(slot: number, item: SlotItem) {
+        this.slots[slot] = item;
+      },
+    };
+
+    const mockBot = {
+      _client: client,
+      inventory: win,
+      currentWindow: win,
+      registry: {
+        items: {
+          35: { name: "cobblestone", stackSize: 64 },
+          879: { name: "stick", stackSize: 64 },
+          854: { name: "stone_shovel", stackSize: 1 },
+        },
+      },
+      async clickWindow(slot: number, mouseButton: number, mode: number) {
+        if (mode === 1 && slot === 0) {
+          // Shift-click result slot -> consume 1 cobble + 2 sticks, output stone_shovel.
+          win.slots[0] = null;
+          win.slots[2] = null;
+          win.slots[5] = null;
+          win.slots[8] = null;
+          win.slots[12] = { type: 854, count: 1, name: "stone_shovel", stackSize: 1, slot: 12 };
+          setTimeout(() => client.emit("window_items", { windowId: 6, stateId: 9, items: [] }), 10);
+          return;
+        }
+        if (mode === 0 && mouseButton === 0) {
+          const cur = win.selectedItem;
+          const target = win.slots[slot];
+          win.slots[slot] = cur ? { ...cur, slot } : null;
+          win.selectedItem = target ? { ...target, slot: -1 } : null;
+          const echoed = win.selectedItem;
+          // Simulate Paper 1.21.4 WAN 25ms delayed `set_cursor_item` echo!
+          setTimeout(() => {
+            client.emit("set_cursor_item", {
+              contents: echoed
+                ? { itemId: echoed.type, itemCount: echoed.count }
+                : { itemCount: 0 },
+            });
+          }, 25);
+        } else if (mode === 0 && mouseButton === 1 && win.selectedItem) {
+          const cur = win.selectedItem;
+          const existing = win.slots[slot];
+          win.slots[slot] = existing
+            ? { ...existing, count: existing.count + 1 }
+            : { ...cur, count: 1, slot };
+          win.selectedItem = cur.count > 1 ? { ...cur, count: cur.count - 1 } : null;
+          if (win.slots[2]?.type === 35 && win.slots[5]?.type === 879 && win.slots[8]?.type === 879) {
+            win.slots[0] = { type: 854, count: 1, name: "stone_shovel", stackSize: 1, slot: 0 };
+          }
+        }
+      },
+    } as unknown as Bot;
+
+    installJava1214InventoryProtocolCompat(mockBot);
+
+    const crafted = await assemblePlanBatchesInWindow(
+      mockBot,
+      win as unknown as Bot["inventory"],
+      {
+        resultId: 854,
+        resultCount: 1,
+        requiresTable: true,
+        slotCandidates: [
+          { slot: 2, acceptableIds: [35] },
+          { slot: 5, acceptableIds: [879] },
+          { slot: 8, acceptableIds: [879] },
+        ],
+      },
+      1,
+      3,
+      () => false,
+    );
+
+    expect(crafted).toBe(1);
+    expect(win.slots[10]?.count).toBe(2); // 3 - 1 cobblestone intact!
+    expect(win.slots[11]?.count).toBe(9); // 11 - 2 sticks intact (never wiped to 0)!
+    expect(win.slots[12]?.name).toBe("stone_shovel");
+    expect(win.selectedItem).toBeNull();
   });
 });
 
