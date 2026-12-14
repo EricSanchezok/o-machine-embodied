@@ -198,7 +198,9 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       entry.distance_m > 3 &&
       (entry.kind === "entity" || !mutable(pos)) &&
       (!isWarehouseScale || entry.category !== "container") &&
-      (!isActiveBuild || (atSite(pos) && site)) &&
+      (!(isActiveBuild || isActiveGather) ||
+        (atSite(pos) && site) ||
+        (entry.kind === "entity" && ctx.targetDropMobs.has(entry.target))) &&
       (!dense || (atSite(pos) && site) || entry.kind === "entity")
     ) {
       move("approach", "approach:" + key, "Approach " + what, target);
@@ -270,7 +272,16 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       ) {
         continue;
       }
-      if (entry.category === "furnace" && (!isActiveBuild || Boolean(site) || allowed?.has("smelt"))) {
+      const needsSmeltedMaterial =
+        !isActiveGather ||
+        Boolean(site) ||
+        Boolean(allowed?.has("smelt")) ||
+        view.smeltableNow.some((s) => neededMaterials.has(s.output));
+      if (
+        entry.category === "furnace" &&
+        (!isActiveBuild || Boolean(site) || allowed?.has("smelt")) &&
+        needsSmeltedMaterial
+      ) {
         if (!isWarehouseScale || Boolean(site)) {
           act(
             "check:" + key,
@@ -457,7 +468,9 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       );
     }
     const seen = perMaterial.get(name) ?? 0;
-    if (seen >= 4 && !matchesTargetMaterial && !site && !cropSpec) {
+    const hasBatchMacro = offeredVeinTargets.has(name) || offeredTreeTargets.has(name);
+    const perMaterialCap = hasBatchMacro ? 2 : 4;
+    if (seen >= perMaterialCap && !site && !cropSpec) {
       continue;
     }
     perMaterial.set(name, seen + 1);

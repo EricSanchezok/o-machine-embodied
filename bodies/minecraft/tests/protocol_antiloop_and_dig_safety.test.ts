@@ -176,13 +176,26 @@ describe("Menu de-noising, gather focus, landmark hysteresis, and social emote c
   });
 
   it("focuses until.inventory gathering onto matching ore routes and caps ambient surface clutter", () => {
-    // Case A: iron_ore visible alongside lots of terracotta/coarse_dirt -> only iron_ore offered!
+    // Case A: 12 iron_ore blocks + nearby animals + nearby player + terracotta/coarse_dirt -> compact menu!
     const viewWithOre = buildView((bot) => {
-      bot.__setBlock(2, 64, 0, "iron_ore");
       for (let i = 0; i < 6; i++) {
+        bot.__setBlock(2 + i, 64, 0, "iron_ore");
+        bot.__setBlock(2 + i, 65, 0, "iron_ore");
         bot.__setBlock(2 + i, 63, 2, "terracotta");
         bot.__setBlock(2 + i, 63, 3, "coarse_dirt");
+        (bot.entities as Record<number, unknown>)[200 + i] = {
+          id: 200 + i,
+          name: "sheep",
+          type: "mob",
+          uuid: `sheep-${i}`,
+          position: new Vec3(5 + i, 64, 5),
+        };
       }
+      (bot.players as Record<string, unknown>)["Eric"] = {
+        username: "Eric",
+        uuid: "eric-uuid",
+        entity: { id: 5, name: "player", position: new Vec3(6, 64, 0) },
+      };
     });
     const oreMenu = buildDecisionMenu(viewWithOre, {
       directive_revision: 1,
@@ -191,8 +204,13 @@ describe("Menu de-noising, gather focus, landmark hysteresis, and social emote c
       params: { until: { inventory: { raw_iron: 16 } } },
     });
     const mineKeys = [...oreMenu.actions.keys()].filter((k) => k.startsWith("mine"));
-    expect(mineKeys.some((k) => k.includes("iron_ore"))).toBe(true);
+    const singleOreMineKeys = mineKeys.filter((k) => k.startsWith("mine:iron_ore:"));
+    expect(mineKeys.some((k) => k.startsWith("mine_vein:iron_ore:"))).toBe(true);
+    expect(singleOreMineKeys.length).toBeLessThanOrEqual(2);
     expect(mineKeys.some((k) => k.includes("terracotta") || k.includes("coarse_dirt"))).toBe(false);
+    expect([...oreMenu.actions.keys()].some((k) => k.startsWith("approach:e"))).toBe(false);
+    expect([...oreMenu.actions.keys()].some((k) => k.startsWith("give:Eric:"))).toBe(false);
+    expect(oreMenu.options.length).toBeLessThanOrEqual(25);
 
     // Case B: no iron_ore visible yet -> ambient non-matching mine options stay tightly capped (<= 6).
     const viewNoOre = buildView((bot) => {

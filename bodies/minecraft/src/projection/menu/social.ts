@@ -84,7 +84,13 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
     }
     move("approach", "approach:" + name, "Get within talking distance of " + name, target);
     move("away", "away:" + name, "Give " + name + " more space", target);
+    const suppressOffTaskGive =
+      (ctx.isActiveBuild || ctx.isActiveGather) &&
+      !params.partner &&
+      !ctx.allowed?.has("give") &&
+      !item;
     if (
+      !suppressOffTaskGive &&
       (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 2_000) &&
       (!params.partner || params.partner === name)
     ) {
