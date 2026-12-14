@@ -142,3 +142,174 @@ export function getWeatherState(bot: Bot | null | undefined): WeatherState {
     thunderState: Number(ext.thunderState ?? 0),
   };
 }
+
+export type AvatarPosture =
+  | "standing"
+  | "crouching"
+  | "swimming"
+  | "sleeping"
+  | "gliding"
+  | "spin_attack";
+
+export interface DecodedSelfPosture {
+  posture: AvatarPosture;
+  serverShiftDown: boolean;
+  serverCrouching: boolean;
+}
+
+/**
+ * Decodes server-authoritative self `pose` and `shared_flags` metadata into semantic posture.
+ * Keeps raw Minecraft protocol integers (`pose: 5`, `shared_flags: 2`) out of model-facing state.
+ */
+export function decodeSelfPosture(bot: Bot | null | undefined): DecodedSelfPosture {
+  const entity = bot?.entity as (Bot["entity"] & { metadata?: unknown[] }) | null | undefined;
+  if (!entity) {
+    return { posture: "standing", serverShiftDown: false, serverCrouching: false };
+  }
+  const meta: unknown[] = (entity.metadata as unknown[] | undefined) ?? [];
+  const metaKeys = bot?.registry?.entitiesByName?.player?.metadataKeys ?? [];
+  const poseIdx = metaKeys.indexOf("pose");
+  const flagsIdx = metaKeys.indexOf("shared_flags");
+  const poseRaw: unknown = poseIdx >= 0 ? meta[poseIdx] : undefined;
+  const sharedFlags = Number(meta[flagsIdx >= 0 ? flagsIdx : 0] ?? 0);
+  const serverShiftDown = (sharedFlags & 0x02) !== 0;
+
+  let posture: AvatarPosture = "standing";
+  if (poseRaw === 1 || poseRaw === "fall_flying") posture = "gliding";
+  else if (poseRaw === 2 || poseRaw === "sleeping") posture = "sleeping";
+  else if (poseRaw === 3 || poseRaw === "swimming") posture = "swimming";
+  else if (poseRaw === 4 || poseRaw === "spin_attack") posture = "spin_attack";
+  else if (poseRaw === 5 || poseRaw === "crouching" || poseRaw === "sneaking" || serverShiftDown) {
+    posture = "crouching";
+  }
+
+  return {
+    posture,
+    serverShiftDown,
+    serverCrouching: posture === "crouching" || serverShiftDown,
+  };
+}
+
+function queryFeatureFlag(bot: Bot, feature: string): boolean | undefined {
+  const fn = (bot as Bot & { supportFeature?: (name: string) => boolean }).supportFeature;
+  return typeof fn === "function" ? Boolean(fn.call(bot, feature)) : undefined;
+}
+
+/**
+ * Emits version-accurate Java sneak packets:
+ * - Minecraft `1.8..1.21.5` (`sneakUsesEntityAction=true`): sends `entity_action` (`0` start / `1` stop).
+ * - Minecraft `1.21.3+` (`newPlayerInputPacket=true`): sends `player_input { inputs: { shift } }`.
+ * On Java `1.21.3..1.21.5` (including Paper `1.21.4`), BOTH flags are true, fixing upstream
+ * Mineflayer 4.39's omission of `entity_action(0/1)`.
+ */
+export function emitSneakProtocolPackets(
+  bot: Bot | null | undefined,
+  sneaking: boolean,
+  options: { skipPlayerInput?: boolean } = {},
+): void {
+  if (!bot) return;
+  const usesEntityAction = queryFeatureFlag(bot, "sneakUsesEntityAction");
+  const usesNewPlayerInput = queryFeatureFlag(bot, "newPlayerInputPacket");
+
+  const shouldSendEntityAction =
+    usesEntityAction === true || (usesEntityAction === undefined && usesNewPlayerInput !== true);
+  const shouldSendPlayerInput =
+    !options.skipPlayerInput &&
+    (usesNewPlayerInput === true || usesNewPlayerInput === undefined);
+
+  if (shouldSendPlayerInput) {
+    try {
+      writeRawPacket(bot, "player_input", {
+        inputs: {
+          forward: Boolean(bot.controlState?.forward),
+          backward: Boolean(bot.controlState?.back),
+          left: Boolean(bot.controlState?.left),
+          right: Boolean(bot.controlState?.right),
+          jump: Boolean(bot.controlState?.jump),
+          shift: sneaking,
+          sprint: Boolean(bot.controlState?.sprint),
+        },
+      });
+    } catch {
+      // Ignore transient socket errors during disconnect/mock tests.
+    }
+  }
+
+  if (shouldSendEntityAction && bot.entity && typeof bot.entity.id === "number") {
+    try {
+      writeRawPacket(bot, "entity_action", {
+        entityId: bot.entity.id,
+        actionId: sneaking ? 0 : 1,
+        jumpBoost: 0,
+      });
+    } catch {
+      // Ignore transient socket errors during disconnect/mock tests.
+    }
+  }
+}
+
+const sneakCompatInstalled = new WeakSet<Bot>();
+const lastSneakDesyncHealAtMs = new WeakMap<Bot, number>();
+const SNEAK_DESYNC_HEAL_COOLDOWN_MS = 500;
+
+/**
+ * Installs a single-source Java 1.21.3–1.21.5 sneak-protocol compatibility wrapper on
+ * `bot.setControlState` so every sneak transition (including `clearControlStates()`, `nod`,
+ * interactable placement, and locomotion) emits `entity_action(0/1)` whenever the server
+ * expects `sneakUsesEntityAction` alongside `newPlayerInputPacket`.
+ */
+export function installSneakProtocolCompat(bot: Bot): void {
+  if (sneakCompatInstalled.has(bot) || typeof bot.setControlState !== "function") return;
+  sneakCompatInstalled.add(bot);
+
+  const originalSetControlState = bot.setControlState.bind(bot);
+  bot.setControlState = ((control, state) => {
+    const prevSneak = control === "sneak" ? Boolean(bot.controlState?.sneak) : false;
+    originalSetControlState(control, state);
+    if (
+      control === "sneak" &&
+      prevSneak !== state &&
+      queryFeatureFlag(bot, "newPlayerInputPacket") === true &&
+      queryFeatureFlag(bot, "sneakUsesEntityAction") === true
+    ) {
+      // Mineflayer 4.39 already sent `player_input`; emit only the omitted `entity_action(0/1)`.
+      emitSneakProtocolPackets(bot, state, { skipPlayerInput: true });
+    }
+  }) as Bot["setControlState"];
+}
+
+/**
+ * Unconditionally clears local `sneak` state AND transmits server stop-sneaking packets even if
+ * `bot.controlState.sneak` was already `false` (essential after `use_entity { sneaking: true }`).
+ */
+export function forceReleaseSneak(bot: Bot | null | undefined): void {
+  if (!bot) return;
+  const wasSneaking = Boolean(bot.controlState?.sneak);
+  try {
+    bot.setControlState("sneak", false);
+  } catch {
+    // Ignore control errors during disconnect/mocks.
+  }
+  if (!wasSneaking || !sneakCompatInstalled.has(bot)) {
+    emitSneakProtocolPackets(bot, false);
+  }
+}
+
+/**
+ * Deterministically heals server-vs-client sneak desync: if the server's `shared_flags` reports
+ * shift-key-down (`0x02`) while the client is dismounted and `bot.controlState.sneak === false`,
+ * transmits `stop_sneaking` (rate-limited to 500ms). Deliberately ignores low-ceiling physical
+ * crouch (`pose === 5` with `shared_flags & 0x02 === 0`).
+ */
+export function reconcileServerSneakDesync(
+  bot: Bot | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!bot?.entity || getMountedVehicle(bot) || bot.controlState?.sneak) return false;
+  if (!decodeSelfPosture(bot).serverShiftDown) return false;
+  const lastHeal = lastSneakDesyncHealAtMs.get(bot) ?? 0;
+  if (nowMs - lastHeal < SNEAK_DESYNC_HEAL_COOLDOWN_MS) return false;
+  lastSneakDesyncHealAtMs.set(bot, nowMs);
+  emitSneakProtocolPackets(bot, false);
+  return true;
+}

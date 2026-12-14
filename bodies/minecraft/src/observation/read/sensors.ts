@@ -37,6 +37,11 @@ import { getBlockProperties } from "../../shared/mineflayer_ext.js";
 import { extractEntityDisplayName } from "../decode/entities.js";
 import { extractItemRichInfo, type ItemRichInfo } from "../decode/items.js";
 import type { ObservationStore } from "../record/store.js";
+import {
+  extractNearbyPortalsFromHits,
+  type NearbyPortalInfo,
+  scanNeighborhoodSectionsFast,
+} from "./chunk_scanner.js";
 
 export interface NearbyDropInfo {
   ref: string | null;
@@ -88,6 +93,7 @@ export interface CachedNeighborhoodScan {
   structures: NearbyStructuresSummary;
   matureCrops: Array<{ pos: Vec3; ref: string | null; name: string }>;
   harvestableBlocks: HarvestableBlockFact[];
+  nearbyPortals: NearbyPortalInfo[];
   waterNearby: boolean;
   flowersNearby: boolean;
   lavaNearby: boolean;
@@ -215,34 +221,16 @@ export function detectBiomeName(bot: Bot, position: Vec3, store?: ObservationSto
   return getMinecraftRegistry(bot).biomes[id]?.name ?? "unknown";
 }
 
-function findMatureCrops(bot: Bot, maxDistance = 18): Vec3[] {
+function findMatureCrops(bot: Bot, store: ObservationStore, maxDistance = 18) {
   if (!bot.entity) return [];
   try {
-    const registry = getMinecraftRegistry(bot);
-    const tables = getRegistryBlockIdTables(registry);
+    const tables = getRegistryBlockIdTables(getMinecraftRegistry(bot));
     const candidatePositions = bot.findBlocks({
       matching: tables.cropIds,
       maxDistance,
       count: 64,
     });
-    const maturePositions: Vec3[] = [];
-    for (const position of candidatePositions) {
-      const block = bot.blockAt(position);
-      if (!block) continue;
-      const spec = getCropSpec(block.name);
-      if (!spec) continue;
-      if (spec.family === "stalk_preserve_base") {
-        const anchorOff = spec.preserveAnchor === "top" ? 1 : -1;
-        const anchor = bot.blockAt(position.offset(0, anchorOff, 0));
-        if (!anchor || anchor.name !== block.name) continue;
-        maturePositions.push(position.clone());
-        continue;
-      }
-      if (isCropStateMature(block.name, getBlockProperties(block), registry, block.metadata)) {
-        maturePositions.push(position.clone());
-      }
-    }
-    return maturePositions;
+    return decodeMatureCropPositions(bot, store, candidatePositions);
   } catch {
     return [];
   }
@@ -299,45 +287,12 @@ function scanInteractableBlocks(
   tables: RegistryBlockIdTables,
   maxDistance = 18,
 ): NearbyInteractable[] {
-  const origin = bot.entity.position;
-  const instances: NearbyInteractable[] = [];
   const blockPositions = bot.findBlocks({
     matching: tables.interactableIds,
     maxDistance,
     count: 384,
   });
-
-  for (const position of blockPositions) {
-    const block = bot.blockAt(position);
-    if (!block) continue;
-    const category = classifyInteractableBlock(block.name);
-    if (!category) continue;
-    const distanceMeters = Number(position.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1));
-
-    const properties = getBlockProperties(block);
-    const record: NearbyInteractable = {
-      ref: store.blockRef(position),
-      target: block.name,
-      kind: "block",
-      category,
-      distance_m: distanceMeters,
-      pos: { x: position.x, y: position.y, z: position.z },
-    };
-    if (isDoorLikeBlock(block.name) && typeof properties["open"] === "boolean") {
-      record.open = properties["open"];
-    }
-    if (isContainerBlock(block.name)) {
-      const remembered = store.worldRecord.getContainerAt(position);
-      if (remembered) {
-        record.known_items_count = Object.values(remembered.items).reduce(
-          (sum, count) => sum + count,
-          0,
-        );
-      }
-    }
-    instances.push(record);
-  }
-  return instances;
+  return decodeInteractablePositions(bot, store, blockPositions);
 }
 
 export function scanInteractableEntities(
@@ -429,6 +384,78 @@ function scanNearbyStructuresSummary(bot: Bot): NearbyStructuresSummary {
     maxDistance: 22,
     count: 64,
   });
+  return summarizeBuiltPositions(bot, positions);
+}
+
+function readHarvestableBlocks(
+  bot: Bot,
+  store: ObservationStore,
+  carriedItems?: readonly { type?: number; name?: string }[],
+): HarvestableBlockFact[] {
+  const tables = getRegistryBlockIdTables(getMinecraftRegistry(bot));
+  const specialIds = tables.allSpecialHarvestMeta
+    .filter(({ name }) => canHarvestBlockDynamic(bot, name, carriedItems))
+    .map(({ id }) => id);
+  const generalIds = tables.allGeneralHarvestMeta
+    .filter(({ name }) => canHarvestBlockDynamic(bot, name, carriedItems))
+    .map(({ id }) => id);
+
+  const special =
+    specialIds.length > 0
+      ? bot.findBlocks({ matching: specialIds, maxDistance: 24, count: 96 })
+      : [];
+  const positions =
+    generalIds.length > 0
+      ? bot.findBlocks({ matching: generalIds, maxDistance: 24, count: 140 })
+      : [];
+  return decodeHarvestablePositions(bot, store, special, positions);
+}
+
+const NEIGHBORHOOD_CACHE_MAX_MOVE_M = 3.0;
+const NEIGHBORHOOD_CACHE_TTL_MS = 2_500;
+const NEIGHBORHOOD_DIRTY_COALESCE_MS = 250;
+
+function decodeInteractablePositions(
+  bot: Bot,
+  store: ObservationStore,
+  positions: readonly Vec3[],
+): NearbyInteractable[] {
+  const origin = bot.entity.position;
+  const instances: NearbyInteractable[] = [];
+  for (const position of positions) {
+    const block = bot.blockAt(position);
+    if (!block) continue;
+    const category = classifyInteractableBlock(block.name);
+    if (!category) continue;
+    const distanceMeters = Number(position.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1));
+
+    const properties = getBlockProperties(block);
+    const record: NearbyInteractable = {
+      ref: store.blockRef(position),
+      target: block.name,
+      kind: "block",
+      category,
+      distance_m: distanceMeters,
+      pos: { x: position.x, y: position.y, z: position.z },
+    };
+    if (isDoorLikeBlock(block.name) && typeof properties["open"] === "boolean") {
+      record.open = properties["open"];
+    }
+    if (isContainerBlock(block.name)) {
+      const remembered = store.worldRecord.getContainerAt(position);
+      if (remembered) {
+        record.known_items_count = Object.values(remembered.items).reduce(
+          (sum, count) => sum + count,
+          0,
+        );
+      }
+    }
+    instances.push(record);
+  }
+  return instances;
+}
+
+function summarizeBuiltPositions(bot: Bot, positions: readonly Vec3[]): NearbyStructuresSummary {
   if (positions.length === 0) {
     return { built_block_count: 0, center: null, highlights: [] };
   }
@@ -459,35 +486,43 @@ function scanNearbyStructuresSummary(bot: Bot): NearbyStructuresSummary {
   };
 }
 
-function readHarvestableBlocks(
+function decodeMatureCropPositions(
   bot: Bot,
   store: ObservationStore,
-  carriedItems?: readonly { type?: number; name?: string }[],
+  candidatePositions: readonly Vec3[],
+): Array<{ pos: Vec3; ref: string | null; name: string }> {
+  const registry = getMinecraftRegistry(bot);
+  const mature: Array<{ pos: Vec3; ref: string | null; name: string }> = [];
+  for (const position of candidatePositions) {
+    const block = bot.blockAt(position);
+    if (!block) continue;
+    const spec = getCropSpec(block.name);
+    if (!spec) continue;
+    if (spec.family === "stalk_preserve_base") {
+      const anchorOff = spec.preserveAnchor === "top" ? 1 : -1;
+      const anchor = bot.blockAt(position.offset(0, anchorOff, 0));
+      if (!anchor || anchor.name !== block.name) continue;
+      mature.push({ pos: position.clone(), ref: store.blockRef(position), name: block.name });
+      continue;
+    }
+    if (isCropStateMature(block.name, getBlockProperties(block), registry, block.metadata)) {
+      mature.push({ pos: position.clone(), ref: store.blockRef(position), name: block.name });
+    }
+  }
+  return mature;
+}
+
+function decodeHarvestablePositions(
+  bot: Bot,
+  store: ObservationStore,
+  special: readonly Vec3[],
+  general: readonly Vec3[],
 ): HarvestableBlockFact[] {
   const origin = bot.entity.position;
-  const registry = getMinecraftRegistry(bot);
-  const tables = getRegistryBlockIdTables(registry);
-
-  const specialIds = tables.allSpecialHarvestMeta
-    .filter(({ name }) => canHarvestBlockDynamic(bot, name, carriedItems))
-    .map(({ id }) => id);
-  const generalIds = tables.allGeneralHarvestMeta
-    .filter(({ name }) => canHarvestBlockDynamic(bot, name, carriedItems))
-    .map(({ id }) => id);
-
-  const special =
-    specialIds.length > 0
-      ? bot.findBlocks({ matching: specialIds, maxDistance: 24, count: 96 })
-      : [];
-  const positions =
-    generalIds.length > 0
-      ? bot.findBlocks({ matching: generalIds, maxDistance: 24, count: 140 })
-      : [];
-
   const resources: HarvestableBlockFact[] = [];
   const seen = new Set<string>();
-  for (const position of [...special, ...positions]) {
-    const key = position.toString();
+  for (const position of [...special, ...general]) {
+    const key = `${position.x},${position.y},${position.z}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const block = bot.blockAt(position);
@@ -503,17 +538,83 @@ function readHarvestableBlocks(
   return resources;
 }
 
+/** Immediate O(1) <=3m lava check so cached frames never lag when stepping beside lava. */
+function hasImmediateLavaNearFeet(bot: Bot): boolean {
+  if (!bot.entity) return false;
+  const feet = bot.entity.position.floored();
+  for (let dx = -3; dx <= 3; dx++) {
+    for (let dz = -3; dz <= 3; dz++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const blk = bot.blockAt(feet.offset(dx, dy, dz));
+        if (blk?.name === "lava") return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Fast (<0.05ms) live refresh of cached neighborhood hits: recomputes distances, prunes mined air cells, and checks immediate lava. */
+function refreshCachedNeighborhood(
+  bot: Bot,
+  store: ObservationStore,
+  cached: CachedNeighborhoodScan,
+): CachedNeighborhoodScan {
+  const origin = bot.entity.position;
+  const blockInteractables: NearbyInteractable[] = [];
+  for (const entry of cached.blockInteractables) {
+    const pos = new Vec3(entry.pos.x, entry.pos.y, entry.pos.z);
+    const live = bot.blockAt(pos);
+    if (!live || live.name !== entry.target) continue;
+    const updated: NearbyInteractable = {
+      ...entry,
+      ref: store.blockRef(pos),
+      distance_m: Number(pos.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1)),
+    };
+    if (isDoorLikeBlock(live.name)) {
+      const openProp = getBlockProperties(live)["open"];
+      if (typeof openProp === "boolean") updated.open = openProp;
+    }
+    blockInteractables.push(updated);
+  }
+
+  const harvestableBlocks: HarvestableBlockFact[] = [];
+  for (const h of cached.harvestableBlocks) {
+    const live = bot.blockAt(h.pos);
+    if (!live || live.name !== h.name) continue;
+    harvestableBlocks.push({
+      ...h,
+      ref: store.blockRef(h.pos),
+      distance_m: Number(h.pos.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1)),
+    });
+  }
+
+  const matureCrops = cached.matureCrops.filter((c) => bot.blockAt(c.pos)?.name === c.name);
+  const nearbyPortals = cached.nearbyPortals.map((p) => ({
+    ...p,
+    distance_m: Number(p.pos.distanceTo(origin).toFixed(1)),
+  }));
+
+  return {
+    ...cached,
+    blockInteractables,
+    harvestableBlocks,
+    matureCrops,
+    nearbyPortals,
+    lavaNearby: cached.lavaNearby || hasImmediateLavaNearFeet(bot),
+  };
+}
+
 /**
- * Unified cached spatial block scan keyed by `(feetCell, blockVersion, harvestToolSignature)`.
- * Uses numeric block ID arrays for O(1) chunk-section palette skipping and reuses results
- * across ticks whenever the bot has not moved >=1 block and no chunk/block/tool changed.
+ * Unified single-pass cached spatial neighborhood & portal scan with 3.0m spatial hysteresis,
+ * 2.5s TTL, and 250ms local dirty-burst coalescing. Uses zero-allocation `prismarine-chunk`
+ * section/palette bitmasks on real worlds and falls back cleanly to `bot.findBlocks` on mock bots.
  */
 export function scanNeighborhoodCached(
   bot: Bot,
   store: ObservationStore,
   carriedItems: readonly ItemRichInfo[],
 ): CachedNeighborhoodScan {
-  const feet = bot.entity.position.floored();
+  const here = bot.entity.position;
   const toolSig = carriedItems
     .filter(
       (i) =>
@@ -527,52 +628,109 @@ export function scanNeighborhoodCached(
     .map((i) => i.name)
     .sort()
     .join(",");
-  const cacheKey = `${store.connection}:${store.world}:${feet.x},${feet.y},${feet.z}:${store.blockVersion}:${toolSig}`;
   const nowMs = Date.now();
   const useCache = store.connection > 0;
+  const prev = store.neighborhoodCache;
   if (
     useCache &&
-    store.neighborhoodCache &&
-    store.neighborhoodCache.key === cacheKey &&
-    nowMs - store.neighborhoodCache.atMs <= 1_000
+    prev &&
+    prev.connection === store.connection &&
+    prev.world === store.world &&
+    prev.toolSig === toolSig &&
+    prev.origin.distanceTo(here) < NEIGHBORHOOD_CACHE_MAX_MOVE_M &&
+    nowMs - prev.atMs <= NEIGHBORHOOD_CACHE_TTL_MS &&
+    (prev.localBlockVersion === store.localBlockVersion ||
+      nowMs - prev.atMs < NEIGHBORHOOD_DIRTY_COALESCE_MS)
   ) {
-    return store.neighborhoodCache.data as CachedNeighborhoodScan;
+    return refreshCachedNeighborhood(bot, store, prev.data as CachedNeighborhoodScan);
   }
 
-  const registry = getMinecraftRegistry(bot);
-  const tables = getRegistryBlockIdTables(registry);
-  const blockInteractables = scanInteractableBlocks(bot, store, tables, 18);
-  const structures = scanNearbyStructuresSummary(bot);
-  const cropPositions = findMatureCrops(bot, 18);
-  const matureCrops = cropPositions
-    .map((pos) => {
-      const blk = bot.blockAt(pos);
-      if (!blk) return null;
-      return { pos, ref: store.blockRef(pos), name: blk.name };
-    })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-  const harvestableBlocks = readHarvestableBlocks(bot, store, carriedItems);
-  const waterNearby =
-    tables.waterIds.length > 0 &&
-    Boolean(bot.findBlock({ matching: tables.waterIds, maxDistance: 16 }));
-  const flowersNearby =
-    tables.flowerIds.length > 0 &&
-    Boolean(bot.findBlock({ matching: tables.flowerIds, maxDistance: 14 }));
-  const lavaNearby =
-    tables.lavaIds.length > 0 &&
-    Boolean(bot.findBlock({ matching: tables.lavaIds, maxDistance: 8 }));
+  const fastHits = scanNeighborhoodSectionsFast(bot, toolSig, carriedItems);
+  let data: CachedNeighborhoodScan;
+  if (fastHits) {
+    const portalActiveHits = fastHits.portalPositions
+      .map((pos) => {
+        const blk = bot.blockAt(pos);
+        return blk ? { name: blk.name, pos } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    data = {
+      blockInteractables: decodeInteractablePositions(bot, store, fastHits.interactablePositions),
+      structures: summarizeBuiltPositions(bot, fastHits.builtPositions),
+      matureCrops: decodeMatureCropPositions(bot, store, fastHits.cropPositions),
+      harvestableBlocks: decodeHarvestablePositions(
+        bot,
+        store,
+        fastHits.specialHarvestPositions,
+        fastHits.generalHarvestPositions,
+      ),
+      nearbyPortals: extractNearbyPortalsFromHits(
+        bot,
+        portalActiveHits,
+        fastHits.obsidianPositions,
+        here,
+      ),
+      waterNearby: fastHits.waterNearby,
+      flowersNearby: fastHits.flowersNearby,
+      lavaNearby: fastHits.lavaNearby || hasImmediateLavaNearFeet(bot),
+    };
+  } else {
+    // Lightweight unit-test mock fallback when `bot.world.getColumn` sections do not exist.
+    const registry = getMinecraftRegistry(bot);
+    const tables = getRegistryBlockIdTables(registry);
+    const blockInteractables = scanInteractableBlocks(bot, store, tables, 18);
+    const structures = scanNearbyStructuresSummary(bot);
+    const matureCrops = findMatureCrops(bot, store, 18);
+    const harvestableBlocks = readHarvestableBlocks(bot, store, carriedItems);
+    const waterNearby =
+      tables.waterIds.length > 0 &&
+      Boolean(bot.findBlock({ matching: tables.waterIds, maxDistance: 16 }));
+    const flowersNearby =
+      tables.flowerIds.length > 0 &&
+      Boolean(bot.findBlock({ matching: tables.flowerIds, maxDistance: 14 }));
+    const lavaNearby =
+      (tables.lavaIds.length > 0 &&
+        Boolean(bot.findBlock({ matching: tables.lavaIds, maxDistance: 8 }))) ||
+      hasImmediateLavaNearFeet(bot);
+    const portalIds = ["nether_portal", "end_portal", "end_gateway"]
+      .map((n) => registry.blocksByName[n]?.id)
+      .filter((id): id is number => typeof id === "number");
+    const obsidianId = registry.blocksByName["obsidian"]?.id;
+    const portalRaw =
+      portalIds.length > 0 ? bot.findBlocks({ matching: portalIds, maxDistance: 22, count: 24 }) : [];
+    const portalActiveHits = portalRaw
+      .map((pos) => {
+        const blk = bot.blockAt(pos);
+        return blk ? { name: blk.name, pos } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    const obsidianRaw =
+      typeof obsidianId === "number"
+        ? bot.findBlocks({ matching: [obsidianId], maxDistance: 20, count: 80 })
+        : [];
+    const nearbyPortals = extractNearbyPortalsFromHits(bot, portalActiveHits, obsidianRaw, here);
+    data = {
+      blockInteractables,
+      structures,
+      matureCrops,
+      harvestableBlocks,
+      nearbyPortals,
+      waterNearby,
+      flowersNearby,
+      lavaNearby,
+    };
+  }
 
-  const data: CachedNeighborhoodScan = {
-    blockInteractables,
-    structures,
-    matureCrops,
-    harvestableBlocks,
-    waterNearby,
-    flowersNearby,
-    lavaNearby,
-  };
   if (useCache) {
-    store.neighborhoodCache = { key: cacheKey, atMs: nowMs, data };
+    store.neighborhoodCache = {
+      connection: store.connection,
+      world: store.world,
+      toolSig,
+      localBlockVersion: store.localBlockVersion,
+      origin: here.clone(),
+      atMs: nowMs,
+      data,
+    };
   }
   return data;
 }

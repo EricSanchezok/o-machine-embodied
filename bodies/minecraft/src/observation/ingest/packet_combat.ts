@@ -9,6 +9,7 @@ import { Vec3 } from "vec3";
 import { isHostileMob, PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { classifySoundEvent } from "../../knowledge/sounds.js";
+import { reconcileServerSneakDesync } from "../../shared/mineflayer_ext.js";
 import { extractComponentPlainText } from "../decode/text.js";
 import type { EntityCombatMeta } from "../record/combat_telemetry.js";
 import type { ObservationStore, SalientStimulus } from "../record/store.js";
@@ -29,6 +30,8 @@ export function handleEntityMetadataPacket(
     const keys = bot.registry.entitiesByName.player?.metadataKeys;
     const airKey = keys?.indexOf("air_supply") ?? -1;
     const poseKey = keys?.indexOf("pose") ?? -1;
+    const flagsKey = keys?.indexOf("shared_flags") ?? 0;
+    let sawSelfPostureOrFlags = false;
     for (const entry of packet.metadata) {
       if (entry.key === airKey && airKey >= 0) {
         store.previousAir =
@@ -42,7 +45,15 @@ export function handleEntityMetadataPacket(
             }
           : null;
       }
-      if (entry.key === poseKey || entry.key === airKey) callbacks.onSelfUpdate?.();
+      if (entry.key === poseKey || entry.key === flagsKey) sawSelfPostureOrFlags = true;
+      if (entry.key === poseKey || entry.key === airKey || entry.key === flagsKey) {
+        callbacks.onSelfUpdate?.();
+      }
+    }
+    if (sawSelfPostureOrFlags) {
+      queueMicrotask(() => {
+        reconcileServerSneakDesync(bot);
+      });
     }
     return;
   }

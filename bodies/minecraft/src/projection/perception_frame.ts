@@ -293,6 +293,8 @@ function formatWorldSnapshotToFrame(
       velocity: view.velocity,
       movement: metadata.movement,
       controls: view.controls,
+      posture: view.posture,
+      ...(view.serverCrouching ? { server_crouching: true } : {}),
       look_angles_radians: view.viewAngles,
       window: view.window,
       is_sleeping: Boolean(view.isSleeping),

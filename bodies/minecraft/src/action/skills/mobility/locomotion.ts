@@ -48,7 +48,7 @@ export interface MotionControls {
 
 const MOVEMENT_HAZARDS = new Set<string>([...HAZARD_BLOCK_NAMES, "farmland"]);
 const SPRINT_JUMP_INTERVAL_MS = 850;
-const PATH_REPLAN_BUDGET_MS = 55;
+const PATH_REPLAN_BUDGET_MS = 20;
 const PATH_DEVIATION_REPLAN_M = 1.8;
 const PATH_GOAL_SHIFT_REPLAN_M = 1.5;
 const PATH_GOAL_REPLAN_MIN_INTERVAL_MS = 320;

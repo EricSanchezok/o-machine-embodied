@@ -38,7 +38,7 @@ import {
   type DecodedStatusEffect,
   type SelfMobilityState,
 } from "./self.js";
-import { findNearbyPortals, type NearbyPortalInfo } from "./terrain_graph.js";
+import type { NearbyPortalInfo } from "./chunk_scanner.js";
 import { findBestPickaxeInfo, findBestWeaponName, readInventory } from "./inventory.js";
 import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
 import {
@@ -66,7 +66,11 @@ import {
   type NearbyPlayerFact,
 } from "./threats.js";
 import { getCompassDirectionFromDelta } from "../../shared/coords.js";
-import { getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
+import {
+  type AvatarPosture,
+  decodeSelfPosture,
+  getEntityPhysicsFlags,
+} from "../../shared/mineflayer_ext.js";
 
 export interface WorldSnapshotInput {
   sequence: number;
@@ -91,6 +95,8 @@ export interface ConnectedWorldSnapshot {
   compassBlocks: ReturnType<typeof readCompassBlocks>;
   terrain: ReturnType<typeof readLocalTerrain>;
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
+  posture: AvatarPosture;
+  serverCrouching: boolean;
   viewAngles: { yaw: number; pitch: number };
   steadyViewMs: number | null;
   harvestableBlocks: HarvestableBlockFact[];
@@ -328,7 +334,6 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const hasWaterBucket = (inventoryCounts["water_bucket"] ?? 0) > 0 || offhandItem === "water_bucket";
   const mobility = readSelfMobilityState(bot, input.store);
   const mountedVehicle = mobility.mounted?.name ?? null;
-  const nearbyPortals = findNearbyPortals(bot, 22);
 
   const hostiles = findNearestHostiles(bot, 24, input.store);
   for (const hostile of hostiles) {
@@ -372,8 +377,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     };
   }
 
-  // Single cached numeric-ID spatial scan shared across interactables, structures, crops, resources, and hazards.
+  // Single-pass zero-alloc cached spatial scan shared across interactables, structures, crops, resources, portals, and hazards.
   const neighborhood = scanNeighborhoodCached(bot, input.store, carried);
+  const nearbyPortals = neighborhood.nearbyPortals;
   const interactables: NearbyInteractable[] = [
     ...neighborhood.blockInteractables,
     ...scanInteractableEntities(bot, input.store, 14),
@@ -446,6 +452,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     itemTags: input.store.getItemTags(registry),
   }).results;
 
+  const selfPosture = decodeSelfPosture(bot);
   return {
     connected: true,
     sequence: input.sequence,
@@ -474,6 +481,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       jumping: !!bot.controlState?.jump,
       grounded: bot.entity.onGround,
     },
+    posture: selfPosture.posture,
+    serverCrouching: selfPosture.serverCrouching,
     steadyViewMs: input.store.viewAnchor
       ? Math.max(0, nowMs - input.store.viewAnchor.sinceMs)
       : null,

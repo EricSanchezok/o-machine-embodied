@@ -70,6 +70,7 @@ export interface ResolvedHeadTarget {
 
 const SPEECH_LISTENING_BEAT_MS = 650;
 const MAX_OFF_AXIS_GLANCE_WHILE_WALKING_MS = 950;
+const EXPLICIT_GAZE_CORNER_YIELD_RAD = 1.05;
 const COMPANION_CHECKIN_MIN_MS = 8_500;
 const COMPANION_CHECKIN_MAX_MS = 12_500;
 const COMPANION_CHECKIN_DURATION_MS = 900;
@@ -236,7 +237,26 @@ export class AttentionController {
         ? Math.atan2(-context.step.x, -context.step.z)
         : null;
 
-    // Tier 2: Explicit S1/S2 gaze intent (deliberate looking preserved at full capability).
+    // Tier 2: Explicit S1/S2 gaze intent (deliberate looking preserved at full capability,
+    // while yielding smoothly around sharp >60° corners during forward locomotion so walking
+    // never hard-brakes waiting for an off-axis `at_<player>` head lock).
+    const yieldForCornerTurn = (targetYaw: number): ResolvedHeadTarget | null => {
+      if (
+        travelHeading === null ||
+        context.mode === "away" ||
+        Math.abs(normalizeAngle(targetYaw - travelHeading)) <= EXPLICIT_GAZE_CORNER_YIELD_RAD
+      ) {
+        return null;
+      }
+      return {
+        yaw: travelHeading,
+        pitch: estimateTerrainLookaheadPitch(bot, travelHeading),
+        speed: "purposeful",
+        idleMicroSway: false,
+        source: "travel",
+      };
+    };
+
     if (this.explicitGaze.kind !== "natural") {
       if (this.explicitGaze.kind === "keep") {
         return {
@@ -258,6 +278,8 @@ export class AttentionController {
       }
       if (this.explicitGaze.kind === "point") {
         const angles = lookAnglesToward(eyePos, this.explicitGaze.pos);
+        const corner = yieldForCornerTurn(angles.yaw);
+        if (corner) return corner;
         return {
           ...angles,
           speed: "purposeful",
@@ -284,6 +306,8 @@ export class AttentionController {
           eyePos,
           entity.position.offset(0, (entity.height ?? 1.8) * 0.88, 0),
         );
+        const corner = yieldForCornerTurn(angles.yaw);
+        if (corner) return corner;
         return {
           ...angles,
           speed: "purposeful",
@@ -292,6 +316,8 @@ export class AttentionController {
         };
       }
       const fallbackAngles = lookAnglesToward(eyePos, this.explicitGaze.fallbackPos);
+      const corner = yieldForCornerTurn(fallbackAngles.yaw);
+      if (corner) return corner;
       return {
         ...fallbackAngles,
         speed: "relaxed",

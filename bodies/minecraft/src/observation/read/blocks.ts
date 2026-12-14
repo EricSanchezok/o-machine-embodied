@@ -8,6 +8,7 @@ import {
   isSignBlock,
 } from "../../knowledge/blocks.js";
 import { inferCategoryFromItems } from "../../knowledge/categories.js";
+import { scanMatchingBlockNamesFast } from "./chunk_scanner.js";
 import { detectBiomeName, readLight } from "./sensors.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { describeRelativeOffset } from "../../shared/coords.js";
@@ -408,6 +409,9 @@ export function scanLoadedChunkBlocks(
   options: { maxDistance?: number; maxResults?: number } = {},
 ): Array<{ name: string; pos: Vec3; distance_m: number }> {
   if (!bot.entity || blockNames.size === 0) return [];
+  const fastHits = scanMatchingBlockNamesFast(bot, blockNames, options);
+  if (fastHits !== null) return fastHits;
+
   const registry = getMinecraftRegistry(bot);
   const ids: number[] = [];
   for (const name of blockNames) {

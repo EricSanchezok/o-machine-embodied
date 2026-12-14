@@ -193,9 +193,11 @@ export function handleChunkOrLightPacket(
         biomes: true,
       });
       store.blockVersion++;
+      store.markLocalBlockDirtyAtChunk(x, z, bot.entity?.position);
     } else {
       store.columns.delete(key);
       store.blockVersion++;
+      store.markLocalBlockDirtyAtChunk(x, z, bot.entity?.position);
     }
     return true;
   }
@@ -242,10 +244,24 @@ export function handleChunkOrLightPacket(
   return false;
 }
 
-/** Refreshes block/warehouse observation caches whenever the server updates a block entity (e.g. sign text). */
-export function handleTileEntityDataPacket(store: ObservationStore): void {
+/** Refreshes local block/warehouse observation caches when a nearby block entity (e.g. sign text) updates. */
+export function handleTileEntityDataPacket(
+  bot: Bot,
+  store: ObservationStore,
+  packet?: Record<string, unknown>,
+): void {
   store.blockVersion++;
-  store.neighborhoodCache = null;
+  const loc = packet?.location as { x?: unknown; y?: unknown; z?: unknown } | undefined;
+  if (
+    loc &&
+    typeof loc.x === "number" &&
+    typeof loc.y === "number" &&
+    typeof loc.z === "number"
+  ) {
+    store.markLocalBlockDirtyAtPoint(loc.x, loc.y, loc.z, bot.entity?.position);
+  } else {
+    store.localBlockVersion++;
+  }
 }
 
 export function applyScoreboardPacket(

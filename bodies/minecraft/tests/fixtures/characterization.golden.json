@@ -54,6 +54,7 @@
           "sneak": false,
           "jumping": false
         },
+        "posture": "standing",
         "look_angles_radians": {
           "yaw": 0,
           "pitch": 0

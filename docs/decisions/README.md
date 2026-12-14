@@ -90,3 +90,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0020 — Minecraft Turn-Scoped S1/S2 Coordination, FIFO Brain Queue, Continuous Pure-Pursuit Locomotion, Tier-0 Drop Collection, and Physical-Fact Denoising](0020-minecraft-turn-scoped-s1-s2-yield-continuous-locomotion-and-drop-collection.md)
 - [0021 — Minecraft Static Cerebellum Guidance, SDK Control-Queue Barrier, and Field Motor/Menu Hardening](0021-minecraft-cerebellum-guidance-and-field-hardening.md)
 - [0022 — Minecraft Semantic Interruption Attribution, Compass Bearings, Honest Arrival & Interactable-Safe Consumption](0022-minecraft-semantic-interruption-compass-bearing-and-action-hardening.md)
+- [0023 — Single-Pass Zero-Allocation Chunk Scanner, Region-Scoped Cache & Java 1.21.4 Sneak Protocol Closure](0023-minecraft-single-pass-chunk-scanner-and-1214-sneak-protocol.md)

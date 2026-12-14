@@ -26,6 +26,8 @@ export function projectBrainView(
         pos: { x: s.position.x, y: s.position.y, z: s.position.z },
         feet_cell: s.feetCell,
         facing: s.facing,
+        posture: s.posture,
+        ...(s.serverCrouching ? { server_crouching: true } : {}),
         health: s.health,
         ...(s.absorption > 0 ? { absorption: s.absorption } : {}),
         food: s.food,

@@ -25,6 +25,9 @@ import {
   PORTAL_BLOCK_NAMES,
 } from "../../knowledge/mobility.js";
 import { scanLoadedChunkBlocks } from "./blocks.js";
+import { extractNearbyPortalsFromHits, type NearbyPortalInfo } from "./chunk_scanner.js";
+
+export type { NearbyPortalInfo };
 
 export type MacroTerrainCellKind =
   | "dry_land"
@@ -633,13 +636,6 @@ export function detectSealedCavity(
 // Loaded-Chunk Portal & Unlit Obsidian Frame Finder
 // =============================================================================
 
-export interface NearbyPortalInfo {
-  kind: "nether_portal" | "end_portal" | "unlit_nether_frame";
-  pos: Vec3;
-  igniteFloorPos?: Vec3;
-  distance_m: number;
-}
-
 /**
  * Scans loaded chunks around `bot` for active `nether_portal` / `end_portal` blocks or unlit
  * rectangular obsidian frames (`>= 2x3` vertical opening ready for `flint_and_steel`).
@@ -647,91 +643,18 @@ export interface NearbyPortalInfo {
 export function findNearbyPortals(bot: Bot, maxDistance = 24): NearbyPortalInfo[] {
   if (!bot.entity) return [];
   const origin = bot.entity.position;
-  const results: NearbyPortalInfo[] = [];
-
-  // 1. Active portal blocks via loaded-chunk scan.
   const activeHits = scanLoadedChunkBlocks(bot, PORTAL_BLOCK_NAMES, {
     maxDistance,
     maxResults: 24,
   });
-  const seenCluster = new Set<string>();
-  for (const hit of activeHits) {
-    const clusterKey = `${Math.floor(hit.pos.x / 4)},${Math.floor(hit.pos.y / 4)},${Math.floor(hit.pos.z / 4)}`;
-    if (seenCluster.has(clusterKey)) continue;
-    seenCluster.add(clusterKey);
-    // Walk down to bottom-most portal block so the bot steps cleanly into the portal floor.
-    let floorPos = hit.pos.clone();
-    while (bot.blockAt(floorPos.offset(0, -1, 0))?.name === hit.name) {
-      floorPos = floorPos.offset(0, -1, 0);
-    }
-    results.push({
-      kind: hit.name === "end_portal" || hit.name === "end_gateway" ? "end_portal" : "nether_portal",
-      pos: floorPos,
-      distance_m: Number(floorPos.distanceTo(origin).toFixed(1)),
-    });
-  }
-
-  // 2. Unlit obsidian portal frames (check obsidian cells with 3 air cells above and obsidian cap).
   const obsidianHits = scanLoadedChunkBlocks(bot, new Set(["obsidian"]), {
     maxDistance: Math.min(maxDistance, 20),
     maxResults: 80,
   });
-  const seenFrames = new Set<string>();
-  for (const hit of obsidianHits) {
-    const p = hit.pos;
-    // Check both X-oriented and Z-oriented frames where `p` is the inner bottom floor obsidian.
-    for (const [ax, az] of [
-      [1, 0],
-      [0, 1],
-    ] as const) {
-      const fKey = `${p.x},${p.y},${p.z},${ax},${az}`;
-      if (seenFrames.has(fKey)) continue;
-      const b2 = bot.blockAt(p.offset(ax, 0, az));
-      if (b2?.name !== "obsidian") continue;
-      // Verify 2x3 air interior above `(p, p+axis)` and solid obsidian pillars + top lintel!
-      let interiorAir = true;
-      for (let h = 1; h <= 3; h++) {
-        const a1 = bot.blockAt(p.offset(0, h, 0));
-        const a2 = bot.blockAt(p.offset(ax, h, az));
-        if (!isAirBlock(a1?.name) || !isAirBlock(a2?.name)) {
-          interiorAir = false;
-          break;
-        }
-      }
-      if (!interiorAir) continue;
-      // Check side pillars & top lintel (height 3..5).
-      let frameValid = false;
-      for (let topH = 4; topH <= 6; topH++) {
-        const t1 = bot.blockAt(p.offset(0, topH, 0));
-        const t2 = bot.blockAt(p.offset(ax, topH, az));
-        if (t1?.name === "obsidian" && t2?.name === "obsidian") {
-          let sidesOk = true;
-          for (let h = 1; h < topH; h++) {
-            const left = bot.blockAt(p.offset(-ax, h, -az));
-            const right = bot.blockAt(p.offset(ax * 2, h, az * 2));
-            if (left?.name !== "obsidian" || right?.name !== "obsidian") {
-              sidesOk = false;
-              break;
-            }
-          }
-          if (sidesOk) {
-            frameValid = true;
-            break;
-          }
-        }
-      }
-      if (frameValid) {
-        seenFrames.add(fKey);
-        const insidePos = p.offset(0, 1, 0);
-        results.push({
-          kind: "unlit_nether_frame",
-          pos: insidePos,
-          igniteFloorPos: p.clone(),
-          distance_m: Number(insidePos.distanceTo(origin).toFixed(1)),
-        });
-      }
-    }
-  }
-
-  return results.sort((a, b) => a.distance_m - b.distance_m).slice(0, 6);
+  return extractNearbyPortalsFromHits(
+    bot,
+    activeHits,
+    obsidianHits.map((h) => h.pos),
+    origin,
+  );
 }

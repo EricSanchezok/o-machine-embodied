@@ -193,7 +193,30 @@ export function attachPacketIngest(
       }
       if (handleChunkOrLightPacket(bot, store, kind, packet)) return;
       if (kind === "tile_entity_data") {
-        handleTileEntityDataPacket(store);
+        handleTileEntityDataPacket(bot, store, packet);
+      }
+      if (kind === "block_change" || kind === "block_update") {
+        const loc = packet.location as { x?: unknown; y?: unknown; z?: unknown } | undefined;
+        if (
+          loc &&
+          typeof loc.x === "number" &&
+          typeof loc.y === "number" &&
+          typeof loc.z === "number"
+        ) {
+          store.markLocalBlockDirtyAtPoint(loc.x, loc.y, loc.z, bot.entity?.position);
+        } else {
+          store.localBlockVersion++;
+        }
+      }
+      if (kind === "multi_block_change") {
+        const cc = packet.chunkCoordinates as { x?: unknown; z?: unknown } | undefined;
+        if (cc && typeof cc.x === "number" && typeof cc.z === "number") {
+          store.markLocalBlockDirtyAtChunk(cc.x, cc.z, bot.entity?.position);
+        } else if (typeof packet.chunkX === "number" && typeof packet.chunkZ === "number") {
+          store.markLocalBlockDirtyAtChunk(packet.chunkX, packet.chunkZ, bot.entity?.position);
+        } else {
+          store.localBlockVersion++;
+        }
       }
       if (kind === "custom_payload") {
         recordPluginMessage(store, packet);

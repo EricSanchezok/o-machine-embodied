@@ -17,7 +17,7 @@ import { readCarriedItems, readInventory } from "../../../observation/read/inven
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { getRawClient } from "../../../shared/mineflayer_ext.js";
+import { forceReleaseSneak, getRawClient } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { giveItemToPlayer } from "../logistics/inventory_ops.js";
@@ -656,11 +656,7 @@ export async function recoverCorpse(
     } catch {
       // Ignore interact rejections on display-only sub-entities.
     } finally {
-      try {
-        bot.setControlState("sneak", false);
-      } catch {
-        // Ignore disconnect errors.
-      }
+      forceReleaseSneak(bot);
     }
     if (bot.currentWindow) {
       graveLootedCount += await lootOpenGraveWindow();

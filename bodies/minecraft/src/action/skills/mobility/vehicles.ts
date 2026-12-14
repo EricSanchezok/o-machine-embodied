@@ -29,6 +29,8 @@ import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import {
+  emitSneakProtocolPackets,
+  forceReleaseSneak,
   getEntityPhysicsFlags,
   getMountedVehicle,
   getRawClient,
@@ -113,9 +115,7 @@ export async function dismountVehicle(
   const mountedName = mounted.name ?? "vehicle";
   const wasBoat = isBoatEntityName(mountedName);
 
-  // Send exact Java 1.21.4 sneak-dismount pulse: emit BOTH `player_input { shift: true }` (1.21.2+)
-  // AND `entity_action { actionId: 0 }` (`start_sneaking`, required by 1.21.4 Paper servers alongside
-  // `player_input`) + `bot.setControlState("sneak", true)` so physics ticks never overwrite shift=false!
+  // Send version-accurate Java 1.21.4 sneak-dismount pulse via the shared sneak protocol helper.
   for (let attempt = 0; attempt < 2; attempt++) {
     if (options.isCancelled?.()) return { ok: false, summary: "Dismount cancelled." };
     try {
@@ -123,36 +123,9 @@ export async function dismountVehicle(
     } catch {
       // Ignore control errors in unit mocks.
     }
-    writePlayerInput1214(bot, { shift: true });
-    if (bot.entity) {
-      try {
-        writeRawPacket(bot, "entity_action", {
-          entityId: bot.entity.id,
-          actionId: 0, // start_sneaking
-          jumpBoost: 0,
-        });
-      } catch {
-        // Ignore mock socket errors.
-      }
-    }
+    emitSneakProtocolPackets(bot, true);
     await delay(180);
-    try {
-      bot.setControlState("sneak", false);
-    } catch {
-      // Ignore control errors in unit mocks.
-    }
-    writePlayerInput1214(bot, { shift: false });
-    if (bot.entity) {
-      try {
-        writeRawPacket(bot, "entity_action", {
-          entityId: bot.entity.id,
-          actionId: 1, // stop_sneaking
-          jumpBoost: 0,
-        });
-      } catch {
-        // Ignore mock socket errors.
-      }
-    }
+    forceReleaseSneak(bot);
     const deadline = Date.now() + 700;
     while (!options.isCancelled?.() && Boolean(getMountedVehicle(bot)) && Date.now() < deadline) {
       await delay(40);

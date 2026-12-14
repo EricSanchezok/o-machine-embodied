@@ -108,10 +108,20 @@ export class ObservationStore {
   lastMotion: { y: number; observedAtMs: number; rising: boolean } | null = null;
   viewAnchor: { yaw: number; pitch: number; sinceMs: number } | null = null;
   positionCorrection = 0;
-  /** Incremented whenever a chunk loads/unloads or a block updates (invalidates spatial scan caches). */
+  /** Incremented whenever a chunk loads/unloads or a block updates. */
   blockVersion = 0;
+  /** Incremented only when a block/chunk within the local neighborhood radius changes. */
+  localBlockVersion = 0;
   /** Cached spatial neighborhood scan owned by `observation/read/sensors.ts`. */
-  neighborhoodCache: { key: string; atMs: number; data: unknown } | null = null;
+  neighborhoodCache: {
+    connection: number;
+    world: number;
+    toolSig: string;
+    localBlockVersion: number;
+    origin: Vec3;
+    atMs: number;
+    data: unknown;
+  } | null = null;
 
   resetBody() {
     this.air = null;
@@ -214,15 +224,55 @@ export class ObservationStore {
     const revision = this.history.record(kind, payload, now, true);
     this.channels.set(kind, { observedAtMs: now, revision });
     if (
+      kind === "block_change" ||
       kind === "block_update" ||
       kind === "multi_block_change" ||
       kind === "map_chunk" ||
       kind === "unload_chunk"
     ) {
       this.blockVersion++;
-      this.neighborhoodCache = null;
     }
     return revision;
+  }
+
+  /** Marks local neighborhood cache dirty only when a point lies within `radius` blocks of the active scan/bot. */
+  markLocalBlockDirtyAtPoint(
+    x: number,
+    y: number,
+    z: number,
+    refPos?: { x: number; y: number; z: number } | null,
+    radius = 26,
+  ): boolean {
+    const anchor = refPos ?? this.neighborhoodCache?.origin ?? null;
+    if (
+      !anchor ||
+      (Math.abs(x - anchor.x) <= radius &&
+        Math.abs(z - anchor.z) <= radius &&
+        Math.abs(y - anchor.y) <= radius)
+    ) {
+      this.localBlockVersion++;
+      return true;
+    }
+    return false;
+  }
+
+  /** Marks local neighborhood cache dirty only when a 16×16 chunk column intersects the local scan sphere. */
+  markLocalBlockDirtyAtChunk(
+    chunkX: number,
+    chunkZ: number,
+    refPos?: { x: number; y: number; z: number } | null,
+    radius = 34,
+  ): boolean {
+    const anchor = refPos ?? this.neighborhoodCache?.origin ?? null;
+    if (
+      !anchor ||
+      (Math.abs(chunkX * 16 + 8 - anchor.x) <= radius &&
+        Math.abs(chunkZ * 16 + 8 - anchor.z) <= radius)
+    ) {
+      this.localBlockVersion++;
+      return true;
+    }
+    return false;
   }
 
   touchChannel(kind: string, now = Date.now()) {
@@ -296,7 +346,7 @@ export class ObservationStore {
     }
     bucket.add(key);
     this.blockVersion++;
-    this.neighborhoodCache = null;
+    this.markLocalBlockDirtyAtPoint(pos.x, pos.y, pos.z);
   }
 
   entityRef(id: number, uuid?: string) {
@@ -331,7 +381,7 @@ export class ObservationStore {
       this.replacementsByChunk.delete(chunkKey);
     }
     this.blockVersion++;
-    this.neighborhoodCache = null;
+    this.markLocalBlockDirtyAtChunk(x, z);
   }
 
   getServerItemRegistries(): ServerItemRegistries {
@@ -398,6 +448,7 @@ export class ObservationStore {
     this.replacements.clear();
     this.replacementsByChunk.clear();
     this.blockVersion++;
+    this.localBlockVersion++;
     this.neighborhoodCache = null;
     for (const key of this.server.keys()) {
       if (
