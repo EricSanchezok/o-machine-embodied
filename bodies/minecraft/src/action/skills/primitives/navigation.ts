@@ -89,7 +89,7 @@ export function buildDoorAwareMovements(
   movements.canOpenDoors = false;
   movements.allowOpenClosedDoors = allowOpenClosedDoors;
   movements.scafoldingBlocks = [];
-  movements.allowSprinting = pace === "urgent";
+  movements.allowSprinting = pace !== "cautious" && (bot.food ?? 20) > 6;
   movements.allowParkour = pace === "urgent";
   movements.maxDropDown = options.maxDropDown ?? (pace === "cautious" ? 2 : 3);
 

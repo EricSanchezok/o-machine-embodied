@@ -9,6 +9,7 @@ import { z } from "zod";
 
 export const BODY_PROTOCOL_VERSION = "om-body/0-beta" as const;
 export const MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB
+export const MAX_CEREBELLUM_GUIDANCE_BYTES = 16 * 1024; // 16 KiB
 
 export const ActionModeSchema = z.enum(["discrete_choice", "structured_command", "action_chunk"]);
 export type ActionMode = z.infer<typeof ActionModeSchema>;
@@ -211,6 +212,14 @@ export const BodyHandshakeSchema = z.object({
   supported_action_modes: z.array(ActionModeSchema).min(1),
   supports_projection_context: z.boolean().default(false),
   default_activity: z.string().trim().min(1).optional(),
+  cerebellum_guidance: z
+    .string()
+    .refine((v) => v.trim().length > 0, "cerebellum_guidance must not be blank")
+    .refine(
+      (v) => Buffer.byteLength(v, "utf8") <= MAX_CEREBELLUM_GUIDANCE_BYTES,
+      `cerebellum_guidance exceeds ${MAX_CEREBELLUM_GUIDANCE_BYTES} bytes`,
+    )
+    .optional(),
   observation_schema: z.record(z.string(), z.unknown()).optional(),
   action_space_spec: ActionSpaceSpecSchema.optional(),
   directive_params_schema: z.record(z.string(), z.unknown()).optional(),
@@ -533,6 +542,12 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     }
   }
 
+  if (
+    hs.cerebellum_guidance !== undefined &&
+    Buffer.byteLength(hs.cerebellum_guidance, "utf8") > MAX_CEREBELLUM_GUIDANCE_BYTES
+  ) {
+    errors.push(`cerebellum_guidance exceeds ${MAX_CEREBELLUM_GUIDANCE_BYTES} bytes`);
+  }
   if (
     hs.directive_params_schema &&
     Buffer.byteLength(JSON.stringify(hs.directive_params_schema), "utf8") > MAX_HANDSHAKE_SCHEMA_BYTES

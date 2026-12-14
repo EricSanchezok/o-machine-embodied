@@ -46,6 +46,7 @@
     },
     "supports_projection_context": { "type": "boolean", "default": false },
     "default_activity": { "type": "string", "minLength": 1 },
+    "cerebellum_guidance": { "type": "string", "minLength": 1, "maxLength": 16384 },
     "observation_schema": { "type": "object" },
     "action_space_spec": {
       "type": "object",

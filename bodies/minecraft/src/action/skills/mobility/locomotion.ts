@@ -455,6 +455,7 @@ export async function moveContinuously(
       let effectiveGait = settings.gait;
       let ambientCrouchHold = false;
       let allowHoldStep = false;
+      let ambientStepActive = false;
 
       if (mode === "surface" && !inWater) return { ok: true, detail: "Left water." };
       if (mode === "surface" && now - started > 3_500)
@@ -477,6 +478,7 @@ export async function moveContinuously(
           if (ambientOut.moveTo) {
             delta = ambientOut.moveTo.minus(here);
             allowHoldStep = Math.hypot(delta.x, delta.z) > 0.7;
+            ambientStepActive = allowHoldStep;
           } else {
             delta = new Vec3(0, 0, 0);
           }
@@ -607,6 +609,7 @@ export async function moveContinuously(
               settings.attention.setAmbientTarget(ambientOut.lookTarget);
               ambientCrouchHold = ambientOut.crouchHold;
               delta = ambientOut.moveTo ? ambientOut.moveTo.minus(here) : new Vec3(0, 0, 0);
+              ambientStepActive = Boolean(ambientOut.moveTo) && Math.hypot(delta.x, delta.z) > 0.7;
             } else {
               delta = new Vec3(0, 0, 0);
             }
@@ -679,14 +682,32 @@ export async function moveContinuously(
         previous = here.clone();
         lastProgress = now;
       }
-      if (now - lastProgress > 2_000) {
+      const suffocationCheckMs = options.continuousExplore ? 1_600 : 2_000;
+      const stallAbortMs = options.continuousExplore ? 2_800 : 4_500;
+      if (ambientStepActive && now - lastProgress > 2_000) {
+        // An ambient Smart Object micro-step got blocked (e.g. porch railing or doorframe):
+        // silently cancel only the ambient step and keep holding/accompanying calmly — never fail
+        // `hold_position` or `follow` with `Route blocked`.
+        settings.ambient?.clearActive();
+        settings.attention.clearAmbientTarget();
+        allowHoldStep = false;
+        ambientStepActive = false;
+        stepping = false;
+        step = null;
+        activePath = [];
+        pathIndex = 0;
+        if (bot.pathfinder) bot.pathfinder.setGoal(null);
+        bot.clearControlStates();
+        previous = here.clone();
+        lastProgress = now;
+      } else if (now - lastProgress > suffocationCheckMs) {
         const freed = await escapeSuffocation(bot, { isCancelled: cancelled });
         if (freed.ok) {
           lastProgress = Date.now();
           continue;
         }
       }
-      if (now - lastProgress > 4_500)
+      if (mode !== "hold" && now - lastProgress > stallAbortMs)
         return { ok: false, detail: "Route blocked. Try another approach." };
 
       const canRiseDirectly = (() => {

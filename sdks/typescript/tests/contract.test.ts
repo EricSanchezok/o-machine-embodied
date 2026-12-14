@@ -93,4 +93,26 @@ describe("om-body/0-beta contracts & conformance", () => {
     });
     expect(hugeErrs.some((e) => e.includes("directive_params_schema exceeds"))).toBe(true);
   });
+
+  it("validates cerebellum_guidance round-trip, blank rejection, and 16 KiB byte limit", () => {
+    const valid = {
+      protocol_version: "om-body/0-beta" as const,
+      body_id: "guided_body",
+      display_name: "Guided Body",
+      supported_action_modes: ["discrete_choice" as const],
+      cerebellum_guidance: "Prioritize safety around lava, cliffs, and close hostiles.",
+    };
+    expect(validateHandshake(valid)).toEqual([]);
+    const wire = toHandshakeWire(valid);
+    expect(wire["cerebellum_guidance"]).toBe(valid.cerebellum_guidance);
+
+    const blankErrs = validateHandshake({ ...valid, cerebellum_guidance: "   \n  " });
+    expect(blankErrs.some((e) => e.includes("must not be blank"))).toBe(true);
+
+    const oversizedErrs = validateHandshake({
+      ...valid,
+      cerebellum_guidance: "x".repeat(16 * 1024 + 1),
+    });
+    expect(oversizedErrs.some((e) => e.includes("exceeds"))).toBe(true);
+  });
 });

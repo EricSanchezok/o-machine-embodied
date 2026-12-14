@@ -97,6 +97,7 @@ class SessionController implements BodySessionHandle {
   private writeChain: Promise<void> = Promise.resolve();
   private controlChain: Promise<void> = Promise.resolve();
   private readonly activeTools = new Map<string, (reason: string) => void>();
+  private readonly pendingToolCancels = new Map<string, string | null>();
   private readonly readOnlyTools: ReadonlySet<string>;
   private readonly nonActuatingTools: ReadonlySet<string>;
 
@@ -312,77 +313,103 @@ class SessionController implements BodySessionHandle {
         const cmd = BodyInvokeToolCommandSchema.parse(msg);
         const isReadOnly = this.readOnlyTools.has(cmd.tool_name);
         const isNonActuating = this.nonActuatingTools.has(cmd.tool_name);
-        const blockedByHold = !isReadOnly && this.adapter.control.held;
-        const blockedByRevision =
-          !isReadOnly &&
-          !isNonActuating &&
-          cmd.control_revision !== this.adapter.control.revision;
-        if (blockedByHold || blockedByRevision) {
-          await this.enqueueWrite(() =>
-            this.sender.sendJson(
-              toToolResultWire({
-                call_id: cmd.call_id,
-                is_error: true,
-                parts: [
-                  {
-                    kind: "text",
-                    text: "Control changed. Check the current situation before acting.",
-                  },
-                ],
-              }),
-            ),
-          );
-          return;
-        }
-        const controller = new AbortController();
-        const { token, cancel } = makeCancelToken(controller);
-        this.activeTools.set(cmd.call_id, cancel);
+        const admitAndStart = async (): Promise<void> => {
+          const earlyCancelReason = this.pendingToolCancels.get(cmd.call_id);
+          this.pendingToolCancels.delete(cmd.call_id);
+          if (earlyCancelReason !== undefined && earlyCancelReason !== null) {
+            await this.enqueueWrite(() =>
+              this.sender.sendJson(
+                toToolResultWire({
+                  call_id: cmd.call_id,
+                  is_error: true,
+                  parts: [textPart(earlyCancelReason)],
+                }),
+              ),
+            );
+            return;
+          }
+          const blockedByHold = !isReadOnly && this.adapter.control.held;
+          const blockedByRevision =
+            !isReadOnly &&
+            !isNonActuating &&
+            cmd.control_revision !== this.adapter.control.revision;
+          if (blockedByHold || blockedByRevision) {
+            await this.enqueueWrite(() =>
+              this.sender.sendJson(
+                toToolResultWire({
+                  call_id: cmd.call_id,
+                  is_error: true,
+                  parts: [
+                    {
+                      kind: "text",
+                      text: "Control changed. Check the current situation before acting.",
+                    },
+                  ],
+                }),
+              ),
+            );
+            return;
+          }
+          const controller = new AbortController();
+          const { token, cancel } = makeCancelToken(controller);
+          this.activeTools.set(cmd.call_id, cancel);
 
-        const timeoutHandle = setTimeout(() => {
-          cancel(`tool timeout after ${cmd.timeout_ms}ms`);
-        }, cmd.timeout_ms);
+          const timeoutHandle = setTimeout(() => {
+            cancel(`tool timeout after ${cmd.timeout_ms}ms`);
+          }, cmd.timeout_ms);
 
-        // Run asynchronously so concurrent ping/stop/tool_cancel frames are never blocked!
-        void (async () => {
-          try {
-            const { result, attachments } = await this.adapter.onInvokeTool(cmd, this, token);
-            const inlineBase64 = !this.sender.supportsBinary;
-            const finalParts = [...(result.parts ?? [])];
-            if (inlineBase64 && attachments && attachments.length > 0) {
-              for (const part of finalParts) {
-                if (part.kind === "media" && !part.frame.data_base64) {
-                  const found = attachments.find((a) => a.frameId === part.frame.frame_id);
-                  if (found) {
-                    part.frame = attachmentToFrameRef(found, true);
+          // Run asynchronously so concurrent ping/stop/tool_cancel frames are never blocked!
+          void (async () => {
+            try {
+              const { result, attachments } = await this.adapter.onInvokeTool(cmd, this, token);
+              const inlineBase64 = !this.sender.supportsBinary;
+              const finalParts = [...(result.parts ?? [])];
+              if (inlineBase64 && attachments && attachments.length > 0) {
+                for (const part of finalParts) {
+                  if (part.kind === "media" && !part.frame.data_base64) {
+                    const found = attachments.find((a) => a.frameId === part.frame.frame_id);
+                    if (found) {
+                      part.frame = attachmentToFrameRef(found, true);
+                    }
                   }
                 }
               }
+              const wire = toToolResultWire({
+                call_id: cmd.call_id,
+                parts: finalParts,
+                is_error: result.is_error ?? false,
+                ...(result.dialogue_watermark !== undefined
+                  ? { dialogue_watermark: result.dialogue_watermark }
+                  : {}),
+              });
+              await this.enqueueWrite(async () => {
+                await this.writeAttachments(attachments);
+                await this.sender.sendJson(wire);
+              });
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const wire = toToolResultWire({
+                call_id: cmd.call_id,
+                parts: [textPart(errMsg)],
+                is_error: true,
+              });
+              await this.enqueueWrite(() => this.sender.sendJson(wire)).catch(() => {});
+            } finally {
+              clearTimeout(timeoutHandle);
+              this.activeTools.delete(cmd.call_id);
             }
-            const wire = toToolResultWire({
-              call_id: cmd.call_id,
-              parts: finalParts,
-              is_error: result.is_error ?? false,
-              ...(result.dialogue_watermark !== undefined
-                ? { dialogue_watermark: result.dialogue_watermark }
-                : {}),
-            });
-            await this.enqueueWrite(async () => {
-              await this.writeAttachments(attachments);
-              await this.sender.sendJson(wire);
-            });
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            const wire = toToolResultWire({
-              call_id: cmd.call_id,
-              parts: [textPart(errMsg)],
-              is_error: true,
-            });
-            await this.enqueueWrite(() => this.sender.sendJson(wire)).catch(() => {});
-          } finally {
-            clearTimeout(timeoutHandle);
-            this.activeTools.delete(cmd.call_id);
-          }
-        })();
+          })();
+        };
+
+        if (isReadOnly) {
+          await admitAndStart();
+        } else {
+          // Serialize mutating tool admission strictly in receive order behind prior `body.control`
+          // frames so a queued `soft_pause`/`release` finishes before admission (and cannot cancel
+          // a newer tool), while tool execution itself stays detached so later controls preempt it.
+          this.pendingToolCancels.set(cmd.call_id, null);
+          await this.enqueueOrdered(admitAndStart);
+        }
         return;
       }
 
@@ -391,6 +418,8 @@ class SessionController implements BodySessionHandle {
         const cancelFn = this.activeTools.get(cmd.call_id);
         if (cancelFn) {
           cancelFn(cmd.reason);
+        } else if (this.pendingToolCancels.has(cmd.call_id)) {
+          this.pendingToolCancels.set(cmd.call_id, cmd.reason);
         }
         return;
       }

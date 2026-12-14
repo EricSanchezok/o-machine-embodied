@@ -227,8 +227,9 @@ export async function travelToTarget(
             hopTarget.z,
             macro.isFinal ? arrivalRange : 3.2,
           );
+    const hopPace = here.y - hopTarget.y > 2.5 ? "cautious" : "normal";
     const navOk = await navigateToGoal(bot, goal, {
-      pace: "normal",
+      pace: hopPace,
       timeoutMs: Math.min(10_000, Math.max(3_000, deadline - Date.now())),
       isCancelled: options.isCancelled,
     });

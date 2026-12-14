@@ -776,3 +776,155 @@ it("allows read_only tools during hold/revision drift and non_actuating_tools ac
   expect(resultByCallId.get("c_na_held")).toBe(true);
   expect(resultByCallId.get("c_phys_held")).toBe(true);
 });
+
+it("serializes mutating invoke_tool admission behind queued soft_pause without blocking later emergency preemption", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const emitted: Record<string, unknown>[] = [];
+  let buf = "";
+  output.on("data", (chunk: Buffer) => {
+    buf += chunk.toString("utf8");
+    let nl = buf.indexOf("\n");
+    while (nl >= 0) {
+      const s = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (s) emitted.push(JSON.parse(s) as Record<string, unknown>);
+      nl = buf.indexOf("\n");
+    }
+  });
+
+  const order: string[] = [];
+  let releaseTool2!: () => void;
+  const tool2Wait = new Promise<void>((resolve) => {
+    releaseTool2 = resolve;
+  });
+
+  class OrderingBody extends DummyBody {
+    override buildHandshake() {
+      return {
+        ...super.buildHandshake(),
+        domain_tools: [
+          {
+            name: "act",
+            description: "Physical motor tool",
+            params_schema: { type: "object", properties: {}, additionalProperties: false },
+          },
+        ],
+      };
+    }
+    override async onControl(cmd: import("../src/contract.js").BodyControlCommand) {
+      order.push(`control_start:${cmd.mode}`);
+      if (cmd.mode === "soft_pause") {
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      order.push(`control_done:${cmd.mode}`);
+    }
+    override async onInvokeTool(
+      toolCmd: BodyInvokeToolCommand,
+      _session: import("../src/adapter.js").BodySessionHandle,
+      cancel: import("../src/adapter.js").ToolCancelToken,
+    ) {
+      order.push(`tool_start:${toolCmd.call_id}`);
+      if (toolCmd.call_id === "after_pause") {
+        expect(cancel.isCancelled).toBe(false);
+        return {
+          result: {
+            call_id: toolCmd.call_id,
+            is_error: false,
+            parts: [{ kind: "text" as const, text: "completed_cleanly" }],
+          },
+        };
+      }
+      cancel.signal.addEventListener(
+        "abort",
+        () => {
+          order.push(`tool_cancelled:${toolCmd.call_id}`);
+          releaseTool2();
+        },
+        { once: true },
+      );
+      await tool2Wait;
+      return {
+        result: {
+          call_id: toolCmd.call_id,
+          is_error: cancel.isCancelled,
+          parts: [{ kind: "text" as const, text: cancel.reason ?? "done" }],
+        },
+      };
+    }
+  }
+
+  const body = new OrderingBody();
+  const run = new StdioTransport(body, { input, output, logger: () => {} }).run();
+  input.write(
+    `${JSON.stringify({
+      type: "body.handshake_ack",
+      protocol_version: "om-body/0-beta",
+      body_id: "dummy_ts_body",
+      negotiated_media_streams: [],
+      negotiated_max_rate_hz: 5,
+      heartbeat_ms: 15_000,
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Send slow soft_pause immediately followed by invoke_tool carrying the post-pause revision.
+  // Before the barrier fix, invoke_tool jumped ahead of soft_pause and got cancelled mid-flight.
+  input.write(
+    `${JSON.stringify({
+      type: "body.control",
+      mode: "soft_pause",
+      directive_revision: 1,
+      reason: "pause before move",
+    })}\n`,
+  );
+  input.write(
+    `${JSON.stringify({
+      type: "body.invoke_tool",
+      control_revision: 1,
+      call_id: "after_pause",
+      tool_name: "act",
+      args: {},
+      timeout_ms: 5000,
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 120));
+
+  // Now start a long-running tool and verify a LATER emergency_hold still preempts it immediately.
+  input.write(
+    `${JSON.stringify({
+      type: "body.invoke_tool",
+      control_revision: 1,
+      call_id: "preempt_me",
+      tool_name: "act",
+      args: {},
+      timeout_ms: 5000,
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 25));
+  input.write(
+    `${JSON.stringify({
+      type: "body.control",
+      mode: "emergency_hold",
+      directive_revision: 2,
+      reason: "urgent hazard",
+    })}\n`,
+  );
+  await new Promise((r) => setTimeout(r, 60));
+  input.end();
+  await run;
+
+  expect(order).toEqual([
+    "control_start:soft_pause",
+    "control_done:soft_pause",
+    "tool_start:after_pause",
+    "tool_start:preempt_me",
+    "tool_cancelled:preempt_me",
+    "control_start:emergency_hold",
+    "control_done:emergency_hold",
+  ]);
+  const afterPauseRes = emitted.find(
+    (m) => m["type"] === "body.tool_result" && m["call_id"] === "after_pause",
+  );
+  expect(afterPauseRes?.["is_error"]).toBe(false);
+});

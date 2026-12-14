@@ -10,6 +10,7 @@
 
 import { querySchema } from "../observation/read/query_params.js";
 import { ATOMIC_ACTION_NAMES, DIRECTIVE_ALLOWED_VERBS } from "../shared/actions.js";
+import { MINECRAFT_CEREBELLUM_GUIDANCE } from "./cerebellum_guidance.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -646,6 +647,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     ],
     default_activity:
       "Enjoy life here freely, alone or with friends. Explore, rest, take care of yourself or pursue something interesting. Be considerate and ask about unclear consequences.",
+    cerebellum_guidance: MINECRAFT_CEREBELLUM_GUIDANCE,
     directive_params_schema: {
       type: "object",
       allOf: [
@@ -692,14 +694,15 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
         strict_count: { type: "boolean", description: "Avoid surplus recipe output." },
         destination: {
           ...coordinateSchema,
-          description: "Travel destination. Does not restrict the locations of other actions.",
+          description:
+            "Travel destination { x, y, z }. Pair with until: { distance } so arrival reports automatically.",
         },
         until: {
           type: "object",
           additionalProperties: false,
           minProperties: 1,
           description:
-            "Pause the activity and report when all requested observations hold. A threshold describes what you see, not who caused it.",
+            "Pause and notify automatically once all requested conditions hold (e.g. { distance: 8 } with destination, { inventory: { oak_log: 8 } }, or { built: true } with build_revision).",
           properties: {
             inventory: {
               type: "object",

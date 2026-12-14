@@ -8,7 +8,8 @@ const MC_DATA = minecraftData("1.21.4");
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { AttentionController } from "../src/action/attention.js";
 import { advancePathCarrot, moveContinuously } from "../src/action/skills/mobility/locomotion.js";
-import { collectNearbyDrops } from "../src/action/skills/primitives/navigation.js";
+import { buildDoorAwareMovements, collectNearbyDrops } from "../src/action/skills/primitives/navigation.js";
+import { MINECRAFT_CEREBELLUM_GUIDANCE } from "../src/interface/cerebellum_guidance.js";
 import { buildHandshake } from "../src/interface/handshake.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
@@ -465,5 +466,134 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
       "update_project",
       "design_blueprint",
     ]);
+  });
+
+  it("declares rich zero-jargon cerebellum_guidance on BodyHandshake within byte budget", () => {
+    const hs = buildHandshake();
+    expect(hs.cerebellum_guidance).toBe(MINECRAFT_CEREBELLUM_GUIDANCE);
+    const guidance = hs.cerebellum_guidance ?? "";
+    expect(guidance.trim().length).toBeGreaterThan(2_000);
+    expect(Buffer.byteLength(guidance, "utf8")).toBeLessThanOrEqual(16 * 1024);
+    for (const forbidden of [
+      "Operating Policy",
+      "Body Policy",
+      "Cerebellum",
+      "System-1",
+      "System-2",
+      "Active Execution",
+      "Recent Decisions",
+      "hold_position",
+      "explore:",
+      "escalation=",
+    ]) {
+      expect(guidance).not.toContain(forbidden);
+    }
+  });
+
+  it("never fails hold_position when an ambient micro-step is blocked", async () => {
+    vi.useFakeTimers();
+    try {
+      const bot = makeFlatMockBot(new Vec3(0.5, 64, 0.5));
+      // Surround bot with solid wall so any ambient step makes zero progress.
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx !== 0 || dz !== 0) bot.__setBlock(dx, 64, dz, "oak_fence", "block");
+        }
+      }
+      const attention = new AttentionController();
+      let clearCalls = 0;
+      const fakeAmbient = {
+        update: () => ({
+          moveTo: clearCalls === 0 ? new Vec3(4.5, 64, 0.5) : null,
+          lookTarget: null,
+          crouchHold: false,
+        }),
+        clearActive: () => {
+          clearCalls++;
+        },
+      };
+      let cancelled = false;
+      const promise = moveContinuously(
+        bot,
+        "hold",
+        () => ({ pos: new Vec3(0.5, 64, 0.5) }),
+        () => ({
+          gait: "walk",
+          spacing: "close",
+          attention,
+          ambient: fakeAmbient as unknown as import("../src/action/ambient.js").AmbientPresenceController,
+          allowAmbientDrift: true,
+          hasDanger: false,
+        }),
+        () => cancelled,
+      );
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(clearCalls).toBeGreaterThanOrEqual(1);
+      // Cancel cleanly — proving hold_position never exited early with "Route blocked".
+      cancelled = true;
+      await vi.advanceTimersByTimeAsync(200);
+      const res = await promise;
+      expect(res.detail).toBe("Interrupted.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses blocked explore headings on 1st failure while keeping 2-failure threshold for other options", () => {
+    const history = new OptionHistory();
+    history.recordOutcome("explore:SE", false, "Route blocked. Try another approach.", 1, 10_000);
+    expect(history.isTabu("explore:SE", 15_000)).toBe(true);
+    expect(history.isTabu("explore:SE", 36_000)).toBe(false);
+
+    // Non-explore option still tolerates 1 transient failure before entering tabu.
+    history.recordOutcome("mine:oak_log:5,64,5", false, "Route blocked. Try another approach.", 1, 10_000);
+    expect(history.isTabu("mine:oak_log:5,64,5", 15_000)).toBe(false);
+    history.recordOutcome("mine:oak_log:5,64,5", false, "Route blocked. Try another approach.", 1, 12_000);
+    expect(history.isTabu("mine:oak_log:5,64,5", 15_000)).toBe(true);
+  });
+
+  it("enables sprinting on normal movements when fed without enabling parkour, and disables sprint when cautious or hungry", () => {
+    const bot = makeFlatMockBot();
+    bot.food = 18;
+    const normal = buildDoorAwareMovements(bot, "normal");
+    expect(normal.allowSprinting).toBe(true);
+    expect(normal.allowParkour).toBe(false);
+
+    const cautious = buildDoorAwareMovements(bot, "cautious");
+    expect(cautious.allowSprinting).toBe(false);
+    expect(cautious.allowParkour).toBe(false);
+
+    const urgent = buildDoorAwareMovements(bot, "urgent");
+    expect(urgent.allowSprinting).toBe(true);
+    expect(urgent.allowParkour).toBe(true);
+
+    bot.food = 6;
+    const hungry = buildDoorAwareMovements(bot, "normal");
+    expect(hungry.allowSprinting).toBe(false);
+  });
+
+  it("exposes 3x3 craft recipes in the wild when carrying a crafting_table outside active builds", () => {
+    const view = makeMinimalView({
+      nearbyCraftingTable: false,
+      inventoryCounts: { crafting_table: 1, oak_planks: 6, stick: 4 },
+      craftableRecipes: [
+        {
+          item: "wooden_pickaxe",
+          result_count: 1,
+          craftable_now: true,
+          unresolved: false,
+          needs_table: true,
+          ingredients: { oak_planks: 3, stick: 2 },
+        },
+      ],
+    });
+    const menu = buildDecisionMenu(view, {
+      directive_revision: 1,
+      intent: "Craft a wooden pickaxe and mine stone",
+      rules: [],
+      params: {},
+      created_at_ms: 9_000,
+    });
+    expect(menu.options.some((o) => o.id === "craft:wooden_pickaxe")).toBe(true);
   });
 });

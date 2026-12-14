@@ -498,12 +498,18 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     }
   }
 
+  const hasCarriedTable = available("crafting_table") > 0;
   const canAutoPlaceTable =
-    available("crafting_table") > 0 ||
+    hasCarriedTable ||
     Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 4);
   for (const recipe of view.craftableRecipes) {
     if (!recipe.craftable_now || recipe.unresolved) continue;
-    if (recipe.needs_table && !view.nearbyCraftingTable && !(isActiveBuild && canAutoPlaceTable)) {
+    if (
+      recipe.needs_table &&
+      !view.nearbyCraftingTable &&
+      !hasCarriedTable &&
+      !(isActiveBuild && canAutoPlaceTable)
+    ) {
       continue;
     }
     if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;

@@ -210,6 +210,7 @@ class BodyHandshake(BaseModel):
     supported_action_modes: list[ActionMode]
     supports_projection_context: bool = False
     default_activity: str | None = None
+    cerebellum_guidance: str | None = None
     observation_schema: dict[str, Any] | None = None
     action_space_spec: ActionSpaceSpec | None = None
     directive_params_schema: dict[str, Any] | None = None

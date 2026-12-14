@@ -34,6 +34,7 @@ interface FailureTracker {
 
 const MAX_RECENT_OUTCOMES = 12;
 const FAILURE_TABU_DURATION_MS = 35_000;
+const EXPLORE_BLOCKED_TABU_DURATION_MS = 25_000;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
 export class OptionHistory {
@@ -140,10 +141,16 @@ export class OptionHistory {
     const previous = this.optionFailures.get(optionId);
     const consecutiveFailures =
       (previous?.targetRef === targetRef ? (previous?.consecutiveFailures ?? 0) : 0) + 1;
+    const isBlockedExplore =
+      optionId.startsWith("explore:") && detail.toLowerCase().includes("route blocked");
+    const tabuThreshold = isBlockedExplore ? 1 : 2;
+    const tabuDurationMs = isBlockedExplore
+      ? EXPLORE_BLOCKED_TABU_DURATION_MS
+      : FAILURE_TABU_DURATION_MS;
     this.optionFailures.set(optionId, {
       consecutiveFailures,
       targetRef,
-      suppressedUntilMs: consecutiveFailures >= 2 ? nowMs + FAILURE_TABU_DURATION_MS : 0,
+      suppressedUntilMs: consecutiveFailures >= tabuThreshold ? nowMs + tabuDurationMs : 0,
     });
   }
 

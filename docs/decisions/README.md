@@ -88,3 +88,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0018 — Unified 6-mode supply chain, physical self-describing warehouse, and phased fluid/sign blueprints for `@omachine/body-minecraft`](0018-minecraft-unified-supply-chain-physical-warehouse-and-phased-contraptions.md)
 - [0019 — Protocol-native agriculture, zero-escape husbandry, villager economy, and 8 Java 1.21.4 workstations for `@omachine/body-minecraft`](0019-minecraft-protocol-native-agriculture-villagers-and-workstations.md)
 - [0020 — Minecraft Turn-Scoped S1/S2 Coordination, FIFO Brain Queue, Continuous Pure-Pursuit Locomotion, Tier-0 Drop Collection, and Physical-Fact Denoising](0020-minecraft-turn-scoped-s1-s2-yield-continuous-locomotion-and-drop-collection.md)
+- [0021 — Minecraft Static Cerebellum Guidance, SDK Control-Queue Barrier, and Field Motor/Menu Hardening](0021-minecraft-cerebellum-guidance-and-field-hardening.md)

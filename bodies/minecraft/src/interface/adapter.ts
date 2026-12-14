@@ -729,11 +729,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const allowedList = Array.isArray(assignmentParams["allowed"])
       ? (assignmentParams["allowed"] as string[])
       : null;
+    const stationaryHoldVerbs = new Set(["hold", "away", "defend"]);
     const isPinnedHold =
       Boolean(assignmentParams["once"]) ||
       assignmentParams["build_revision"] !== undefined ||
       assignmentParams["destination"] !== undefined ||
-      (allowedList !== null && allowedList.length > 0 && allowedList.every((k) => k === "hold"));
+      (allowedList !== null &&
+        allowedList.length > 0 &&
+        allowedList.includes("hold") &&
+        allowedList.every((k) => stationaryHoldVerbs.has(k)));
     const hasDanger = snapshot.connected && evaluateActiveDanger(snapshot).hasDanger;
     this.cerebellum.setAmbientContext({
       allowAmbientDrift: !isPinnedHold && !hasDanger,
