@@ -517,4 +517,134 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("classifies high-altitude mountain/mesa tunnels (y=140 under y=153) as shallow_cave, filters overhead surface house bleed, and hides doomed mine_vein/craft/excavate options when pickaxe is missing", () => {
+    const overrides = new Map<string, string>();
+    // Carve a small 3x3x3 chamber at y=140 beneath 13 blocks of terracotta (surface y=153).
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = 0; dy <= 2; dy++) {
+          overrides.set(`${dx},${140 + dy},${dz}`, "air");
+        }
+      }
+    }
+    // Place a player house crafting_table + chest on the mountain surface 13 blocks overhead.
+    overrides.set("0,153,0", "crafting_table");
+    overrides.set("1,153,0", "chest");
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 140, 0),
+      defaultBlock: "terracotta",
+      surfaceY: 153,
+      overrides,
+      // No pickaxe! Only cobblestone + sticks + iron ingots (cannot craft pickaxe without reachable table).
+      inventory: [
+        { name: "cobblestone", count: 13 },
+        { name: "stick", count: 4 },
+        { name: "iron_ingot", count: 12 },
+      ],
+    });
+    const store = new ObservationStore();
+    const rawSnapshot = readWorldSnapshot({
+      sequence: 1,
+      bot,
+      serverLabel: "test-mesa",
+      store,
+      assignmentParams: { until: { inventory: { raw_iron: 6 } } },
+    });
+    expect(rawSnapshot.connected).toBe(true);
+    if (!rawSnapshot.connected) return;
+
+    // 1. High-altitude tunnel under natural rock is classified as shallow_cave (not surface!)
+    expect(rawSnapshot.depthBand).toBe("shallow_cave");
+    // 2. Crafting table 13 blocks overhead through solid rock is NOT considered nearbyCraftingTable.
+    expect(rawSnapshot.nearbyCraftingTable).toBe(false);
+
+    // Inject overhead house interactables + deep iron vein + trapped drop behind wall.
+    rawSnapshot.interactables.push(
+      {
+        ref: null,
+        target: "crafting_table",
+        kind: "block",
+        category: "workstation",
+        distance_m: 13.0,
+        pos: { x: 0, y: 153, z: 0 },
+      },
+      {
+        ref: null,
+        target: "chest",
+        kind: "block",
+        category: "container",
+        distance_m: 13.1,
+        pos: { x: 1, y: 153, z: 0 },
+      },
+    );
+    rawSnapshot.deepOreVeins = [
+      {
+        block: "iron_ore",
+        count: 6,
+        anchor: { x: 5, y: 139, z: 0 },
+        positions: [new Vec3(5, 139, 0)],
+        distance_m: 5.1,
+        bearing: "E",
+        dy: -1,
+        exposed: false,
+        has_lava_hazard: false,
+        has_water_hazard: false,
+      },
+    ];
+    rawSnapshot.drops = [
+      {
+        id: 999,
+        ref: null,
+        item_name: "raw_iron",
+        count: 2,
+        distance_m: 2.0,
+        pos: new Vec3(2, 140, 0),
+        behind_solid_wall: true,
+      },
+    ];
+
+    const view = buildProjectedWorldView(rawSnapshot, null);
+    const menu = buildDecisionMenu(view, {
+      directive_revision: 1,
+      intent: "Mine 6 raw iron underground",
+      params: { until: { inventory: { raw_iron: 6 } } },
+    });
+
+    const ids = menu.options.map((o) => o.id);
+    // Overhead house chests/tables are suppressed while underground!
+    expect(ids.some((id) => id.startsWith("warehouse:") || id.startsWith("inspect:"))).toBe(false);
+    // Doomed bare-handed vein mining, rock excavation, and table-less pickaxe crafting are suppressed!
+    expect(ids.some((id) => id.startsWith("mine_vein:"))).toBe(false);
+    expect(ids.some((id) => id.startsWith("excavate_drops:"))).toBe(false);
+    expect(ids).not.toContain("craft:iron_pickaxe");
+    expect(ids).not.toContain("craft:stone_pickaxe");
+    // Return to surface & missing_tool consultation topic are cleanly surfaced!
+    expect(ids).toContain("return_surface");
+    expect(menu.topics.missing_tool).toBeDefined();
+    expect(ids.length).toBeLessThanOrEqual(14);
+  });
+
+  it("requires exact cell entry for reach_cell(maxDist=0.45) so excavate_drops digs through a 1-block wall instead of no-oping", () => {
+    const overrides = new Map<string, string>();
+    // Stand in open cell (0,90,0); solid stone wall at (1,90,0) & (1,91,0); drop trapped at (1,90,0) or (2,90,0).
+    overrides.set("0,90,0", "air");
+    overrides.set("0,91,0", "air");
+    overrides.set("1,90,0", "stone");
+    overrides.set("1,91,0", "stone");
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 90, 0),
+      overrides,
+      inventory: [{ name: "iron_pickaxe", count: 1 }],
+    });
+    const plan = planSubterraneanPath(bot, new Vec3(0, 90, 0), {
+      kind: "reach_cell",
+      targetPos: new Vec3(1, 90, 0),
+      maxDist: 0.45,
+    });
+    expect(plan.reachable).toBe(true);
+    expect(plan.steps.length).toBeGreaterThanOrEqual(1);
+    expect(plan.totalDigBlocks).toBeGreaterThanOrEqual(2);
+  });
 });

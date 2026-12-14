@@ -231,8 +231,13 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
+    const dropCell = drop.pos.floored();
+    if (view.isUnreachableBlock?.(dropCell)) {
+      continue;
+    }
     if (drop.behind_solid_wall) {
       if (
+        view.bestPickaxe !== null &&
         drop.distance_m <= 14 &&
         isValuableOrNeededDrop(drop.item_name, ctx.neededMaterials, ctx.item)
       ) {

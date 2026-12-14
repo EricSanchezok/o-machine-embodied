@@ -373,7 +373,9 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
           looking_at: "stone",
         } as ProjectedWorldView["players"][number],
       ],
+      bestPickaxe: { name: "stone_pickaxe", durabilityPct: 80 },
       inventoryCounts: {
+        stone_pickaxe: 1,
         cobblestone: 64,
         granite: 32,
         dirt: 64,
@@ -436,7 +438,12 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
       ref: `b:ore:${i}`,
       distance_m: 2 + i,
     }));
-    const rawIronMenu = buildDecisionMenu(makeMinimalView({ harvestableResources: manyOres }), {
+    const rawIronMenu = buildDecisionMenu(
+      makeMinimalView({
+        bestPickaxe: { name: "stone_pickaxe", durabilityPct: 80 },
+        harvestableResources: manyOres,
+      }),
+      {
       directive_revision: 2,
       intent: "Mine iron",
       rules: [],

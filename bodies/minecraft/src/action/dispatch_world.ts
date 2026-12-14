@@ -163,12 +163,21 @@ export async function dispatchWorldAndInventoryAction(
         if (!params.pos) {
           return { ok: false, summary: "mine(mode='recover_drops') requires target drop 'pos'." };
         }
-        return excavateAndCollectDrops(bot, floorPos(params.pos), {
+        const dropCell = floorPos(params.pos);
+        const outcome = await excavateAndCollectDrops(bot, dropCell, {
           store,
           isCancelled,
           onSubmitted: context.onSubmitted,
           markProgress,
         });
+        if (
+          !outcome.ok &&
+          outcome.data?.aborted_reason !== "cancelled" &&
+          outcome.data?.aborted_reason !== "combat_or_damage"
+        ) {
+          unreachable.mark(dropCell, 30_000);
+        }
+        return outcome;
       }
       if (params.mode === "tunnel_surface") {
         return excavateToSurface(bot, {

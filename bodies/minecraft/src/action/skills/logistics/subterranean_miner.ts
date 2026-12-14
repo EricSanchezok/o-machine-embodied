@@ -675,7 +675,7 @@ export async function excavateAndCollectDrops(
 
   const tun = await excavateToTarget(
     bot,
-    { kind: "reach_cell", targetPos: floored, maxDist: 1.15 },
+    { kind: "reach_cell", targetPos: floored, maxDist: 0.45 },
     {
       store: options.store,
       protectedCells: options.protectedCells,
@@ -702,13 +702,13 @@ export async function excavateAndCollectDrops(
   const remaining = findNearbyDrops(bot, options.store, 9).filter(
     (d) => d.pos.distanceTo(floored.offset(0.5, 0.5, 0.5)) <= 4.5,
   ).length;
-  const ok = tun.reached || gained > 0;
+  const ok = gained > 0 || remaining === 0;
 
   return {
     ok,
     summary: ok
       ? `Excavated ${tun.stepsExecuted} step(s) (${tun.blocksDug} block(s), ${tun.torchesPlaced} torch(es)) to (${floored.x},${floored.y},${floored.z}) and collected ${gained} item(s) (${remaining} drop(s) still nearby).`
-      : `Could not excavate to trapped drops at (${floored.x},${floored.y},${floored.z}): ${tun.abortedReason ?? "blocked"}.`,
+      : `Could not recover trapped drops at (${floored.x},${floored.y},${floored.z}): ${tun.abortedReason ?? (tun.reached ? "drops_not_collected" : "blocked")} (${remaining} drop(s) remaining).`,
     data: {
       reached: tun.reached,
       steps_executed: tun.stepsExecuted,

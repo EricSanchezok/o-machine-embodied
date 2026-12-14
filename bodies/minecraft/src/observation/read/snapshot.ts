@@ -11,7 +11,7 @@ import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock, isBuiltBlockName } from "../../knowledge/blocks.js";
 import { ALWAYS_CONSUMABLE_ITEMS, NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
@@ -220,6 +220,25 @@ export interface DisconnectedWorldSnapshot {
 
 export type WorldSnapshot = ConnectedWorldSnapshot | DisconnectedWorldSnapshot;
 
+function countNaturalTerrainOverhead(bot: Bot, feetCell: Vec3): number {
+  let naturalSolidCount = 0;
+  for (let dy = 2; dy <= 16; dy++) {
+    const blk = bot.blockAt(feetCell.offset(0, dy, 0));
+    if (!blk) break;
+    if (blk.boundingBox !== "block" || isAirBlock(blk.name)) continue;
+    if (
+      isBuiltBlockName(blk.name) ||
+      blk.name.endsWith("_leaves") ||
+      blk.name.includes("glass")
+    ) {
+      continue;
+    }
+    naturalSolidCount++;
+    if (naturalSolidCount >= 4) return naturalSolidCount;
+  }
+  return naturalSolidCount;
+}
+
 function closestInteractableDistance(
   interactables: readonly NearbyInteractable[],
   predicate: (entry: NearbyInteractable) => boolean,
@@ -291,8 +310,16 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     (dimension.includes("overworld") && (light.skyLight === null || weather === "unknown"))
       ? null
       : computeEffectiveLightLevel(light, timeOfDay, weather, dimension);
+  const overheadRockBlocks = countNaturalTerrainOverhead(bot, feetCell);
   const depthBand: ConnectedWorldSnapshot["depthBand"] =
-    feetCell.y <= 0 ? "deep_slate" : feetCell.y <= 52 ? "shallow_cave" : "surface";
+    feetCell.y <= 0
+      ? "deep_slate"
+      : feetCell.y <= 52 ||
+          (light.skyLight !== null
+            ? light.skyLight <= 4 && overheadRockBlocks >= 2
+            : overheadRockBlocks >= 4)
+        ? "shallow_cave"
+        : "surface";
   const facing = getCompassDirectionFromDelta(-Math.sin(bot.entity.yaw), -Math.cos(bot.entity.yaw));
   const onlinePlayers = listedPlayerNames(bot);
 
@@ -424,7 +451,10 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   );
   const nearbyTableDistance = closestInteractableDistance(
     interactables,
-    (entry) => entry.target === "crafting_table",
+    (entry) =>
+      entry.target === "crafting_table" &&
+      entry.distance_m <= 10 &&
+      Math.abs(entry.pos.y - feetCell.y) <= 4,
   );
   const nearbyFurnaceDistance = closestInteractableDistance(
     interactables,

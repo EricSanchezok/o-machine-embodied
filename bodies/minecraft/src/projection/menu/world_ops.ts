@@ -5,8 +5,14 @@
 
 import { getCropSpec } from "../../knowledge/agriculture.js";
 import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
-import { COMPRESSIBLE_STORAGE_RECIPES } from "../../knowledge/resources.js";
-import { blockCenter, coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
+import {
+  COMPRESSIBLE_STORAGE_RECIPES,
+  parseToolTier,
+  pickaxeNameForTier,
+  requiredPickaxeTierForBlock,
+  TOOL_TIER_RANK,
+} from "../../knowledge/resources.js";
+import { blockCenter, coordinate, makeTopic, point, type MenuBuilderContext, type Target } from "./context.js";
 
 const UTILITY_PLACEABLE_ITEMS = new Set([
   "torch",
@@ -95,7 +101,12 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     move,
   } = ctx;
 
-  const containerEntries = view.interactables.filter((e) => e.category === "container");
+  const isUndergroundNow = view.depthBand !== "surface";
+  const accessibleInteractables =
+    isUndergroundNow && !site
+      ? view.interactables.filter((e) => Math.abs(e.pos.y - view.position.y) < 6)
+      : view.interactables;
+  const containerEntries = accessibleInteractables.filter((e) => e.category === "container");
   const isWarehouseScale = containerEntries.length >= 4 && !site;
 
   // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam!
@@ -182,7 +193,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     );
   }
 
-  for (const entry of view.interactables) {
+  for (const entry of accessibleInteractables) {
     const pos = point(entry.pos);
     const target: Target = {
       ref: entry.ref,
@@ -415,6 +426,27 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   const offeredVeinTargets = new Set<string>();
   const offeredTreeTargets = new Set<string>();
   const deepVeinBlocksOffered = new Set<string>();
+  const carriedPickaxeTier = view.bestPickaxe ? parseToolTier(view.bestPickaxe.name) : "none";
+  const carriedPickaxeRank = TOOL_TIER_RANK[carriedPickaxeTier];
+  const hasPlanksForTableAndSticks =
+    Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 6) ||
+    Object.keys(view.inventoryCounts).some((n) => n.endsWith("_log") && available(n) >= 2);
+  const canAutoCraftStonePickaxe =
+    (available("cobblestone") >= 3 || available("cobbled_deepslate") >= 3) &&
+    (available("stick") >= 2 ||
+      Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 2)) &&
+    (view.nearbyCraftingTable || available("crafting_table") > 0 || hasPlanksForTableAndSticks);
+  const effectivePickaxeRank = Math.max(carriedPickaxeRank, canAutoCraftStonePickaxe ? TOOL_TIER_RANK.stone : 0);
+  let missingVeinToolNotice: { block: string; required: string } | null = null;
+  const canHarvestOreVeinNow = (oreBlock: string): boolean => {
+    const req = requiredPickaxeTierForBlock(oreBlock);
+    if (req === "none") return true;
+    if (effectivePickaxeRank >= TOOL_TIER_RANK[req]) return true;
+    if (!missingVeinToolNotice) {
+      missingVeinToolNotice = { block: oreBlock, required: pickaxeNameForTier(req) };
+    }
+    return false;
+  };
 
   // Deep cached ore-vein radar (44m): expose top 1-2 clearest 3D auto-stair veins for requested ores.
   if (!site && (view.deepOreVeins?.length ?? 0) > 0) {
@@ -422,6 +454,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       const anchorPos = point(vein.anchor);
       return (
         (vein.block === item || ctx.targetSourceBlocks.has(vein.block)) &&
+        canHarvestOreVeinNow(vein.block) &&
         !view.isUnreachableBlock?.(anchorPos) &&
         mutable(anchorPos) &&
         !building?.footprint?.has(coordinate(anchorPos))
@@ -506,6 +539,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       ambientGatherBlocks++;
     }
     if (name.endsWith("_ore") && !offeredVeinTargets.has(name)) {
+      if (!canHarvestOreVeinNow(name)) continue;
       offeredVeinTargets.add(name);
       act(
         `mine_vein:${name}:${coordinate(pos)}`,
@@ -539,6 +573,15 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       `Harvest ${name} @${coordinate(pos)}`,
       { action: "mine", target: name, pos, count: 1, replant: params.replant === true },
       { ref, pos, block: name },
+    );
+  }
+
+  if (missingVeinToolNotice && offeredVeinTargets.size === 0) {
+    const { block, required } = missingVeinToolNotice;
+    const carried = view.bestPickaxe?.name ?? "no pickaxe";
+    ctx.topics.missing_tool = makeTopic(
+      `Need ${required} to mine ${block} (carrying ${carried}, no reachable crafting_table to craft one) — return to surface/base or restock tools.`,
+      "normal",
     );
   }
 

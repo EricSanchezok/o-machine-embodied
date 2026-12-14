@@ -709,3 +709,35 @@ export function extractRequestedOreBlocks(
   }
   return [...ores];
 }
+
+/**
+ * Returns the minimum pickaxe tier required to harvest an ore/stone block (`"none"` when hand-diggable).
+ */
+export function requiredPickaxeTierForBlock(blockName: string): ToolTier {
+  const clean = blockName.trim().toLowerCase().replace(/^minecraft:/, "");
+  for (const routes of Object.values(EXPLICIT_ITEM_ROUTES)) {
+    for (const route of routes) {
+      if (route.sourceName === clean && route.special?.requiredPickaxeTier) {
+        return route.special.requiredPickaxeTier;
+      }
+    }
+  }
+  if (clean === "obsidian" || clean === "crying_obsidian" || clean === "ancient_debris") {
+    return "diamond";
+  }
+  if (
+    clean.includes("diamond_ore") ||
+    clean.includes("emerald_ore") ||
+    clean.includes("gold_ore") ||
+    clean.includes("redstone_ore")
+  ) {
+    return "iron";
+  }
+  if (clean.includes("iron_ore") || clean.includes("lapis_ore") || clean.includes("copper_ore")) {
+    return "stone";
+  }
+  if (clean.endsWith("_ore") || clean === "stone" || clean === "deepslate" || clean === "cobblestone") {
+    return "wood";
+  }
+  return "none";
+}

@@ -547,9 +547,10 @@ export function planSubterraneanPath(
       }
       case "reach_cell": {
         const maxDist = goal.maxDist ?? 1.15;
+        const maxDy = maxDist < 0.6 ? 0.5 : 1.0;
         return (
           Math.hypot(goal.targetPos.x - x, goal.targetPos.z - z) <= maxDist &&
-          Math.abs(goal.targetPos.y - y) <= 1.0
+          Math.abs(goal.targetPos.y - y) <= maxDy
         );
       }
       case "reach_surface": {

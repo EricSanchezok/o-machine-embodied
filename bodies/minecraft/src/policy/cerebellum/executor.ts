@@ -292,6 +292,9 @@ export class CerebellumExecutor {
               isCancelled,
               { continuousExplore: id.startsWith("explore:"), clearOnCancel: false },
             );
+            if (!result.ok && mode === "collect" && target?.pos && !isCancelled()) {
+              runtime.unreachable?.mark(target.pos.floored(), 25_000);
+            }
             return finish(result.ok, result.detail);
           }
           case "nod":
