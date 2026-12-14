@@ -268,6 +268,32 @@ describe("Java 1.21.4 sneak protocol sync, desync auto-heal, and posture exposur
     const writes1216 = bot1216._client.write.mock.calls.map(([name]) => name);
     expect(writes1216).toContain("player_input");
     expect(writes1216).not.toContain("entity_action");
+
+    // Regression guard: Mineflayer defers internal plugin injection (including physics.js
+    // defining `bot.setControlState`) until `inject_allowed`. Calling `installSneakProtocolCompat`
+    // before `setControlState` exists must automatically defer via `loadPlugin` and still wrap it!
+    const { bot: deferredBot } = createRealChunkBot1214();
+    const realSetControlState = deferredBot.setControlState;
+    (deferredBot as any).setControlState = undefined;
+    const queuedPlugins: Array<(b: any) => void> = [
+      (b) => {
+        b.setControlState = realSetControlState;
+      },
+    ];
+    (deferredBot as any).loadPlugin = (fn: (b: any) => void) => {
+      queuedPlugins.push(fn);
+    };
+    installSneakProtocolCompat(deferredBot);
+    for (const plugin of queuedPlugins) plugin(deferredBot);
+    deferredBot.setControlState("sneak", true);
+    const deferredWrites = deferredBot._client.write.mock.calls.map(([name, params]) => ({
+      name,
+      params,
+    }));
+    expect(deferredWrites).toContainEqual({
+      name: "entity_action",
+      params: { entityId: deferredBot.entity.id, actionId: 0, jumpBoost: 0 },
+    });
   });
 
   it("auto-heals stuck server shared_flags 0x02 desync without fighting physical 1.5-block ceiling crouch", async () => {

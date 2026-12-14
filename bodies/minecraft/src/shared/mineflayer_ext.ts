@@ -237,9 +237,10 @@ export function emitSneakProtocolPackets(
 
   if (shouldSendEntityAction && bot.entity && typeof bot.entity.id === "number") {
     try {
+      const useStringMapper = queryFeatureFlag(bot, "entityActionUsesStringMapper") === true;
       writeRawPacket(bot, "entity_action", {
         entityId: bot.entity.id,
-        actionId: sneaking ? 0 : 1,
+        actionId: useStringMapper ? (sneaking ? "start_sneaking" : "stop_sneaking") : sneaking ? 0 : 1,
         jumpBoost: 0,
       });
     } catch {
@@ -249,6 +250,7 @@ export function emitSneakProtocolPackets(
 }
 
 const sneakCompatInstalled = new WeakSet<Bot>();
+const sneakCompatDeferred = new WeakSet<Bot>();
 const lastSneakDesyncHealAtMs = new WeakMap<Bot, number>();
 const SNEAK_DESYNC_HEAL_COOLDOWN_MS = 500;
 
@@ -257,9 +259,24 @@ const SNEAK_DESYNC_HEAL_COOLDOWN_MS = 500;
  * `bot.setControlState` so every sneak transition (including `clearControlStates()`, `nod`,
  * interactable placement, and locomotion) emits `entity_action(0/1)` whenever the server
  * expects `sneakUsesEntityAction` alongside `newPlayerInputPacket`.
+ *
+ * Mineflayer defers internal plugin injection (including `physics.js`, which defines
+ * `bot.setControlState`) until `inject_allowed` via `setTimeout(..., 0)`. This function is safe
+ * both as a Mineflayer plugin (`bot.loadPlugin(installSneakProtocolCompat)`) and when called
+ * directly before `inject_allowed` (it automatically defers via `bot.loadPlugin` / `inject_allowed`).
  */
 export function installSneakProtocolCompat(bot: Bot): void {
-  if (sneakCompatInstalled.has(bot) || typeof bot.setControlState !== "function") return;
+  if (sneakCompatInstalled.has(bot)) return;
+  if (typeof bot.setControlState !== "function") {
+    if (sneakCompatDeferred.has(bot)) return;
+    sneakCompatDeferred.add(bot);
+    if (typeof bot.loadPlugin === "function") {
+      bot.loadPlugin(installSneakProtocolCompat);
+    } else if (typeof bot.once === "function") {
+      bot.once("inject_allowed", () => installSneakProtocolCompat(bot));
+    }
+    return;
+  }
   sneakCompatInstalled.add(bot);
 
   const originalSetControlState = bot.setControlState.bind(bot);

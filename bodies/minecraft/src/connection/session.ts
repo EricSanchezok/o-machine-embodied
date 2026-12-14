@@ -165,7 +165,7 @@ export class MinecraftSession {
 
     bot.loadPlugin(pathfinderPkg.pathfinder);
     bot.loadPlugin(toolPkg.plugin);
-    installSneakProtocolCompat(bot);
+    bot.loadPlugin(installSneakProtocolCompat);
 
     this.lastKickReason = null;
     this.lastDisconnectReason = null;
