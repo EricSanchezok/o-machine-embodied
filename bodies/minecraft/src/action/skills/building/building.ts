@@ -25,6 +25,7 @@ import { readBlockSignText, signLinesMatch } from "../../../observation/decode/s
 import { countInventoryItem } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { BlueprintProgress } from "../../../shared/actions.js";
+import { getBlockInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { lintBlueprint, type BlueprintLintReport } from "./blueprint_linter.js";
 import {
   compileBlueprintDesign,
@@ -346,6 +347,9 @@ export class BlueprintBuilder {
       });
     }
 
+    const blockReach = getBlockInteractionRange(bot);
+    const localScanRadius = Math.max(24, Math.ceil(blockReach) + 4);
+    const verticalSideReach = Math.max(4, Math.floor(blockReach));
     const resolvedActivePhase = Number.isFinite(activePhase) ? activePhase : 0;
     const local: Array<{ index: number; distance: number; worldY: number; needsSignTextOnly: boolean }> = [];
     for (const item of unmatched) {
@@ -372,7 +376,7 @@ export class BlueprintBuilder {
         if (item.index >= page.offset && item.index < page.offset + page.limit) {
           local.push({ index: item.index, distance: 0, worldY: pos.y, needsSignTextOnly: item.needsSignTextOnly });
         }
-      } else if (item.loaded && item.distance <= 24) {
+      } else if (item.loaded && item.distance <= localScanRadius) {
         local.push({
           index: item.index,
           distance: item.distance,
@@ -457,7 +461,7 @@ export class BlueprintBuilder {
           ? feet.y
           : state === "empty" && !hasNonTopSupport
             ? feet.y + 1
-            : feet.y + 4;
+            : feet.y + verticalSideReach;
       const verticallyReachable = pos.y <= maxReachableY;
 
       if (actionable) {

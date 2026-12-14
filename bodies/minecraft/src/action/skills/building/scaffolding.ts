@@ -79,6 +79,29 @@ export function pickScaffoldMaterial(
 }
 
 /**
+ * Pure voxel-physics clearance check: verifies every cell in vertical column `(sx, sz)` from
+ * `fromY` through `desiredStandY + 1` (headroom) is loaded replaceable air/grass and does not
+ * collide with `solidBlueprintCells` up through `desiredStandY`.
+ */
+export function isScaffoldColumnClear(
+  bot: Bot,
+  sx: number,
+  sz: number,
+  fromY: number,
+  desiredStandY: number,
+  solidBlueprintCells: ReadonlySet<string>,
+): boolean {
+  for (let y = fromY; y <= desiredStandY + 1; y++) {
+    const blk = bot.blockAt(new Vec3(sx, y, sz));
+    if (!blk || !REPLACEABLE_BLOCK_NAMES.has(blk.name)) return false;
+    if (y <= desiredStandY && solidBlueprintCells.has(scaffoldCoordKey({ x: sx, y, z: sz }))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Finds the best clear vertical column `(sx, sz)` within 1..3 blocks horizontally of `targetWorkPos`
  * that does not collide with solid blueprint footprint cells at the working height and has solid
  * ground underneath.
@@ -102,32 +125,16 @@ export function findScaffoldBaseColumn(
 
       // Scan downward from `desiredStandY` to find the existing walkable floor in this column.
       let baseY: number | null = null;
-      let columnClear = true;
-      for (let y = desiredStandY + 1; y >= Math.floor(origin.y) - 6; y--) {
+      for (let y = desiredStandY; y >= Math.floor(origin.y) - 6; y--) {
         const blk = bot.blockAt(new Vec3(sx, y, sz));
-        if (!blk) {
-          columnClear = false;
-          break;
-        }
-        if (y <= desiredStandY && solidBlueprintCells.has(scaffoldCoordKey({ x: sx, y, z: sz }))) {
-          columnClear = false;
-          break;
-        }
-        if (y <= desiredStandY && !REPLACEABLE_BLOCK_NAMES.has(blk.name)) {
+        if (!blk) break;
+        if (!REPLACEABLE_BLOCK_NAMES.has(blk.name)) {
           baseY = y + 1;
           break;
         }
       }
-      if (!columnClear || baseY === null) continue;
-      // Ensure headroom above the desired stand elevation is clear.
-      const head1 = bot.blockAt(new Vec3(sx, desiredStandY, sz));
-      const head2 = bot.blockAt(new Vec3(sx, desiredStandY + 1, sz));
-      if (
-        !head1 ||
-        !head2 ||
-        !REPLACEABLE_BLOCK_NAMES.has(head1.name) ||
-        !REPLACEABLE_BLOCK_NAMES.has(head2.name)
-      ) {
+      if (baseY === null) continue;
+      if (!isScaffoldColumnClear(bot, sx, sz, baseY, desiredStandY, solidBlueprintCells)) {
         continue;
       }
       const heightToClimb = Math.max(0, desiredStandY - baseY);
@@ -192,7 +199,15 @@ export async function executeScaffoldClimb(
   if (
     horizToTarget >= 1.0 &&
     horizToTarget <= 3.8 &&
-    !options.solidBlueprintCells.has(scaffoldCoordKey(currentFeet))
+    !options.solidBlueprintCells.has(scaffoldCoordKey(currentFeet)) &&
+    isScaffoldColumnClear(
+      bot,
+      currentFeet.x,
+      currentFeet.z,
+      currentFeet.y + 1,
+      desiredStandY,
+      options.solidBlueprintCells,
+    )
   ) {
     climbColumn = currentFeet.clone();
   } else {

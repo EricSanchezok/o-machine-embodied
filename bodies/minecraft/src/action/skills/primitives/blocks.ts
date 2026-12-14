@@ -31,6 +31,7 @@ import {
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import type { ServerItemRegistries } from "../../../observation/decode/items.js";
 import { findNearbyDrops, isWildTreeLog } from "../../../observation/read/sensors.js";
+import { getBlockInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
@@ -437,31 +438,31 @@ export async function placeBlockAtPositionDetailed(
     }
     candidates.sort((a, b) => a.distanceTo(botPosition) - b.distanceTo(botPosition));
     for (const stand of candidates.slice(0, 8)) {
-      const moved = await navigateToGoal(
-        bot,
-        new goals.GoalBlock(stand.x, stand.y, stand.z),
-        { timeoutMs: 2_200, isCancelled },
-      );
+      const moved = await navigateToGoal(bot, new goals.GoalBlock(stand.x, stand.y, stand.z), {
+        timeoutMs: 2_200,
+        isCancelled,
+      });
       if (moved) break;
     }
-  } else if (distanceToCenter > 4.2) {
-    await approachBlockWithinReach(bot, floored, {
-      walkThreshold: 4.2,
-      standDistance: 3.0,
-      maxReach: 4.8,
-      timeoutMs: 5_000,
-      isCancelled,
-    });
+  } else {
+    const reach = getBlockInteractionRange(bot);
+    const maxPlaceReach = reach + 0.3;
+    const walkThreshold = Math.max(4.2, reach - 0.3);
+    if (Math.min(distanceToCenter, botPosition.offset(0, 1.62, 0).distanceTo(targetCenter)) > walkThreshold) {
+      await approachBlockWithinReach(bot, floored, {
+        walkThreshold,
+        standDistance: Math.min(Math.max(3.0, reach - 1.5), 6.0),
+        maxReach: maxPlaceReach,
+        timeoutMs: 5_000,
+        isCancelled,
+      });
+    }
   }
 
   if (isCancelled() || !bot.entity) return fail("cancelled", "Placement cancelled.");
-  const liveDist = bot.entity.position.distanceTo(targetCenter);
-  if (liveDist > 4.8) {
-    return fail(
-      "out_of_reach",
-      `Cannot place '${itemName}' at ${coordStr}: ${liveDist.toFixed(1)}m away (max reach 4.8m; path or scaffold closer first).`,
-    );
-  }
+  const maxPlaceReach = getBlockInteractionRange(bot) + 0.3;
+  const liveDist = Math.min(bot.entity.position.distanceTo(targetCenter), bot.entity.position.offset(0, 1.62, 0).distanceTo(targetCenter));
+  if (liveDist > maxPlaceReach) return fail("out_of_reach", `Cannot place '${itemName}' at ${coordStr}: ${liveDist.toFixed(1)}m away (max reach ${maxPlaceReach.toFixed(1)}m; path or scaffold closer first).`);
 
   // Refresh selected placement face using post-approach live eye height so Paper 1.21.4 never
   // rejects a back-face click after climbing stairs or stepping aside.
@@ -839,10 +840,11 @@ export async function mineTargetBlock(
     };
   }
 
+  const mineReach = getBlockInteractionRange(bot);
   const reached = await approachBlockWithinReach(bot, targetPosition, {
-    walkThreshold: 3.6,
-    standDistance: 2.4,
-    maxReach: 4.6,
+    walkThreshold: Math.max(3.6, mineReach - 0.9),
+    standDistance: Math.min(Math.max(2.4, mineReach - 2.0), 5.0),
+    maxReach: mineReach + 0.1,
     timeoutMs: 9_000,
     isCancelled,
   });

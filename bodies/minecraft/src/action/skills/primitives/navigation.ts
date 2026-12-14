@@ -24,6 +24,7 @@ import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import {
+  getBlockInteractionRange,
   getBlockProperties,
   getBlockShapes,
   getPathfinderEx,
@@ -389,9 +390,10 @@ export async function approachBlockWithinReach(
 ): Promise<boolean> {
   if (!bot.entity || options.isCancelled?.()) return false;
   const center = blockPos.offset(0.5, 0.5, 0.5);
-  const walkThreshold = options.walkThreshold ?? 3.4;
-  const standDistance = options.standDistance ?? 2.3;
-  const maxReach = options.maxReach ?? 4.5;
+  const reach = getBlockInteractionRange(bot);
+  const walkThreshold = options.walkThreshold ?? Math.max(3.4, reach - 1.1);
+  const standDistance = options.standDistance ?? Math.min(Math.max(2.3, reach - 2.2), 5.5);
+  const maxReach = options.maxReach ?? reach;
   const eyeDist = () => bot.entity.position.offset(0, 1.62, 0).distanceTo(center);
 
   if (eyeDist() > walkThreshold) {

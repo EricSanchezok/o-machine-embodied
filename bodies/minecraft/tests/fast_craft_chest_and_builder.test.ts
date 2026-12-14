@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { executeBlueprintAdvance } from "../src/action/skills/building/builder_runner.js";
+import { findScaffoldBaseColumn, isScaffoldColumnClear } from "../src/action/skills/building/scaffolding.js";
 import { transferContainerItems } from "../src/action/skills/logistics/containers.js";
 import { craftBatchPlan, craftRecipeBatches } from "../src/action/skills/logistics/crafting.js";
 import { escapeSuffocation } from "../src/action/skills/mobility/entrapment.js";
@@ -18,6 +19,7 @@ import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView } from "../src/projection/perception_frame.js";
+import { getBlockInteractionRange } from "../src/shared/mineflayer_ext.js";
 
 const mcData = minecraftData("1.21.4");
 
@@ -868,5 +870,101 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
     );
     expect(noItem.ok).toBe(false);
     if (!noItem.ok) expect(noItem.code).toBe("no_item");
+  });
+
+  it("dynamically honors server block_interaction_range=12 and enforces unified overhead clearance in scaffolding", async () => {
+    // 1. Default 4.5, Java 1.21.4 `player.block_interaction_range`, modifiers, and [2, 64] clamp.
+    expect(getBlockInteractionRange({ entity: {} } as unknown as Bot)).toBe(4.5);
+    expect(
+      getBlockInteractionRange({
+        entity: { attributes: { "player.block_interaction_range": { value: 12, modifiers: [] } } },
+      } as unknown as Bot),
+    ).toBe(12);
+    expect(
+      getBlockInteractionRange({
+        entity: {
+          attributes: {
+            "minecraft:block_interaction_range": {
+              value: 4.5,
+              modifiers: [{ amount: 3.5, operation: 0 }, { amount: 0.5, operation: 1 }],
+            },
+          },
+        },
+      } as unknown as Bot),
+    ).toBe(12);
+    expect(
+      getBlockInteractionRange({
+        entity: { attributes: { "player.block_interaction_range": { value: 200, modifiers: [] } } },
+      } as unknown as Bot),
+    ).toBe(64);
+
+    // 2. With block_interaction_range=12, bot places a block 10m away directly without out_of_reach!
+    const worldBlocks = new Map<string, string>();
+    const keyOf = (p: Vec3) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+    const planks = makeItem("acacia_planks", 16, 36);
+    const reach12Bot = {
+      username: "Emily",
+      version: "1.21.4",
+      health: 20,
+      game: { dimension: "overworld", minY: -64, height: 384 },
+      entity: {
+        id: 1,
+        position: new Vec3(0.5, 64, 0.5),
+        velocity: new Vec3(0, 0, 0),
+        yaw: 0,
+        pitch: 0,
+        height: 1.8,
+        isValid: true,
+        attributes: { "player.block_interaction_range": { value: 12, modifiers: [] } },
+      },
+      entities: {},
+      players: {},
+      heldItem: planks,
+      inventory: {
+        slots: Object.assign(new Array(46).fill(null), { 36: planks }),
+        items: () => [planks],
+      },
+      registry: mcData,
+      setControlState: vi.fn(),
+      clearControlStates: vi.fn(),
+      lookAt: vi.fn(async () => {}),
+      look: vi.fn(async () => {}),
+      equip: vi.fn(async () => {}),
+      blockAt: (p: Vec3) => {
+        const cell = p.floored();
+        const saved = worldBlocks.get(keyOf(cell));
+        const name = saved ?? (cell.y < 64 ? "grass_block" : "air");
+        return {
+          name,
+          position: cell,
+          boundingBox: name === "air" ? "empty" : "block",
+          shapes: name === "air" ? [] : [[0, 0, 0, 1, 1, 1]],
+          getProperties: () => ({}),
+        };
+      },
+      placeBlock: vi.fn(async (refBlock: { position: Vec3 }, faceVec: Vec3) => {
+        const target = refBlock.position.plus(faceVec).floored();
+        worldBlocks.set(keyOf(target), "acacia_planks");
+      }),
+      findBlocks: () => [],
+    } as unknown as Bot;
+
+    const placedFar = await placeBlockAtPositionDetailed(
+      reach12Bot,
+      new Vec3(10, 64, 0), // 9.5m away — succeeds under reach=12!
+      "acacia_planks",
+      () => false,
+    );
+    expect(placedFar.ok).toBe(true);
+    expect(worldBlocks.get("10,64,0")).toBe("acacia_planks");
+
+    // 3. Unified overhead clearance: solid block at y=66 directly above (0,64,0) marks column blocked
+    // and causes findScaffoldBaseColumn to pick an open-sky adjacent column instead!
+    worldBlocks.set("0,66,0", "acacia_stairs");
+    const footprint = new Set<string>();
+    expect(isScaffoldColumnClear(reach12Bot, 0, 0, 65, 67, footprint)).toBe(false);
+    const chosen = findScaffoldBaseColumn(reach12Bot, new Vec3(0, 68, 0), footprint, 67);
+    expect(chosen).not.toBeNull();
+    expect(chosen!.x !== 0 || chosen!.z !== 0).toBe(true);
   });
 });

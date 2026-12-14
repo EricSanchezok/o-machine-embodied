@@ -330,3 +330,45 @@ export function reconcileServerSneakDesync(
   emitSneakProtocolPackets(bot, false);
   return true;
 }
+
+export const DEFAULT_BLOCK_INTERACTION_RANGE = 4.5;
+
+interface RawEntityAttribute {
+  value?: number;
+  modifiers?: Array<{ amount?: number; operation?: number | string }>;
+}
+
+/**
+ * Reads the server-authoritative `minecraft:block_interaction_range` player attribute
+ * (Java 1.20.5+ / 1.21.4 `player.block_interaction_range`), applying active attribute modifiers
+ * and falling back to vanilla Survival `4.5` blocks on unmodified servers.
+ */
+export function getBlockInteractionRange(bot: Bot | null | undefined): number {
+  const attrs = (
+    bot?.entity as (Bot["entity"] & { attributes?: Record<string, RawEntityAttribute> }) | undefined
+  )?.attributes;
+  if (!attrs || typeof attrs !== "object") return DEFAULT_BLOCK_INTERACTION_RANGE;
+  const entry =
+    attrs["player.block_interaction_range"] ??
+    attrs["minecraft:player.block_interaction_range"] ??
+    attrs["block_interaction_range"] ??
+    attrs["minecraft:block_interaction_range"] ??
+    attrs["generic.block_interaction_range"] ??
+    Object.entries(attrs).find(([key]) => key.endsWith("block_interaction_range"))?.[1];
+  if (!entry || typeof entry.value !== "number" || !Number.isFinite(entry.value)) {
+    return DEFAULT_BLOCK_INTERACTION_RANGE;
+  }
+  let base = entry.value;
+  let addMultBase = 0;
+  let multTotal = 1;
+  for (const mod of entry.modifiers ?? []) {
+    if (typeof mod?.amount !== "number" || !Number.isFinite(mod.amount)) continue;
+    const op = mod.operation;
+    if (op === 0 || op === "add_value") base += mod.amount;
+    else if (op === 1 || op === "add_multiplied_base") addMultBase += mod.amount;
+    else if (op === 2 || op === "add_multiplied_total") multTotal *= 1 + mod.amount;
+  }
+  const effective = base * (1 + addMultBase) * multTotal;
+  if (!Number.isFinite(effective)) return DEFAULT_BLOCK_INTERACTION_RANGE;
+  return Math.min(64.0, Math.max(2.0, effective));
+}

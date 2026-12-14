@@ -30,7 +30,7 @@ import {
 import { selectPlacementFace } from "../../../knowledge/placement.js";
 import { countInventoryItem } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { getPathfinderEx } from "../../../shared/mineflayer_ext.js";
+import { getBlockInteractionRange, getPathfinderEx } from "../../../shared/mineflayer_ext.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import {
   mineTargetBlock,
@@ -132,6 +132,13 @@ async function placeTemporaryBackingForOverhang(
         ]
       : BACKING_NEIGHBOR_OFFSETS;
 
+  const reach = getBlockInteractionRange(bot);
+  const here = bot.entity.position;
+  const eyePos = here.offset(0, 1.62, 0);
+  const withinReach = (p: Vec3, extra = 0) => {
+    const c = p.offset(0.5, 0.5, 0.5);
+    return Math.min(c.distanceTo(here), c.distanceTo(eyePos)) <= reach + extra;
+  };
   const candidates: Vec3[] = [];
   for (const [dx, dy, dz] of orderedOffsets) {
     const supPos = cell.pos.offset(dx, dy, dz);
@@ -139,7 +146,7 @@ async function placeTemporaryBackingForOverhang(
     if (isPlayerBlockingCell(bot, supPos) || overlapsBotHitbox(bot, supPos)) continue;
     const live = bot.blockAt(supPos);
     if (!live || !REPLACEABLE_BLOCK_NAMES.has(live.name)) continue;
-    if (supPos.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position) > 4.6) continue;
+    if (!withinReach(supPos, 0.1)) continue;
     if (!selectPlacementFace(scaffoldMat, {}, isSolidSupportAt(supPos))) continue;
     // Verify the target blueprint cell can actually attach to `supPos` once placed!
     const wouldSupportTarget = selectPlacementFace(
@@ -355,6 +362,12 @@ export async function executeBlueprintAdvance(
     }
 
     const here = bot.entity.position;
+    const eyePos = here.offset(0, 1.62, 0);
+    const reach = getBlockInteractionRange(bot);
+    const inReachNow = (pos: Vec3) => {
+      const c = pos.offset(0.5, 0.5, 0.5);
+      return Math.min(c.distanceTo(here), c.distanceTo(eyePos)) <= reach;
+    };
     const isDemolish = progress.mode === "demolish";
     const candidates = progress.cells.filter((cell) => {
       if (isProtected(cell.pos) || isPlayerBlockingCell(bot, cell.pos)) return false;
@@ -380,13 +393,9 @@ export async function executeBlueprintAdvance(
       (isDemolish ? b.pos.y - a.pos.y : a.pos.y - b.pos.y) ||
       a.pos.offset(0.5, 0.5, 0.5).distanceTo(here) - b.pos.offset(0.5, 0.5, 0.5).distanceTo(here);
 
-    // 1. Rapid reach-sphere burst: supported/clearable cells already inside 4.5m reach.
+    // 1. Rapid reach-sphere burst: supported/clearable cells already inside live block reach.
     const reachableNow = candidates
-      .filter(
-        (c) =>
-          (c.state !== "empty" || c.supported) &&
-          c.pos.offset(0.5, 0.5, 0.5).distanceTo(here) <= 4.5,
-      )
+      .filter((c) => (c.state !== "empty" || c.supported) && inReachNow(c.pos))
       .sort(sortByBuildOrder);
 
     if (reachableNow.length > 0) {
@@ -411,12 +420,7 @@ export async function executeBlueprintAdvance(
 
     // 2. Overhanging eaves / diagonal stair courses inside reach: anchor with 1 temporary scaffold.
     const reachableOverhangs = candidates
-      .filter(
-        (c) =>
-          c.state === "empty" &&
-          !c.supported &&
-          c.pos.offset(0.5, 0.5, 0.5).distanceTo(here) <= 4.5,
-      )
+      .filter((c) => c.state === "empty" && !c.supported && inReachNow(c.pos))
       .sort(sortByBuildOrder);
 
     if (reachableOverhangs.length > 0) {
@@ -454,15 +458,22 @@ export async function executeBlueprintAdvance(
       progress.nearestUnloadedCell;
 
     if (walkableTarget && navigatedThisRun < 3) {
-      const distBefore = here.distanceTo(walkableTarget.offset(0.5, 0.5, 0.5));
-      if (distBefore > 4.2) {
+      const walkThreshold = Math.max(4.2, reach - 0.3);
+      const standRange = Math.max(3, Math.floor(reach - 1.5));
+      const targetCenter = walkableTarget.offset(0.5, 0.5, 0.5);
+      const distBefore = Math.min(here.distanceTo(targetCenter), eyePos.distanceTo(targetCenter));
+      if (distBefore > walkThreshold) {
         navigatedThisRun++;
         const moved = await navigateToGoal(
           bot,
-          new goals.GoalNear(walkableTarget.x, walkableTarget.y, walkableTarget.z, 3),
+          new goals.GoalNear(walkableTarget.x, walkableTarget.y, walkableTarget.z, standRange),
           { timeoutMs: 4_500, isCancelled: shouldStop },
         );
-        const distAfter = bot.entity.position.distanceTo(walkableTarget.offset(0.5, 0.5, 0.5));
+        const nowPos = bot.entity.position;
+        const distAfter = Math.min(
+          nowPos.distanceTo(targetCenter),
+          nowPos.offset(0, 1.62, 0).distanceTo(targetCenter),
+        );
         if (moved || distAfter < distBefore - 1.0) {
           markProgress?.();
           blueprints.invalidateSurveyCache();
