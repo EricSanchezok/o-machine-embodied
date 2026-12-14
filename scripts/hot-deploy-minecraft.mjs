@@ -106,7 +106,8 @@ const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
 
 if (isRollback) {
   console.log(`[hot-deploy] Rolling back overlay in ${OVERLAY_DIR}...`);
-  const script = `set -euo pipefail
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
 test -d "${OVERLAY_DIR}/.prev/dist"
 test -f "${OVERLAY_DIR}/.prev/SKILL.md"
 docker stop -t 3 "${CONTAINER}" >/dev/null || true
@@ -126,11 +127,11 @@ docker ps --filter "name=^/${CONTAINER}$" --format "container={{.Names}} status=
 
 if (isRebuild) {
   console.log("[hot-deploy] Running full host image rebuild (use when dependencies change)...");
-  const script = `set -euo pipefail
-cd /opt/o-machine-ops/src/o-machine-embodied
-git fetch origin main && git reset --hard origin/main
-docker build --no-cache -t o-machine-body-minecraft:edge -f bodies/minecraft/Dockerfile .
-cd /opt/o-machine-ops && docker compose up -d --no-deps --force-recreate oms-body-minecraft
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
+cd /opt/o-machine-ops
+docker compose build --no-cache oms-body-minecraft
+docker compose up -d --no-deps --force-recreate oms-body-minecraft
 docker ps --filter "name=^/${CONTAINER}$" --format "container={{.Names}} status={{.Status}}"
 `;
   const out = runSwasCommand("om-mc-rebuild-image", script, 600);
@@ -168,7 +169,8 @@ try {
   const commitSha = run("git", ["rev-parse", "--short", "HEAD"], { cwd: REPO_ROOT }).trim();
   console.log(`[hot-deploy] 4/4 Swapping host overlay & restarting ${CONTAINER} (${commitSha}, ${elapsed()})...`);
 
-  const script = `set -euo pipefail
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
 test -d "${OVERLAY_DIR}/dist" || { echo "Overlay dir ${OVERLAY_DIR}/dist missing — configure compose.yml bind mounts first."; exit 2; }
 STAGE=$(mktemp -d /tmp/mc-overlay-stage.XXXXXX)
 trap 'rm -rf "$STAGE" /tmp/mc-overlay.tar.gz' EXIT
