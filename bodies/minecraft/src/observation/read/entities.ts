@@ -1,7 +1,12 @@
 import type { Bot } from "mineflayer";
 import type { ObservationStore } from "../record/store.js";
 import { publicEvidence } from "../decode/evidence.js";
-import { extractEntityDisplayName } from "../decode/entities.js";
+import {
+  decodeAnimalMetadata,
+  decodeVillagerMetadata,
+  extractEntityDisplayName,
+} from "../decode/entities.js";
+import { getAnimalHusbandrySpec } from "../../knowledge/agriculture.js";
 import { extractItemRichInfo } from "../decode/items.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { isHostileMob, isVehicleOrMount } from "../../knowledge/entities.js";
@@ -95,9 +100,19 @@ export function readEntities(
         dropped = { unknown_reason: "unrecognized_stack" };
       }
     }
+    const villagerMeta = decodeVillagerMetadata(entity, registry);
+    const animalMeta =
+      !villagerMeta && getAnimalHusbandrySpec(name) ? decodeAnimalMetadata(entity, registry) : null;
     if (
       query &&
-      ![name, entity.username, displayName, JSON.stringify(dropped)]
+      ![
+        name,
+        entity.username,
+        displayName,
+        villagerMeta?.profession_name,
+        villagerMeta?.level_name,
+        JSON.stringify(dropped),
+      ]
         .join(" ")
         .toLowerCase()
         .includes(query)
@@ -147,6 +162,8 @@ export function readEntities(
       pos: { x: p.x, y: p.y, z: p.z },
       distance_m: p.distanceTo(origin),
       dropped_item: dropped,
+      ...(villagerMeta ? { villager: villagerMeta } : {}),
+      ...(animalMeta ? { animal: animalMeta } : {}),
       ...details,
     };
     result.push(publicEvidence(row, store.redactor) as typeof row);

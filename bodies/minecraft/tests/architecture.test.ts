@@ -48,6 +48,8 @@ const ALLOWED_DIRECTORIES = new Set([
   "action/skills/combat",
   "action/skills/building",
   "action/skills/logistics",
+  "action/skills/life",
+  "action/skills/stations",
   "action/skills/social",
   "policy/reflex",
   "policy/cerebellum",
@@ -60,6 +62,8 @@ const HIGHER_TIER_SKILL_PREFIXES = [
   "action/skills/combat/",
   "action/skills/building/",
   "action/skills/logistics/",
+  "action/skills/life/",
+  "action/skills/stations/",
   "action/skills/social/",
 ];
 

@@ -85,6 +85,13 @@ export const ATOMIC_ACTION_SPEC = {
     survivalAlways: false,
     directiveAllowedRank: 110,
   },
+  farm: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 115,
+  },
   chest: {
     nonLocking: false,
     cancelOnDamage: true,

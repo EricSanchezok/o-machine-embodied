@@ -1,0 +1,43 @@
+/**
+ * Shared action dispatch types & coordinate normalization for `action/space.ts` and its domain
+ * sub-routers (`dispatch_world.ts`, `dispatch_life.ts`). Keeps the internal import graph strictly
+ * acyclic.
+ */
+
+import { Vec3 } from "vec3";
+
+import type { ObservationStore } from "../observation/record/store.js";
+import type { WorldRecord } from "../observation/record/world_record.js";
+import type { UnreachableBlocks } from "./reachability.js";
+
+export interface AtomicActionContext {
+  worldRecord: WorldRecord;
+  unreachable: UnreachableBlocks;
+  store?: ObservationStore;
+  isCancelled: () => boolean;
+  markProgress?: () => void;
+  onCue?: (text: string) => void;
+  onGiftTossed?: () => void;
+  onSubmitted?: () => void;
+  onCombatSwing?: (targetPos: { x: number; y: number; z: number }) => void;
+  onArrowShot?: (
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+  ) => void;
+  onTemporaryBlockPlaced?: (pos: Vec3) => void;
+  allowContainerDemolition?: boolean;
+  reserve?: Record<string, number>;
+  blueprintMissing?: Record<string, number>;
+  targetChanged?: () => boolean;
+}
+
+export interface AtomicActionOutcome {
+  ok: boolean;
+  summary: string;
+  data?: Record<string, unknown>;
+  deliveryStatus?: "confirmed_received" | "tossed_uncollected";
+}
+
+export function floorPos(pos: { x: number; y: number; z: number }): Vec3 {
+  return new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+}

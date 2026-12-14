@@ -17,6 +17,7 @@ export interface ItemRichInfo {
   lore?: string[];
   enchants?: Array<{ name: string; level: number }>;
   durability_pct?: number;
+  repair_cost?: number;
   potion?: string;
   firework?: { flight_duration: number; has_explosions: boolean };
   is_custom: boolean;
@@ -212,6 +213,10 @@ export function extractItemRichInfo(
   if (lore) info.lore = lore;
   if (enchantments.length > 0) info.enchants = enchantments;
   if (durabilityPct !== undefined) info.durability_pct = durabilityPct;
+  const rawRepairCost = components?.get("repair_cost")?.data;
+  if (typeof rawRepairCost === "number" && Number.isFinite(rawRepairCost) && rawRepairCost > 0) {
+    info.repair_cost = rawRepairCost;
+  }
   if (potion) info.potion = potion;
   if (firework) info.firework = firework;
   return info;

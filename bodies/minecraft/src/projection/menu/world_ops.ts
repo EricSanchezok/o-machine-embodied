@@ -3,7 +3,7 @@
  * doors, beds, animals), resource/crop harvesting, inventory equip/eat/use/place, and crafting.
  */
 
-import { CROP_REPLANT_SEED, MATURE_CROP_MAX_AGE } from "../../knowledge/blocks.js";
+import { getCropSpec } from "../../knowledge/agriculture.js";
 import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
 import { COMPRESSIBLE_STORAGE_RECIPES } from "../../knowledge/resources.js";
 import { blockCenter, coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
@@ -278,16 +278,50 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     );
   }
 
+  // High-leverage O(1) polyculture harvest option replaces O(N) per-crop menu spam on real farms!
+  const matureActionable = view.matureCrops.filter((c) => {
+    const spec = getCropSpec(c.name);
+    if (spec?.replantItem && params.replant === true && available(spec.replantItem) < 1) {
+      return false;
+    }
+    return (
+      mutable(c.pos) &&
+      !building?.footprint?.has(coordinate(c.pos)) &&
+      (!item || c.name.includes(item))
+    );
+  });
+  const isFarmScale = matureActionable.length >= 4 && !site;
+  if (matureActionable.length > 0 && !site) {
+    const firstCrop = matureActionable[0]!;
+    const cropTypes = [...new Set(matureActionable.map((c) => c.name))].slice(0, 4).join(", ");
+    act(
+      "farm:harvest_mature",
+      `Harvest ${matureActionable.length} mature crop(s) nearby (${cropTypes}) and replant safely`,
+      {
+        action: "farm",
+        mode: "harvest",
+        ...(item ? { target: item } : {}),
+        replant: params.replant !== false,
+      },
+      { ref: firstCrop.ref, pos: firstCrop.pos, block: firstCrop.name },
+    );
+  }
+
   // High-leverage ore-vein / tree / mob-drop options when directive has active inventory goals.
   const offeredVeinTargets = new Set<string>();
   const offeredTreeTargets = new Set<string>();
   const perMaterial = new Map<string, number>();
-  for (const resource of [...view.matureCrops, ...view.harvestableResources]) {
+  // On farm-scale fields (>= 4 mature crops), suppress O(N) per-crop `mine:<crop>:*` flood.
+  const harvestList = isFarmScale
+    ? [...view.harvestableResources]
+    : [...view.matureCrops, ...view.harvestableResources];
+  for (const resource of harvestList) {
     const { name, pos, ref } = resource;
+    const cropSpec = getCropSpec(name);
     if (
-      Object.hasOwn(MATURE_CROP_MAX_AGE, name) &&
+      cropSpec?.replantItem &&
       params.replant === true &&
-      available(CROP_REPLANT_SEED[name] ?? "") < 1
+      available(cropSpec.replantItem) < 1
     ) {
       continue;
     }
@@ -317,7 +351,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       );
     }
     const seen = perMaterial.get(name) ?? 0;
-    if (seen >= 4 && name !== item && !site && !Object.hasOwn(MATURE_CROP_MAX_AGE, name)) {
+    if (seen >= 4 && name !== item && !site && !cropSpec) {
       continue;
     }
     perMaterial.set(name, seen + 1);

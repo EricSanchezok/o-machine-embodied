@@ -11,14 +11,13 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
+import { getCropSpec } from "../../../knowledge/agriculture.js";
 import {
   canHarvestBlockDynamic,
   classifyInteractableBlock,
-  CROP_REPLANT_SEED,
   isAirBlock,
   isLogBlock,
   isSignBlock,
-  MATURE_CROP_MAX_AGE,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
 import {
@@ -818,25 +817,24 @@ export async function mineTargetBlock(
   const after = bot.blockAt(targetPosition);
   if (!after || after.name === freshBlock.name) return missing;
 
-  if (shouldReplant && Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, lastBlockName)) {
-    const seedName = CROP_REPLANT_SEED[lastBlockName];
-    if (seedName) {
-      if (!isCancelled()) await syncInventoryWithServer(bot, 180);
-      const seedItem = bot.inventory.items().find((item) => item.name === seedName);
-      const soilBlock = bot.blockAt(targetPosition.offset(0, -1, 0));
-      const openAir = bot.blockAt(targetPosition);
-      if (
-        !isCancelled() &&
-        seedItem &&
-        soilBlock &&
-        (soilBlock.name === "farmland" || soilBlock.name === "soul_sand") &&
-        openAir &&
-        isAirBlock(openAir.name)
-      ) {
-        await bot.equip(seedItem, "hand").catch(() => {});
-        if (isCancelled()) return missing;
-        await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
-      }
+  const cropSpec = shouldReplant ? getCropSpec(lastBlockName) : null;
+  if (cropSpec && cropSpec.family === "single_replant" && cropSpec.replantItem && !cropSpec.sideAttachedSoil) {
+    const seedName = cropSpec.replantItem;
+    if (!isCancelled()) await syncInventoryWithServer(bot, 180);
+    const seedItem = bot.inventory.items().find((item) => item.name === seedName);
+    const soilBlock = bot.blockAt(targetPosition.offset(0, -1, 0));
+    const openAir = bot.blockAt(targetPosition);
+    if (
+      !isCancelled() &&
+      seedItem &&
+      soilBlock &&
+      cropSpec.validSoils.includes(soilBlock.name) &&
+      openAir &&
+      isAirBlock(openAir.name)
+    ) {
+      await bot.equip(seedItem, "hand").catch(() => {});
+      if (isCancelled()) return missing;
+      await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
     }
   }
 

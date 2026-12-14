@@ -5,6 +5,12 @@
  * Boundary: `observation/decode` only. Imports ONLY `./text.js`.
  */
 
+import {
+  VILLAGER_BIOME_TYPE_NAMES,
+  VILLAGER_CAREER_LEVEL_NAMES,
+  VILLAGER_PROFESSION_NAMES,
+} from "../../knowledge/agriculture.js";
+import type { MinecraftRegistry } from "../../knowledge/registry.js";
 import { extractComponentPlainText } from "./text.js";
 
 /**
@@ -178,5 +184,197 @@ export function inspectAnimalProtectionMeta(entity: unknown): AnimalProtectionMe
     isBaby,
     isTamed,
     isLeashed,
+  };
+}
+
+export interface DecodedAnimalMetadata {
+  is_baby: boolean;
+  tamed: boolean;
+  sitting: boolean;
+  owner_uuid: string | null;
+  sheared?: boolean;
+  wool_color?: number;
+  armadillo_state?: number;
+  bee_anger?: number;
+  has_egg?: boolean;
+}
+
+export interface DecodedVillagerMetadata {
+  is_baby: boolean;
+  is_wandering_trader: boolean;
+  type_id: number;
+  type_name: string;
+  profession_id: number;
+  profession_name: string;
+  level: number;
+  level_name: string;
+  unhappy_ticks: number;
+}
+
+export interface DecodedFishingBobberMetadata {
+  biting: boolean;
+  hooked_entity_id: number | null;
+}
+
+function getMetadataByKey(
+  entity: { name?: string; metadata?: unknown[] },
+  registry: MinecraftRegistry | undefined,
+  key: string,
+  fallbackIndex?: number,
+): unknown {
+  const meta = Array.isArray(entity.metadata) ? entity.metadata : [];
+  const entityDef = entity.name
+    ? (registry?.entitiesByName as Record<string, { metadataKeys?: string[] } | undefined>)?.[
+        entity.name
+      ]
+    : undefined;
+  const idx = entityDef?.metadataKeys?.indexOf(key) ?? -1;
+  if (idx >= 0) return meta[idx];
+  return fallbackIndex !== undefined ? meta[fallbackIndex] : undefined;
+}
+
+/**
+ * Decodes Java 1.21.4 animal/pet metadata cleanly via `registry.entitiesByName[name].metadataKeys`
+ * (falling back to standard 1.21.4 indices when registry metadataKeys are unavailable).
+ */
+export function decodeAnimalMetadata(
+  entity: unknown,
+  registry?: MinecraftRegistry,
+): DecodedAnimalMetadata {
+  if (!entity || typeof entity !== "object") {
+    return { is_baby: false, tamed: false, sitting: false, owner_uuid: null };
+  }
+  const ent = entity as { name?: string; metadata?: unknown[] };
+  const name = ent.name ?? "";
+  const babyVal = getMetadataByKey(ent, registry, "baby", 16);
+  const is_baby = babyVal === true;
+
+  let tamed = false;
+  let sitting = false;
+  let owner_uuid: string | null = null;
+
+  if (TAMEABLE_ENTITY_NAMES.has(name)) {
+    const flagsVal = getMetadataByKey(ent, registry, "flags", 17);
+    if (typeof flagsVal === "number") {
+      sitting = (flagsVal & 0x01) !== 0;
+      tamed = (flagsVal & 0x04) !== 0;
+    }
+    const rawOwner = getMetadataByKey(ent, registry, "owneruuid", 18);
+    if (typeof rawOwner === "string" && rawOwner.trim()) {
+      owner_uuid = rawOwner.trim();
+      tamed = true;
+    }
+  } else if (ABSTRACT_HORSE_ENTITY_NAMES.has(name)) {
+    const flagsVal = getMetadataByKey(ent, registry, "flags", 17);
+    if (typeof flagsVal === "number") {
+      tamed = (flagsVal & 0x02) !== 0;
+    }
+  } else if (name === "fox") {
+    const trusted0 = getMetadataByKey(ent, registry, "trusted_0");
+    const trusted1 = getMetadataByKey(ent, registry, "trusted_1");
+    if (typeof trusted0 === "string" && trusted0.trim()) {
+      owner_uuid = trusted0.trim();
+      tamed = true;
+    } else if (typeof trusted1 === "string" && trusted1.trim()) {
+      owner_uuid = trusted1.trim();
+      tamed = true;
+    }
+  }
+
+  const result: DecodedAnimalMetadata = { is_baby, tamed, sitting, owner_uuid };
+  if (name === "sheep") {
+    const woolByte = getMetadataByKey(ent, registry, "wool", 17);
+    if (typeof woolByte === "number") {
+      result.sheared = (woolByte & 0x10) !== 0;
+      result.wool_color = woolByte & 0x0f;
+    }
+  } else if (name === "armadillo") {
+    const state = getMetadataByKey(ent, registry, "armadillo_state", 17);
+    if (typeof state === "number") result.armadillo_state = state;
+  } else if (name === "bee") {
+    const anger = getMetadataByKey(ent, registry, "remaining_anger_time", 18);
+    if (typeof anger === "number") result.bee_anger = anger;
+  } else if (name === "turtle") {
+    const hasEgg = getMetadataByKey(ent, registry, "has_egg");
+    if (typeof hasEgg === "boolean") result.has_egg = hasEgg;
+  }
+  return result;
+}
+
+/**
+ * Decodes Java 1.21.4 `villager` & `wandering_trader` metadata (`villager_data`: type,
+ * profession `0..14`, career level `1..5`, baby flag, unhappy ticks).
+ */
+export function decodeVillagerMetadata(
+  entity: unknown,
+  registry?: MinecraftRegistry,
+): DecodedVillagerMetadata | null {
+  if (!entity || typeof entity !== "object") return null;
+  const ent = entity as { name?: string; metadata?: unknown[] };
+  if (ent.name !== "villager" && ent.name !== "wandering_trader") return null;
+  const is_baby = getMetadataByKey(ent, registry, "baby", 16) === true;
+  const unhappyRaw = getMetadataByKey(ent, registry, "unhappy_counter", 17);
+  const unhappy_ticks = typeof unhappyRaw === "number" && Number.isFinite(unhappyRaw) ? unhappyRaw : 0;
+
+  if (ent.name === "wandering_trader") {
+    return {
+      is_baby,
+      is_wandering_trader: true,
+      type_id: 2,
+      type_name: "plains",
+      profession_id: -1,
+      profession_name: "wandering_trader",
+      level: 1,
+      level_name: "wandering_trader",
+      unhappy_ticks,
+    };
+  }
+
+  const rawData = getMetadataByKey(ent, registry, "villager_data", 18) as
+    | { villagerType?: number; villagerProfession?: number; level?: number }
+    | undefined;
+  const type_id =
+    typeof rawData?.villagerType === "number" && Number.isFinite(rawData.villagerType)
+      ? rawData.villagerType
+      : 2;
+  const profession_id =
+    typeof rawData?.villagerProfession === "number" && Number.isFinite(rawData.villagerProfession)
+      ? rawData.villagerProfession
+      : 0;
+  const level =
+    typeof rawData?.level === "number" && Number.isFinite(rawData.level) ? rawData.level : 1;
+
+  return {
+    is_baby,
+    is_wandering_trader: false,
+    type_id,
+    type_name: VILLAGER_BIOME_TYPE_NAMES[type_id] ?? `type_${type_id}`,
+    profession_id,
+    profession_name: VILLAGER_PROFESSION_NAMES[profession_id] ?? `profession_${profession_id}`,
+    level,
+    level_name: VILLAGER_CAREER_LEVEL_NAMES[level] ?? `level_${level}`,
+    unhappy_ticks,
+  };
+}
+
+/**
+ * Decodes Java 1.21.4 `fishing_bobber` entity metadata (`hooked_entity` at key 8, `biting` boolean
+ * at key 9) for 100% server-authoritative bite detection.
+ */
+export function decodeFishingBobberMetadata(
+  entity: unknown,
+  registry?: MinecraftRegistry,
+): DecodedFishingBobberMetadata {
+  if (!entity || typeof entity !== "object") {
+    return { biting: false, hooked_entity_id: null };
+  }
+  const ent = entity as { name?: string; metadata?: unknown[] };
+  const hookedRaw = getMetadataByKey(ent, registry, "hooked_entity", 8);
+  const bitingRaw = getMetadataByKey(ent, registry, "biting", 9);
+  const hooked_entity_id =
+    typeof hookedRaw === "number" && hookedRaw > 0 ? hookedRaw - 1 : null;
+  return {
+    biting: bitingRaw === true,
+    hooked_entity_id,
   };
 }

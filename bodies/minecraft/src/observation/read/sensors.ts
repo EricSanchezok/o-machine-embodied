@@ -20,13 +20,17 @@ import {
   isBuiltBlockName,
   isBuiltNeighborBlockName,
   isContainerBlock,
-  isCropBlockMature,
   isDoorLikeBlock,
   isLogBlock,
-  MATURE_CROP_MAX_AGE,
   type InteractableCategory,
 } from "../../knowledge/blocks.js";
-import { getBreedingItemsForAnimal, isVehicleOrMount } from "../../knowledge/entities.js";
+import {
+  CROP_SPECS,
+  getBreedingItemsForAnimal,
+  getCropSpec,
+  isCropStateMature,
+} from "../../knowledge/agriculture.js";
+import { isVehicleOrMount } from "../../knowledge/entities.js";
 import { getMinecraftRegistry, type MinecraftRegistry } from "../../knowledge/registry.js";
 import { COMPASS_DIRECTIONS } from "../../shared/coords.js";
 import { getBlockProperties } from "../../shared/mineflayer_ext.js";
@@ -125,7 +129,7 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
     const { id, name } = def;
     if (classifyInteractableBlock(name) !== null) interactableIds.push(id);
     if (isBuiltBlockName(name)) builtIds.push(id);
-    if (Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, name)) cropIds.push(id);
+    if (Object.prototype.hasOwnProperty.call(CROP_SPECS, name)) cropIds.push(id);
     if (FLOWER_BLOCK_NAMES.has(name)) flowerIds.push(id);
     if (name === "water") waterIds.push(id);
     if (name === "lava") lavaIds.push(id);
@@ -147,7 +151,7 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
         name !== "short_grass" &&
         name !== "tall_grass" &&
         name !== "fern" &&
-        !Object.prototype.hasOwnProperty.call(MATURE_CROP_MAX_AGE, name) &&
+        !Object.prototype.hasOwnProperty.call(CROP_SPECS, name) &&
         classifyInteractableBlock(name) === null &&
         !isBuiltBlockName(name)
       ) {
@@ -219,13 +223,22 @@ function findMatureCrops(bot: Bot, maxDistance = 18): Vec3[] {
     const candidatePositions = bot.findBlocks({
       matching: tables.cropIds,
       maxDistance,
-      count: 24,
+      count: 64,
     });
     const maturePositions: Vec3[] = [];
     for (const position of candidatePositions) {
       const block = bot.blockAt(position);
       if (!block) continue;
-      if (isCropBlockMature(registry, block)) {
+      const spec = getCropSpec(block.name);
+      if (!spec) continue;
+      if (spec.family === "stalk_preserve_base") {
+        const anchorOff = spec.preserveAnchor === "top" ? 1 : -1;
+        const anchor = bot.blockAt(position.offset(0, anchorOff, 0));
+        if (!anchor || anchor.name !== block.name) continue;
+        maturePositions.push(position.clone());
+        continue;
+      }
+      if (isCropStateMature(block.name, getBlockProperties(block), registry, block.metadata)) {
         maturePositions.push(position.clone());
       }
     }
