@@ -54,16 +54,67 @@ export interface ActiveFurnaceRecord {
   estimatedReadyAtMs: number;
 }
 
+export interface VillagerTradeOffer {
+  index: number;
+  input1: { name: string; baseCount: number; netCount: number };
+  input2?: { name: string; count: number };
+  output: {
+    name: string;
+    count: number;
+    custom_name?: string;
+    enchants?: Array<{ name: string; level: number }>;
+    potion?: string;
+  };
+  uses: number;
+  maxUses: number;
+  disabled: boolean;
+  xp: number;
+  specialPrice: number;
+  demand: number;
+  priceMultiplier: number;
+}
+
+export interface VillagerArchiveRecord {
+  uuid: string;
+  entityId: number;
+  isWanderingTrader: boolean;
+  profession: string;
+  biome: string;
+  level: number;
+  experience: number;
+  canRestock: boolean;
+  lastPos: Vec3;
+  offers: VillagerTradeOffer[];
+  updatedAtMs: number;
+}
+
+export interface ActiveBrewingStandRecord {
+  key: string;
+  pos: Vec3;
+  targetPotion: string;
+  containerKind: "potion" | "splash_potion" | "lingering_potion";
+  remainingSteps: string[];
+  currentIngredient: string | null;
+  bottleCount: number;
+  fuelRemaining: number;
+  startedAtMs: number;
+  estimatedReadyAtMs: number;
+}
+
 export class WorldRecord {
   private readonly landmarks = new Map<string, LandmarkRecord>();
   private readonly containers = new Map<string, ContainerRecord>();
   private readonly portalLinks = new Map<string, PortalLinkRecord>();
   private readonly activeFurnaces = new Map<string, ActiveFurnaceRecord>();
+  private readonly villagers = new Map<string, VillagerArchiveRecord>();
+  private readonly activeBrewingStands = new Map<string, ActiveBrewingStandRecord>();
 
   reset(preservePortalLinks = false): void {
     this.landmarks.clear();
     this.containers.clear();
     this.activeFurnaces.clear();
+    this.villagers.clear();
+    this.activeBrewingStands.clear();
     if (!preservePortalLinks) {
       this.portalLinks.clear();
     }
@@ -129,6 +180,11 @@ export class WorldRecord {
     for (const [key, { pos }] of this.activeFurnaces) {
       if (Math.floor(pos.x / 16) === x && Math.floor(pos.z / 16) === z) {
         this.activeFurnaces.delete(key);
+      }
+    }
+    for (const [key, { pos }] of this.activeBrewingStands) {
+      if (Math.floor(pos.x / 16) === x && Math.floor(pos.z / 16) === z) {
+        this.activeBrewingStands.delete(key);
       }
     }
   }
@@ -225,6 +281,79 @@ export class WorldRecord {
 
   listActiveFurnaces(): ActiveFurnaceRecord[] {
     return [...this.activeFurnaces.values()].sort(
+      (a, b) => a.estimatedReadyAtMs - b.estimatedReadyAtMs,
+    );
+  }
+
+  /** Persists a villager's or wandering trader's decoded 1.21.4 trade table keyed by entity UUID. */
+  recordVillagerTrades(record: Omit<VillagerArchiveRecord, "updatedAtMs">): VillagerArchiveRecord {
+    const entry: VillagerArchiveRecord = {
+      ...record,
+      lastPos: record.lastPos.floored(),
+      offers: record.offers.map((o) => ({
+        ...o,
+        input1: { ...o.input1 },
+        ...(o.input2 ? { input2: { ...o.input2 } } : {}),
+        output: {
+          ...o.output,
+          ...(o.output.enchants ? { enchants: o.output.enchants.map((e) => ({ ...e })) } : {}),
+        },
+      })),
+      updatedAtMs: unixNowMs(),
+    };
+    this.villagers.set(entry.uuid, entry);
+    return entry;
+  }
+
+  updateVillagerOfferUses(uuid: string, tradeIndex: number, additionalUses: number): void {
+    const rec = this.villagers.get(uuid);
+    if (!rec) return;
+    const offer = rec.offers.find((o) => o.index === tradeIndex);
+    if (!offer) return;
+    offer.uses = Math.min(offer.maxUses, offer.uses + Math.max(0, additionalUses));
+    if (offer.uses >= offer.maxUses) offer.disabled = true;
+    rec.updatedAtMs = unixNowMs();
+  }
+
+  getVillagerRecord(uuid: string): VillagerArchiveRecord | undefined {
+    return this.villagers.get(uuid);
+  }
+
+  listVillagerRecords(): VillagerArchiveRecord[] {
+    return [...this.villagers.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  recordActiveBrewingStand(
+    entry: Omit<ActiveBrewingStandRecord, "key" | "startedAtMs" | "estimatedReadyAtMs"> & {
+      brewSecondsRemaining?: number;
+    },
+  ): ActiveBrewingStandRecord {
+    const floored = entry.pos.floored();
+    const key = formatBlockKey(floored);
+    const now = unixNowMs();
+    const waitMs = Math.max(0, Math.round((entry.brewSecondsRemaining ?? 20) * 1000));
+    const rec: ActiveBrewingStandRecord = {
+      key,
+      pos: floored,
+      targetPotion: entry.targetPotion,
+      containerKind: entry.containerKind,
+      remainingSteps: [...entry.remainingSteps],
+      currentIngredient: entry.currentIngredient,
+      bottleCount: entry.bottleCount,
+      fuelRemaining: entry.fuelRemaining,
+      startedAtMs: now,
+      estimatedReadyAtMs: now + waitMs,
+    };
+    this.activeBrewingStands.set(key, rec);
+    return rec;
+  }
+
+  clearActiveBrewingStand(pos: Vec3): void {
+    this.activeBrewingStands.delete(formatBlockKey(pos.floored()));
+  }
+
+  listActiveBrewingStands(): ActiveBrewingStandRecord[] {
+    return [...this.activeBrewingStands.values()].sort(
       (a, b) => a.estimatedReadyAtMs - b.estimatedReadyAtMs,
     );
   }

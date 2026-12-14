@@ -92,6 +92,20 @@ export const ATOMIC_ACTION_SPEC = {
     survivalAlways: false,
     directiveAllowedRank: 115,
   },
+  trade: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 117,
+  },
+  station: {
+    nonLocking: false,
+    cancelOnDamage: true,
+    dialogueGated: true,
+    survivalAlways: false,
+    directiveAllowedRank: 118,
+  },
   chest: {
     nonLocking: false,
     cancelOnDamage: true,
@@ -321,6 +335,8 @@ export interface AtomicActionParams {
   items?: Record<string, number>;
   /** Up to 4 lines of text to write onto a placed/edited sign (`place` or `interact`). */
   sign_text?: string[];
+  /** Page strings for `station(mode="book")` (`writable_book` / signed `written_book`). */
+  pages?: string[];
   properties?: Record<string, string | number | boolean>;
   replant?: boolean;
   recursive?: boolean;

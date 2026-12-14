@@ -17,6 +17,7 @@ import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
 import type { ObservedEvent } from "../record/event_log.js";
 import type {
+  ActiveBrewingStandRecord,
   ContainerRecord,
   LandmarkRecord,
   PortalLinkRecord,
@@ -85,6 +86,7 @@ export interface ConnectedWorldSnapshot {
   isSleeping: boolean;
   landmarks: LandmarkRecord[];
   containers: ContainerRecord[];
+  activeBrewingStands: ActiveBrewingStandRecord[];
   events: ObservedEvent[];
   compassBlocks: ReturnType<typeof readCompassBlocks>;
   terrain: ReturnType<typeof readLocalTerrain>;
@@ -102,6 +104,8 @@ export interface ConnectedWorldSnapshot {
   absorption: number;
   food: number | null;
   saturation: number | null;
+  xpLevel: number;
+  xpProgress: number;
   oxygen: number | null;
   isSubmerged: boolean | null;
   onFire: boolean;
@@ -457,6 +461,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     containers: input.store.worldRecord
       .listKnownContainers()
       .map((row) => ({ ...row, pos: row.pos.clone(), items: { ...row.items } })),
+    activeBrewingStands: input.store.worldRecord
+      .listActiveBrewingStands()
+      .map((row) => ({ ...row, pos: row.pos.clone(), remainingSteps: [...row.remainingSteps] })),
     events: input.store.eventLog.list().map((event) => ({ ...event })),
     compassBlocks: readCompassBlocks(bot),
     terrain: readLocalTerrain(bot),
@@ -486,6 +493,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     absorption: combatVitals.absorption,
     food,
     saturation,
+    xpLevel: bot.experience?.level ?? 0,
+    xpProgress: Number((bot.experience?.progress ?? 0).toFixed(2)),
     oxygen,
     isSubmerged,
     onFire: combatVitals.on_fire,

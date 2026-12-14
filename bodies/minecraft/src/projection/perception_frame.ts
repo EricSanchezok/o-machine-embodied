@@ -274,6 +274,8 @@ function formatWorldSnapshotToFrame(
       ...(view.absorption > 0 ? { absorption: view.absorption } : {}),
       food: view.food,
       saturation: view.saturation,
+      xp_level: view.xpLevel,
+      xp_progress: view.xpProgress,
       oxygen: view.oxygen,
       ...(view.onFire ? { on_fire: true } : {}),
       ...(view.freezing ? { freezing: true } : {}),

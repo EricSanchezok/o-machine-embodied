@@ -315,6 +315,9 @@ async function handleAtomicActTool(
     sign_text: Array.isArray(args.sign_text)
       ? args.sign_text.filter((line): line is string => typeof line === "string").slice(0, 4)
       : undefined,
+    pages: Array.isArray(args.pages)
+      ? args.pages.filter((page): page is string => typeof page === "string").slice(0, 100)
+      : undefined,
     properties: parsePropertiesArgument(args.properties),
     yaw: typeof args["yaw"] === "number" ? args["yaw"] : undefined,
     pitch: typeof args["pitch"] === "number" ? args["pitch"] : undefined,

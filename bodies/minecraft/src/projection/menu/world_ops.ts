@@ -136,6 +136,24 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     }
   }
 
+  // O(1) brewing stand collection option when any tracked stand is ready (zero per-station Cartesian bloat!).
+  const readyBrewingStands = (view.activeBrewingStands ?? []).filter(
+    (s) => s.estimatedReadyAtMs <= view.nowMs && s.remainingSteps.length === 0,
+  );
+  if (readyBrewingStands.length > 0 && view.freeSlots > 0) {
+    const firstStand = readyBrewingStands[0]!;
+    const standNames = readyBrewingStands
+      .slice(0, 2)
+      .map((s) => `${s.containerKind}(${s.targetPotion})`)
+      .join(", ");
+    act(
+      "brew:collect_ready",
+      `Collect finished potions from ${readyBrewingStands.length} ready brewing stand(s) (${standNames})`,
+      { action: "station", mode: "brewing_stand:collect" },
+      { ref: null, pos: firstStand.pos, block: "brewing_stand" },
+    );
+  }
+
   for (const entry of view.interactables) {
     const pos = point(entry.pos);
     const target: Target = {

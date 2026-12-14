@@ -202,14 +202,14 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "query",
       effect: { type: "read_only" },
       description:
-        "Inspect the world without modifying it. Use kind='terrain' for an ASCII elevation heightmap + flattest build pads, kind='slice' for 2D ASCII horizontal/vertical cross-sections, kind='resources' for loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey, blocks/containers/entities/players for spatial lookup, recipes/inventory/commands/server/hud/changes for structured facts. All world coordinates use { x, y, z }. Continue paginated results with next_cursor.",
+        "Inspect the world without modifying it. Use kind='terrain' for an ASCII elevation heightmap + flattest build pads, kind='slice' for 2D ASCII horizontal/vertical cross-sections, kind='resources' for loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey, kind='villagers' for nearby villagers & wandering traders with decoded professions, career levels, and cached trade offers searchable by item or enchantment (e.g. query='mending'), blocks/containers/entities/players for spatial lookup, recipes/inventory/commands/server/hud/changes for structured facts. All world coordinates use { x, y, z }. Continue paginated results with next_cursor.",
       params_schema: querySchema,
       interrupt_policy: "cancel",
     },
     {
       name: "act",
       description:
-        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?, sign_text?) [also pours water/lava/powder_snow buckets], mine(target?, pos?, mode='harvest'|'vein'|'tree'|'farm_cell'|'clear'?, count?, replant?), hunt(target|entity_id) [mob-drop hunting or renewable shear/milk, protecting named/tamed/fenced pets], farm(mode='harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish', target?, pos?, entity_id?, count?, replant?) [omit target/pos in mode='harvest' to harvest & replant ALL nearby mature crops safely in ONE call while preserving stalk bases & gourd stems; omit target in mode='breed' to breed ALL nearby adult livestock pairs directly over pen fences (do NOT manually open gates first!) while keeping pen gates shut], craft(target, count?, ingredients?, recursive?, mode='compress'?), smelt(pos?, mode='start'|'check'|'collect'|'batch_smelt'|'collect_all', target?, count?, fuel?), chest(pos?, mode='inspect'|'take'|'store'|'deposit_sorted'|'restock'|'audit', target?, count?, items?) [mode='deposit_sorted' walks directly to matching labeled/categorized chests and deposits surplus items in ONE call], interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?, sign_text?), move_to(pos|player), look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?, mode='scoop'?) [eats food or scoops water/lava/powder_snow sources with bucket], defend(entity_id|target), window(mode, slot?), mount(entity_id|target|pos?), dismount(reclaim_boat?), pearl(pos), glide(pos), portal(pos?). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
+        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?, sign_text?) [also pours water/lava/powder_snow buckets], mine(target?, pos?, mode='harvest'|'vein'|'tree'|'farm_cell'|'clear'?, count?, replant?), hunt(target|entity_id) [mob-drop hunting or renewable shear/milk, protecting named/tamed/fenced pets], farm(mode='harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish', target?, pos?, entity_id?, count?, replant?) [omit target/pos in mode='harvest' to harvest & replant ALL nearby mature crops safely in ONE call; omit target in mode='breed' to breed ALL nearby adult livestock pairs directly over pen fences while keeping pen gates shut], trade(mode='inspect'|'buy'|'sell'|'roll_profession', entity_id?, target?, pos?, count?, properties?{profession?,enchant?,trade_index?,max_price?,max_attempts?,lock_trade?}) [count = number of trade executions, NOT input item quantity], station(mode='enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book', target?, pos?, count?, pages?, properties?{right_item?,enchant?,new_name?,tier?,template?,addition?,input?,container?,wait?,secondary_effect?,title?}), craft(target, count?, ingredients?, recursive?, mode='compress'?), smelt(pos?, mode='start'|'check'|'collect'|'batch_smelt'|'collect_all', target?, count?, fuel?), chest(pos?, mode='inspect'|'take'|'store'|'deposit_sorted'|'restock'|'audit', target?, count?, items?), interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?, sign_text?), move_to(pos|player), look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?, mode='scoop'?), defend(entity_id|target), window(mode, slot?), mount(entity_id|target|pos?), dismount(reclaim_boat?), pearl(pos), glide(pos), portal(pos?). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -218,7 +218,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "string",
             enum: [...ATOMIC_ACTION_NAMES],
             description:
-              "Atomic physical action to execute. Includes resource, farming & production actions ('mine', 'hunt', 'farm', 'place', 'craft', 'smelt', 'chest', 'use', 'interact'), combat/survival actions ('defend', 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal'), and 3D mobility/vehicle/dimension actions ('mount', 'dismount', 'pearl', 'glide', 'portal').",
+              "Atomic physical action to execute. Includes resource, farming, economy & workstation actions ('mine', 'hunt', 'farm', 'trade', 'station', 'place', 'craft', 'smelt', 'chest', 'use', 'interact'), combat/survival actions ('defend', 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal'), and 3D mobility/vehicle/dimension actions ('mount', 'dismount', 'pearl', 'glide', 'portal').",
           },
           target: {
             type: "string",
@@ -255,7 +255,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           mode: {
             type: "string",
             description:
-              "Action sub-mode. For mine: 'harvest' (default smart/special), 'vein' (connected ore vein with safe tunneling & torches), 'tree' (full 1x1/2x2 wild tree), 'farm_cell' (safe regenerating contraption block at pos), or 'clear' (exact pos without drops). For farm: 'harvest' (all 4 crop families with Fortune & auto-replant), 'plant', 'till' (hydrated soil), 'till_dry', 'bonemeal', 'compost', 'beehive' (smoke-checked honey/comb), 'campfire' (0-fuel cook), 'breed' (adult pairs + pen gate custody), 'tame' (wolf/cat sneak/horse ride/parrot), 'tend' (shear/milk/stew/armadillo brush/allay), 'lure' (lead animals into pen), 'pet_sit'|'pet_stand', or 'fish' (open-water fishing). For chest: 'inspect'|'store'|'take'|'deposit_sorted'|'restock'|'audit'. For smelt: 'start'|'check'|'collect' (single pos) or 'batch_smelt'|'collect_all' (auto multi-furnace parallel). For craft: omit for normal crafting or 'compress' for 9->1 storage block compression. For use: 'scoop' to scoop a fluid source with bucket. For interact: 'open'|'closed'|'toggle' on doors/gates. For window: inspect, click, right_click, quick_move, or close.",
+              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'clear'. For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'deposit_sorted'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'. For window: inspect|click|right_click|quick_move|close.",
           },
           slot: {
             type: ["string", "integer"],
@@ -302,11 +302,17 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             items: { type: "string", maxLength: 45 },
             description: "Optional 1 to 4 lines of text to write onto a placed or edited sign (place or interact).",
           },
+          pages: {
+            type: "array",
+            maxItems: 100,
+            items: { type: "string", maxLength: 1024 },
+            description: "Page strings for action='station' with mode='book' (writable_book / signed written_book).",
+          },
           properties: {
             type: "object",
             additionalProperties: { type: ["string", "boolean", "integer"] },
             description:
-              "Required block state after placement. Choose the foot of a bed or lower half of a door. Set facing to orient them.",
+              "Block state properties for place, OR structured options for trade/station/farm (e.g. enchant, right_item, new_name, tier, template, addition, input, container, wait, secondary_effect, title, profession, trade_index, max_price, max_attempts, lock_trade, auto_campfire).",
           },
           held_item: {
             type: "string",

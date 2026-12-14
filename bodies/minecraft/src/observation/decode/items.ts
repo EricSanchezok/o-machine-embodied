@@ -6,6 +6,7 @@
  * type).
  */
 
+import { JAVA_1214_BUILTIN_POTION_IDS } from "../../knowledge/economy.js";
 import type { MinecraftRegistry } from "../../knowledge/registry.js";
 import { extractComponentPlainText } from "./text.js";
 
@@ -166,7 +167,8 @@ export function extractItemRichInfo(
   if (potionComponent && typeof potionComponent === "object") {
     const potionId = potionComponent["potionId"] ?? potionComponent["potion"];
     if (typeof potionId === "number") {
-      const resolved = serverRegistries?.potions?.[potionId];
+      const resolved =
+        serverRegistries?.potions?.[potionId] ?? JAVA_1214_BUILTIN_POTION_IDS[potionId];
       potion = resolved ? resolved.replace(/^minecraft:/, "") : String(potionId);
     } else if (typeof potionId === "string") {
       potion = potionId.replace(/^minecraft:/, "");
@@ -219,6 +221,13 @@ export function extractItemRichInfo(
   }
   if (potion) info.potion = potion;
   if (firework) info.firework = firework;
+  const rawTrim = components?.get("trim")?.data;
+  if (rawTrim !== undefined && rawTrim !== null) {
+    info.components = {
+      ...(info.components ?? {}),
+      trim: normalizeComponentValue(rawTrim, registry, serverRegistries, 1),
+    };
+  }
   return info;
 }
 

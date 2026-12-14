@@ -15,6 +15,7 @@ import { captureHudSnapshot, summarizeOpenWindow } from "./scans.js";
 import { readSelf } from "./self.js";
 import { readCommandNodes, readServer, readWorld } from "./server.js";
 import { pointToVec3 } from "./spatial.js";
+import { inspectBookshelfRing, readVillagers } from "./villagers.js";
 export type { QueryKind, QueryParams } from "./query_params.js";
 
 type Fields = Record<string, unknown>;
@@ -223,6 +224,22 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
         "tracked entities",
       );
     }
+    case "villagers": {
+      const center = params.center ? pointToVec3(params.center) : bot.entity.position;
+      const radius = params.radius ?? 48;
+      const villagers = readVillagers(bot, store, { center, radius, query });
+      return page(
+        "villagers",
+        villagers,
+        {
+          origin: center,
+          radius,
+          inspected_count: villagers.filter((v) => v.inspected).length,
+          scope: "Live tracked villagers/wandering traders fused with archived trade offers.",
+        },
+        "villager registry",
+      );
+    }
     case "blocks":
     case "containers": {
       const {
@@ -270,6 +287,26 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
             remaining_input: f.remainingInput,
             eta_s: Math.max(0, Math.round((f.estimatedReadyAtMs - now) / 1000)),
           }));
+        }
+        const activeBrewing = store.worldRecord.listActiveBrewingStands();
+        if (activeBrewing.length > 0) {
+          headers.active_brewing_stands = activeBrewing.map((b) => ({
+            pos: { x: b.pos.x, y: b.pos.y, z: b.pos.z },
+            target_potion: b.targetPotion,
+            container_kind: b.containerKind,
+            current_ingredient: b.currentIngredient,
+            remaining_steps: b.remainingSteps,
+            bottle_count: b.bottleCount,
+            fuel_remaining: b.fuelRemaining,
+            eta_s: Math.max(0, Math.round((b.estimatedReadyAtMs - now) / 1000)),
+          }));
+        }
+        const tableId = getMinecraftRegistry(bot)?.blocksByName?.["enchanting_table"]?.id;
+        if (typeof tableId === "number") {
+          const nearTables = bot.findBlocks({ matching: tableId, maxDistance: 24, count: 4 });
+          if (nearTables.length > 0) {
+            headers.enchanting_tables = nearTables.map((p) => inspectBookshelfRing(bot, p));
+          }
         }
       }
       return page(kind, rows, headers, "terrain");

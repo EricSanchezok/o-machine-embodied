@@ -4,6 +4,7 @@ interface WindowState {
   id: number;
   instance: number;
   title: string;
+  inventoryType: number | null;
   stateId: number | null;
   full: boolean;
   slots: (ItemRichInfo | null)[];
@@ -32,12 +33,13 @@ export class InventoryRecord {
     this.playerStateId = null;
   }
 
-  open(id: number, title: string) {
+  open(id: number, title: string, inventoryType: number | null = null) {
     this.close();
     this.window = {
       id,
       instance: ++this.nextWindow,
       title,
+      inventoryType,
       stateId: null,
       full: false,
       slots: [],

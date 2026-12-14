@@ -31,7 +31,9 @@ export function applyInventoryPacket(
     case "open_window":
     case "open_horse_window": {
       const title = extractComponentPlainText(packet.windowTitle);
-      inventory.open(id, store.redactor?.scrub(title) ?? title);
+      const invType =
+        typeof packet.inventoryType === "number" ? packet.inventoryType : null;
+      inventory.open(id, store.redactor?.scrub(title) ?? title, invType);
       break;
     }
     case "close_window":
@@ -98,12 +100,23 @@ export function applyInventoryPacket(
       }
       const slot = kind === "set_slot" ? Number(packet.slot) : undefined;
       const items = Array.isArray(packet.items) ? packet.items : [packet.item];
+      // Java 1.21.4 `minecraft:smithing` (inventoryType=21) has 4 station slots + 36 player slots = 40,
+      // while `prismarine-windows` still models 1.19's 3-slot layout (`slots.length=39, inventoryStart=3`).
+      const isSmithing1214 =
+        id !== 0 &&
+        (inventory.window?.inventoryType === 21 ||
+          (kind === "window_items" &&
+            items.length === 40 &&
+            layout.slots.length === 39 &&
+            layout.inventoryStart === 3));
+      const slotCount = isSmithing1214 ? 40 : layout.slots.length;
+      const inventoryStart = isSmithing1214 ? 4 : layout.inventoryStart;
       reason = inventory.applySlots({
         windowId: id,
         slot,
         stateId: typeof packet.stateId === "number" ? packet.stateId : undefined,
-        slotCount: layout.slots.length,
-        inventoryStart: layout.inventoryStart,
+        slotCount,
+        inventoryStart,
         items: items.map((raw, i) => decode(raw, (slot ?? 0) + i)),
         cursor: "carriedItem" in packet ? decode(packet.carriedItem) : undefined,
       });
