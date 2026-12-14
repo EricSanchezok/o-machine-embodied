@@ -7,7 +7,8 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { consumeSurvivalItem, extinguishSelf, recoverCorpse } from "../src/action/skills/combat/survival.js";
+import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
+import { extinguishSelf, recoverCorpse } from "../src/action/skills/combat/survival.js";
 import { syncCombatEquipment } from "../src/action/skills/primitives/loadout.js";
 import { WorldProject } from "../src/interface/project.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";

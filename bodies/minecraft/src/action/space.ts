@@ -18,12 +18,8 @@ import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
 import { smoothLookAngles, smoothLookAt } from "./kinematics.js";
 import { engageHostileBurst } from "./skills/combat/combat.js";
-import {
-  aidTeammate,
-  consumeSurvivalItem,
-  extinguishSelf,
-  recoverCorpse,
-} from "./skills/combat/survival.js";
+import { consumeSurvivalItem } from "./skills/combat/consume.js";
+import { aidTeammate, extinguishSelf, recoverCorpse } from "./skills/combat/survival.js";
 import { escapeSuffocation } from "./skills/mobility/entrapment.js";
 import {
   elytraTravelToTarget,
@@ -312,19 +308,35 @@ async function executeMoveToAction(
       feetCell.z === cell.z &&
       Math.abs(currentPosition.y - destination.y) <= 0.65);
   const arrived =
-    !isCancelled() && (standHere ? targetCellReached : res.ok || distance <= arrivalRange);
+    !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
+  const withinPickupReach = distance <= 1.5;
+  let blockedReason: string | undefined;
+  if (!arrived) {
+    if (!params.player && cellBlock && cellBlock.boundingBox !== "empty") {
+      blockedReason = `target cell (${cell.x},${cell.y},${cell.z}) is occupied by ${cellBlock.name}`;
+    } else if (!params.player && headBlock && headBlock.boundingBox !== "empty") {
+      blockedReason = `low ceiling at (${cell.x},${cell.y + 1},${cell.z}) blocked by ${headBlock.name}`;
+    } else if (!params.player && supportBlock && supportBlock.boundingBox === "empty" && !isFluidCell) {
+      blockedReason = `no solid floor under (${cell.x},${cell.y},${cell.z})`;
+    } else {
+      blockedReason = `stopped ${distanceMeters}m away (outside ${arrivalRange}m arrival tolerance)`;
+    }
+  }
   return {
     ok: arrived,
     summary: arrived
       ? `Moved to ${targetLabel} (now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distanceMeters}m).`
-      : res.summary ||
-        `Could not fully reach ${targetLabel} (stopped ${distanceMeters}m away at (${feetCell.x}, ${feetCell.y}, ${feetCell.z})).`,
+      : `Could not reach ${targetLabel} (${blockedReason}; now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distanceMeters}m${withinPickupReach ? "" : ", outside 1.5m pickup reach"}).`,
     data: {
       ...(res.data ?? {}),
       pos: { x: currentPosition.x, y: currentPosition.y, z: currentPosition.z },
       feet_cell: feetCell,
       distance_m: distanceMeters,
+      arrival_range_m: arrivalRange,
+      within_pickup_reach: withinPickupReach,
       target_cell_reached: targetCellReached,
+      arrived,
+      ...(blockedReason ? { blocked_reason: blockedReason } : {}),
     },
   };
 }

@@ -223,7 +223,7 @@ describe("BodyArbiter FIFO queue and control.revision isolation", () => {
         ran.push(2);
         return "ok2";
       },
-      () => cancelSecond,
+      () => (cancelSecond ? "cancelled by test caller" : null),
     );
     const p3 = arbiter.runBrainAction(bot, "third", async () => {
       ran.push(3);

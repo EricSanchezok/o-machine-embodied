@@ -365,12 +365,25 @@ async function handleAtomicActTool(
           onCue: (text) => host.pushCue(text),
           onGiftTossed: () => host.notifyGiftTossed(),
         }),
-      () =>
-        cancelToken.isCancelled ||
-        (cancelOnDamage &&
+      () => {
+        if (cancelToken.isCancelled) {
+          const reason = cancelToken.reason?.trim() || "stopped by caller or timeout";
+          return `Action interrupted before completion (${reason}).`;
+        }
+        if (
+          cancelOnDamage &&
           !(action === "move_to" && bot.inventory?.slots?.[6]?.name === "elytra") &&
-          bot.health < health) ||
-        (!survivesTransition && observed.world !== world),
+          bot.health < health
+        ) {
+          const hpBefore = Number(health.toFixed(1));
+          const hpAfter = Number((bot.health ?? 0).toFixed(1));
+          return `Action interrupted because you took damage (HP ${hpBefore} -> ${hpAfter}); check nearby threats before retrying.`;
+        }
+        if (!survivesTransition && observed.world !== world) {
+          return "Action interrupted by a world or dimension transition; inspect the new surroundings before retrying.";
+        }
+        return null;
+      },
     );
   } catch (error) {
     if (receipt && !receiptSettled) {

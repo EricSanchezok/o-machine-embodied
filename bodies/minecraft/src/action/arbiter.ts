@@ -197,16 +197,55 @@ export class BodyArbiter {
     };
   }
 
+  private describeBlockOrInterruptReason(
+    bot: Bot,
+    execution: Execution | null,
+    externalCancelReason: (() => string | null) | undefined,
+    stage: "start" | "interrupt",
+  ): string {
+    if (
+      this.isReflexActive() ||
+      (execution && this.lastInterruption?.interrupted_action === execution.actionId)
+    ) {
+      const reflex = this.lastInterruption?.reason ?? this.current?.actionId ?? "safety_reflex";
+      return stage === "start"
+        ? `Cannot start action while local safety reflex (${reflex}) is active; wait briefly and check surroundings.`
+        : `Action interrupted by local safety reflex (${reflex}); check nearby threats and verify effect before retrying.`;
+    }
+    if (this.control.held) {
+      return stage === "start"
+        ? "Cannot start action because control is paused or on safety hold."
+        : "Action interrupted because control was paused or placed on safety hold.";
+    }
+    if (!bot.entity) {
+      return "Action interrupted because the avatar disconnected from the Minecraft server.";
+    }
+    const externalReason = externalCancelReason?.();
+    if (externalReason) {
+      return stage === "start" && !externalReason.toLowerCase().startsWith("cannot start")
+        ? `Cannot start action: ${externalReason}`
+        : externalReason;
+    }
+    if (execution && this.current && this.current !== execution) {
+      return `Action interrupted by higher-priority action (${this.current.actionId}); check its effect before retrying.`;
+    }
+    return stage === "start"
+      ? "Cannot start this action right now; check the current situation before retrying."
+      : "Action interrupted before completion; check its effect before retrying.";
+  }
+
   async runBrainAction<T>(
     bot: Bot,
     label: string,
     action: (isCancelled: () => boolean, markProgress: () => void) => Promise<T>,
-    externalCancelled?: () => boolean,
+    externalCancelReason?: () => string | null,
   ): Promise<T> {
     const isBlocked = () =>
-      this.control.held || this.isReflexActive() || Boolean(externalCancelled?.());
+      this.control.held || this.isReflexActive() || Boolean(externalCancelReason?.());
     if (isBlocked()) {
-      throw new Error("Cannot start this action now. Check the current situation before retrying.");
+      throw new Error(
+        this.describeBlockOrInterruptReason(bot, null, externalCancelReason, "start"),
+      );
     }
 
     // Cancel-aware FIFO Brain action queue: concurrent same-turn physical `act` calls execute
@@ -232,7 +271,9 @@ export class BodyArbiter {
           const idx = this.brainQueue.indexOf(wake);
           if (idx >= 0) this.brainQueue.splice(idx, 1);
           reject(
-            new Error("Cannot start this action now. Check the current situation before retrying."),
+            new Error(
+              this.describeBlockOrInterruptReason(bot, null, externalCancelReason, "start"),
+            ),
           );
         }, 25);
         this.brainQueue.push(wake);
@@ -242,12 +283,12 @@ export class BodyArbiter {
     try {
       if (isBlocked() || this.isBrainActionActive()) {
         throw new Error(
-          "Cannot start this action now. Check the current situation before retrying.",
+          this.describeBlockOrInterruptReason(bot, null, externalCancelReason, "start"),
         );
       }
       const execution = this.begin(bot, "brain", `brain:${label}`);
       const isCancelled = () =>
-        this.current !== execution || !bot.entity || Boolean(externalCancelled?.());
+        this.current !== execution || !bot.entity || Boolean(externalCancelReason?.());
       const markProgress = () => {
         if (this.current === execution) {
           execution.lastProgressAtMs = unixNowMs();
@@ -255,11 +296,15 @@ export class BodyArbiter {
       };
       try {
         const result = await action(isCancelled, markProgress);
-        if (isCancelled()) throw new Error("Action interrupted. Check its effect before retrying.");
+        if (isCancelled()) {
+          throw new Error(
+            this.describeBlockOrInterruptReason(bot, execution, externalCancelReason, "interrupt"),
+          );
+        }
         return result;
       } finally {
         if (this.current === execution) {
-          const cancelled = Boolean(externalCancelled?.());
+          const cancelled = Boolean(externalCancelReason?.());
           this.current = null;
           clearActuators(
             bot,

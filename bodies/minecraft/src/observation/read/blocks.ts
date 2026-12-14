@@ -10,6 +10,7 @@ import {
 import { inferCategoryFromItems } from "../../knowledge/categories.js";
 import { detectBiomeName, readLight } from "./sensors.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { describeRelativeOffset } from "../../shared/coords.js";
 import { publicEvidence } from "../decode/evidence.js";
 import { readBlockSignText } from "../decode/signs.js";
 import type { ObservationStore } from "../record/store.js";
@@ -324,11 +325,14 @@ export function scanRegion(
     ) {
       return true;
     }
+    const rel = describeRelativeOffset(origin, cursor);
     const row = {
       ref,
       name: block.name,
       pos: { x, y, z },
       distance_m: cursor.distanceTo(origin),
+      ...(rel.bearing ? { bearing: rel.bearing } : {}),
+      dy: rel.dy,
       category,
       properties: { ...block.getProperties?.() },
       ...container,

@@ -22,3 +22,19 @@ export function getCompassDirectionFromDelta(deltaX: number, deltaZ: number): st
   const directionIndex = Math.round(degrees / 45) % 8;
   return COMPASS_DIRECTIONS[directionIndex]!.name;
 }
+
+/**
+ * Computes 8-way Minecraft compass bearing (`N|NE|E|SE|S|SW|W|NW`, where `-Z = N`, `+Z = S`,
+ * `+X = E`, `-X = W`) and rounded vertical elevation delta `dy` relative to `from`.
+ */
+export function describeRelativeOffset(
+  from: { x: number; y: number; z: number },
+  to: { x: number; y: number; z: number },
+): { bearing: string | null; dy: number } {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  return {
+    bearing: Math.hypot(dx, dz) < 0.5 ? null : getCompassDirectionFromDelta(dx, dz),
+    dy: Math.round(to.y - from.y),
+  };
+}

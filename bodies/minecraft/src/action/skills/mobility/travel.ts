@@ -326,18 +326,18 @@ export async function travelToTarget(
   const feetCell = finalPos.floored();
   const arrived =
     !options.isCancelled() &&
-    (options.standExactCell
-      ? feetCell.equals(targetCell)
-      : remaining <= Math.max(arrivalRange, 2.2));
+    (options.standExactCell ? feetCell.equals(targetCell) : remaining <= arrivalRange);
   return {
     ok: arrived,
     summary: arrived
       ? `Arrived at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}) (dist=${remaining.toFixed(1)}m).`
-      : `Could not fully reach (${Math.floor(destination.x)}, ${Math.floor(destination.y)}, ${Math.floor(destination.z)}); stopped ${remaining.toFixed(1)}m away at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}).`,
+      : `Could not reach within ${arrivalRange.toFixed(1)}m of (${Math.floor(destination.x)}, ${Math.floor(destination.y)}, ${Math.floor(destination.z)}); stopped ${remaining.toFixed(1)}m away at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}).`,
     data: {
       pos: { x: finalPos.x, y: finalPos.y, z: finalPos.z },
       feet_cell: feetCell,
       distance_m: Number(remaining.toFixed(1)),
+      arrival_range_m: arrivalRange,
+      within_pickup_reach: remaining <= 1.5,
       arrived,
     },
   };

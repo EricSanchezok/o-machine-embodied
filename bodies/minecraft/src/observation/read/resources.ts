@@ -24,7 +24,7 @@ import {
   resolveResourceRoutes,
   type ResourceSourceRoute,
 } from "../../knowledge/resources.js";
-import { formatBlockKey } from "../../shared/coords.js";
+import { describeRelativeOffset, formatBlockKey } from "../../shared/coords.js";
 import { inspectAnimalProtectionMeta } from "../decode/entities.js";
 import { isWildTreeLog } from "./sensors.js";
 
@@ -85,6 +85,8 @@ export interface OreVeinCluster {
   anchor: { x: number; y: number; z: number };
   positions: Vec3[];
   distance_m: number;
+  bearing: string | null;
+  dy: number;
   exposed: boolean;
   has_lava_hazard: boolean;
   has_water_hazard: boolean;
@@ -98,6 +100,8 @@ export interface WildTreeCluster {
   footprint_width: 1 | 2;
   positions: Vec3[];
   distance_m: number;
+  bearing: string | null;
+  dy: number;
 }
 
 export interface FluidSourceCandidate {
@@ -105,6 +109,8 @@ export interface FluidSourceCandidate {
   pos: { x: number; y: number; z: number };
   stand_pos: { x: number; y: number; z: number };
   distance_m: number;
+  bearing: string | null;
+  dy: number;
 }
 
 export interface HuntablePreyCandidate {
@@ -112,6 +118,8 @@ export interface HuntablePreyCandidate {
   name: string;
   pos: { x: number; y: number; z: number };
   distance_m: number;
+  bearing: string | null;
+  dy: number;
   extract_item?: string;
 }
 
@@ -260,12 +268,15 @@ export function scanOreVeins(
 
     members.sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
     const anchor = members[0]!;
+    const rel = describeRelativeOffset(origin, anchor);
     veins.push({
       block: startEntry.name,
       count: members.length,
       anchor: toCoordObj(anchor),
       positions: members,
       distance_m: Number(anchor.distanceTo(origin).toFixed(1)),
+      bearing: rel.bearing,
+      dy: rel.dy,
       exposed,
       has_lava_hazard: hasLava,
       has_water_hazard: hasWater,
@@ -368,6 +379,7 @@ export function scanWildTrees(
     const base = baseCandidates[0]!;
     logs.sort((a, b) => a.y - b.y || a.distanceTo(origin) - b.distanceTo(origin));
 
+    const treeRel = describeRelativeOffset(origin, base);
     trees.push({
       block: logType,
       base: toCoordObj(base),
@@ -376,6 +388,8 @@ export function scanWildTrees(
       footprint_width: baseXZ.size >= 4 ? 2 : 1,
       positions: logs,
       distance_m: Number(base.distanceTo(origin).toFixed(1)),
+      bearing: treeRel.bearing,
+      dy: treeRel.dy,
     });
   }
 
@@ -448,11 +462,14 @@ export function scanFluidSources(
     const standPos = findSafeFluidStandPos(bot, pos);
     if (!standPos) continue;
     seenCluster.add(cellBucket);
+    const fluidRel = describeRelativeOffset(origin, pos);
     candidates.push({
       fluid: fluidName,
       pos: toCoordObj(pos),
       stand_pos: toCoordObj(standPos),
       distance_m: Number(pos.distanceTo(origin).toFixed(1)),
+      bearing: fluidRel.bearing,
+      dy: fluidRel.dy,
     });
   }
 
@@ -495,6 +512,7 @@ export function scanHuntablePrey(
       }
     }
 
+    const preyRel = describeRelativeOffset(origin, entity.position);
     candidates.push({
       entity_id: entity.id,
       name,
@@ -504,6 +522,8 @@ export function scanHuntablePrey(
         z: Math.floor(entity.position.z),
       },
       distance_m: Number(dist.toFixed(1)),
+      bearing: preyRel.bearing,
+      dy: preyRel.dy,
       ...(options.extractItem ? { extract_item: options.extractItem } : {}),
     });
   }

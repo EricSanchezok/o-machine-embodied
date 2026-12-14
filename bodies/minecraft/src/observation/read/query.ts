@@ -320,9 +320,11 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       }
       const radius = Math.min(96, Math.max(8, Math.round(params.radius ?? 48)));
       const radar = scanResourcesForQuery(bot, targetQuery, { maxDistance: radius });
+      const originCell = bot.entity.position.floored();
       return fields(
         {
           query: radar.query,
+          origin: { x: originCell.x, y: originCell.y, z: originCell.z },
           radius,
           routes: radar.routes,
           veins: radar.veins.map(({ positions: _positions, ...v }) => v),

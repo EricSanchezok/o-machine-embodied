@@ -20,6 +20,7 @@ import {
   PROFESSION_TO_WORKSTATION,
 } from "../../knowledge/economy.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { describeRelativeOffset } from "../../shared/coords.js";
 import { decodeVillagerMetadata } from "../decode/entities.js";
 import type { ObservationStore } from "../record/store.js";
 import type { VillagerTradeOffer } from "../record/world_record.js";
@@ -157,6 +158,8 @@ export interface VillagerQueryRow {
   live: boolean;
   pos: { x: number; y: number; z: number };
   distance_m: number;
+  bearing: string | null;
+  dy: number;
   inspected: boolean;
   experience: number | null;
   can_restock: boolean | null;
@@ -213,6 +216,7 @@ export function readVillagers(
     const profession =
       entity.name === "wandering_trader" ? "wandering_trader" : meta.profession_name;
 
+    const rel = describeRelativeOffset(origin, entity.position);
     const row: VillagerQueryRow = {
       entity_id: entity.id,
       uuid,
@@ -231,6 +235,8 @@ export function readVillagers(
         z: Math.round(entity.position.z),
       },
       distance_m: Number(dist.toFixed(1)),
+      bearing: rel.bearing,
+      dy: rel.dy,
       inspected: Boolean(archived && archived.offers.length > 0),
       experience: archived?.experience ?? null,
       can_restock: archived?.canRestock ?? null,
@@ -246,6 +252,7 @@ export function readVillagers(
     if (seenUuids.has(archived.uuid)) continue;
     const dist = archived.lastPos.distanceTo(origin);
     if (dist > Math.max(radius, 96)) continue;
+    const rel = describeRelativeOffset(origin, archived.lastPos);
     const row: VillagerQueryRow = {
       entity_id: archived.entityId,
       uuid: archived.uuid,
@@ -260,6 +267,8 @@ export function readVillagers(
       live: false,
       pos: { x: archived.lastPos.x, y: archived.lastPos.y, z: archived.lastPos.z },
       distance_m: Number(dist.toFixed(1)),
+      bearing: rel.bearing,
+      dy: rel.dy,
       inspected: archived.offers.length > 0,
       experience: archived.experience,
       can_restock: archived.canRestock,

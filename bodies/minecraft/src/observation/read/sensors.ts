@@ -260,7 +260,7 @@ export function findNearbyDrops(
   const drops: NearbyDropInfo[] = [];
 
   for (const entity of Object.values(bot.entities)) {
-    if (!entity || entity === bot.entity || entity.name !== "item") continue;
+    if (!entity || entity === bot.entity || entity.isValid === false || entity.name !== "item") continue;
     const distance = entity.position.distanceTo(origin);
     if (distance > maxDistance) continue;
     let itemName: string | null = null;

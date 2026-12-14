@@ -10,6 +10,7 @@ import { getAnimalHusbandrySpec } from "../../knowledge/agriculture.js";
 import { extractItemRichInfo } from "../decode/items.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { isHostileMob, isVehicleOrMount } from "../../knowledge/entities.js";
+import { describeRelativeOffset } from "../../shared/coords.js";
 import { readSight } from "./sight.js";
 import { searchRegion, type Region } from "./spatial.js";
 
@@ -34,6 +35,7 @@ export function listedPlayerNames(bot: Bot) {
 
 export function readPlayers(bot: Bot, store: ObservationStore) {
   const seen = new Map<string, Record<string, unknown>>();
+  const selfPos = bot.entity?.position ?? null;
   for (const [key, profile] of Object.entries(bot.players ?? {})) {
     const name = profile.username || key;
     const uuid = profile.uuid;
@@ -42,10 +44,12 @@ export function readPlayers(bot: Bot, store: ObservationStore) {
     const tracked = entity && entity === bot.entities[entity.id] && (!uuid || uuid === entity.uuid);
     const listed = parseListedFlag(profile);
     const current = tracked ? entity.position : null;
+    const isSelf = name === bot.username;
+    const rel = !isSelf && selfPos && current ? describeRelativeOffset(selfPos, current) : null;
     seen.set(uuid || name, {
       uuid,
       username: name,
-      self: name === bot.username,
+      self: isSelf,
       listed,
       tracked: Boolean(tracked),
       display_name: profile.displayName?.toString(),
@@ -54,6 +58,13 @@ export function readPlayers(bot: Bot, store: ObservationStore) {
       entity_id: tracked ? entity.id : null,
       ref: tracked ? store.entityRef(entity.id, entity.uuid) : null,
       pos: current ? { x: current.x, y: current.y, z: current.z } : null,
+      ...(!isSelf && selfPos && current
+        ? {
+            distance_m: Number(current.distanceTo(selfPos).toFixed(1)),
+            ...(rel?.bearing ? { bearing: rel.bearing } : {}),
+            dy: rel?.dy ?? 0,
+          }
+        : {}),
       last_seen: known
         ? { pos: known.pos.clone(), at: new Date(known.updatedAtMs).toISOString() }
         : null,
@@ -151,6 +162,7 @@ export function readEntities(
             vehicle: entity.vehicle?.id,
           }
         : {};
+    const rel = describeRelativeOffset(origin, p);
     const row = {
       id: entity.id,
       ref,
@@ -161,6 +173,8 @@ export function readEntities(
       display_name: displayName,
       pos: { x: p.x, y: p.y, z: p.z },
       distance_m: p.distanceTo(origin),
+      ...(rel.bearing ? { bearing: rel.bearing } : {}),
+      dy: rel.dy,
       dropped_item: dropped,
       ...(villagerMeta ? { villager: villagerMeta } : {}),
       ...(animalMeta ? { animal: animalMeta } : {}),

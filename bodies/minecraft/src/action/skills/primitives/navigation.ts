@@ -443,16 +443,25 @@ export async function nudgeTowardPointSafely(
         .offset((dx / horiz) * 0.55, 0, (dz / horiz) * 0.55)
         .floored();
       const probeFeet = bot.blockAt(probePos);
+      const probeHead = bot.blockAt(probePos.offset(0, 1, 0));
       const probeFloor = bot.blockAt(probePos.offset(0, -1, 0));
       const probeTwoBelow = bot.blockAt(probePos.offset(0, -2, 0));
+      const steppingDownPit =
+        probeFloor?.boundingBox === "empty" &&
+        probeFloor.name !== "water" &&
+        Boolean(
+          probeTwoBelow &&
+            (probeTwoBelow.boundingBox === "block" || probeTwoBelow.name === "water") &&
+            !HAZARD_BLOCK_NAMES.has(probeTwoBelow.name),
+        );
       if (
         !probeFeet ||
         !probeFloor ||
+        probeFeet.boundingBox !== "empty" ||
+        (probeHead && probeHead.boundingBox !== "empty") ||
         HAZARD_BLOCK_NAMES.has(probeFeet.name) ||
         HAZARD_BLOCK_NAMES.has(probeFloor.name) ||
-        (probeFloor.boundingBox === "empty" &&
-          probeFloor.name !== "water" &&
-          (!probeTwoBelow || (probeTwoBelow.boundingBox === "empty" && probeTwoBelow.name !== "water")))
+        (probeFloor.boundingBox === "empty" && probeFloor.name !== "water" && !steppingDownPit)
       ) {
         break;
       }
@@ -580,18 +589,49 @@ export async function collectNearbyDrops(
           isCancelled,
         },
       );
-      // 1-block-tall ore alcove fallback: when a drop sits under a 1-block stone ceiling where a
-      // 1.8m-tall player cannot enter `0.35m`, walk right up to the open lip (`GoalNear(..., 1.0)`)
-      // so the sub-block nudge brings the drop inside Minecraft's 1.0m horizontal pickup box!
+      // 1-block-pit / 1-block-tall alcove fallback: when a 1.8m player cannot enter `0.35m`
+      // directly, step onto the closest walkable adjacent rim cell (`horiz <= 1.25m, |dy| <= 1.15`)
+      // so the drop enters Minecraft's 1.0m horizontal pickup box (followed by safe sub-block nudge).
       if (!reached && !isCancelled() && bot.entities?.[drop.id]?.isValid) {
-        reached = await navigateToGoal(
-          bot,
-          new goals.GoalNear(drop.pos.x, drop.pos.y, drop.pos.z, 1.05),
-          {
-            timeoutMs: Math.min(2_600, Math.max(400, deadline - Date.now())),
-            isCancelled,
-          },
-        );
+        const dropCell = drop.pos.floored();
+        let bestRim: { cell: Vec3; score: number } | null = null;
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              if (dx === 0 && dz === 0 && dy === 0) continue;
+              const cand = dropCell.offset(dx, dy, dz);
+              const horizRim = Math.hypot(cand.x + 0.5 - drop.pos.x, cand.z + 0.5 - drop.pos.z);
+              if (horizRim > 1.35 || Math.abs(cand.y - drop.pos.y) > 1.15) continue;
+              const below = bot.blockAt(cand.offset(0, -1, 0));
+              const feet = bot.blockAt(cand);
+              const head = bot.blockAt(cand.offset(0, 1, 0));
+              if (
+                !below ||
+                !feet ||
+                !head ||
+                below.boundingBox !== "block" ||
+                feet.boundingBox !== "empty" ||
+                head.boundingBox !== "empty" ||
+                HAZARD_BLOCK_NAMES.has(below.name) ||
+                HAZARD_BLOCK_NAMES.has(feet.name) ||
+                HAZARD_BLOCK_NAMES.has(head.name)
+              ) {
+                continue;
+              }
+              const score = horizRim + Math.abs(cand.y - drop.pos.y) * 0.5 + cand.distanceTo(bot.entity.position) * 0.1;
+              if (!bestRim || score < bestRim.score) {
+                bestRim = { cell: cand, score };
+              }
+            }
+          }
+        }
+        const fallbackGoal = bestRim
+          ? new goals.GoalBlock(bestRim.cell.x, bestRim.cell.y, bestRim.cell.z)
+          : new goals.GoalNear(drop.pos.x, drop.pos.y, drop.pos.z, 1.05);
+        reached = await navigateToGoal(bot, fallbackGoal, {
+          timeoutMs: Math.min(2_600, Math.max(400, deadline - Date.now())),
+          isCancelled,
+        });
       }
     }
 

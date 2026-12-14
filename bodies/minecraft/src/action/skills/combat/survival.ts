@@ -12,8 +12,7 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES, isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
-import { ALWAYS_CONSUMABLE_ITEMS } from "../../../knowledge/combat.js";
-import { findBestSafeFood, isEdibleItem } from "../../../knowledge/items.js";
+import { findBestSafeFood } from "../../../knowledge/items.js";
 import { readCarriedItems, readInventory } from "../../../observation/read/inventory.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
@@ -440,81 +439,6 @@ export async function extinguishSelf(
   }
 
   return { ok: true, summary: "Stepped away from hazard block." };
-}
-
-/**
- * Consumes combat/survival items including always-edible items (`golden_apple`,
- * `enchanted_golden_apple`, `potion`, `milk_bucket`, `honey_bottle`) even when hunger is 20/20.
- */
-export async function consumeSurvivalItem(
-  bot: Bot,
-  itemName: string,
-  options: { isCancelled: () => boolean; markProgress?: () => void; onSubmitted?: () => void },
-): Promise<BlockActionOutcome> {
-  if (!bot.entity || options.isCancelled()) {
-    return { ok: false, summary: "Consume cancelled." };
-  }
-  const carried = readCarriedItems(bot);
-  const item = carried.find((i) => i.name === itemName);
-  if (!item) {
-    return { ok: false, summary: `${itemName} is not in inventory.` };
-  }
-  const canAlwaysConsume = ALWAYS_CONSUMABLE_ITEMS.has(itemName);
-  if (!canAlwaysConsume && isEdibleItem(bot, itemName) && (bot.food ?? 20) >= 20) {
-    return { ok: false, summary: `Hunger is full; cannot eat ${itemName}.` };
-  }
-
-  const countBefore = carried.filter((i) => i.name === itemName).reduce((s, i) => s + i.count, 0);
-  await bot.equip(item, "hand").catch(() => {});
-  if (options.isCancelled()) return { ok: false, summary: "Consume interrupted." };
-  options.onSubmitted?.();
-  const countNow = () =>
-    readCarriedItems(bot)
-      .filter((i) => i.name === itemName)
-      .reduce((s, i) => s + i.count, 0);
-  const manualHoldConsume = async () => {
-    // Java 1.21.4 eating/drinking takes 32 ticks (1600ms) + WAN RTT; allow 2450ms hold.
-    bot.activateItem();
-    try {
-      const deadline = Date.now() + 2_450;
-      while (!options.isCancelled() && Date.now() < deadline) {
-        if (countNow() < countBefore) break;
-        await delay(50);
-      }
-    } finally {
-      try {
-        bot.deactivateItem();
-      } catch {
-        // Ignore release errors.
-      }
-    }
-  };
-
-  // Mineflayer's `bot.consume()` rejects always-edible items like `golden_apple` when food == 20.
-  if (canAlwaysConsume && (bot.food ?? 20) >= 20) {
-    await manualHoldConsume();
-    options.markProgress?.();
-  } else {
-    try {
-      await bot.consume();
-      options.markProgress?.();
-    } catch {
-      await manualHoldConsume();
-    }
-  }
-  // Allow up to 250ms for the server's `set_slot` packet to settle over WAN before verifying count.
-  let countAfter = countNow();
-  if (countAfter >= countBefore && !options.isCancelled()) {
-    const settleDeadline = Date.now() + 250;
-    while (Date.now() < settleDeadline && countAfter >= countBefore) {
-      await delay(50);
-      countAfter = countNow();
-    }
-  }
-  if (countAfter < countBefore) {
-    return { ok: true, summary: `Consumed ${itemName}.`, data: { item: itemName, remaining: countAfter } };
-  }
-  return { ok: false, summary: `Could not confirm consumption of ${itemName}.` };
 }
 
 /**
