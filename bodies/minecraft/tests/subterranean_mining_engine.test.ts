@@ -647,4 +647,42 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
     expect(plan.steps.length).toBeGreaterThanOrEqual(1);
     expect(plan.totalDigBlocks).toBeGreaterThanOrEqual(2);
   });
+
+  it("refuses to dig down through a natural terracotta floor inside a roofed player house (walks outside first)", () => {
+    const overrides = new Map<string, string>();
+    // Build a 9x9 roofed house (x=-4..4, z=-4..4) on natural terracotta (y=152) with roof at y=157
+    // and open doorway at x=4, z=0.
+    for (let x = -4; x <= 4; x++) {
+      for (let z = -4; z <= 4; z++) {
+        overrides.set(`${x},157,${z}`, "acacia_planks");
+        for (let y = 153; y <= 156; y++) {
+          const isWall = x === -4 || x === 4 || z === -4 || z === 4;
+          const isDoor = x === 4 && z === 0 && (y === 153 || y === 154);
+          if (isWall && !isDoor) overrides.set(`${x},${y},${z}`, "acacia_planks");
+        }
+      }
+    }
+    // Buried iron ore outside & below at (10, 146, 0).
+    overrides.set("10,146,0", "iron_ore");
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 153, 0),
+      defaultBlock: "terracotta",
+      surfaceY: 153,
+      overrides,
+      inventory: [{ name: "iron_pickaxe", count: 1 }],
+    });
+    const plan = planSubterraneanPath(bot, new Vec3(0, 153, 0), {
+      kind: "reach_block",
+      targetPos: new Vec3(10, 146, 0),
+    });
+    expect(plan.reachable).toBe(true);
+    // ZERO dug blocks inside the house footprint (x in -4..4, z in -4..4, y >= 149)!
+    for (const step of plan.steps) {
+      for (const dig of step.digCells) {
+        const underHouseRoof =
+          dig.x >= -4 && dig.x <= 4 && dig.z >= -4 && dig.z <= 4 && dig.y >= 149;
+        expect(underHouseRoof).toBe(false);
+      }
+    }
+  });
 });

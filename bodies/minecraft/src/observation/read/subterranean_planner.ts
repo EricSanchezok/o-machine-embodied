@@ -209,12 +209,15 @@ function isPlayerStructureBlock(name: string): boolean {
 
 /**
  * Checks whether breaking `pos` would disturb a nearby player-built structure (any built block,
- * container, door, bed, furnace, or sign directly touching `pos` or sitting 1 block above it).
+ * container, door, bed, furnace, or sign directly touching `pos` OR sitting overhead within
+ * `dy = 1..8` — e.g. digging down through a natural dirt/terracotta floor inside a roofed house).
  */
 function touchesPlayerStructure(bot: Bot, pos: Vec3): boolean {
+  for (let dy = 1; dy <= 8; dy++) {
+    const above = bot.blockAt(pos.offset(0, dy, 0));
+    if (above && isPlayerStructureBlock(above.name)) return true;
+  }
   for (const [dx, dy, dz] of [
-    [0, 1, 0],
-    [0, 2, 0],
     [1, 0, 0],
     [-1, 0, 0],
     [0, 0, 1],
