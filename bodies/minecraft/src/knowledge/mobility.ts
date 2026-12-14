@@ -388,6 +388,40 @@ export function isRawNaturalTerrainBlock(blockName: string | null | undefined): 
   return false;
 }
 
+const NEVER_TUNNEL_SPECIAL_BLOCKS = new Set([
+  "budding_amethyst",
+  "spawner",
+  "trial_spawner",
+  "vault",
+  "reinforced_deepslate",
+  "bedrock",
+  "barrier",
+  "end_portal_frame",
+  "end_portal",
+  "nether_portal",
+]);
+
+/**
+ * Blocks a 3D subterranean mining tunnel may safely excavate: natural rock/soil/terracotta strata
+ * plus minable ores/geode shells — strictly excluding player-built blocks, protected containers/
+ * stations, spawners, budding amethyst, and undiggable bedrock.
+ */
+export function isMineTunnelDiggableBlock(blockName: string | null | undefined): boolean {
+  if (!blockName || NEVER_TUNNEL_SPECIAL_BLOCKS.has(blockName)) return false;
+  if (isBuiltBlockName(blockName) || isProtectedClearBlock(blockName)) return false;
+  if (isRawNaturalTerrainBlock(blockName)) return true;
+  return (
+    blockName.endsWith("_ore") ||
+    blockName === "ancient_debris" ||
+    blockName === "amethyst_block" ||
+    blockName === "calcite" ||
+    blockName === "smooth_basalt" ||
+    blockName === "raw_iron_block" ||
+    blockName === "raw_copper_block" ||
+    blockName === "raw_gold_block"
+  );
+}
+
 /** Gravity-affected ceiling blocks that can collapse on top of a staircase digger. */
 export const FALLING_GRAVITY_BLOCKS = new Set([
   "sand",
@@ -420,6 +454,39 @@ const TEMPORARY_TRAVERSAL_MATERIALS: readonly string[] = [
   "basalt",
   "end_stone",
 ];
+
+/** Non-flammable, non-gravity solid blocks safe for subterranean lava/ravine bridging. */
+export const SOLID_BRIDGE_MATERIALS: readonly string[] = [
+  "cobblestone",
+  "cobbled_deepslate",
+  "stone",
+  "deepslate",
+  "terracotta",
+  "andesite",
+  "diorite",
+  "granite",
+  "tuff",
+  "netherrack",
+  "blackstone",
+  "basalt",
+  "sandstone",
+  "red_sandstone",
+  "dirt",
+  "coarse_dirt",
+  "end_stone",
+];
+
+/** Selects the best non-flammable, non-gravity solid block for subterranean bridging (respecting `reserve`). */
+export function getBestSolidBridgeMaterial(
+  counts: Readonly<Record<string, number>>,
+  reserve?: Readonly<Record<string, number>>,
+): string | null {
+  for (const name of SOLID_BRIDGE_MATERIALS) {
+    const avail = (counts[name] ?? 0) - (reserve?.[name] ?? 0);
+    if (avail > 0) return name;
+  }
+  return null;
+}
 
 /** Selects the highest-priority disposable traversal block present in `counts` (respecting `reserve`). */
 export function getBestTemporaryTraversalMaterial(

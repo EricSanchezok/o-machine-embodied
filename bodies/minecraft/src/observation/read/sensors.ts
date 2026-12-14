@@ -42,6 +42,7 @@ import {
   type NearbyPortalInfo,
   scanNeighborhoodSectionsFast,
 } from "./chunk_scanner.js";
+import { readSight } from "./sight.js";
 
 export interface NearbyDropInfo {
   ref: string | null;
@@ -51,6 +52,8 @@ export interface NearbyDropInfo {
   item_name: string | null;
   count: number | null;
   custom_name?: string;
+  /** True when the drop sits behind solid rock (e.g. sealed cavity / lower stratum) and cannot simply be walked to. */
+  behind_solid_wall?: boolean;
 }
 
 export interface NearbyInteractable {
@@ -267,6 +270,36 @@ export function findNearbyDrops(
     } catch {
       // Ignore incompatible dropped-item metadata shape.
     }
+    let behindSolidWall = false;
+    if (distance > 2.5) {
+      const sight = readSight(bot, entity.position.offset(0, 0.25, 0), false);
+      if (sight.collision_blocked === true) {
+        const dropCell = entity.position.floored();
+        const dyAbs = Math.abs(entity.position.y - origin.y);
+        let openSides = 0;
+        for (const [dx, dz] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ] as const) {
+          const sFeet = bot.blockAt(dropCell.offset(dx, 0, dz));
+          const sHead = bot.blockAt(dropCell.offset(dx, 1, dz));
+          if (
+            (!sFeet || sFeet.boundingBox !== "block" || isDoorLikeBlock(sFeet.name)) &&
+            (!sHead || sHead.boundingBox !== "block" || isDoorLikeBlock(sHead.name))
+          ) {
+            openSides++;
+          }
+        }
+        const ceil1 = bot.blockAt(dropCell.offset(0, 1, 0));
+        const ceil2 = bot.blockAt(dropCell.offset(0, 2, 0));
+        const ceilingBlocked = ceil1?.boundingBox === "block" || ceil2?.boundingBox === "block";
+        if (dyAbs >= 2.5 || (ceilingBlocked && openSides <= 1) || openSides === 0) {
+          behindSolidWall = true;
+        }
+      }
+    }
     drops.push({
       ref: store?.entityRef(entity.id, entity.uuid) ?? null,
       count,
@@ -275,6 +308,7 @@ export function findNearbyDrops(
       pos: entity.position.clone(),
       item_name: itemName,
       ...(customName ? { custom_name: customName } : {}),
+      ...(behindSolidWall ? { behind_solid_wall: true } : {}),
     });
   }
   drops.sort((a, b) => a.distance_m - b.distance_m);
@@ -827,4 +861,39 @@ export function readLocalTerrain(bot: Bot) {
       }),
     ]),
   );
+}
+
+/**
+ * Fast (< 0.02 ms) 8-direction solid-rock wall pre-check: marks a compass heading blocked only when
+ * BOTH range 1 and range 2 lack any 2-block-high passable space across `dy in {-1, 0, +1}`.
+ * Preserves surface navigation around 1-block pillars/trees while hiding dead-end cave walls.
+ */
+export function readBlockedCompassDirections(bot: Bot): string[] {
+  if (!bot.entity) return [];
+  const origin = bot.entity.position.floored();
+  const isPassable = (pos: Vec3): boolean => {
+    const feet = bot.blockAt(pos);
+    const head = bot.blockAt(pos.offset(0, 1, 0));
+    if (!feet || !head) return true; // Do not assume unloaded/mock cells are solid walls.
+    if (feet.name === "lava" || head.name === "lava") return false;
+    const feetOpen = feet.boundingBox !== "block" || isDoorLikeBlock(feet.name);
+    const headOpen = head.boundingBox !== "block" || isDoorLikeBlock(head.name);
+    return feetOpen && headOpen;
+  };
+  const blocked: string[] = [];
+  for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
+    const sx = Math.sign(dx);
+    const sz = Math.sign(dz);
+    let anyPassableAtR1 = false;
+    let anyPassableAtR2 = false;
+    for (const dy of [-1, 0, 1]) {
+      if (!anyPassableAtR1 && isPassable(origin.offset(sx, dy, sz))) anyPassableAtR1 = true;
+      if (!anyPassableAtR2 && isPassable(origin.offset(sx * 2, dy, sz * 2))) anyPassableAtR2 = true;
+      if (anyPassableAtR1 || anyPassableAtR2) break;
+    }
+    if (!anyPassableAtR1 && !anyPassableAtR2) {
+      blocked.push(name);
+    }
+  }
+  return blocked;
 }

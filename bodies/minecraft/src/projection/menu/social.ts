@@ -61,6 +61,41 @@ function isGiftWorthyOption(
   return true;
 }
 
+function isValuableOrNeededDrop(
+  itemName: string | null,
+  neededMaterials: Map<string, number>,
+  explicitItem: string | null,
+): boolean {
+  if (!itemName) return true;
+  if (itemName === explicitItem || neededMaterials.has(itemName)) return true;
+  return (
+    itemName.startsWith("raw_") ||
+    itemName.endsWith("_ore") ||
+    itemName.endsWith("_ingot") ||
+    itemName.endsWith("_pickaxe") ||
+    itemName.endsWith("_sword") ||
+    itemName.endsWith("_axe") ||
+    itemName.endsWith("_shovel") ||
+    itemName.endsWith("_helmet") ||
+    itemName.endsWith("_chestplate") ||
+    itemName.endsWith("_leggings") ||
+    itemName.endsWith("_boots") ||
+    itemName === "diamond" ||
+    itemName === "emerald" ||
+    itemName === "coal" ||
+    itemName === "redstone" ||
+    itemName === "lapis_lazuli" ||
+    itemName === "ancient_debris" ||
+    itemName === "netherite_scrap" ||
+    itemName === "amethyst_shard" ||
+    itemName === "totem_of_undying" ||
+    itemName === "shield" ||
+    itemName === "bow" ||
+    itemName === "ender_pearl" ||
+    itemName === "blaze_rod"
+  );
+}
+
 export function offerCompanionship(ctx: MenuBuilderContext): void {
   const { view, params, item, count, gaze, gazeChoices, available, act, move } = ctx;
 
@@ -185,6 +220,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       view.lastDeath.distance_m !== null &&
       view.lastDeath.distance_m <= 16,
   );
+  const trappedValuableDrops: typeof view.drops = [];
   for (const drop of view.drops) {
     if (corpseSweepActive && view.lastDeath && drop.pos.distanceTo(view.lastDeath.pos) <= 10) {
       continue;
@@ -195,11 +231,35 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
+    if (drop.behind_solid_wall) {
+      if (
+        drop.distance_m <= 14 &&
+        isValuableOrNeededDrop(drop.item_name, ctx.neededMaterials, ctx.item)
+      ) {
+        trappedValuableDrops.push(drop);
+      }
+      continue;
+    }
     move(
       "collect",
       "collect:" + drop.id,
       `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())}`,
       { entity: drop.id, ref: drop.ref, pos: drop.pos },
+    );
+  }
+  if (trappedValuableDrops.length > 0 && !ctx.isActiveBuild) {
+    const lead = trappedValuableDrops[0]!;
+    const leadPos = lead.pos.floored();
+    const cluster = trappedValuableDrops.filter((d) => d.pos.distanceTo(lead.pos) <= 4.5);
+    const totalCount = cluster.reduce((sum, d) => sum + (d.count ?? 1), 0);
+    const names = [...new Set(cluster.map((d) => d.item_name ?? "item"))].slice(0, 3).join(", ");
+    const dy = Math.round(lead.pos.y - view.position.y);
+    const coord = coordinate(leadPos);
+    act(
+      `excavate_drops:${coord}`,
+      `Tunnel safely to recover ${totalCount} trapped ${names} drop(s) behind solid rock @${coord} (${lead.distance_m}m, dy=${dy >= 0 ? "+" : ""}${dy})`,
+      { action: "mine", mode: "recover_drops", pos: leadPos },
+      { ref: null, pos: leadPos },
     );
   }
 }

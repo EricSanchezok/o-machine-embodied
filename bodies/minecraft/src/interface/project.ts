@@ -126,7 +126,7 @@ export class WorldProject {
             );
           }
         }
-        if (!store.lastDeath && record.death?.pos) {
+        if (!store.lastDeath && record.death?.pos && !record.death.recovered) {
           const { x, y, z } = record.death.pos;
           store.lastDeath = { ...record.death, pos: new Vec3(x, y, z) };
         }

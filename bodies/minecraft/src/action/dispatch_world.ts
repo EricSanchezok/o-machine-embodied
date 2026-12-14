@@ -32,6 +32,10 @@ import {
   mineOreVein,
   mineSpecialOrSmartBlock,
 } from "./skills/logistics/harvest.js";
+import {
+  excavateAndCollectDrops,
+  excavateToSurface,
+} from "./skills/logistics/subterranean_miner.js";
 import { huntForResource } from "./skills/logistics/hunting.js";
 import { interactWithWorldTarget } from "./skills/logistics/interaction.js";
 import {
@@ -154,6 +158,26 @@ export async function dispatchWorldAndInventoryAction(
             };
           }
         }
+      }
+      if (params.mode === "recover_drops") {
+        if (!params.pos) {
+          return { ok: false, summary: "mine(mode='recover_drops') requires target drop 'pos'." };
+        }
+        return excavateAndCollectDrops(bot, floorPos(params.pos), {
+          store,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
+      }
+      if (params.mode === "tunnel_surface") {
+        return excavateToSurface(bot, {
+          preferPos: params.pos ? floorPos(params.pos) : undefined,
+          store,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
       }
       if (params.mode === "vein") {
         return mineOreVein(bot, {

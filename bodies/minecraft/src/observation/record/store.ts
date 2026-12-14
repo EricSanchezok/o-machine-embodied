@@ -122,6 +122,16 @@ export class ObservationStore {
     atMs: number;
     data: unknown;
   } | null = null;
+  /** Cached 48m deep ore-vein radar scan owned by `observation/read/resources.ts`. */
+  veinScanCache: {
+    connection: number;
+    world: number;
+    targetSig: string;
+    localBlockVersion: number;
+    origin: Vec3;
+    atMs: number;
+    veins: unknown[];
+  } | null = null;
 
   resetBody() {
     this.air = null;

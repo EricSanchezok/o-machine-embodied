@@ -30,6 +30,7 @@ import {
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import type { ServerItemRegistries } from "../../../observation/decode/items.js";
 import { findNearbyDrops, isWildTreeLog } from "../../../observation/read/sensors.js";
+import { readSight } from "../../../observation/read/sight.js";
 import { getBlockInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
@@ -638,10 +639,63 @@ export async function equipBestToolForBlock(
   if (typeof (block as unknown as { digTime?: unknown }).digTime === "function") {
     ensureJava1214DigTimeCompat(bot, options.serverRegistries);
   }
-  const selection = selectSmartToolForBlock(bot, block, options);
+  let selection = selectSmartToolForBlock(bot, block, options);
   if (selection.ok && selection.item) {
-    if (bot.heldItem?.slot !== selection.item.slot || bot.heldItem?.name !== selection.item.name) {
-      await bot.equip(selection.item, "hand").catch(() => {});
+    const isAlreadyEquipped = () =>
+      Boolean(
+        bot.heldItem &&
+          bot.heldItem.name === selection.item!.name &&
+          (bot.heldItem.slot === selection.item!.slot ||
+            selection.item!.slot < 36 ||
+            selection.item!.slot > 44),
+      );
+    if (!isAlreadyEquipped()) {
+      let equipThrew = false;
+      try {
+        await bot.equip(selection.item, "hand");
+      } catch {
+        equipThrew = true;
+      }
+      const blockDef = getMinecraftRegistry(bot).blocksByName[block.name] as
+        | { harvestTools?: Record<string, boolean> }
+        | undefined;
+      const harvestTools = block.harvestTools ?? blockDef?.harvestTools;
+      const requiresHarvestTool = Boolean(harvestTools && Object.keys(harvestTools).length > 0);
+      const hasRealHotbar = typeof bot.setQuickBarSlot === "function";
+      const holdingValidHarvestTool = () =>
+        Boolean(bot.heldItem && harvestTools?.[String(bot.heldItem.type)]);
+
+      if (equipThrew || (requiresHarvestTool && hasRealHotbar && !holdingValidHarvestTool())) {
+        await syncInventoryWithServer(bot, 220);
+        const refreshed = selectSmartToolForBlock(bot, block, options);
+        if (refreshed.ok && refreshed.item) {
+          selection = refreshed;
+          if (selection.item.slot >= 36 && selection.item.slot <= 44 && hasRealHotbar) {
+            bot.setQuickBarSlot(selection.item.slot - 36);
+            await delay(60);
+          } else {
+            await bot.equip(selection.item, "hand").catch(() => {});
+            await delay(80);
+          }
+        }
+        // Final hotbar fallback so a main-inventory swap glitch never mines ore with a torch/sword.
+        if (requiresHarvestTool && hasRealHotbar && !holdingValidHarvestTool()) {
+          const hotbarValid = bot.inventory
+            .items()
+            .find((it) => it.slot >= 36 && it.slot <= 44 && Boolean(harvestTools?.[String(it.type)]));
+          if (hotbarValid) {
+            bot.setQuickBarSlot(hotbarValid.slot - 36);
+            await delay(60);
+          }
+        }
+        if (requiresHarvestTool && hasRealHotbar && !holdingValidHarvestTool()) {
+          return {
+            ...selection,
+            ok: false,
+            reason: `Failed to equip harvest tool '${selection.itemName}' for ${block.name} (held='${bot.heldItem?.name ?? "empty"}').`,
+          };
+        }
+      }
     }
   }
   return selection;
@@ -741,10 +795,15 @@ export async function mineTargetBlock(
     };
   }
 
-  const mineReach = getBlockInteractionRange(bot);
+  // Decouple demolition/clearing reach (full server interaction range, e.g. 12m) from survival
+  // harvesting reach (<= 5.0m + unobstructed line of sight) so mining never shatters buried ores
+  // through solid rock walls and traps drops in unreachable sealed stone cavities!
+  const isClearMode = options.mode === "clear";
+  const serverReach = getBlockInteractionRange(bot);
+  const mineReach = isClearMode ? serverReach : Math.min(serverReach, 5.0);
   const reached = await approachBlockWithinReach(bot, targetPosition, {
     walkThreshold: Math.max(3.6, mineReach - 0.9),
-    standDistance: Math.min(Math.max(2.4, mineReach - 2.0), 5.0),
+    standDistance: Math.min(Math.max(2.4, mineReach - 2.0), isClearMode ? 5.0 : 3.2),
     maxReach: mineReach + 0.1,
     timeoutMs: 9_000,
     isCancelled,
@@ -760,6 +819,18 @@ export async function mineTargetBlock(
     return missing;
   }
   if (isCancelled() || !bot.entity) return missing;
+
+  if (!isClearMode) {
+    const sight = readSight(bot, targetPosition.offset(0.5, 0.5, 0.5), true);
+    if (sight.collision_blocked === true) {
+      if (!isCancelled()) unreachable.mark(targetPosition);
+      return {
+        ok: false,
+        summary: `${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}) is behind solid rock (${sight.first_collision?.name ?? "wall"}); tunnel to it with mine(mode='vein') or clear an opening first so drops are not trapped.`,
+        data: { blocked_by_wall: sight.first_collision?.name ?? "wall" },
+      };
+    }
+  }
 
   const freshBlock = bot.blockAt(targetPosition);
   if (!freshBlock || freshBlock.name !== initialBlock.name) return missing;

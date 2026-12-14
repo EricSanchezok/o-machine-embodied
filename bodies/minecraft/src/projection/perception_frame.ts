@@ -374,6 +374,20 @@ function formatWorldSnapshotToFrame(
           near_build: resource.near_build,
           distance_m: resource.distance_m,
         })),
+      ...(view.deepOreVeins && view.deepOreVeins.length > 0
+        ? {
+            deep_ore_veins: view.deepOreVeins.slice(0, 4).map((vein) => ({
+              block: vein.block,
+              count: vein.count,
+              anchor: vein.anchor,
+              distance_m: vein.distance_m,
+              bearing: vein.bearing,
+              dy: vein.dy,
+              exposed: vein.exposed,
+              has_lava_hazard: vein.has_lava_hazard,
+            })),
+          }
+        : {}),
       mature_crops_nearby: view.matureCropsCount,
       nearby_structures: view.structures,
       known_containers: knownContainers,

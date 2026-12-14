@@ -15,6 +15,7 @@ import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
 import { ALWAYS_CONSUMABLE_ITEMS, NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
+import { extractRequestedOreBlocks } from "../../knowledge/resources.js";
 import type { ObservedEvent } from "../record/event_log.js";
 import type {
   ActiveBrewingStandRecord,
@@ -45,6 +46,7 @@ import {
   computeEffectiveLightLevel,
   detectBiomeName,
   findNearbyDrops,
+  readBlockedCompassDirections,
   readCompassBlocks,
   readLight,
   readLocalTerrain,
@@ -57,6 +59,7 @@ import {
   type NearbyStructuresSummary,
   type NearbyWorldLabel,
 } from "./sensors.js";
+import { scanOreVeinsCached, type OreVeinCluster } from "./resources.js";
 import {
   findIncomingProjectiles,
   findNearbyPlayers,
@@ -77,6 +80,8 @@ export interface WorldSnapshotInput {
   bot: Bot | null;
   serverLabel: string | null;
   store: ObservationStore;
+  assignmentParams?: Record<string, unknown> | null;
+  blueprintMissing?: Record<string, number> | null;
 }
 
 export interface ConnectedWorldSnapshot {
@@ -94,6 +99,8 @@ export interface ConnectedWorldSnapshot {
   events: ObservedEvent[];
   compassBlocks: ReturnType<typeof readCompassBlocks>;
   terrain: ReturnType<typeof readLocalTerrain>;
+  blockedCompassDirs?: string[];
+  deepOreVeins?: OreVeinCluster[];
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
   posture: AvatarPosture;
   serverCrouching: boolean;
@@ -133,6 +140,7 @@ export interface ConnectedWorldSnapshot {
   weather: "unknown" | "clear" | "rain" | "thunder";
   dimension: string;
   lightLevel: number | null;
+  skyLight?: number | null;
   depthBand: "deep_slate" | "shallow_cave" | "surface";
   facing: string;
   onlinePlayers: string[];
@@ -452,6 +460,16 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     itemTags: input.store.getItemTags(registry),
   }).results;
 
+  const requestedOreBlocks = extractRequestedOreBlocks(
+    input.assignmentParams,
+    input.blueprintMissing,
+  );
+  const deepOreVeins =
+    requestedOreBlocks.length > 0
+      ? scanOreVeinsCached(bot, input.store, requestedOreBlocks, { maxDistance: 44, maxVeins: 6 })
+      : [];
+  const blockedCompassDirs = readBlockedCompassDirections(bot);
+
   const selfPosture = decodeSelfPosture(bot);
   return {
     connected: true,
@@ -474,6 +492,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     events: input.store.eventLog.list().map((event) => ({ ...event })),
     compassBlocks: readCompassBlocks(bot),
     terrain: readLocalTerrain(bot),
+    blockedCompassDirs,
+    deepOreVeins,
     controls: {
       walk: !!bot.controlState?.forward,
       sprint: !!bot.controlState?.sprint,
@@ -525,6 +545,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     weather,
     dimension,
     lightLevel,
+    skyLight: light.skyLight,
     depthBand,
     facing,
     onlinePlayers,

@@ -1,8 +1,8 @@
 /**
  * Tier-1 Logistics Skill (`action/skills/logistics/harvest.ts`) — Unified generalized resource
  * acquisition engine covering:
- * - Underground ore-vein mining (safe 1x2 short tunneling, auto-torch placement at light=0,
- *   6-face hazard safety, post-dig drop sweep, automatic expendable tool replacement),
+ * - Underground ore-vein mining (3D A* subterranean 1:1 staircases, auto-torch lighting,
+ *   6-face lava protection, solid bridging, drop recovery, automatic expendable tool replacement),
  * - Full-tree forestry (1x1 & 2x2 giant trees with temporary step-up recovery, strict player-cabin
  *   protection),
  * - Special blocks (obsidian-over-lava water douse, gravity sand/gravel top-down mining, underwater
@@ -17,11 +17,13 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
+const { goals } = pathfinderPkg;
+
 import { isAirBlock, isLogBlock } from "../../../knowledge/blocks.js";
 import { isGravityBlock } from "../../../knowledge/placement.js";
 import { resolveResourceRoutes } from "../../../knowledge/resources.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
-import { scanOreVeins, scanWildTrees } from "../../../observation/read/resources.js";
+import { scanOreVeins, scanOreVeinsCached, scanWildTrees } from "../../../observation/read/resources.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { readSight } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
@@ -44,8 +46,12 @@ import {
   navigateToGoal,
 } from "../primitives/navigation.js";
 import { ensureExpendableTool } from "./crafting.js";
-
-const { goals } = pathfinderPkg;
+import {
+  excavateAndCollectDrops,
+  excavateToTarget,
+  maybePlaceMineTorch,
+  type SubterraneanLightingState,
+} from "./subterranean_miner.js";
 
 /** Natural cave/terrain blocks safe to clear for 1x2 headroom above mined vein cells to collect trapped drops. */
 const NATURAL_POCKET_CEILING_BLOCKS = new Set([
@@ -142,35 +148,6 @@ async function clearHeadroomForTrappedVeinDrops(
   return clearedAny;
 }
 
-/** Places a torch on solid floor at the bot's feet when underground light hits 0. */
-async function maybePlaceSafetyTorch(
-  bot: Bot,
-  isCancelled: () => boolean,
-  markProgress?: () => void,
-): Promise<boolean> {
-  if (!bot.entity || isCancelled()) return false;
-  if (countInventoryItem(bot, "torch") < 1) return false;
-  const feet = bot.entity.position.floored();
-  const feetBlock = bot.blockAt(feet);
-  const floor = bot.blockAt(feet.offset(0, -1, 0));
-  if (!feetBlock || !floor || !isAirBlock(feetBlock.name) || floor.boundingBox !== "block") {
-    return false;
-  }
-  const blockLight = typeof feetBlock.light === "number" ? feetBlock.light : 15;
-  if (blockLight > 0) return false;
-  const placed = await placeBlockAtPosition(
-    bot,
-    feet,
-    "torch",
-    isCancelled,
-    undefined,
-    {},
-    markProgress,
-    "torch",
-  );
-  return placed;
-}
-
 /** Surfaces to breathe when diving for underwater blocks like clay/sand/kelp. */
 async function ensureUnderwaterOxygen(
   bot: Bot,
@@ -198,107 +175,6 @@ async function ensureUnderwaterOxygen(
     bot.setControlState("jump", false);
   }
   return { surfaced: true, ok: (bot.oxygenLevel ?? 20) >= 12 };
-}
-
-/**
- * Safely digs a 1x2 horizontal step tunnel from current position toward `goalPos` (max `maxSteps`
- * horizontal blocks), checking 6-face safety before every dug block and placing safety torches.
- */
-async function tunnelSafelyToward(
-  bot: Bot,
-  goalPos: Vec3,
-  options: {
-    maxSteps?: number;
-    serverRegistries?: ReturnType<ObservationStore["getServerItemRegistries"]>;
-    isCancelled: () => boolean;
-    markProgress?: () => void;
-    onSubmitted?: () => void;
-  },
-): Promise<{ reached: boolean; stepsDug: number; torchesPlaced: number; abortHazard?: string }> {
-  const maxSteps = options.maxSteps ?? 8;
-  let stepsDug = 0;
-  let torchesPlaced = 0;
-
-  for (let step = 0; step < maxSteps; step++) {
-    if (options.isCancelled() || !bot.entity) break;
-    const eye = bot.entity.position.offset(0, 1.6, 0);
-    const goalCenter = goalPos.offset(0.5, 0.5, 0.5);
-    if (
-      eye.distanceTo(goalCenter) <= 3.6 &&
-      readSight(bot, goalCenter, false).collision_blocked !== true
-    ) {
-      return { reached: true, stepsDug, torchesPlaced };
-    }
-    const feet = bot.entity.position.floored();
-    const dx = goalPos.x - feet.x;
-    const dz = goalPos.z - feet.z;
-    const stepX = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) : 0;
-    const stepZ = stepX === 0 ? Math.sign(dz) : 0;
-    if (stepX === 0 && stepZ === 0) break;
-
-    const nextFeet = feet.offset(stepX, 0, stepZ);
-    const nextHead = nextFeet.offset(0, 1, 0);
-    // Stop immediately once the very next step IS the target ore cell so `mineOreVein` mines it cleanly.
-    if (nextFeet.equals(goalPos) || nextHead.equals(goalPos)) {
-      return { reached: true, stepsDug, torchesPlaced };
-    }
-    const floorCheck = bot.blockAt(nextFeet.offset(0, -1, 0));
-    if (!floorCheck || floorCheck.name === "lava" || isAirBlock(floorCheck.name)) {
-      return { reached: false, stepsDug, torchesPlaced, abortHazard: "drop_or_lava_floor" };
-    }
-
-    for (const cell of [nextHead, nextFeet]) {
-      const blk = bot.blockAt(cell);
-      if (!blk || isAirBlock(blk.name)) continue;
-      const safety = analyzeDigSafety(bot, cell);
-      if (!safety.safe) {
-        return {
-          reached: false,
-          stepsDug,
-          torchesPlaced,
-          abortHazard: safety.hazard ?? "unsafe_tunnel",
-        };
-      }
-      const toolPick = await equipBestToolForBlock(bot, blk, {
-        serverRegistries: options.serverRegistries,
-      });
-      if (!toolPick.ok) {
-        const crafted = await ensureExpendableTool(bot, "pickaxe", {
-          isCancelled: options.isCancelled,
-          markProgress: options.markProgress,
-        });
-        if (!crafted) {
-          return { reached: false, stepsDug, torchesPlaced, abortHazard: toolPick.reason };
-        }
-        await equipBestToolForBlock(bot, blk, { serverRegistries: options.serverRegistries });
-      }
-      options.onSubmitted?.();
-      const dug = await digBlockWithTimeout(bot, blk, options.isCancelled, options.serverRegistries);
-      if (!dug) return { reached: false, stepsDug, torchesPlaced };
-      stepsDug++;
-      options.markProgress?.();
-    }
-
-    await navigateToGoal(bot, new goals.GoalBlock(nextFeet.x, nextFeet.y, nextFeet.z), {
-      timeoutMs: 3_000,
-      isCancelled: options.isCancelled,
-    });
-    if (await maybePlaceSafetyTorch(bot, options.isCancelled, options.markProgress)) {
-      torchesPlaced++;
-    }
-  }
-
-  const finalEye = bot.entity?.position.offset(0, 1.6, 0);
-  const finalCenter = goalPos.offset(0.5, 0.5, 0.5);
-  return {
-    reached: Boolean(
-      finalEye &&
-        finalEye.distanceTo(finalCenter) <= 4.2 &&
-        readSight(bot, finalCenter, false).collision_blocked !== true,
-    ),
-    stepsDug,
-    torchesPlaced,
-  };
 }
 
 /**
@@ -471,9 +347,32 @@ export async function mineSpecialOrSmartBlock(
   return result;
 }
 
+function inferRequiredPickaxeTier(blockName: string): string | null {
+  if (blockName === "obsidian" || blockName === "crying_obsidian" || blockName === "ancient_debris") {
+    return "diamond";
+  }
+  if (
+    blockName.includes("diamond_ore") ||
+    blockName.includes("gold_ore") ||
+    blockName.includes("emerald_ore") ||
+    blockName.includes("redstone_ore")
+  ) {
+    return "iron";
+  }
+  if (
+    blockName.includes("iron_ore") ||
+    blockName.includes("copper_ore") ||
+    blockName.includes("lapis_ore")
+  ) {
+    return "stone";
+  }
+  if (blockName.endsWith("_ore")) return "wood";
+  return resolveResourceRoutes(blockName)[0]?.special?.requiredPickaxeTier ?? null;
+}
+
 /**
- * Mines an entire connected ore vein (up to `maxBlocks`, default 12) with safe 1x2 tunneling,
- * auto-torches at `light === 0`, 6-face lava guards, backup stone pickaxe crafting, and loot sweep.
+ * Mines an entire connected ore vein (up to `maxBlocks`, default 12) with Baritone-grade 3D A*
+ * subterranean staircases, proactive lighting, 6-face lava guards, backup pickaxe crafting, and loot sweep.
  */
 export async function mineOreVein(
   bot: Bot,
@@ -513,7 +412,10 @@ export async function mineOreVein(
     return { ok: false, summary: "mine(mode='vein') requires 'target' (ore/item name) or 'pos'." };
   }
 
-  const veins = scanOreVeins(bot, targetBlocks, { maxDistance: 48, maxVeins: 6 });
+  const veins = scanOreVeinsCached(bot, options.store, targetBlocks, {
+    maxDistance: 48,
+    maxVeins: 6,
+  });
   let selectedVein = veins[0] ?? null;
   if (options.pos && veins.length > 0) {
     const exactKey = formatBlockKey(
@@ -532,14 +434,22 @@ export async function mineOreVein(
   let minedCount = 0;
   let skippedHazardous = 0;
   let torchesPlaced = 0;
+  let tunnelSteps = 0;
+  let tunnelBlocksDug = 0;
+  let bridgesPlaced = 0;
+  let replans = 0;
   let sinceLastSweep = 0;
   let lastCenter = selectedVein.positions[0]!;
+  let tunnelAbortReason: string | undefined;
+  let missingToolSample: string | undefined;
+  const lightingState: SubterraneanLightingState = { blocksSinceLastTorch: 0 };
+  const targetBlockSet = new Set(targetBlocks);
   const veinCentroid = selectedVein.positions
     .reduce((acc, p) => acc.plus(p), new Vec3(0, 0, 0))
     .scaled(1 / Math.max(1, selectedVein.positions.length));
 
-  // Light up a pitch-dark starting chamber immediately before mining/tunneling.
-  if (await maybePlaceSafetyTorch(bot, options.isCancelled, options.markProgress)) {
+  // Light up a dark starting chamber immediately before mining/tunneling.
+  if (await maybePlaceMineTorch(bot, lightingState, options.isCancelled, options.markProgress)) {
     torchesPlaced++;
   }
 
@@ -556,39 +466,62 @@ export async function mineOreVein(
         continue;
       }
 
-      // Walk within reach WITH clear line of sight, or safely tunnel 1x2 up to 8 blocks if buried inside stone.
+      // For exposed same-level ore, quick-approach directly; for buried or multi-strata ore,
+      // invoke the 3D subterranean A* planner immediately so it carves a direct 1:1 ramp instead
+      // of walking overhead on the surface first.
       const targetCenter = pos.offset(0.5, 0.5, 0.5);
-      const hasInitialReachAndLos = () =>
+      const hasDirectReachAndLos = () =>
         Boolean(
           bot.entity &&
             bot.entity.position.offset(0, 1.62, 0).distanceTo(targetCenter) <= 4.3 &&
-            readSight(bot, targetCenter, false).collision_blocked !== true,
+            readSight(bot, targetCenter, true).collision_blocked !== true,
         );
-      if (!hasInitialReachAndLos()) {
+      const dyToTarget = Math.abs(pos.y - bot.entity.position.y);
+      if (!hasDirectReachAndLos() && selectedVein.exposed && dyToTarget <= 3.0) {
         await approachBlockWithinReach(bot, pos, {
           walkThreshold: 3.4,
           standDistance: 2.0,
           maxReach: 4.3,
-          timeoutMs: 5_000,
+          timeoutMs: 3_500,
           isCancelled: options.isCancelled,
         });
       }
-      if (!hasInitialReachAndLos()) {
-        const tun = await tunnelSafelyToward(bot, pos, {
-          maxSteps: 8,
-          serverRegistries,
-          isCancelled: options.isCancelled,
-          markProgress: options.markProgress,
-          onSubmitted: options.onSubmitted,
-        });
+      if (!hasDirectReachAndLos()) {
+        const tun = await excavateToTarget(
+          bot,
+          { kind: "reach_block", targetPos: pos, maxReach: 3.8 },
+          {
+            store: options.store,
+            bonusOreBlocks: targetBlockSet,
+            maxSteps: 64,
+            lightingState,
+            isCancelled: options.isCancelled,
+            markProgress: options.markProgress,
+            onSubmitted: options.onSubmitted,
+          },
+        );
+        tunnelSteps += tun.stepsExecuted;
+        tunnelBlocksDug += tun.blocksDug;
         torchesPlaced += tun.torchesPlaced;
+        bridgesPlaced += tun.bridgesPlaced;
+        replans += tun.replans;
         if (!tun.reached) {
-          if (tun.abortHazard) skippedHazardous++;
+          tunnelAbortReason = tun.abortedReason;
+          missingToolSample = tun.missingToolSampleBlock;
+          if (tun.abortedReason === "combat_or_damage" || tun.abortedReason === "missing_tool_tier") {
+            break;
+          }
+          if (tun.abortedReason === "blocked_by_lava") skippedHazardous++;
           continue;
         }
       }
 
-      if (await maybePlaceSafetyTorch(bot, options.isCancelled, options.markProgress)) {
+      // Light a dark chamber only BEFORE swinging at the first ore block of a vein (never swap
+      // the pickaxe out for a torch mid-vein while server-side Veinminer chain-breaks are active!).
+      if (
+        minedCount === 0 &&
+        (await maybePlaceMineTorch(bot, lightingState, options.isCancelled, options.markProgress))
+      ) {
         torchesPlaced++;
       }
 
@@ -601,8 +534,13 @@ export async function mineOreVein(
       }
 
       let toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
-      if (!toolPick.ok) {
-        // Try crafting a backup stone pickaxe only if stone tier can harvest this block.
+      const lowExpendableOrePick =
+        toolPick.ok &&
+        toolPick.durability &&
+        toolPick.durability.remaining <= 10 &&
+        (toolPick.itemName === "stone_pickaxe" || toolPick.itemName === "wooden_pickaxe");
+      if (!toolPick.ok || lowExpendableOrePick) {
+        // Proactively craft a backup stone pickaxe before swinging so a fragile pick never shatters mid-vein.
         const crafted = await ensureExpendableTool(bot, "pickaxe", {
           isCancelled: options.isCancelled,
           markProgress: options.markProgress,
@@ -611,17 +549,19 @@ export async function mineOreVein(
           toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
         }
         if (!toolPick.ok) {
+          const requiredTier = inferRequiredPickaxeTier(fresh.name);
           earlyReturn = {
             ok: minedCount > 0,
             summary:
               minedCount > 0
                 ? `Mined ${minedCount} ${selectedVein.block} before stopping: ${toolPick.reason}`
-                : toolPick.reason,
+                : `${toolPick.reason}${requiredTier ? ` (requires ${requiredTier}_pickaxe or better)` : ""}`,
             data: {
               block: selectedVein.block,
               mined: minedCount,
               skipped_hazardous: skippedHazardous,
               torches_placed: torchesPlaced,
+              ...(requiredTier ? { missing_tool_tier: requiredTier } : {}),
               ...(toolPick.blockedValuableTool
                 ? { blocked_valuable_tool: toolPick.blockedValuableTool }
                 : {}),
@@ -638,9 +578,12 @@ export async function mineOreVein(
         sinceLastSweep++;
         lastCenter = pos;
         options.markProgress?.();
-        // Incremental loot sweep on long veins so early ore drops never stay behind out of reach.
+        // Keep the pickaxe equipped briefly so server-side multi-tick Veinminer chain-breaks
+        // complete with the harvest tool in hand and block updates settle before the next iteration.
+        await delay(220);
+        // Incremental loot sweep every 4 mined ore blocks so drops never stay behind out of reach.
         if (
-          sinceLastSweep >= 6 ||
+          sinceLastSweep >= 4 ||
           findNearbyDrops(bot, options.store, 7).length >= 4
         ) {
           await collectNearbyDrops(bot, pos, {
@@ -683,8 +626,8 @@ export async function mineOreVein(
           markProgress: options.markProgress,
         });
       }
-      // If drops remain trapped in a 1-block-tall floor pocket inside the mined vein, clear safe
-      // natural rock headroom above the pocket and do one final sweep.
+      // If drops still remain trapped in a 1-block-tall pocket or behind rock, clear headroom
+      // and tunnel directly to any remaining trapped ore drop so loot recovery reaches 100%.
       if (!options.isCancelled()) {
         const opened = await clearHeadroomForTrappedVeinDrops(bot, selectedVein.positions, {
           store: options.store,
@@ -701,6 +644,21 @@ export async function mineOreVein(
             markProgress: options.markProgress,
           });
         }
+        for (let recoverPass = 0; recoverPass < 3 && !options.isCancelled(); recoverPass++) {
+          const stillTrapped = findNearbyDrops(bot, options.store, 11).find((d) =>
+            selectedVein.positions.some((vp) => d.pos.distanceTo(vp.offset(0.5, 0.5, 0.5)) <= 3.0),
+          );
+          if (!stillTrapped) break;
+          const rec = await excavateAndCollectDrops(bot, stillTrapped.pos, {
+            store: options.store,
+            isCancelled: options.isCancelled,
+            markProgress: options.markProgress,
+            onSubmitted: options.onSubmitted,
+          });
+          if (!rec.ok && ((rec.data as { items_gained?: number } | undefined)?.items_gained ?? 0) === 0) {
+            break;
+          }
+        }
       }
       if (!options.isCancelled()) await syncInventoryWithServer(bot, 220);
     }
@@ -713,8 +671,12 @@ export async function mineOreVein(
   ).length;
   const effectiveMined = Math.max(minedCount, clearedOre);
 
-  // Mark buried / completely unreachable veins in UnreachableBlocks so S1 stops looping on them!
-  if (effectiveMined === 0 && !options.isCancelled()) {
+  // Mark buried / completely unreachable veins in UnreachableBlocks (unless yielded to combat!).
+  if (
+    effectiveMined === 0 &&
+    !options.isCancelled() &&
+    tunnelAbortReason !== "combat_or_damage"
+  ) {
     options.unreachable.mark(
       new Vec3(selectedVein.anchor.x, selectedVein.anchor.y, selectedVein.anchor.z),
     );
@@ -729,15 +691,25 @@ export async function mineOreVein(
     ok: effectiveMined > 0,
     summary:
       effectiveMined > 0
-        ? `Mined ${effectiveMined}/${selectedVein.count} ${selectedVein.block} from vein @(${selectedVein.anchor.x},${selectedVein.anchor.y},${selectedVein.anchor.z})${skippedHazardous > 0 ? ` (${skippedHazardous} lava/hazard face(s) safely skipped)` : ""}${torchesPlaced > 0 ? `, placed ${torchesPlaced} safety torch(es)` : ""}.`
-        : `Could not safely mine any block from ${selectedVein.block} vein (${skippedHazardous} hazard-blocked).`,
+        ? `Mined ${effectiveMined}/${selectedVein.count} ${selectedVein.block} from vein @(${selectedVein.anchor.x},${selectedVein.anchor.y},${selectedVein.anchor.z})${tunnelSteps > 0 ? ` via ${tunnelSteps}-step 3D tunnel (${tunnelBlocksDug} rock dug${bridgesPlaced > 0 ? `, ${bridgesPlaced} bridge(s)` : ""})` : ""}${skippedHazardous > 0 ? ` (${skippedHazardous} lava/hazard face(s) safely skipped)` : ""}${torchesPlaced > 0 ? `, placed ${torchesPlaced} torch(es)` : ""}.`
+        : tunnelAbortReason === "combat_or_damage"
+          ? `Paused tunneling toward ${selectedVein.block} vein to handle nearby combat threat.`
+          : tunnelAbortReason === "missing_tool_tier"
+            ? `Cannot tunnel/harvest ${missingToolSample ?? selectedVein.block} with current pickaxe tier; upgrade pickaxe first.`
+            : `Could not safely tunnel to ${selectedVein.block} vein (${tunnelAbortReason ?? `${skippedHazardous} hazard-blocked`}).`,
     data: {
       block: selectedVein.block,
       mined: effectiveMined,
       swings: minedCount,
       vein_size: selectedVein.count,
+      tunnel_steps: tunnelSteps,
+      tunnel_blocks_dug: tunnelBlocksDug,
+      bridges_placed: bridgesPlaced,
+      replans,
       skipped_hazardous: skippedHazardous,
       torches_placed: torchesPlaced,
+      ...(tunnelAbortReason ? { aborted_reason: tunnelAbortReason } : {}),
+      ...(missingToolSample ? { missing_tool_sample: missingToolSample } : {}),
     },
   };
 }

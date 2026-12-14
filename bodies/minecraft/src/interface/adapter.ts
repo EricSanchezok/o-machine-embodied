@@ -472,6 +472,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           }),
         onActionFinished: (optionId, ok, detail) => {
           this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
+          if (optionId === "recover_corpse") this.project.remember(this.observationStore);
           if (ok && choice.finishAssignment && !this.control.held) {
             this.reporter.reportMilestone(detail);
           }
@@ -582,6 +583,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       if (locksHead) this.attention.setActionLock(false);
     }
     if (!result.is_error && reviewed) this.optionHistory.resolve(reviewed, false);
+    if (command.tool_name === "act" && command.args.action === "recover_corpse") {
+      this.project.remember(this.observationStore);
+    }
     if (
       command.tool_name === "act" ||
       command.tool_name === "chat" ||
@@ -728,6 +732,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       bot,
       serverLabel: this.session.getServerLabel(),
       store: this.observationStore,
+      assignmentParams: (this.assignment?.params ?? null) as Record<string, unknown> | null,
+      blueprintMissing: blueprintProgress?.missing ?? null,
     });
     const assignmentParams = (this.assignment?.params ?? {}) as Record<string, unknown>;
     const allowedList = Array.isArray(assignmentParams["allowed"])

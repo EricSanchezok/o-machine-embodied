@@ -26,6 +26,8 @@ import {
 } from "../../knowledge/resources.js";
 import { describeRelativeOffset, formatBlockKey } from "../../shared/coords.js";
 import { inspectAnimalProtectionMeta } from "../decode/entities.js";
+import type { ObservationStore } from "../record/store.js";
+import { scanMatchingBlockNamesFast } from "./chunk_scanner.js";
 import { isWildTreeLog } from "./sensors.js";
 
 const PASSIVE_PROTECTABLE_MOBS = new Set([
@@ -83,6 +85,7 @@ export interface OreVeinCluster {
   block: string;
   count: number;
   anchor: { x: number; y: number; z: number };
+  anchor_ref?: string | null;
   positions: Vec3[];
   distance_m: number;
   bearing: string | null;
@@ -207,11 +210,19 @@ export function scanOreVeins(
   const maxDistance = Math.min(96, Math.max(8, options.maxDistance ?? 48));
   const maxVeins = options.maxVeins ?? 10;
   const origin = bot.entity.position;
-  const raw = bot.findBlocks({
-    matching: targetIds,
+  const maxResults = Math.min(256, maxVeins * 24);
+  const fastHits = scanMatchingBlockNamesFast(bot, new Set(blockNames), {
     maxDistance,
-    count: Math.min(256, maxVeins * 24),
+    maxResults,
   });
+  const raw =
+    fastHits !== null
+      ? fastHits.map((h) => h.pos)
+      : bot.findBlocks({
+          matching: targetIds,
+          maxDistance,
+          count: maxResults,
+        });
   if (raw.length === 0) return [];
 
   const pointMap = new Map<string, { pos: Vec3; name: string }>();
@@ -292,6 +303,80 @@ export function scanOreVeins(
     return scoreA - scoreB;
   });
   return veins.slice(0, maxVeins);
+}
+
+const VEIN_CACHE_TTL_MS = 2_500;
+const VEIN_CACHE_MAX_MOVE_M = 4.0;
+
+/**
+ * Cached 48m deep ore-vein radar for zero-stall 5 Hz Cerebellum menu projection and mining.
+ * Uses `scanMatchingBlockNamesFast` on real chunks and refreshes live mined blocks in O(veins).
+ */
+export function scanOreVeinsCached(
+  bot: Bot,
+  store: ObservationStore | undefined,
+  blockNames: readonly string[],
+  options: { maxDistance?: number; maxVeins?: number; excludeCoords?: ReadonlySet<string> } = {},
+): OreVeinCluster[] {
+  if (!bot.entity || blockNames.length === 0) return [];
+  const targetSig = [...new Set(blockNames)].sort().join(",");
+  const nowMs = Date.now();
+  const here = bot.entity.position;
+  const prev = store?.veinScanCache;
+
+  if (
+    store &&
+    store.connection > 0 &&
+    prev &&
+    prev.connection === store.connection &&
+    prev.world === store.world &&
+    prev.targetSig === targetSig &&
+    prev.origin.distanceTo(here) < VEIN_CACHE_MAX_MOVE_M &&
+    nowMs - prev.atMs <= VEIN_CACHE_TTL_MS &&
+    (prev.localBlockVersion === store.localBlockVersion || nowMs - prev.atMs < 350)
+  ) {
+    const allowedSet = new Set(blockNames);
+    const liveVeins: OreVeinCluster[] = [];
+    for (const v of prev.veins as OreVeinCluster[]) {
+      const remaining = v.positions.filter((p) => {
+        if (options.excludeCoords?.has(formatBlockKey(p))) return false;
+        const b = bot.blockAt(p);
+        return Boolean(b && allowedSet.has(b.name));
+      });
+      if (remaining.length === 0) continue;
+      remaining.sort((a, b) => a.distanceTo(here) - b.distanceTo(here));
+      const anchor = remaining[0]!;
+      const rel = describeRelativeOffset(here, anchor);
+      liveVeins.push({
+        ...v,
+        count: remaining.length,
+        anchor: toCoordObj(anchor),
+        anchor_ref: store.blockRef(anchor),
+        positions: remaining,
+        distance_m: Number(anchor.distanceTo(here).toFixed(1)),
+        bearing: rel.bearing,
+        dy: rel.dy,
+      });
+    }
+    return liveVeins.slice(0, options.maxVeins ?? 10);
+  }
+
+  const veins = scanOreVeins(bot, blockNames, options).map((v) => ({
+    ...v,
+    anchor_ref: store ? store.blockRef(new Vec3(v.anchor.x, v.anchor.y, v.anchor.z)) : null,
+  }));
+  if (store && store.connection > 0) {
+    store.veinScanCache = {
+      connection: store.connection,
+      world: store.world,
+      targetSig,
+      localBlockVersion: store.localBlockVersion,
+      origin: here.clone(),
+      atMs: nowMs,
+      veins,
+    };
+  }
+  return veins;
 }
 
 /**

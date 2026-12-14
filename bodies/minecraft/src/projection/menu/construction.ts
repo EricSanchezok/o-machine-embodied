@@ -169,6 +169,12 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
 export function offerRuns(ctx: MenuBuilderContext): void {
   const { view, actions, isActiveBuild, available, act } = ctx;
   if (isActiveBuild) return;
+  const hasUnreachedDestination = Boolean(
+    ctx.destination &&
+      (Math.hypot(ctx.destination.x + 0.5 - view.position.x, ctx.destination.z + 0.5 - view.position.z) >= 2.2 ||
+        Math.abs(ctx.destination.y - view.position.y) > 1.5),
+  );
+  if (hasUnreachedDestination && !ctx.isActiveGather && !ctx.site && !ctx.allowed?.has("mine")) return;
 
   const MAX_RUN_LEN = 16;
   const rows = new Map<string, ActionChoice[]>();

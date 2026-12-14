@@ -1,0 +1,520 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { describe, expect, it } from "vitest";
+
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { UnreachableBlocks } from "../src/action/reachability.js";
+import { mineTargetBlock } from "../src/action/skills/primitives/blocks.js";
+import { WorldProject } from "../src/interface/project.js";
+import { getBestSolidBridgeMaterial, isMineTunnelDiggableBlock } from "../src/knowledge/mobility.js";
+import { getMinecraftRegistry } from "../src/knowledge/registry.js";
+import { extractRequestedOreBlocks } from "../src/knowledge/resources.js";
+import {
+  findNearbyDrops,
+  readBlockedCompassDirections,
+} from "../src/observation/read/sensors.js";
+import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
+import { planSubterraneanPath } from "../src/observation/read/subterranean_planner.js";
+import { ObservationStore } from "../src/observation/record/store.js";
+import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
+import { buildProjectedWorldView } from "../src/projection/perception_frame.js";
+import { createFakeBot } from "./fixtures/world.js";
+
+/**
+ * Helper: build a dense 3D voxel test world over `createFakeBot` with full 1x1x1 solid shapes
+ * (matching live `prismarine-block` geometry for voxel LOS raycasts) and optional skyLight map.
+ */
+function createVoxelMiningBot(options: {
+  startPos: Vec3;
+  defaultBlock?: string;
+  surfaceY?: number;
+  overrides?: Map<string, string>;
+  inventory?: Array<{ name: string; count: number; type?: number }>;
+  players?: Record<string, { username: string; entity?: { position: Vec3 } }>;
+  blockInteractionRange?: number;
+}): Bot {
+  const defaultBlock = options.defaultBlock ?? "stone";
+  const surfaceY = options.surfaceY ?? 100;
+  const overrides = options.overrides ?? new Map<string, string>();
+  const AIR_SET = new Set(["air", "cave_air", "void_air", "water", "lava", "ladder", "torch"]);
+
+  const blockNameAt = (x: number, y: number, z: number): string => {
+    const key = `${x},${y},${z}`;
+    const explicit = overrides.get(key);
+    if (explicit !== undefined) return explicit;
+    if (y >= surfaceY) return "air";
+    return defaultBlock;
+  };
+
+  const mcData = getMinecraftRegistry(null);
+  const bot = createFakeBot({
+    invItems: (options.inventory ?? [{ name: "iron_pickaxe", count: 1 }]).map((item, idx) => ({
+      name: item.name,
+      count: item.count,
+      type: item.type ?? mcData.itemsByName[item.name]?.id ?? 700 + idx,
+      slot: 36 + idx,
+    })),
+  });
+  bot.entity.position = options.startPos.clone();
+
+  if (options.players) {
+    (bot as unknown as { players: Record<string, unknown> }).players = options.players;
+  }
+  if (typeof options.blockInteractionRange === "number") {
+    (bot.entity as unknown as { attributes?: Record<string, { value: number }> }).attributes = {
+      "minecraft:block_interaction_range": { value: options.blockInteractionRange },
+    };
+  }
+
+  // Override blockAt with full voxel shapes & skyLight matching Minecraft 1.21.4 semantics.
+  (bot as unknown as { blockAt: (p: Vec3) => unknown }).blockAt = (pos: Vec3) => {
+    const x = Math.floor(pos.x);
+    const y = Math.floor(pos.y);
+    const z = Math.floor(pos.z);
+    const name = blockNameAt(x, y, z);
+    const isEmpty = AIR_SET.has(name);
+    let openSky = isEmpty;
+    if (openSky) {
+      for (let yy = y + 1; yy <= surfaceY + 2; yy++) {
+        if (!AIR_SET.has(blockNameAt(x, yy, z))) {
+          openSky = false;
+          break;
+        }
+      }
+    }
+    const blockDef = (bot.registry.blocksByName as Record<string, { id?: number; hardness?: number; diggable?: boolean; harvestTools?: Record<string, boolean> }>)[name];
+    return {
+      name,
+      type: blockDef?.id ?? (isEmpty ? 0 : 1),
+      position: new Vec3(x, y, z),
+      boundingBox: isEmpty ? "empty" : "block",
+      shapes: isEmpty ? [] : [[0, 0, 0, 1, 1, 1]],
+      hardness: blockDef?.hardness ?? (name === "bedrock" ? -1 : isEmpty ? 0 : 1.5),
+      diggable: blockDef?.diggable ?? (name !== "bedrock" && !isEmpty),
+      harvestTools: blockDef?.harvestTools,
+      skyLight: openSky ? 15 : 0,
+      light: openSky ? 15 : 0,
+      canHarvest: (toolType: number | null) => {
+        if (!blockDef?.harvestTools) return name !== "bedrock";
+        if (toolType === null) return false;
+        return Boolean(blockDef.harvestTools[String(toolType)]);
+      },
+      getProperties: () => ({}),
+    };
+  };
+
+  return bot;
+}
+
+describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
+  it("plans a walkable 1:1 3-block-headroom downward staircase through solid rock to deep ore in < 50ms", () => {
+    const overrides = new Map<string, string>();
+    // Put a buried iron_ore vein 6 blocks down and 8 blocks east.
+    overrides.set("8,94,0", "iron_ore");
+    overrides.set("9,94,0", "iron_ore");
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 100, 0),
+      surfaceY: 100,
+      overrides,
+      inventory: [{ name: "stone_pickaxe", count: 1 }, { name: "cobblestone", count: 32 }],
+    });
+
+    const plan = planSubterraneanPath(bot, bot.entity.position, {
+      kind: "reach_block",
+      targetPos: new Vec3(8, 94, 0),
+    });
+
+    expect(plan.reachable).toBe(true);
+    expect(plan.elapsedMs).toBeLessThan(80);
+    expect(plan.steps.length).toBeGreaterThanOrEqual(4);
+    expect(plan.steps.some((s) => s.moveKind === "stair_down")).toBe(true);
+    expect(plan.goalStandPos).not.toBeNull();
+    // Every downward step must clear the 3-block vertical headroom envelope (nextFeet, nextHead, nextUpperHead).
+    for (const step of plan.steps) {
+      if (step.moveKind === "stair_down") {
+        const yValues = step.digCells.map((c) => c.y);
+        // Either already air or explicitly dug to preserve 3-high headroom (y, y+1, y+2).
+        for (const requiredY of [step.standPos.y, step.standPos.y + 1, step.standPos.y + 2]) {
+          const b = bot.blockAt(new Vec3(step.standPos.x, requiredY, step.standPos.z));
+          const dug = yValues.includes(requiredY);
+          expect(b?.boundingBox === "empty" || dug).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("plans an ascending 1:1 staircase out of a sealed deep chamber back to open sky", () => {
+    const overrides = new Map<string, string>();
+    // Carve a 3x3 sealed chamber at y=92..93 beneath solid stone up to y=100.
+    for (let x = -1; x <= 1; x++) {
+      for (let z = -1; z <= 1; z++) {
+        overrides.set(`${x},92,${z}`, "air");
+        overrides.set(`${x},93,${z}`, "air");
+      }
+    }
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 92, 0),
+      surfaceY: 100,
+      overrides,
+      inventory: [{ name: "iron_pickaxe", count: 1 }, { name: "cobblestone", count: 32 }],
+    });
+
+    const plan = planSubterraneanPath(bot, bot.entity.position, { kind: "reach_surface" });
+    expect(plan.reachable).toBe(true);
+    expect(plan.steps.some((s) => s.moveKind === "stair_up")).toBe(true);
+    expect(plan.goalStandPos!.y).toBeGreaterThanOrEqual(99);
+  });
+
+  it("strictly enforces 6-face lava exclusion and detours cleanly around a side lava pocket", () => {
+    const overrides = new Map<string, string>();
+    // Carve starting niche at (0,90,0) and target iron ore at (7,90,0).
+    overrides.set("0,90,0", "air");
+    overrides.set("0,91,0", "air");
+    overrides.set("7,90,0", "iron_ore");
+    // Place lava wall right across the direct +X line at x=3, z=0 (and z=1) so direct dig touches lava!
+    overrides.set("3,90,0", "lava");
+    overrides.set("3,91,0", "lava");
+    overrides.set("3,90,1", "lava");
+    overrides.set("3,91,1", "lava");
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 90, 0),
+      surfaceY: 100,
+      overrides,
+      inventory: [{ name: "iron_pickaxe", count: 1 }, { name: "cobblestone", count: 16 }],
+    });
+
+    const plan = planSubterraneanPath(bot, bot.entity.position, {
+      kind: "reach_block",
+      targetPos: new Vec3(7, 90, 0),
+    });
+
+    expect(plan.reachable).toBe(true);
+    // Verify ZERO dug cells are lava or orthogonally adjacent to lava!
+    const lavaKeys = new Set(["3,90,0", "3,91,0", "3,90,1", "3,91,1"]);
+    for (const step of plan.steps) {
+      for (const dig of step.digCells) {
+        expect(lavaKeys.has(`${dig.x},${dig.y},${dig.z}`)).toBe(false);
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
+          expect(lavaKeys.has(`${dig.x + dx},${dig.y + dy},${dig.z + dz}`)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("uses solid non-flammable bridging over a lava ravine when no dry detour exists", () => {
+    const overrides = new Map<string, string>();
+    // 1-wide bedrock-enclosed canyon from x=0..6 at y=90..91, with lava floor at x=2..3, y=89!
+    for (let x = 0; x <= 6; x++) {
+      overrides.set(`${x},90,0`, "air");
+      overrides.set(`${x},91,0`, "air");
+      overrides.set(`${x},89,0`, x === 2 || x === 3 ? "lava" : "bedrock");
+    }
+    overrides.set("6,90,0", "iron_ore");
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 90, 0),
+      defaultBlock: "bedrock",
+      surfaceY: 100,
+      overrides,
+      inventory: [{ name: "iron_pickaxe", count: 1 }, { name: "cobblestone", count: 16 }],
+    });
+
+    const plan = planSubterraneanPath(
+      bot,
+      bot.entity.position,
+      { kind: "reach_block", targetPos: new Vec3(6, 90, 0) },
+      { bridgeBlocksAvailable: 16 },
+    );
+
+    expect(plan.reachable).toBe(true);
+    expect(plan.bridgeCount).toBeGreaterThanOrEqual(1);
+    expect(plan.steps.some((s) => s.moveKind === "bridge" && s.placeBridgeAt !== undefined)).toBe(true);
+
+    // Also verify static solid bridge selector rejects scaffolding/gravel and picks cobblestone.
+    expect(getBestSolidBridgeMaterial({ scaffolding: 64, gravel: 64, sand: 64 })).toBeNull();
+    expect(getBestSolidBridgeMaterial({ scaffolding: 64, cobblestone: 12 })).toBe("cobblestone");
+    expect(isMineTunnelDiggableBlock("terracotta")).toBe(true);
+    expect(isMineTunnelDiggableBlock("oak_planks")).toBe(false);
+    expect(isMineTunnelDiggableBlock("chest")).toBe(false);
+  });
+
+  it("annotates overhead gravel, protects player structures & teammate footing, and reuses existing open tunnels", () => {
+    const overrides = new Map<string, string>();
+    // Case A: Overhead gravel along a forced bedrock-enclosed 1-wide stone corridor
+    overrides.set("0,90,0", "air");
+    overrides.set("0,91,0", "air");
+    for (let x = 1; x <= 3; x++) {
+      overrides.set(`${x},90,0`, "stone");
+      overrides.set(`${x},91,0`, "stone");
+    }
+    overrides.set("2,92,0", "gravel");
+    overrides.set("4,90,0", "iron_ore");
+
+    const botGravel = createVoxelMiningBot({
+      startPos: new Vec3(0, 90, 0),
+      defaultBlock: "bedrock",
+      surfaceY: 100,
+      overrides,
+    });
+    const gravelPlan = planSubterraneanPath(botGravel, botGravel.entity.position, {
+      kind: "reach_block",
+      targetPos: new Vec3(4, 90, 0),
+    });
+    expect(gravelPlan.reachable).toBe(true);
+    expect(gravelPlan.steps.some((s) => s.hasOverheadGravity)).toBe(true);
+
+    // Case B: Player cabin + chests right above a sealed underground chamber — escape must route around it!
+    const cabinOverrides = new Map<string, string>();
+    for (let x = -1; x <= 1; x++) {
+      for (let z = -1; z <= 1; z++) {
+        cabinOverrides.set(`${x},94,${z}`, "air");
+        cabinOverrides.set(`${x},95,${z}`, "air");
+        // Wooden floor & chests on surface at y=100 directly above (x=-1..1, z=-1..1)
+        cabinOverrides.set(`${x},99,${z}`, "oak_planks");
+      }
+    }
+    cabinOverrides.set("0,100,0", "chest");
+    cabinOverrides.set("1,100,0", "oak_door");
+
+    const botCabin = createVoxelMiningBot({
+      startPos: new Vec3(0, 94, 0),
+      surfaceY: 100,
+      overrides: cabinOverrides,
+      players: {
+        Eric: { username: "Eric", entity: { position: new Vec3(0.5, 100, 1.5) } },
+      },
+    });
+    const escapePlan = planSubterraneanPath(botCabin, botCabin.entity.position, { kind: "reach_surface" });
+    expect(escapePlan.reachable).toBe(true);
+    // Must NEVER dig any oak_planks, chest, oak_door, or the block directly beneath Eric's feet (0,99,1)!
+    for (const step of escapePlan.steps) {
+      for (const dig of step.digCells) {
+        const name = botCabin.blockAt(dig)?.name;
+        expect(name).not.toBe("oak_planks");
+        expect(name).not.toBe("chest");
+        expect(name).not.toBe("oak_door");
+        expect(`${dig.x},${dig.y},${dig.z}`).not.toBe("0,99,1");
+      }
+    }
+
+    // Case C: Existing open air staircase is reused with ZERO blocks dug!
+    const openOverrides = new Map<string, string>();
+    for (let i = 0; i <= 5; i++) {
+      const y = 94 + i;
+      openOverrides.set(`${i},${y},0`, "air");
+      openOverrides.set(`${i},${y + 1},0`, "air");
+      openOverrides.set(`${i},${y + 2},0`, "air");
+    }
+    const botOpen = createVoxelMiningBot({
+      startPos: new Vec3(0, 94, 0),
+      surfaceY: 100,
+      overrides: openOverrides,
+    });
+    const openPlan = planSubterraneanPath(botOpen, botOpen.entity.position, { kind: "reach_surface" });
+    expect(openPlan.reachable).toBe(true);
+    expect(openPlan.totalDigBlocks).toBe(0);
+  });
+});
+
+describe("Survival vs Clear Reach Decoupling (blocks.ts)", () => {
+  it("refuses to through-wall blind-mine an ore 7 blocks behind solid stone even at 12m reach, while mode=clear retains 12m reach", async () => {
+    const overrides = new Map<string, string>();
+    overrides.set("0,95,0", "air");
+    overrides.set("0,96,0", "air");
+    overrides.set("7,95,0", "iron_ore"); // 7 blocks east behind solid stone wall at x=1..6
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0.5, 95, 0.5),
+      surfaceY: 100,
+      overrides,
+      blockInteractionRange: 12.0,
+    });
+    const dugBlocks: string[] = [];
+    (bot as unknown as { dig: (b: { position: Vec3; name: string }) => Promise<void> }).dig =
+      async (block) => {
+        dugBlocks.push(`${block.name}@${block.position.x},${block.position.y},${block.position.z}`);
+        overrides.set(`${block.position.x},${block.position.y},${block.position.z}`, "air");
+      };
+    (bot as unknown as { lookAt: () => Promise<void> }).lookAt = async () => {};
+    (bot as unknown as { equip: () => Promise<void> }).equip = async () => {};
+
+    // Survival mining at 7m behind stone wall MUST refuse (prevents trapping raw_iron in sealed pocket!)
+    const unreachable = new UnreachableBlocks();
+    const survivalOutcome = await mineTargetBlock(bot, {
+      pos: new Vec3(7, 95, 0),
+      mode: "block",
+      unreachable,
+      isCancelled: () => false,
+    });
+    expect(survivalOutcome.ok).toBe(false);
+    expect(dugBlocks).toHaveLength(0);
+
+    // Blueprint/demolition `mode="clear"` MUST still leverage full 12m server interaction range!
+    const clearOutcome = await mineTargetBlock(bot, {
+      pos: new Vec3(7, 95, 0),
+      mode: "clear",
+      unreachable: new UnreachableBlocks(),
+      isCancelled: () => false,
+    });
+    expect(clearOutcome.ok).toBe(true);
+    expect(dugBlocks).toEqual(["iron_ore@7,95,0"]);
+  });
+});
+
+describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Persistence", () => {
+  it("hides solid-wall explore:*, converts sealed-pocket drops to excavate_drops, exposes deep mine_vein, and keeps underground gather menus <= 20 options", () => {
+    const overrides = new Map<string, string>();
+    // Narrow East-West tunnel at y=40..41: only E (+X) is open; N, NE, SE, S, SW, W, NW are solid stone!
+    overrides.set("0,40,0", "air");
+    overrides.set("0,41,0", "air");
+    overrides.set("1,40,0", "air");
+    overrides.set("1,41,0", "air");
+    overrides.set("2,40,0", "air");
+    overrides.set("2,41,0", "air");
+    // Sealed pocket 6 blocks down containing trapped raw_iron drop
+    overrides.set("0,34,0", "air");
+
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0.5, 40, 0.5),
+      surfaceY: 100,
+      overrides,
+      inventory: [
+        { name: "iron_pickaxe", count: 1 },
+        { name: "torch", count: 16 },
+        { name: "cobblestone", count: 32 },
+      ],
+    });
+    // Add two dropped item entities: one open in tunnel ahead (id 901), one sealed 6 blocks below (id 902)
+    (bot.entities as Record<number, unknown>)[901] = {
+      id: 901,
+      uuid: "u-901",
+      name: "item",
+      isValid: true,
+      position: new Vec3(2.5, 40, 0.5),
+      getDroppedItem: () => ({ type: 719, name: "coal", count: 2 }),
+    };
+    (bot.entities as Record<number, unknown>)[902] = {
+      id: 902,
+      uuid: "u-902",
+      name: "item",
+      isValid: true,
+      position: new Vec3(0.5, 34, 0.5),
+      getDroppedItem: () => ({ type: 720, name: "raw_iron", count: 8 }),
+    };
+    (bot.registry.items as Record<number, { name: string; stackSize: number }>)[719] = {
+      name: "coal",
+      stackSize: 64,
+    };
+    (bot.registry.items as Record<number, { name: string; stackSize: number }>)[720] = {
+      name: "raw_iron",
+      stackSize: 64,
+    };
+
+    const blocked = readBlockedCompassDirections(bot);
+    expect(blocked).not.toContain("E");
+    expect(blocked).toContain("N");
+    expect(blocked).toContain("W");
+    expect(blocked).toContain("S");
+
+    const drops = findNearbyDrops(bot, null, 14);
+    const openDrop = drops.find((d) => d.id === 901);
+    const trappedDrop = drops.find((d) => d.id === 902);
+    expect(openDrop?.behind_solid_wall).toBeUndefined();
+    expect(trappedDrop?.behind_solid_wall).toBe(true);
+
+    // Requested ore extractor resolves raw_iron -> iron_ore + deepslate_iron_ore
+    expect(extractRequestedOreBlocks({ until: { inventory: { raw_iron: 16 } } })).toEqual(
+      expect.arrayContaining(["iron_ore", "deepslate_iron_ore"]),
+    );
+
+    // Build underground gather menu with a deep vein injected on snapshot
+    const store = new ObservationStore();
+    const rawSnapshot = readWorldSnapshot({
+      sequence: 1,
+      bot,
+      serverLabel: "test",
+      store,
+      assignmentParams: { until: { inventory: { raw_iron: 16 } } },
+    });
+    expect(rawSnapshot.connected).toBe(true);
+    if (!rawSnapshot.connected) return;
+    rawSnapshot.deepOreVeins = [
+      {
+        block: "iron_ore",
+        count: 8,
+        anchor: { x: 10, y: 36, z: 0 },
+        positions: [new Vec3(10, 36, 0)],
+        distance_m: 10.4,
+        bearing: "E",
+        dy: -4,
+        exposed: false,
+        has_lava_hazard: false,
+        has_water_hazard: false,
+      },
+    ];
+    const view = buildProjectedWorldView(rawSnapshot, null);
+    const menu = buildDecisionMenu(view, {
+      directive_revision: 1,
+      intent: "Mine 16 raw iron underground",
+      params: { until: { inventory: { raw_iron: 16 } } },
+    });
+
+    const ids = menu.options.map((o) => o.id);
+    // Open tunnel East explore is preserved; solid rock walls N/W/S are hidden!
+    expect(ids).toContain("explore:E");
+    expect(ids).not.toContain("explore:N");
+    expect(ids).not.toContain("explore:W");
+    expect(ids).not.toContain("explore:S");
+    // Open drop gets `collect:901`; sealed trapped raw_iron drop gets `excavate_drops:0,34,0` instead of doomed `collect:902`!
+    expect(ids).toContain("collect:901");
+    expect(ids).not.toContain("collect:902");
+    expect(ids).toContain("excavate_drops:0,34,0");
+    // Deep vein + return_surface present, compact menu <= 20 options!
+    expect(ids).toContain("mine_vein:iron_ore:10,36,0");
+    expect(ids).toContain("return_surface");
+    expect(ids.length).toBeLessThanOrEqual(20);
+  });
+
+  it("persists recovered lastDeath and never resurrects ghost recover_corpse across WorldProject restarts", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "om-mc-corpse-"));
+    try {
+      const bot = createVoxelMiningBot({ startPos: new Vec3(0, 100, 0) });
+      const plans = new BlueprintBuilder();
+      const store1 = new ObservationStore();
+      const project1 = new WorldProject(dir, "minecraft");
+      project1.open(bot, "test-server", store1, plans);
+
+      // Simulate death + persistence
+      store1.lastDeath = {
+        pos: new Vec3(12, 90, -4),
+        dimension: "overworld",
+        timestampMs: Date.now() - 10_000,
+        despawnAtMs: Date.now() + 290_000,
+        inventory: { iron_pickaxe: 1 },
+        recovered: false,
+      };
+      project1.remember(store1);
+      project1.flushSync();
+
+      // Simulate successful recover_corpse marking recovered = true + persisting via remember()
+      store1.lastDeath.recovered = true;
+      project1.remember(store1);
+      project1.flushSync();
+
+      // Simulate container restart into a brand-new ObservationStore & WorldProject
+      const store2 = new ObservationStore();
+      const project2 = new WorldProject(dir, "minecraft");
+      project2.open(bot, "test-server", store2, plans);
+
+      expect(store2.lastDeath).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

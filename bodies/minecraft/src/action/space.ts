@@ -67,7 +67,9 @@ export async function executeAtomicAction(
     (params.count ?? 1) > 1 &&
     params.mode !== "vein" &&
     params.mode !== "tree" &&
-    params.mode !== "farm_cell"
+    params.mode !== "farm_cell" &&
+    params.mode !== "recover_drops" &&
+    params.mode !== "tunnel_surface"
   ) {
     return {
       ok: false,

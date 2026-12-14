@@ -32,10 +32,15 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
     move,
   } = ctx;
   const suppressOffTaskTravel = isActiveBuild && !allowed?.has("travel") && !destination;
+  const blockedDirs = new Set(view.blockedCompassDirs ?? []);
+  const isUnderground =
+    view.depthBand !== "surface" ||
+    (view.skyLight !== null && view.skyLight !== undefined && view.skyLight <= 4) ||
+    blockedDirs.size >= 6;
 
   for (const { name, dx, dz } of COMPASS_DIRECTIONS) {
     const pos = view.position.offset(dx * 8, 0, dz * 8);
-    if (!suppressOffTaskTravel) {
+    if (!suppressOffTaskTravel && !blockedDirs.has(name)) {
       move("travel", "explore:" + name, `Explore ${name} · ${view.headings[name] ?? "unseen"}`, {
         ref: null,
         pos,
@@ -92,6 +97,19 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
         { action: "move_to", pos: destination },
         { pos: point(destination), ref: null },
       );
+    } else if (
+      isUnderground &&
+      destination.y >= view.position.y + 3 &&
+      blockedDirs.size >= 5 &&
+      !isActiveBuild
+    ) {
+      const destPos = point(destination);
+      act(
+        "return_surface",
+        `Climb existing stairs or tunnel safe 1:1 staircase up to ${coordinate(destPos)}`,
+        { action: "mine", mode: "tunnel_surface", pos: destPos },
+        { ref: null, pos: destPos },
+      );
     } else {
       move(
         "travel",
@@ -100,6 +118,19 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
         { pos: point(destination), ref: null },
       );
     }
+  }
+  if (
+    isUnderground &&
+    !isActiveBuild &&
+    !suppressOffTaskTravel &&
+    !ctx.actions.has("return_surface") &&
+    (view.depthBand !== "surface" || blockedDirs.size >= 5)
+  ) {
+    act(
+      "return_surface",
+      "Climb existing tunnel or dig a safe 1:1 walkable staircase back to open sky",
+      { action: "mine", mode: "tunnel_surface" },
+    );
   }
   if (view.mobility?.mounted?.kind === "boat") {
     act(
@@ -120,9 +151,11 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
     );
   }
   if (!suppressOffTaskTravel && !(isActiveGather && hasUnreachedDestination)) {
+    const undergroundSurfaceTunnelReady = ctx.actions.has("return_surface") && blockedDirs.size >= 5;
     for (const landmark of view.landmarks) {
       if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
       if (isAlreadyAtPoint(view.position, landmark.pos, 3.5, 2.5)) continue;
+      if (undergroundSurfaceTunnelReady && landmark.pos.y >= view.position.y + 5) continue;
       move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
         ref: null,
         pos: landmark.pos,

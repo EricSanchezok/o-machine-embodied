@@ -354,6 +354,22 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
 
   // During active construction, still allow harvesting whenever blueprint materials are short.
   if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
+  // During pure travel / return-to-surface directives (unreached destination set, no gather/mine intent),
+  // suppress ambient nearby mining clutter so travel and `return_surface` menus stay crisp.
+  const hasUnreachedDestination = Boolean(
+    ctx.destination &&
+      (Math.hypot(ctx.destination.x + 0.5 - view.position.x, ctx.destination.z + 0.5 - view.position.z) >= 2.2 ||
+        Math.abs(ctx.destination.y - view.position.y) > 1.5),
+  );
+  if (
+    hasUnreachedDestination &&
+    !ctx.isActiveGather &&
+    !ctx.isActiveBuild &&
+    !site &&
+    !ctx.allowed?.has("mine")
+  ) {
+    return;
+  }
 
   // High-leverage regenerating contraption farming when directive targets an exact farm cell.
   if (site && (item === "cobblestone" || item === "stone" || item === "basalt" || ctx.neededMaterials.has("cobblestone"))) {
@@ -398,6 +414,44 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   // High-leverage ore-vein / tree / mob-drop options when directive has active inventory goals.
   const offeredVeinTargets = new Set<string>();
   const offeredTreeTargets = new Set<string>();
+  const deepVeinBlocksOffered = new Set<string>();
+
+  // Deep cached ore-vein radar (44m): expose top 1-2 clearest 3D auto-stair veins for requested ores.
+  if (!site && (view.deepOreVeins?.length ?? 0) > 0) {
+    const actionableDeepVeins = (view.deepOreVeins ?? []).filter((vein) => {
+      const anchorPos = point(vein.anchor);
+      return (
+        (vein.block === item || ctx.targetSourceBlocks.has(vein.block)) &&
+        !view.isUnreachableBlock?.(anchorPos) &&
+        mutable(anchorPos) &&
+        !building?.footprint?.has(coordinate(anchorPos))
+      );
+    });
+    for (const vein of actionableDeepVeins.slice(0, 2)) {
+      const anchorPos = point(vein.anchor);
+      const anchorCoord = coordinate(anchorPos);
+      const dyText = `${vein.dy >= 0 ? "+" : ""}${vein.dy}`;
+      const exposure = vein.exposed ? "exposed" : "buried 3D auto-stair";
+      const hazard = vein.has_lava_hazard ? ", lava nearby" : "";
+      offeredVeinTargets.add(vein.block);
+      deepVeinBlocksOffered.add(vein.block);
+      act(
+        `mine_vein:${vein.block}:${anchorCoord}`,
+        `Mine ${vein.block} vein (${vein.count} blocks, ${vein.distance_m}m ${vein.bearing ?? "here"}, dy=${dyText}, ${exposure}${hazard}) — auto 3D stairs, torches & drop sweep`,
+        {
+          action: "mine",
+          mode: "vein",
+          target: vein.block,
+          pos: anchorPos,
+          count: Math.min(24, Math.max(8, vein.count)),
+        },
+        vein.anchor_ref
+          ? { ref: vein.anchor_ref, pos: anchorPos, block: vein.block }
+          : { ref: null, pos: anchorPos },
+      );
+    }
+  }
+
   const perMaterial = new Map<string, number>();
   // On farm-scale fields (>= 4 mature crops), suppress O(N) per-crop `mine:<crop>:*` flood.
   const harvestList = isFarmScale
@@ -406,14 +460,15 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   const focusGatherHarvest = ctx.isActiveGather && !site && !ctx.allowed?.has("mine");
   const hasVisibleTargetResource =
     focusGatherHarvest &&
-    harvestList.some(
-      (r) =>
-        !view.isUnreachableBlock?.(r.pos) &&
-        mutable(r.pos) &&
-        !building?.footprint?.has(coordinate(r.pos)) &&
-        !("near_build" in r && r.near_build) &&
-        (r.name === item || ctx.targetSourceBlocks.has(r.name)),
-    );
+    (deepVeinBlocksOffered.size > 0 ||
+      harvestList.some(
+        (r) =>
+          !view.isUnreachableBlock?.(r.pos) &&
+          mutable(r.pos) &&
+          !building?.footprint?.has(coordinate(r.pos)) &&
+          !("near_build" in r && r.near_build) &&
+          (r.name === item || ctx.targetSourceBlocks.has(r.name)),
+      ));
   const lacksWoodForTools =
     !Object.keys(view.inventoryCounts).some(
       (n) => (n.endsWith("_log") || n.endsWith("_planks")) && available(n) > 0,
@@ -454,7 +509,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       offeredVeinTargets.add(name);
       act(
         `mine_vein:${name}:${coordinate(pos)}`,
-        `Mine entire connected ${name} vein safely @${coordinate(pos)}`,
+        `Mine entire connected ${name} vein safely @${coordinate(pos)} — auto 3D stairs, torches & drop sweep`,
         { action: "mine", mode: "vein", target: name, pos, count: 16 },
         { ref, pos, block: name },
       );
@@ -466,6 +521,11 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
         { action: "mine", mode: "tree", target: name, pos },
         { ref, pos, block: name },
       );
+    }
+    // During focused gathering, suppress redundant single-block `mine:<ore>:*` whenever
+    // `mine_vein:<ore>` already covers it (eliminates S1 option ambiguity without losing capability).
+    if (focusGatherHarvest && name.endsWith("_ore") && offeredVeinTargets.has(name) && !site) {
+      continue;
     }
     const seen = perMaterial.get(name) ?? 0;
     const hasBatchMacro = offeredVeinTargets.has(name) || offeredTreeTargets.has(name);

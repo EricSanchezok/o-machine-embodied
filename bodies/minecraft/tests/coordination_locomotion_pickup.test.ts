@@ -428,7 +428,8 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
     expect(ids.has("away:Eric")).toBe(true);
 
     // Drop-name material normalization (`raw_iron` -> `iron_ore` / `deepslate_iron_ore`):
-    // Exposes batch `mine_vein:iron_ore` plus at most 2 closest single-block `mine:iron_ore:*` options.
+    // Exposes batch `mine_vein:iron_ore` and suppresses redundant single-block `mine:iron_ore:*` options
+    // during focused gathering (ADR 0026 zero-ambiguity underground menus).
     const manyOres = Array.from({ length: 6 }, (_, i) => ({
       name: "iron_ore",
       pos: new Vec3(12 + i, 64, 10),
@@ -444,7 +445,7 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
     });
     expect(rawIronMenu.options.some((o) => o.id.startsWith("mine_vein:iron_ore:"))).toBe(true);
     const mineIronOpts = rawIronMenu.options.filter((o) => o.id.startsWith("mine:iron_ore:"));
-    expect(mineIronOpts.length).toBe(2);
+    expect(mineIronOpts.length).toBe(0);
   });
 
   it("emits extinguish_self when onFire has a water bucket or nearby water", () => {

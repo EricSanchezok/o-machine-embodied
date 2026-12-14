@@ -30,6 +30,7 @@ export const MINECRAFT_CEREBELLUM_GUIDANCE = [
   "",
   "## Survival Rhythm, Gathering, Farming, and Building",
   "- Follow natural survival dependencies when preparing tools or materials: gather wood before planks and a crafting table, upgrade tool tiers as needed for harder ores, and carry food and torches before going deep underground.",
+  "- Underground vein mining handles 3D staircases, tunnel lighting, lava avoidance or bridging, and drop recovery automatically; favor whole-vein mining over chipping bare rock, tunnel to recover valuable drops sealed behind stone, and tunnel smoothly back to open sky when returning from a closed shaft.",
   "- After chopping trees, mining blocks, harvesting crops, or defeating mobs, sweep up nearby dropped items before leaving so loot is not wasted.",
   "- Eat before hunger stops sprinting or health regeneration, and respect reserved or scarce supplies.",
   "- When farming or tending animals, replant mature crops when seeds are available, avoid trampling tilled farmland, keep animal gates shut, and never harm villagers or named, tamed, or fenced pets.",

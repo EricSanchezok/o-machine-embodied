@@ -676,3 +676,36 @@ export function resolveMobTargetsForItemOrEntity(target: string): {
   }
   return { entityNames: [clean], isDropQuery: false };
 }
+
+/**
+ * Extracts concrete ore block names (e.g. `iron_ore`, `deepslate_iron_ore`) implied by an active
+ * directive's `material`, `until.inventory`, or missing blueprint materials for deep vein radar.
+ */
+export function extractRequestedOreBlocks(
+  params?: Record<string, unknown> | null,
+  blueprintMissing?: Record<string, number> | null,
+): string[] {
+  const candidates: string[] = [];
+  if (typeof params?.material === "string" && params.material.trim()) {
+    candidates.push(params.material);
+  }
+  const untilInv = (params?.until as { inventory?: Record<string, number> } | undefined)?.inventory;
+  if (untilInv && typeof untilInv === "object") {
+    candidates.push(...Object.keys(untilInv));
+  }
+  if (blueprintMissing && typeof blueprintMissing === "object") {
+    candidates.push(...Object.keys(blueprintMissing));
+  }
+  const ores = new Set<string>();
+  for (const item of candidates) {
+    for (const route of resolveResourceRoutes(item)) {
+      if (
+        route.kind === "mine_vein" &&
+        (route.sourceName.endsWith("_ore") || route.sourceName === "ancient_debris")
+      ) {
+        ores.add(route.sourceName);
+      }
+    }
+  }
+  return [...ores];
+}
