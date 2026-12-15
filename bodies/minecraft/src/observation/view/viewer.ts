@@ -18,6 +18,7 @@ import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { eyeHeight } from "../read/self.js";
 import { sampleAvatarBlockLight } from "../read/sensors.js";
+import { PlayerSkinCache } from "./player_skins.js";
 import { encodeViewerWorker } from "./viewer_worker.js";
 import { buildCustomIndexHtml } from "./viewer_client_script.js";
 
@@ -111,6 +112,7 @@ export interface SceneMobFx {
 export interface ScenePlayerTagFx {
   username: string;
   pos: { x: number; y: number; z: number };
+  skinVer?: string | null;
 }
 
 export interface SceneBedFx {
@@ -530,6 +532,12 @@ export async function startPrismarineViewer(
 
   const clients = new Map<string, ClientEntry>();
   const sseStreams = new Map<string, Set<http.ServerResponse>>();
+  const skinCache = new PlayerSkinCache();
+  skinCache.observeBotPlayers(bot);
+  const onPlayerInfoPacket = (pkt: unknown) => {
+    skinCache.handlePlayerInfoPacket(pkt, bot);
+  };
+  bot._client?.on?.("player_info", onPlayerInfoPacket);
   let broadcastTimer: ReturnType<typeof setInterval> | null = null;
   let closed = false;
 
@@ -703,7 +711,11 @@ export async function startPrismarineViewer(
     const mobs: SceneMobFx[] = [];
     const players: ScenePlayerTagFx[] = [];
     if (showSelf && !isSleeping && bot.username) {
-      players.push({ username: bot.username, pos: { x: pos.x, y: pos.y, z: pos.z } });
+      players.push({
+        username: bot.username,
+        pos: { x: pos.x, y: pos.y, z: pos.z },
+        skinVer: skinCache.getSkinVersion(bot, bot.username),
+      });
     }
     for (const ent of Object.values(bot.entities ?? {})) {
       if (!ent || !ent.isValid || !ent.position || ent === bot.entity) continue;
@@ -720,6 +732,7 @@ export async function startPrismarineViewer(
         players.push({
           username: ent.username,
           pos: { x: ent.position.x, y: ent.position.y, z: ent.position.z },
+          skinVer: skinCache.getSkinVersion(bot, ent.username),
         });
       }
     }
@@ -839,6 +852,27 @@ export async function startPrismarineViewer(
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
     res.end(JSON.stringify(getAtmosphere()));
+  });
+  app.get("/api/player-skin/:username.png", async (req, res) => {
+    const params = (req as unknown as { params?: Record<string, string | undefined> }).params;
+    const rawUser = String(params?.["username"] ?? "").trim();
+    if (!rawUser || rawUser.length > 32 || !/^[A-Za-z0-9_.-]+$/.test(rawUser)) {
+      res.statusCode = 400;
+      res.end("invalid username");
+      return;
+    }
+    const resolved = await skinCache.getSkinPng(bot, rawUser);
+    if (!resolved) {
+      res.statusCode = 404;
+      res.setHeader("Cache-Control", "no-store");
+      res.end("skin unavailable");
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.setHeader("Content-Length", String(resolved.png.byteLength));
+    res.end(resolved.png);
   });
   app.get("/api/camera-stream", (req, res) => {
     const parsed = new URL(req.url ?? "/api/camera-stream", "http://127.0.0.1");
@@ -1247,6 +1281,8 @@ export async function startPrismarineViewer(
     },
     close() {
       closed = true;
+      bot._client?.off?.("player_info", onPlayerInfoPacket);
+      skinCache.clear();
       if (broadcastTimer) {
         clearInterval(broadcastTimer);
         broadcastTimer = null;

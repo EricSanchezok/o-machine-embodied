@@ -290,6 +290,32 @@ export function isSignBlock(blockName: string): boolean {
 }
 
 /**
+ * Pure static classifier for walkable thin/steppable floor blocks whose Mineflayer
+ * `boundingBox` is `"block"` rather than `"empty"` (carpets, slabs, stairs, snow layers,
+ * pressure plates, farmland, paths, etc.). Players stand cleanly inside/on top of these cells.
+ */
+export function isWalkableStandingFootBlock(blockName: string): boolean {
+  return (
+    blockName.endsWith("_carpet") ||
+    blockName === "moss_carpet" ||
+    blockName === "pale_moss_carpet" ||
+    blockName === "snow" ||
+    blockName.endsWith("_slab") ||
+    blockName.endsWith("_stairs") ||
+    blockName.endsWith("_pressure_plate") ||
+    blockName === "lily_pad" ||
+    blockName === "farmland" ||
+    blockName === "dirt_path" ||
+    blockName === "soul_sand" ||
+    blockName === "mud" ||
+    blockName === "honey_block" ||
+    blockName === "scaffolding" ||
+    blockName === "pink_petals" ||
+    blockName === "leaf_litter"
+  );
+}
+
+/**
  * Pure Java 1.21.4 double-chest neighbor offset from `facing` + `type` (`left` | `right`).
  * Looking AT a chest's front face: `left` half sits to the viewer's left; its partner (`right`)
  * sits to the viewer's right (clockwise from facing). Returns null for single chests.

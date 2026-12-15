@@ -705,10 +705,68 @@ export function buildCustomIndexHtml(): string {
           fx.tagPool = {};
           fx.bedGroup = new T.Group();
           fx.bedPool = {};
+          fx.skinTexCache = {};
           fx.root.add(fx.mobGroup, fx.tagGroup, fx.bedGroup);
 
           scene.add(fx.root);
           return true;
+        }
+
+        function buildNormalizedSkinTexture(T, img) {
+          var w = Math.max(64, img.naturalWidth || img.width || 64);
+          var h = Math.max(32, img.naturalHeight || img.height || 64);
+          var c = document.createElement('canvas');
+          if (h * 2 === w) {
+            c.width = w;
+            c.height = w;
+            var ctx = c.getContext('2d');
+            ctx.imageSmoothingEnabled = false;
+            ctx.clearRect(0, 0, w, w);
+            ctx.drawImage(img, 0, 0);
+            var s = w / 64;
+            // Upgrade legacy 64x32 skins into 64x64 by mirroring right leg/arm onto left leg/arm UV islands.
+            ctx.drawImage(img, 0 * s, 16 * s, 16 * s, 16 * s, 16 * s, 48 * s, 16 * s, 16 * s);
+            ctx.drawImage(img, 40 * s, 16 * s, 16 * s, 16 * s, 32 * s, 48 * s, 16 * s, 16 * s);
+          } else {
+            c.width = w;
+            c.height = h;
+            var ctx2 = c.getContext('2d');
+            ctx2.imageSmoothingEnabled = false;
+            ctx2.clearRect(0, 0, w, h);
+            ctx2.drawImage(img, 0, 0);
+          }
+          var tex = new T.CanvasTexture(c);
+          tex.magFilter = T.NearestFilter;
+          tex.minFilter = T.NearestFilter;
+          tex.flipY = false;
+          tex.wrapS = T.RepeatWrapping;
+          tex.wrapT = T.RepeatWrapping;
+          tex.needsUpdate = true;
+          return tex;
+        }
+
+        function getOrLoadPlayerSkinTex(T, username, skinVer) {
+          if (!username || !skinVer) return null;
+          var key = username.toLowerCase() + ':' + skinVer;
+          var entry = fx.skinTexCache[key];
+          if (entry) return entry.tex;
+          entry = { state: 'loading', tex: null };
+          fx.skinTexCache[key] = entry;
+          var img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = function() {
+            try {
+              entry.tex = buildNormalizedSkinTexture(T, img);
+              entry.state = 'ready';
+            } catch (e) {
+              entry.state = 'error';
+            }
+          };
+          img.onerror = function() {
+            entry.state = 'error';
+          };
+          img.src = '/api/player-skin/' + encodeURIComponent(username) + '.png?v=' + encodeURIComponent(skinVer);
+          return null;
         }
 
         function resolveWeaponKey(heldItem) {
@@ -998,9 +1056,46 @@ export function buildCustomIndexHtml(): string {
           });
 
           if (scene.traverse) {
+            var skinnedPlayers = [];
+            for (var spIdx = 0; spIdx < players.length; spIdx++) {
+              if (players[spIdx] && players[spIdx].skinVer) skinnedPlayers.push(players[spIdx]);
+            }
             scene.traverse(function(obj) {
-              if (obj && obj.isSprite && !obj.__omOwned && obj.visible) {
+              if (!obj) return;
+              if (obj.isSprite && !obj.__omOwned && obj.visible) {
                 obj.visible = false;
+                return;
+              }
+              if (skinnedPlayers.length > 0 && obj.isSkinnedMesh && obj.material && obj.parent) {
+                var isPlayerMesh = Boolean(
+                  obj.__omPlayerSkinMesh ||
+                  (obj.material.map && obj.material.map.image &&
+                    String(obj.material.map.image.src || '').indexOf('steve.png') !== -1) ||
+                  (obj.skeleton && obj.skeleton.bones && obj.skeleton.bones.length === 17)
+                );
+                if (!isPlayerMesh) return;
+                var pPos = obj.parent.position;
+                var bestPl = null;
+                var bestDist = 1.35;
+                for (var si = 0; si < skinnedPlayers.length; si++) {
+                  var cand = skinnedPlayers[si];
+                  var ddx = pPos.x - cand.pos.x;
+                  var ddy = pPos.y - cand.pos.y;
+                  var ddz = pPos.z - cand.pos.z;
+                  var d = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                  if (d < bestDist) {
+                    bestDist = d;
+                    bestPl = cand;
+                  }
+                }
+                if (bestPl) {
+                  obj.__omPlayerSkinMesh = true;
+                  var skinTex = getOrLoadPlayerSkinTex(T, bestPl.username, bestPl.skinVer);
+                  if (skinTex && obj.material.map !== skinTex) {
+                    obj.material.map = skinTex;
+                    obj.material.needsUpdate = true;
+                  }
+                }
               }
             });
           }

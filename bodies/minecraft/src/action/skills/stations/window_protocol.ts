@@ -146,6 +146,17 @@ export async function openStationWindow(
     await delay(120);
   }
 
+  // Always clear sneak before right-clicking a workstation so shift-click never suppresses GUI opening.
+  if (typeof bot.setControlState === "function") {
+    const wasSneaking = Boolean(bot.controlState?.sneak);
+    try {
+      bot.setControlState("sneak", false);
+    } catch {
+      // ignore
+    }
+    if (wasSneaking) await delay(50);
+  }
+
   let openedWindowId: number | null = null;
   let openedInventoryType = -1;
   let stateId = 0;
@@ -161,6 +172,16 @@ export async function openStationWindow(
   const onOpenWindow = (pkt: { windowId?: number; inventoryType?: number }) => {
     if (typeof pkt?.windowId !== "number") return;
     if (expectedSet && typeof pkt.inventoryType === "number" && !expectedSet.has(pkt.inventoryType)) {
+      // Immediately close any stray non-matching window (e.g. adjacent chest/furnace) so no orphan GUI lingers.
+      try {
+        if (bot.currentWindow && bot.currentWindow.id === pkt.windowId) {
+          bot.closeWindow(bot.currentWindow);
+        } else {
+          client.write("close_window", { windowId: pkt.windowId });
+        }
+      } catch {
+        // ignore
+      }
       return;
     }
     openedWindowId = pkt.windowId;

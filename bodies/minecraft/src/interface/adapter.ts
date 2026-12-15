@@ -219,9 +219,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           "Initial spawn point",
         );
         this.wireBotHooks(bot);
+        this.thoughtBubble.markConnected();
       },
       onAuthHandshakeFinished: () => {
         this.reporter.clearSystemNoticeTimer();
+        this.thoughtBubble.markConnected();
       },
       onAfterAuth: async (bot) => ({ viewerUrl: await this.ensureViewerStarted(bot) }),
       onWillDisconnect: (bot) => {

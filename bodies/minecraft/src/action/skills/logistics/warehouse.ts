@@ -30,6 +30,7 @@ import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_
 import type { UnreachableBlocks } from "../../reachability.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
+import { transferContainerSlotsSafe } from "./containers.js";
 
 const TOOL_TIERS = ["netherite", "diamond", "iron", "stone", "golden", "wooden"] as const;
 
@@ -212,6 +213,14 @@ async function openWarehouseBay(
   }
   const blk = bot.blockAt(openPos);
   if (!blk || blk.name !== bay.blockName) return null;
+  if (bot.currentWindow) {
+    try {
+      bot.closeWindow(bot.currentWindow);
+    } catch {
+      // ignore stale window close error
+    }
+    await delay(100);
+  }
   const container = await bot.openContainer(blk);
   await waitForWindowSlotSync(bot, container.id, 220);
   if (options.isCancelled() || bot.currentWindow !== container) {
@@ -348,7 +357,15 @@ export async function depositSortedToWarehouse(
         const beforeInv = currentHeld;
         options.onSubmitted?.();
         try {
-          await opened.container.deposit(stack.type, null, maxMovable);
+          await transferContainerSlotsSafe(
+            bot,
+            opened.container,
+            "deposit",
+            itemName,
+            stack.type,
+            maxMovable,
+            isCancelled,
+          );
           const deadline = Date.now() + 900;
           while (
             !isCancelled() &&
@@ -500,7 +517,15 @@ export async function restockGoalsFromWarehouse(
         const beforeInv = countInventoryItem(bot, itemName);
         options.onSubmitted?.();
         try {
-          await opened.container.withdraw(containerStacks[0]!.type, null, takeQty);
+          await transferContainerSlotsSafe(
+            bot,
+            opened.container,
+            "withdraw",
+            itemName,
+            containerStacks[0]!.type,
+            takeQty,
+            isCancelled,
+          );
           const deadline = Date.now() + 900;
           while (
             !isCancelled() &&

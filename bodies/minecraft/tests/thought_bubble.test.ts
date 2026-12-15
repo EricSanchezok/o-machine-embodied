@@ -225,6 +225,7 @@ describe("Overhead ThoughtBubbleController & lively phrasing", () => {
       ctrl.onBrainActivity({ phase: "thinking", turn_id: 3, timestamp_ms: clock });
       expect(sent).toEqual([]);
 
+      // Even immediately after auth finishes, post-auth grace keeps /om-bubble silent to avoid AuthMe fast-command kicks.
       authInProgress = false;
       ctrl.onBrainActivity({
         phase: "tool_running",
@@ -233,6 +234,11 @@ describe("Overhead ThoughtBubbleController & lively phrasing", () => {
         tool_hint: "terrain",
         timestamp_ms: clock,
       });
+      expect(sent).toEqual([]);
+
+      // Once the 3.5s post-auth grace elapses, the deferred bubble flushes cleanly.
+      clock += 3_600;
+      vi.advanceTimersByTime(3_600);
       expect(sent).toEqual(["/om-bubble set observe 端详地势 | 打量四周起伏"]);
 
       // Burst 100ms later -> deferred until throttle window completes with latest state.

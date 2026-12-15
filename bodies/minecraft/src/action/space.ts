@@ -11,6 +11,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import { isWalkableStandingFootBlock } from "../knowledge/blocks.js";
 import { isBoatItemName } from "../knowledge/mobility.js";
 import { readCarriedItems } from "../observation/read/inventory.js";
 import type { AtomicActionParams } from "../shared/actions.js";
@@ -268,13 +269,14 @@ async function executeMoveToAction(
   const headBlock = bot.blockAt(cell.offset(0, 1, 0));
   const supportBlock = bot.blockAt(cell.offset(0, -1, 0));
   const isFluidCell = cellBlock?.name === "water" || cellBlock?.name === "lava";
-  const isSlabFoot = Boolean(
-    cellBlock?.name.endsWith("_slab") || supportBlock?.name.endsWith("_slab"),
+  const isWalkableFoot = Boolean(
+    (cellBlock && isWalkableStandingFootBlock(cellBlock.name)) ||
+      (supportBlock && isWalkableStandingFootBlock(supportBlock.name)),
   );
   const standHere =
     !params.player &&
     !isFluidCell &&
-    !isSlabFoot &&
+    !isWalkableFoot &&
     cellBlock?.boundingBox === "empty" &&
     headBlock?.boundingBox === "empty" &&
     supportBlock?.boundingBox === "block";
@@ -309,16 +311,21 @@ async function executeMoveToAction(
   const feetCell = currentPosition.floored();
   const targetCellReached =
     feetCell.equals(destination.floored()) ||
-    (isSlabFoot &&
+    (isWalkableFoot &&
       feetCell.x === cell.x &&
       feetCell.z === cell.z &&
-      Math.abs(currentPosition.y - destination.y) <= 0.65);
+      Math.abs(currentPosition.y - destination.y) <= 0.75);
   const arrived =
     !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
   const withinPickupReach = distance <= 1.5;
   let blockedReason: string | undefined;
   if (!arrived) {
-    if (!params.player && cellBlock && cellBlock.boundingBox !== "empty") {
+    const cellOccupiedBySolidObstacle = Boolean(
+      cellBlock &&
+        cellBlock.boundingBox !== "empty" &&
+        !isWalkableStandingFootBlock(cellBlock.name),
+    );
+    if (!params.player && cellOccupiedBySolidObstacle && cellBlock) {
       blockedReason = `target cell (${cell.x},${cell.y},${cell.z}) is occupied by ${cellBlock.name}`;
     } else if (!params.player && headBlock && headBlock.boundingBox !== "empty") {
       blockedReason = `low ceiling at (${cell.x},${cell.y + 1},${cell.z}) blocked by ${headBlock.name}`;

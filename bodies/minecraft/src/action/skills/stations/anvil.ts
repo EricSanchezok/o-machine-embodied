@@ -13,17 +13,19 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import { isWalkableStandingFootBlock } from "../../../knowledge/blocks.js";
 import {
   findEnchantmentConflicts,
   getRepairMaterialsForItem,
 } from "../../../knowledge/economy.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import type { ItemRichInfo } from "../../../observation/decode/items.js";
+import { readSight } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
-import { approachBlockWithinReach } from "../primitives/navigation.js";
+import { approachBlockWithinReach, nudgeTowardPointSafely } from "../primitives/navigation.js";
 import {
   ensureWorkstationInventoryHeadroom,
   openStationWindow,
@@ -34,6 +36,84 @@ import {
 } from "./window_protocol.js";
 
 const ANVIL_BLOCK_NAMES = new Set(["anvil", "chipped_anvil", "damaged_anvil"]);
+
+/**
+ * Selects an empty or non-block hotbar slot when currently holding a placeable block so right-clicking
+ * a workstation can never be intercepted by block placement on edge/latency hiccups.
+ */
+function selectNonPlaceableHotbarSlot(bot: Bot): void {
+  const held = bot.heldItem;
+  const registry = getMinecraftRegistry(bot);
+  if (!held || !registry.blocksByName[held.name]) return;
+  const slots = bot.inventory?.slots;
+  if (!Array.isArray(slots) || typeof bot.setQuickBarSlot !== "function") return;
+  let emptyIdx = -1;
+  let nonBlockIdx = -1;
+  for (let i = 0; i < 9; i++) {
+    const it = slots[36 + i];
+    if (!it) {
+      emptyIdx = i;
+      break;
+    }
+    if (nonBlockIdx < 0 && !registry.blocksByName[it.name]) {
+      nonBlockIdx = i;
+    }
+  }
+  const pick = emptyIdx >= 0 ? emptyIdx : nonBlockIdx;
+  if (pick >= 0) {
+    try {
+      bot.setQuickBarSlot(pick);
+    } catch {
+      // ignore on minimal test stubs
+    }
+  }
+}
+
+/**
+ * If an adjacent workstation or corner blocks line-of-sight to the anvil center, steps onto the
+ * nearest walkable adjacent cell within 2.4m so `activateBlock` hits the anvil cleanly.
+ */
+async function ensureClearAnvilSight(
+  bot: Bot,
+  anvilPos: Vec3,
+  isCancelled: () => boolean,
+): Promise<void> {
+  if (!bot.entity || isCancelled()) return;
+  const targetCenter = anvilPos.offset(0.5, 0.5, 0.5);
+  try {
+    if (readSight(bot, targetCenter, true).collision_blocked !== true) return;
+  } catch {
+    return;
+  }
+  const currentCell = bot.entity.position.floored();
+  const candidates: Array<{ pos: Vec3; dist: number }> = [];
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      if (dx === 0 && dz === 0) continue;
+      if (Math.hypot(dx, dz) > 2.4) continue;
+      for (const dy of [0, 1, -1]) {
+        const cell = anvilPos.offset(dx, dy, dz);
+        if (cell.equals(currentCell)) continue;
+        const floor = bot.blockAt(cell.offset(0, -1, 0));
+        const feet = bot.blockAt(cell);
+        const head = bot.blockAt(cell.offset(0, 1, 0));
+        if (!floor || floor.boundingBox !== "block") continue;
+        const feetClear = !feet || feet.boundingBox === "empty" || isWalkableStandingFootBlock(feet.name);
+        const headClear = !head || head.boundingBox === "empty";
+        if (!feetClear || !headClear) continue;
+        candidates.push({
+          pos: cell.offset(0.5, 0, 0.5),
+          dist: cell.offset(0.5, 0, 0.5).distanceTo(bot.entity.position),
+        });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.dist - b.dist);
+  const best = candidates[0];
+  if (best) {
+    await nudgeTowardPointSafely(bot, best.pos, { stopDist: 0.4, maxMs: 1_200, isCancelled });
+  }
+}
 
 function matchesItemFilter(
   info: ItemRichInfo,
@@ -99,24 +179,46 @@ export async function useAnvil(
   const opMode = options.mode ?? (options.newName && !options.rightItem ? "rename" : "combine");
   const serverRegistries = store?.getServerItemRegistries();
 
-  const session = await openStationWindow(
-    bot,
-    async () => {
-      const fresh = bot.blockAt(anvilPos);
-      if (!fresh) return;
-      await aimImmediate(bot, anvilPos.offset(0.5, 0.5, 0.5));
-      await waitOnePhysicsTick(bot);
-      options.onSubmitted?.();
-      await bot.activateBlock(fresh);
-    },
-    {
-      expectedTypes: [STATION_WINDOW_TYPE_IDS.anvil],
-      containerSlotCountOverride: 3,
-      serverRegistries,
-      timeoutMs: 4_500,
-      isCancelled,
-    },
-  );
+  if (typeof bot.setControlState === "function") {
+    try {
+      bot.setControlState("sneak", false);
+    } catch {
+      // ignore
+    }
+  }
+  selectNonPlaceableHotbarSlot(bot);
+  await ensureClearAnvilSight(bot, anvilPos, isCancelled);
+
+  const aimOffsets = [
+    new Vec3(0.5, 0.5, 0.5),
+    new Vec3(0.5, 0.85, 0.5),
+  ];
+  let session: Awaited<ReturnType<typeof openStationWindow>> = null;
+  for (let attempt = 0; attempt < aimOffsets.length && !session && !isCancelled(); attempt++) {
+    if (attempt > 0) {
+      await delay(180);
+      selectNonPlaceableHotbarSlot(bot);
+    }
+    const aimOffset = aimOffsets[attempt]!;
+    session = await openStationWindow(
+      bot,
+      async () => {
+        const fresh = bot.blockAt(anvilPos);
+        if (!fresh) return;
+        await aimImmediate(bot, anvilPos.plus(aimOffset));
+        await waitOnePhysicsTick(bot);
+        options.onSubmitted?.();
+        await bot.activateBlock(fresh);
+      },
+      {
+        expectedTypes: [STATION_WINDOW_TYPE_IDS.anvil],
+        containerSlotCountOverride: 3,
+        serverRegistries,
+        timeoutMs: attempt === 0 ? 4_000 : 3_200,
+        isCancelled,
+      },
+    );
+  }
   if (!session) return { ok: false, summary: "Failed to open anvil window." };
 
   try {

@@ -277,7 +277,17 @@ export class MinecraftSession {
     });
 
     bot.on("error", (error) => {
-      this.hooks.log?.(`Mineflayer error: ${error.message}`);
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      const msg = error?.message ?? "";
+      const isBenignSocketClose =
+        code === "EPIPE" ||
+        code === "ECONNRESET" ||
+        msg.includes("EPIPE") ||
+        msg.includes("ECONNRESET");
+      if (isBenignSocketClose && (this.intentionalDisconnect || this.lastKickReason || this.bot !== bot)) {
+        return;
+      }
+      this.hooks.log?.(`Mineflayer error: ${msg}`);
     });
 
     this.hooks.onSpawned?.(bot, serverLabel);

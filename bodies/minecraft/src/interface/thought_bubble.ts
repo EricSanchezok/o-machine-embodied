@@ -67,6 +67,7 @@ const THINKING_VERBS: readonly string[] = [
 const DEFAULT_MIN_EMIT_INTERVAL_MS = 400;
 const DEFAULT_KEEPALIVE_MS = 10_000;
 const DEFAULT_THINKING_ROTATE_MS = 5_500;
+const DEFAULT_POST_AUTH_GRACE_MS = 3_500;
 const POST_CHAT_HUSH_MS = 700;
 
 const IDLE_AMBIENT_OPTIONS = new Set([
@@ -372,6 +373,7 @@ export interface ThoughtBubbleControllerOptions {
   minEmitIntervalMs?: number;
   keepaliveMs?: number;
   thinkingRotateMs?: number;
+  postAuthGraceMs?: number;
 }
 
 export class ThoughtBubbleController {
@@ -383,12 +385,14 @@ export class ThoughtBubbleController {
   private readonly minEmitIntervalMs: number;
   private readonly keepaliveMs: number;
   private readonly thinkingRotateMs: number;
+  private readonly postAuthGraceMs: number;
 
   private brainEvent: BodyActivityEvent | null = null;
   private ambientPayload: BubblePayload | null = null;
   private thinkingVerbIndex = 0;
   private activeTurnId: number | undefined;
   private hushUntilMs = 0;
+  private readyAtMs = 0;
 
   private lastSentCommand: string | null = null;
   private lastSentAtMs = 0;
@@ -407,6 +411,16 @@ export class ThoughtBubbleController {
     this.minEmitIntervalMs = options.minEmitIntervalMs ?? DEFAULT_MIN_EMIT_INTERVAL_MS;
     this.keepaliveMs = options.keepaliveMs ?? DEFAULT_KEEPALIVE_MS;
     this.thinkingRotateMs = options.thinkingRotateMs ?? DEFAULT_THINKING_ROTATE_MS;
+    this.postAuthGraceMs = Math.max(0, options.postAuthGraceMs ?? DEFAULT_POST_AUTH_GRACE_MS);
+  }
+
+  /** Arms the post-login / post-AuthMe command grace window so `/om-bubble` never triggers fast-command kicks. */
+  markConnected(): void {
+    if (!this.enabled) return;
+    const nextReady = this.nowMs() + this.postAuthGraceMs;
+    if (nextReady > this.readyAtMs) {
+      this.readyAtMs = nextReady;
+    }
   }
 
   onBrainActivity(event: BodyActivityEvent): void {
@@ -473,6 +487,7 @@ export class ThoughtBubbleController {
     this.ambientPayload = null;
     this.activeTurnId = undefined;
     this.hushUntilMs = 0;
+    this.readyAtMs = 0;
     this.lastSentCommand = null;
     this.lastSentAtMs = 0;
     this.clearTimers();
@@ -515,9 +530,44 @@ export class ThoughtBubbleController {
     this.scheduleOrEmit(command, false);
   }
 
-  private scheduleOrEmit(command: string, bypassThrottle: boolean): void {
+  private computeDeferWaitMs(bypassThrottle: boolean): number {
     const now = this.nowMs();
-    const waitMs = bypassThrottle ? 0 : this.minEmitIntervalMs - (now - this.lastSentAtMs);
+    if (this.isAuthInProgress()) {
+      const authReady = now + this.postAuthGraceMs;
+      if (authReady > this.readyAtMs) this.readyAtMs = authReady;
+      return Math.max(250, this.readyAtMs - now);
+    }
+    const graceWait = this.readyAtMs > now ? this.readyAtMs - now : 0;
+    const throttleWait = bypassThrottle
+      ? 0
+      : Math.max(0, this.minEmitIntervalMs - (now - this.lastSentAtMs));
+    return Math.max(graceWait, throttleWait);
+  }
+
+  private flushDeferred(): void {
+    const waitMs = this.computeDeferWaitMs(false);
+    if (waitMs > 0) {
+      if (!this.pendingFlushTimer) {
+        this.pendingFlushTimer = setTimeout(() => {
+          this.pendingFlushTimer = null;
+          this.flushDeferred();
+        }, waitMs);
+      }
+      return;
+    }
+    const latest = this.resolveDesiredPayload();
+    const nextCmd = latest
+      ? formatBubbleCommand(latest)
+      : this.lastSentCommand && this.lastSentCommand !== "/om-bubble clear"
+        ? "/om-bubble clear"
+        : null;
+    if (nextCmd && nextCmd !== this.lastSentCommand) {
+      this.transmit(nextCmd);
+    }
+  }
+
+  private scheduleOrEmit(command: string, bypassThrottle: boolean): void {
+    const waitMs = this.computeDeferWaitMs(bypassThrottle);
     if (waitMs <= 0) {
       if (this.pendingFlushTimer) {
         clearTimeout(this.pendingFlushTimer);
@@ -529,11 +579,7 @@ export class ThoughtBubbleController {
     if (this.pendingFlushTimer) return;
     this.pendingFlushTimer = setTimeout(() => {
       this.pendingFlushTimer = null;
-      const latest = this.resolveDesiredPayload();
-      const nextCmd = latest ? formatBubbleCommand(latest) : "/om-bubble clear";
-      if (nextCmd !== this.lastSentCommand) {
-        this.transmit(nextCmd);
-      }
+      this.flushDeferred();
     }, waitMs);
   }
 
@@ -549,7 +595,13 @@ export class ThoughtBubbleController {
   }
 
   private transmit(command: string): void {
-    if (this.isAuthInProgress()) return;
+    const now = this.nowMs();
+    if (this.isAuthInProgress()) {
+      const authReady = now + this.postAuthGraceMs;
+      if (authReady > this.readyAtMs) this.readyAtMs = authReady;
+      return;
+    }
+    if (now < this.readyAtMs) return;
     const bot = this.getBot();
     if (!bot?.entity) return;
     if (!serverSupportsThoughtBubble(this.getStore())) return;

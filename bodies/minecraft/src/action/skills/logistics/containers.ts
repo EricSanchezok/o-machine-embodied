@@ -24,6 +24,7 @@ import {
 } from "../../../observation/read/warehouse.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
+import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
@@ -31,6 +32,146 @@ import { approachBlockWithinReach } from "../primitives/navigation.js";
 
 function checkContainerActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check the container before retrying.");
+}
+
+/**
+ * Java 1.21.4 DataComponent-safe container slot transfer shared by `containers.ts` and
+ * `warehouse.ts`.
+ *
+ * Mineflayer's legacy `window.deposit(type, null, count)` ignores 1.21.4 item `components`
+ * (e.g. `ominous_bottle_amplifier`, potions, enchanted books, renamed gear) and tries to merge
+ * incompatible stacks onto existing container slots, faking local success before Paper bounces
+ * the items back. Here:
+ *  - Whole stacks (`count <= remaining`) use server-authoritative Shift-Click (`mode=1`), letting
+ *    Paper 1.21.4 match DataComponents or route cleanly into empty slots.
+ *  - Partial stacks (`remaining < count`) pick up the source stack and place into a truly empty
+ *    destination slot (`mode=0`), returning the remainder cleanly to the source slot.
+ *  - Waits for authoritative server slot sync + a brief rollback settle window so bounced stacks
+ *    never report false-positive success.
+ */
+export async function transferContainerSlotsSafe(
+  bot: Bot,
+  openContainer: Awaited<ReturnType<Bot["openContainer"]>>,
+  direction: "deposit" | "withdraw",
+  itemName: string,
+  itemType: number,
+  requestedAmount: number,
+  isCancelled: () => boolean,
+): Promise<void> {
+  const slots = openContainer.slots as Array<{ name?: string; type?: number; count: number } | null> | undefined;
+  const invStart =
+    typeof openContainer.inventoryStart === "number" ? openContainer.inventoryStart : -1;
+  const invEnd =
+    typeof openContainer.inventoryEnd === "number"
+      ? openContainer.inventoryEnd
+      : Array.isArray(slots)
+        ? slots.length
+        : -1;
+
+  const srcLo = direction === "deposit" ? invStart : 0;
+  const srcHi = direction === "deposit" ? invEnd : invStart;
+  const dstLo = direction === "deposit" ? 0 : invStart;
+  const dstHi = direction === "deposit" ? invStart : invEnd;
+
+  const findSourceSlots = (): number[] => {
+    if (!Array.isArray(slots) || srcLo < 0 || srcHi <= srcLo) return [];
+    const found: number[] = [];
+    for (let i = srcLo; i < srcHi; i++) {
+      const it = slots[i];
+      if (it && it.name === itemName && it.count > 0) found.push(i);
+    }
+    return found;
+  };
+
+  const canUseDirectClicks =
+    typeof bot.clickWindow === "function" &&
+    invStart > 0 &&
+    invEnd > invStart &&
+    findSourceSlots().length > 0;
+
+  if (!canUseDirectClicks) {
+    if (direction === "deposit") {
+      await openContainer.deposit(itemType, null, requestedAmount);
+    } else {
+      await openContainer.withdraw(itemType, null, requestedAmount);
+    }
+    return;
+  }
+
+  const clickWithServerSync = async (slot: number, mouseButton: 0 | 1, mode: 0 | 1) => {
+    const sync = waitForWindowSlotSync(bot, openContainer.id, 260);
+    await bot.clickWindow(slot, mouseButton, mode);
+    await sync;
+  };
+
+  const findEmptyDestSlot = (): number => {
+    if (!Array.isArray(slots)) return -1;
+    for (let i = dstLo; i < dstHi; i++) {
+      if (!slots[i]) return i;
+    }
+    return -1;
+  };
+
+  let remaining = requestedAmount;
+  for (let guard = 0; guard < 64 && remaining > 0 && !isCancelled(); guard++) {
+    if (bot.currentWindow !== openContainer) break;
+    const candidates = findSourceSlots();
+    if (candidates.length === 0) break;
+
+    // Prefer whole stacks (`count <= remaining`) first so Paper Shift-Click handles full stacks in 1 click.
+    const wholeSlot = candidates.find((idx) => (slots![idx]?.count ?? 0) <= remaining);
+    if (wholeSlot !== undefined) {
+      const beforeCount = slots![wholeSlot]!.count;
+      await clickWithServerSync(wholeSlot, 0, 1);
+      const afterItem = slots![wholeSlot];
+      const afterCount = afterItem && afterItem.name === itemName ? afterItem.count : 0;
+      const moved = beforeCount - afterCount;
+      if (moved <= 0) break;
+      remaining -= moved;
+      continue;
+    }
+
+    // Partial stack (`srcCount > remaining`): place strictly into an empty destination slot so
+    // 1.21.4 DataComponents never collide with an existing occupied slot.
+    const partialSlot = candidates[0]!;
+    const srcCount = slots![partialSlot]!.count;
+    const emptyDest = findEmptyDestSlot();
+    if (emptyDest < 0) {
+      // Destination has zero empty slots; fall back to Mineflayer stack-merge attempt as last resort.
+      if (direction === "deposit") {
+        await openContainer.deposit(itemType, null, remaining);
+      } else {
+        await openContainer.withdraw(itemType, null, remaining);
+      }
+      break;
+    }
+
+    const keepCount = srcCount - remaining;
+    await clickWithServerSync(partialSlot, 0, 0);
+    if (remaining <= keepCount) {
+      for (let k = 0; k < remaining && !isCancelled() && bot.currentWindow === openContainer; k++) {
+        await clickWithServerSync(emptyDest, 1, 0);
+      }
+      if (!isCancelled() && bot.currentWindow === openContainer) {
+        await clickWithServerSync(partialSlot, 0, 0);
+      }
+    } else {
+      for (let k = 0; k < keepCount && !isCancelled() && bot.currentWindow === openContainer; k++) {
+        await clickWithServerSync(partialSlot, 1, 0);
+      }
+      if (!isCancelled() && bot.currentWindow === openContainer) {
+        await clickWithServerSync(emptyDest, 0, 0);
+      }
+    }
+    remaining = 0;
+  }
+
+  // Brief authoritative settle window on live sockets so any delayed Paper rollback packet arrives
+  // before callers assert final inventory/container deltas.
+  if (bot._client && !isCancelled() && bot.currentWindow === openContainer) {
+    await waitForWindowSlotSync(bot, openContainer.id, 140);
+    await delay(80);
+  }
 }
 
 /**
@@ -131,6 +272,15 @@ export async function transferContainerItems(
   }
   if (options.targetChanged?.()) return { ok: false, summary: "The selected container changed." };
 
+  if (bot.currentWindow) {
+    try {
+      bot.closeWindow(bot.currentWindow);
+    } catch {
+      // ignore stale window close error
+    }
+    await delay(100);
+  }
+
   const openContainer = await bot.openContainer(containerBlock);
   try {
     await waitForWindowSlotSync(bot, openContainer.id, 220);
@@ -176,8 +326,15 @@ export async function transferContainerItems(
       }
 
       options.onSubmitted?.();
-      if (depositing) await openContainer.deposit(stack.type, null, amount);
-      else await openContainer.withdraw(stack.type, null, amount);
+      await transferContainerSlotsSafe(
+        bot,
+        openContainer,
+        depositing ? "deposit" : "withdraw",
+        targetItem,
+        stack.type,
+        amount,
+        isCancelled,
+      );
       const expected = depositing ? amount : -amount;
       const readDeltas = () => ({
         inventoryChange: countInventoryItem(bot, targetItem) - inventoryBefore,

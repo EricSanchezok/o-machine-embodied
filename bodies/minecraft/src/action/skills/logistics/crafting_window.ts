@@ -195,7 +195,7 @@ export async function assemblePlanBatchesInWindow(
               return false;
             }
             returnSlot = src.slot;
-            const pickupSync = waitForWindowSlotSync(bot, window.id, slowMode ? 180 : 120);
+            const pickupSync = waitForWindowSlotSync(bot, window.id, slowMode ? 260 : 180);
             await clickFast(src.slot, 0, 0);
             await pickupSync;
             if (!(await ensureCursorMatches(itemId))) {
@@ -219,7 +219,7 @@ export async function assemblePlanBatchesInWindow(
         if (dest >= startSlot) {
           // Await server `set_cursor_item(empty)` before picking up the next ingredient so an
           // in-flight WAN empty-cursor echo from this putback can never wipe the next pickup!
-          const putbackSync = waitForWindowSlotSync(bot, window.id, slowMode ? 180 : 120);
+          const putbackSync = waitForWindowSlotSync(bot, window.id, slowMode ? 260 : 180);
           await clickFast(dest, 0, 0);
           await putbackSync;
         }
