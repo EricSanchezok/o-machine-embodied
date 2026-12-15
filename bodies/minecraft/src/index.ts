@@ -74,6 +74,7 @@ export * from "./action/skills/mobility/locomotion.js";
 export * from "./action/skills/mobility/travel.js";
 export * from "./action/skills/mobility/vehicles.js";
 export * from "./action/skills/combat/combat.js";
+export * from "./action/skills/combat/ranged.js";
 export * from "./action/skills/combat/survival.js";
 export * from "./action/skills/building/blueprint_linter.js";
 export * from "./action/skills/building/building.js";

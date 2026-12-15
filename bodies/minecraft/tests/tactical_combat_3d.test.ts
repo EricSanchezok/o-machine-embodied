@@ -349,11 +349,14 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     expect(eatOpt!.label).not.toContain("URGENT:");
     expect(eatOpt!.label).toContain("regen stopped <18");
     expect(eatOpt!.preempt_hysteresis).toBe(true);
-    // Evade option accurately reflects pit/overhang terrain context without shouting!
-    const evadeOpt = frame.options.find((o) => o.id === "evade");
-    expect(evadeOpt).toBeDefined();
-    expect(evadeOpt!.label).toContain("pit/pocket");
-    expect(evadeOpt!.label).not.toContain("URGENT:");
+    // Reposition & retreat accurately reflect pit/overhang terrain context without shouting!
+    const repositionOpt = frame.options.find((o) => o.id === "reposition");
+    expect(repositionOpt).toBeDefined();
+    expect(repositionOpt!.label).toContain("pit/pocket");
+    expect(repositionOpt!.label).not.toContain("URGENT:");
+    const retreatOpt = frame.options.find((o) => o.id === "retreat");
+    expect(retreatOpt).toBeDefined();
+    expect(retreatOpt!.label).not.toContain("URGENT:");
     expect(builtMenu).not.toBeNull();
     // Factual tactical_footing surfaced cleanly in perception state!
     const tf = (frame.state as Record<string, unknown>).tactical_footing as Record<string, unknown>;
@@ -457,7 +460,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     store.combat.updateEntityCombatMeta(89, { creeperSwellDir: 1 }, Date.now());
 
     // 1. With closed door: mobs 4.5-5m outside MUST be blocked_by_barrier, ZERO false targeting_player,
-    //    ZERO active danger alarm, ZERO dead defend:* options, and ZERO S0 creeper shield brace!
+    //    ZERO active danger alarm, ZERO dead melee/shoot:* options, and ZERO S0 creeper shield brace!
     expect(hasOpenPathWithoutBarrier(bot, new Vec3(0, 100, 0), new Vec3(5, 100, 0), 14)).toBe(false);
     const closedSnap = readWorldSnapshot({
       sequence: 1,
@@ -486,8 +489,10 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     });
     expect(closedFrame.summary_text).toContain("behind_barrier:");
     expect(closedFrame.summary_text).toContain("no exposed hostiles");
-    expect(closedFrame.options.some((o) => o.id === "defend:88")).toBe(false);
-    expect(closedFrame.options.some((o) => o.id === "evade")).toBe(false);
+    expect(closedFrame.options.some((o) => o.id === "melee:88")).toBe(false);
+    expect(closedFrame.options.some((o) => o.id === "shoot:88")).toBe(false);
+    expect(closedFrame.options.some((o) => o.id === "reposition")).toBe(false);
+    expect(closedFrame.options.some((o) => o.id === "retreat")).toBe(false);
 
     // Brain view (`observe`) exposes full footing, sky_light, depth_band, nearby_doors, and threat access/pos!
     const brainFrame = projectBrainView(
@@ -518,7 +523,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     expect(brainThreats[0]!.pos).toBeDefined();
 
     // 2. Open the oak door -> immediately flips to open_path/direct_los even from the back corner
-    //    (13+ Manhattan steps around the doorway) and exposes defend:88!
+    //    (13+ Manhattan steps around the doorway) and exposes melee:88!
     blockProperties.set("3,100,0", { open: true, half: "lower" });
     blockProperties.set("3,101,0", { open: true, half: "upper" });
     expect(hasOpenPathWithoutBarrier(bot, new Vec3(0, 100, 0), new Vec3(5, 100, 0), 18)).toBe(true);

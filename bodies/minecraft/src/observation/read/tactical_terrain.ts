@@ -69,7 +69,13 @@ export interface TacticalFootingAssessment {
   nearestPhysicalDoorway: TacticalLandmarkHint | null;
 }
 
-export type TacticalGoalMode = "evade" | "cover" | "ranged_los" | "high_ground" | "away";
+export type TacticalGoalMode =
+  | "reposition"
+  | "retreat"
+  | "cover"
+  | "ranged_los"
+  | "high_ground"
+  | "away";
 
 export interface TacticalPositionCandidate {
   pos: Vec3;
@@ -534,20 +540,36 @@ export function evaluateTacticalPositions(
   options: {
     goalMode?: TacticalGoalMode;
     desiredDistance?: number;
+    maxRadius?: number;
     maxDropDown?: number;
     primaryTargetPos?: Vec3 | null;
     companionPos?: Vec3 | null;
     lowHealth?: boolean;
     interactables?: readonly NearbyInteractable[];
+    avoidImpactPoints?: readonly Vec3[];
     maxResults?: number;
   } = {},
 ): TacticalPositionCandidate[] {
   const feet = origin.floored();
-  const goalMode = options.goalMode ?? "evade";
-  const desiredDistance = options.desiredDistance ?? 11;
+  const goalMode = options.goalMode ?? "reposition";
+  const desiredDistance = options.desiredDistance ?? (goalMode === "retreat" ? 18 : 10);
   const maxDrop = Math.max(1, Math.min(3, options.maxDropDown ?? 2));
   const hasAerialThreat = threats.some((t) => Boolean(t.name && getMobCombatProfile(t.name).isAerial));
   const rangedThreats = threats.filter((t) => t.is_ranged);
+  const originExits = countWalkableExits8Dir(bot, feet);
+  const originOverhead = classifyOverheadGeometry(bot, feet, originExits);
+  const currentlyIndoors = originOverhead !== "open_sky";
+  const originMinThreatDist =
+    threats.length > 0
+      ? threats.reduce((min, t) => Math.min(min, origin.distanceTo(t.pos)), Number.POSITIVE_INFINITY)
+      : Number.POSITIVE_INFINITY;
+  const companionMinThreatDist =
+    options.companionPos && threats.length > 0
+      ? threats.reduce(
+          (min, t) => Math.min(min, options.companionPos!.distanceTo(t.pos)),
+          Number.POSITIVE_INFINITY,
+        )
+      : 0;
 
   let repelX = 0;
   let repelZ = 0;
@@ -576,20 +598,40 @@ export function evaluateTacticalPositions(
   };
 
   // Sample concentric 3D rings biased toward the net threat-repulsion vector, scanning upward first
-  // so high-ground ledges and pit rims are always discovered.
+  // so high-ground ledges and pit rims are always discovered. In `retreat` mode, sample wider rings
+  // and scan lower floors (`dy` down to -5) so multi-story interiors discover downstairs exits.
   const angleOffsets = [0, 0.35, -0.35, 0.75, -0.75, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, Math.PI];
-  const radii = [
-    Math.min(15, Math.max(4, desiredDistance)),
-    Math.min(11, Math.max(3, Math.round(desiredDistance * 0.7))),
-    5,
-    3,
-  ];
+  const radiusCap = options.maxRadius ?? (goalMode === "retreat" ? 20 : 15);
+  const rawRadii =
+    options.maxRadius !== undefined && options.maxRadius <= 4
+      ? [Math.min(radiusCap, 3), Math.min(radiusCap, 2), 1]
+      : goalMode === "retreat"
+        ? [
+            Math.min(radiusCap, Math.max(12, desiredDistance)),
+            Math.min(radiusCap, 14),
+            Math.min(radiusCap, 10),
+            6,
+          ]
+        : [
+            Math.min(radiusCap, Math.max(4, desiredDistance)),
+            Math.min(radiusCap, Math.max(3, Math.round(desiredDistance * 0.7))),
+            Math.min(radiusCap, 5),
+            Math.min(radiusCap, 3),
+          ];
+  const radii = [...new Set(rawRadii.filter((r) => r >= 1))];
+  const dyHigh = options.maxRadius !== undefined && options.maxRadius <= 4 ? 1 : 5;
+  const dyLow =
+    options.maxRadius !== undefined && options.maxRadius <= 4
+      ? -1
+      : goalMode === "retreat" && currentlyIndoors
+        ? -Math.max(maxDrop, 5)
+        : -maxDrop;
   for (const offset of angleOffsets) {
     const angle = baseAngle + offset;
     for (const radius of radii) {
       const cx = Math.floor(origin.x + Math.cos(angle) * radius);
       const cz = Math.floor(origin.z + Math.sin(angle) * radius);
-      for (let dy = 5; dy >= -maxDrop; dy--) {
+      for (let dy = dyHigh; dy >= dyLow; dy--) {
         const candidate = new Vec3(cx, feet.y + dy, cz);
         if (!isSafeStandingCell(bot, candidate)) continue;
         pushCell(candidate, false);
@@ -657,6 +699,20 @@ export function evaluateTacticalPositions(
       score += overhead === "open_sky" ? 8 : overhead === "low_overhang" ? -10 : 0;
       score += Math.min(12, minThreatDist) * 1.4;
       score -= horizFromOrigin * 0.45;
+    } else if (goalMode === "retreat") {
+      score += Math.min(22, minThreatDist) * 3.2 + weightedClearance * 0.55;
+      if (rangedThreats.length > 0) {
+        score += brokenRangedCount * 9.0;
+        if (brokenRangedCount === rangedThreats.length) score += 7.0;
+      }
+      if (currentlyIndoors && overhead === "open_sky") {
+        // Strongly reward exiting an enclosed building/room to open sky when disengaging.
+        score += 18.0;
+      }
+      if (exits <= 3 && !isDoorwayShelter) score -= 10.0;
+      if (hasAerialThreat) {
+        score += overhead === "high_cover" ? 5.0 : overhead === "low_overhang" ? -6.0 : 1.0;
+      }
     } else {
       score += Math.min(15, minThreatDist) * 2.4 + weightedClearance * 0.45;
       if (goalMode === "cover" || rangedThreats.length > 0) {
@@ -665,9 +721,15 @@ export function evaluateTacticalPositions(
           score += 8.0;
         }
       }
-      if (hasAerialThreat && (goalMode === "evade" || goalMode === "cover")) {
+      if (hasAerialThreat && (goalMode === "reposition" || goalMode === "cover")) {
         score += overhead === "high_cover" ? 6.0 : overhead === "low_overhang" ? -6.0 : 1.0;
       }
+    }
+
+    // Penalize cells landing inside predicted splash-potion / AoE hazard clouds.
+    for (const impact of options.avoidImpactPoints ?? []) {
+      const impactDist = Math.hypot(candidate.x + 0.5 - impact.x, candidate.z + 0.5 - impact.z);
+      if (impactDist < 4.0) score -= (4.0 - impactDist) * 6.0;
     }
 
     // Mobility freedom: reward wide kite ground; strongly penalize dead-end pockets & cliff edges!
@@ -676,10 +738,12 @@ export function evaluateTacticalPositions(
     score -= dropEdges * 2.2;
 
     // Elevation advantage: reward climbing onto high ground over melee threats (NEVER penalize
-    // climbing out of a pit!).
+    // climbing out of a pit!). In indoor `retreat` mode, do not penalize heading downstairs to exit.
     const elevAdvantage = Math.max(-2.5, Math.min(4.0, candidate.y - avgThreatY));
-    score += elevAdvantage * (goalMode === "high_ground" ? 2.6 : 1.4);
-    if (dyFromOrigin > 0 && dyFromOrigin <= 4) {
+    score +=
+      elevAdvantage *
+      (goalMode === "high_ground" ? 2.6 : goalMode === "retreat" && currentlyIndoors ? 0.3 : 1.4);
+    if (dyFromOrigin > 0 && dyFromOrigin <= 4 && !(goalMode === "retreat" && currentlyIndoors)) {
       score += dyFromOrigin * 0.6;
     }
     // Slight preference for directly walkable exits over step-up climbs when both score well.
@@ -687,9 +751,11 @@ export function evaluateTacticalPositions(
 
     if (options.companionPos) {
       const allyDist = candidate.distanceTo(options.companionPos);
-      if (allyDist >= 3 && allyDist <= 12) score += 1.8;
+      const allyIsSafer =
+        goalMode !== "retreat" || companionMinThreatDist > originMinThreatDist + 2.0;
+      if (allyIsSafer && allyDist >= 3 && allyDist <= 12) score += 1.8;
     }
-    if (isDoorwayShelter && (options.lowHealth || threats.length >= 3)) {
+    if (isDoorwayShelter && goalMode !== "retreat" && (options.lowHealth || threats.length >= 3)) {
       score += 3.5;
     }
 
@@ -722,6 +788,7 @@ export function evaluateLocalCombatStep(
     primaryTargetPos: Vec3 | null;
     allThreats: readonly TacticalThreatInput[];
     allyPositions?: readonly Vec3[];
+    avoidImpactPoints?: readonly Vec3[];
     mode: LocalCombatStepMode;
     preferHighGround?: boolean;
   },
@@ -813,6 +880,12 @@ export function evaluateLocalCombatStep(
       } else if (d < 4.5) {
         score -= (4.5 - d) * (threat.is_swelling ? 3.5 : 1.7);
       }
+    }
+
+    // Dodge unblockable splash potion landing points and lingering area_effect_cloud hazards.
+    for (const impact of options.avoidImpactPoints ?? []) {
+      const id = Math.hypot(center.x - impact.x, center.z - impact.z);
+      if (id < 3.8) score -= (3.8 - id) * 5.0;
     }
 
     // Keep clear of teammates' immediate body hitbox.

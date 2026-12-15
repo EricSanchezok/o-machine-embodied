@@ -5,7 +5,7 @@ Status: Implemented
 
 ## Intent
 
-Deliver private Minecraft whispers to System-2 Brain without leaking private text into public channels or System-1 cues, and intercept stale world/inventory-mutating Brain actions (`checkAction`) when newer relevant player dialogue arrives — while keeping S0 survival reflexes, S1 Cerebellum motion, `defend`, movement, chat, and distant unrelated chatter uninterrupted.
+Deliver private Minecraft whispers to System-2 Brain without leaking private text into public channels or System-1 cues, and intercept stale world/inventory-mutating Brain actions (`checkAction`) when newer relevant player dialogue arrives — while keeping S0 survival reflexes, S1 Cerebellum motion, combat primitives (`shoot`, `melee`, `reposition`, `retreat`), movement, chat, and distant unrelated chatter uninterrupted.
 
 ## Contract
 
@@ -19,7 +19,7 @@ Deliver private Minecraft whispers to System-2 Brain without leaking private tex
 3. **Pre-commit `checkAction` dialogue watermark gate**:
    - Compute `Utterance.relevant` once in `observation/ingest/chat.ts` (whisper, active `partner`, bot name mention, intimate 2-player session, or speaker within `<= 24m`).
    - Gate mutating `act` sub-actions (`mine`, `place`, `craft`, `smelt`, `chest`, `give`, `drop`, `interact`, `use`, `window`) and `command` when `store.dialogue.latestRelevantSeq > command.dialogue_watermark`, immediately flushing `BodyReporter` and returning `is_error: true` + `dialogue_watermark` + new lines.
-   - Explicitly exempt `defend`, `move_to`, `look`, `equip`, `dismount`, `chat`, read-only tools, and all S0/S1 control loops.
+   - Explicitly exempt `shoot`, `melee`, `reposition`, `retreat`, `move_to`, `look`, `equip`, `dismount`, `chat`, read-only tools, and all S0/S1 control loops.
 4. **Single-track cleanup**:
    - Remove obsolete `private_notice` alerts and dead `chatRevision` fields.
 
@@ -33,7 +33,7 @@ Implement pure chat/whisper decoders in `observation/decode/chat.ts`, session-al
 - `npm run check` (TS SDK + Minecraft unit/POMDP architecture tests + `om-body-check`)
 - `cd sdks/python && pytest && ruff check .`
 - `node scripts/run-gates.mjs`
-- Live Paper 1.21.4 + EssentialsX acceptance test (real `/msg` round-trip, zero public leakage, mid-debounce block-preservation intercept, distant stranger non-interference, and live Creeper escape + `defend` exemption).
+- Live Paper 1.21.4 + EssentialsX acceptance test (real `/msg` round-trip, zero public leakage, mid-debounce block-preservation intercept, distant stranger non-interference, and live Creeper escape + combat primitive exemption).
 
 ## Evidence
 

@@ -507,7 +507,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     expect(cmdBlocked.dialogue_watermark).toBe(2);
     expect(sendCmdSpy).not.toHaveBeenCalled();
 
-    // 3. Survival/positioning actions (`look`, `defend`) & read-only tools (`server_status`)
+    // 3. Survival/combat/positioning actions (`look`, `melee`, `shoot`, `retreat`) & read-only tools (`server_status`)
     //    MUST NOT be intercepted even when Eric just shouted "跑快点！" (#3)!
     chatIngest.handleIncomingPlayerChat(bot, "Eric", "跑快点！", "chat");
     expect(store.dialogue.latestRelevantSeq).toBe(3);
@@ -528,12 +528,12 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     );
     expect(lookAllowed.is_error).toBe(false);
 
-    const { result: defendAllowed } = await dispatchMinecraftTool(
+    const { result: meleeAllowed } = await dispatchMinecraftTool(
       {
         control_revision: 1,
-        call_id: "c_defend_exempt",
+        call_id: "c_melee_exempt",
         tool_name: "act",
-        args: { action: "defend" },
+        args: { action: "melee" },
         blobs: {},
         dialogue_watermark: 0,
         timeout_ms: 5000,
@@ -542,8 +542,24 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
       dummySession,
       dummyCancel,
     );
-    // `defend` may report "no hostile nearby" as a normal domain outcome, NEVER `[dialogue_interrupted]`!
-    expect(JSON.stringify(defendAllowed.parts)).not.toContain("[dialogue_interrupted]");
+    // `melee` / `shoot` / `retreat` may report a normal domain outcome, NEVER `[dialogue_interrupted]`!
+    expect(JSON.stringify(meleeAllowed.parts)).not.toContain("[dialogue_interrupted]");
+
+    const { result: shootAllowed } = await dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "c_shoot_exempt",
+        tool_name: "act",
+        args: { action: "shoot" },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    expect(JSON.stringify(shootAllowed.parts)).not.toContain("[dialogue_interrupted]");
 
     // 4. Distant stranger mentioning "Emily" IS relevant -> triggers checkAction!
     chatIngest.handleIncomingPlayerChat(bot, "Stranger", "Emily 等等别放方块", "chat");

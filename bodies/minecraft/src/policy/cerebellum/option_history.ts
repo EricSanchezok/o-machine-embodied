@@ -4,7 +4,7 @@
  *
  * Responsibility: Track recent Cerebellum option execution results, suppress repeatedly failing
  * non-survival options for 20 s (`isTabu` / `filterTabuOptions`), NEVER block or tabu survival
- * options (`evade`, `defend`, `eat`, `escape_lava`, `surface`, `exit:*`, `hold_position`), and
+ * options (`reposition`, `retreat`, `eat`, `escape_lava`, `surface`, `exit:*`, `hold_position`), and
  * evaluate assignment completion (`finishIfObserved`).
  * Non-responsibility: Does NOT store factual world records (`observation/record/world_record.ts`)
  * or unreachable block coordinates (`action/reachability.ts`), and does NOT generate candidate

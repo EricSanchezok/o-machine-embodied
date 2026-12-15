@@ -356,7 +356,7 @@ describe("Company, ownership and coordination", () => {
   }
   it("28 binds danger near a distant companion to the actual entity", () => {
     const { menu } = villagers();
-    expect(menu().actions.get("defend:9")?.target?.entity).toBe(9);
+    expect(menu().actions.get("melee:9")?.target?.entity).toBe(9);
   });
   it("29 retains the named player behind two nearer players", () => {
     const { actions } = villagers().menu({ partner: "Eric" });
@@ -369,18 +369,23 @@ describe("Company, ownership and coordination", () => {
     v.health = 3;
     v.food = 4;
     const { actions } = buildDecisionMenu(v);
-    expect(actions.has("evade")).toBe(true);
+    expect(actions.has("reposition")).toBe(true);
+    expect(actions.has("retreat")).toBe(true);
     expect(actions.get("eat:cooked_beef")?.urgent).toBe(true);
   });
-  it("31 a neutral animal supplies no defence option", () => {
+  it("31 a neutral animal supplies no combat option", () => {
     const v = villagers().view();
     v.hostiles[0]!.is_neutral = true;
-    expect(buildDecisionMenu(v).actions.has("defend:9")).toBe(false);
+    const { actions } = buildDecisionMenu(v);
+    expect(actions.has("melee:9")).toBe(false);
+    expect(actions.has("shoot:9")).toBe(false);
   });
   it("32 removes the action when the threat leaves", () => {
     const w = villagers();
     delete w.bot.entities[9];
-    expect(w.menu().actions.has("defend:9")).toBe(false);
+    const { actions } = w.menu();
+    expect(actions.has("melee:9")).toBe(false);
+    expect(actions.has("shoot:9")).toBe(false);
   });
   it("33 a local ascent invalidates remote work", async () => {
     const { adapter, frame, bot } = await issued();
@@ -474,11 +479,13 @@ describe("Company, ownership and coordination", () => {
     w.bot.__setBlock(7, 64, 0, "oak_log");
     const m = w.menu({ quiet: true, allowed: ["hold"], protected: [new Vec3(7, 64, 0)] });
     expect(m.gaze.get("see:7,64,0")?.block).toBe("oak_log");
-    // Survival actions (evade/defend/eat) remain available even under `allowed: ["hold"]`,
-    // while non-survival actions (`follow`, `mine`, `explore`) and unsolicited `share` stay suppressed.
+    // Pure self-preservation actions (hold/reposition/retreat/eat) remain available under `allowed: ["hold"]`,
+    // while offensive (`shoot`/`melee`), non-survival (`follow`, `mine`, `explore`), and `share` stay suppressed.
     expect(m.actions.has("hold_position")).toBe(true);
-    expect(m.actions.has("evade")).toBe(true);
-    expect(m.actions.has("defend:9")).toBe(true);
+    expect(m.actions.has("reposition")).toBe(true);
+    expect(m.actions.has("retreat")).toBe(true);
+    expect(m.actions.has("melee:9")).toBe(false);
+    expect(m.actions.has("shoot:9")).toBe(false);
     expect(m.actions.has("follow:Eric")).toBe(false);
     expect(m.actions.has("explore:N")).toBe(false);
     expect(m.topics.share).toBeUndefined();

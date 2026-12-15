@@ -60,7 +60,7 @@ export type Operation =
       mode: "exit" | "follow" | "approach" | "away" | "collect" | "travel";
       target: Target;
     }
-  | { kind: "hold" | "surface" | "escape" | "evade" | "nod" | "wave" }
+  | { kind: "hold" | "surface" | "escape" | "nod" | "wave" }
   | { kind: "build_advance"; protectedCells?: readonly Vec3[]; maxOps?: number }
   | { kind: "act"; params: AtomicActionParams };
 
@@ -291,12 +291,9 @@ export function createMenuContext(
     }
     const resolvedTier: OptionPriorityTier =
       tier ??
-      (isSurvivalOption &&
-      id !== "hold_position" &&
-      id !== "recover_corpse" &&
-      !id.startsWith("aid_heal:")
+      (isSurvivalOption && id !== "hold_position"
         ? "survival"
-        : id.startsWith("aid_heal:") || id === "recover_corpse"
+        : id.startsWith("aid_heal:")
           ? "aid"
           : isBuildSupportOption
             ? "assignment_support"

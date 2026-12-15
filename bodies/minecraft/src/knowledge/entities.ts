@@ -64,6 +64,27 @@ export const PROJECTILE_ENTITY_NAMES = new Set([
   "potion",
 ]);
 
+/**
+ * Airborne projectiles physically mitigated by a raised offhand shield in Java 1.21.4.
+ * Explicitly excludes splash/lingering `potion` (magic AoE bypasses shields and slows movement),
+ * `dragon_fireball`, and `wither_skull` — those must be dodged laterally rather than shield-braced.
+ */
+export const SHIELD_BLOCKABLE_PROJECTILE_NAMES = new Set([
+  "arrow",
+  "spectral_arrow",
+  "trident",
+  "fireball",
+  "small_fireball",
+  "shulker_bullet",
+  "breeze_wind_charge",
+  "wind_charge",
+  "llama_spit",
+]);
+
+export function isShieldBlockableProjectile(projectileName: string | null | undefined): boolean {
+  return Boolean(projectileName && SHIELD_BLOCKABLE_PROJECTILE_NAMES.has(projectileName));
+}
+
 /** Non-mob hazardous transient entities (primed TNT, evoker fangs, lingering clouds). */
 const HAZARD_ENTITY_NAMES = new Set(["tnt", "evoker_fangs", "area_effect_cloud"]);
 

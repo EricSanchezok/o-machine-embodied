@@ -19,13 +19,13 @@ Upgrade `@omachine/body-minecraft` survival combat, companion protection, critic
    - Single-track `death` and `respawn`: record full `carried + armor (5..8) + offhand (45)` death snapshot + `"death"` landmark; preserve `worldIdentity` on same-dim respawn; auto-reconcile `keepInventory`.
    - Expose unified `evaluateActiveDanger(view)` and forward-compatible `scanLoadedChunkBlocks` seam.
 2. **Projection & Four-Tier Menu (`projection/`)**:
-   - Priority order: `survival > aid > assignment_support > assignment_primary > ambient`; survival/aid options are never stripped by `params.allowed` or `isActiveBuild`.
-   - Single group-aware `evade`, capped top-6 `defend:<id>` matching `state.threats`, always-edible `consume:*` at full hunger, `extinguish_self`, `equip_gear`, `aid_heal:<player>`, Decision 2A `recover_corpse`, top-4 dry water exits, and rapid `build_sphere:<n>` reach-sphere batching.
+   - Priority order: `survival > aid > assignment_support > assignment_primary > ambient`; only pure self-preservation options (`hold`, `escape`, `surface`, `reposition`, `retreat`, `extinguish`, `consume`, `equip_gear`) bypass `params.allowed`, while `shoot`, `melee`, `aid_heal`, and `recover_corpse` strictly respect `params.allowed`.
+   - Orthogonal combat/movement options: `reposition` (3–8m in-fight stepping), `retreat` (12–24m full disengage to open sky), pure ranged `shoot:<id>` (never swaps to melee), close-quarters `melee:<id>` with 3D `dy` floor separation, always-edible `consume:*` (including `honey_bottle` poison cure), `extinguish_self`, `equip_gear`, `aid_heal:<player>`, destination-aware `recover_corpse`, top-4 dry water exits, and rapid `build_sphere:<n>` reach-sphere batching.
 3. **Bounded S0 Local Protection (`policy/reflex/reflex.ts`, Decision 1A)**:
-   - `LocalProtectionCoordinator` executes only 3 non-tactical millisecond life-preservation physics reflexes (`FallCushionReflex`, `ImminentImpactBraceReflex` <= 650ms auto-release, `BreathingReflex`), strictly honoring `allowsLocalProtection` with zero movement/route/attack hijacking.
+   - `LocalProtectionCoordinator` executes only 3 non-tactical millisecond life-preservation physics reflexes (`FallCushionReflex`, `ImminentImpactBraceReflex` <= 650ms auto-release filtered strictly to `SHIELD_BLOCKABLE_PROJECTILE_NAMES` excluding splash potions/magic AoE, `BreathingReflex`), strictly honoring `allowsLocalProtection` with zero movement/route/attack hijacking.
 4. **Tier-0 & Tier-1 Skills (`action/skills/`)**:
    - Tier-0 `traversal.ts` (`pillarUp`, zero-damage `safeDescend`, `bridgeGap`, unified multi-threat `planRetreatWaypoint`) and `loadout.ts` (totem-safe offhand hierarchy, enchant-aware scoring).
-   - Tier-1 `combat.ts` (20Hz discrete-tick ballistic lead + anti-FF, 1.5x jump-crits, W-tap sprint-reset, hazard-safe strafe, dynamic 5-tick shield timing, axe avoidance, fireball deflection, companion flank peel) and `survival.ts` (MLG fall save + instant water scoop, fire extinguish with Nether guard, consumables, group evade, batch `recoverCorpse`, `aidTeammate`).
+   - Tier-1 `combat.ts` (`shootHostileBurst` 20Hz move-while-drawing + bounded same-floor micro-peek, `meleeHostileBurst` 1.5x jump-crits, W-tap sprint-reset, lateral splash-potion dodge, blockable-only 5-tick shield timing, axe avoidance, fireball deflection, companion flank peel) and `survival.ts` (MLG fall save + instant water scoop, fire extinguish with Nether guard, WAN-settled consumables, `executeTacticalReposition` / `executeTacticalRetreat`, residual-drop-safe batch `recoverCorpse`, `aidTeammate`).
    - Building decoupling: 0ms `WorldProject` lock release on interrupted unchanged blocks; zero 20s `OptionHistory` tabu on damage-interrupted runs; 1-tick fast placement in `blocks.ts`; generic `arbiter.ts` window cleanup; S2 combat `act()` exempt from 1-tick damage self-cancel.
 
 ## Plan
@@ -44,4 +44,5 @@ Implement pure combat physics & equipment valuation in `knowledge/combat.ts`, ex
 - Combat physics, discrete-tick ballistics & threat/loadout suite: [combat_physics.test.ts](../../bodies/minecraft/tests/combat_physics.test.ts)
 - S0 1A reflexes, death snapshot, keepInventory reconcile, `recover_corpse` & `build_sphere` suite: [survival_recovery.test.ts](../../bodies/minecraft/tests/survival_recovery.test.ts)
 - POMDP boundary gate: [architecture.test.ts](../../bodies/minecraft/tests/architecture.test.ts)
-- Decision rationale: [ADR 0015](../decisions/0015-minecraft-combat-substrate-and-tier0-traversal-loadout.md)
+- Decision rationale: [ADR 0015](../decisions/0015-minecraft-combat-substrate-and-tier0-traversal-loadout.md), [ADR 0032](../decisions/0032-orthogonal-minecraft-combat-primitives-and-survival-boundaries.md)
+- Orthogonal combat regression suite: [orthogonal_combat_primitives.test.ts](../../bodies/minecraft/tests/orthogonal_combat_primitives.test.ts)

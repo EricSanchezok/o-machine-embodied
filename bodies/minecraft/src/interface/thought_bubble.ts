@@ -177,7 +177,11 @@ function translateMinecraftOperation(op: string, hint: string | undefined): Bubb
       if (action === "farm") return { stage: "act", title: "侍弄田垄", detail: "照料农田作物" };
       if (action === "trade") return { stage: "act", title: "讨价还价", detail: "与村民交易" };
       if (action === "station") return { stage: "act", title: "工坊忙碌", detail: "使用功能台" };
-      if (action === "defend" || action === "aid_heal") return { stage: "act", title: "迎敌戒备", detail: "即时战术应对" };
+      if (action === "shoot") return { stage: "act", title: "拉弓狙击", detail: "远程压制目标" };
+      if (action === "melee") return { stage: "act", title: "近身迎敌", detail: "贴身交锋周旋" };
+      if (action === "reposition") return { stage: "act", title: "腾挪换位", detail: "调整有利站位" };
+      if (action === "retreat") return { stage: "act", title: "战略撤离", detail: "脱身拉开距离" };
+      if (action === "aid_heal") return { stage: "act", title: "紧急驰援", detail: "递补给助队友" };
       if (action === "equip_gear" || action === "consume") return { stage: "act", title: "整备行装", detail: "调整装备补给" };
       if (action === "recover_corpse") return { stage: "act", title: "寻回遗物", detail: "清理并收回装备" };
       if (action === "move_to" || action === "mount" || action === "glide" || action === "pearl") {
@@ -290,17 +294,23 @@ export function translateAmbientActivity(
   if (id.includes("mine") || id.includes("dig") || id.includes("tunnel") || id.includes("quarry")) {
     return { stage: "ambient", title: "⛏ 探矿采掘" };
   }
+  if (id.includes("shoot")) {
+    return { stage: "ambient", title: "🏹 拉弓狙击" };
+  }
+  if (id.includes("melee")) {
+    return { stage: "ambient", title: "⚔ 近身迎敌" };
+  }
+  if (id.includes("reposition") || id.includes("strafe")) {
+    return { stage: "ambient", title: "⚡ 腾挪换位" };
+  }
+  if (id.includes("retreat")) {
+    return { stage: "ambient", title: "↺ 战略撤离" };
+  }
   if (
     id.includes("attack") ||
     id.includes("fight") ||
     id.includes("kite") ||
-    id.includes("defend") ||
-    id.includes("retreat") ||
-    id.includes("evade") ||
-    id.includes("shield") ||
-    id.includes("shoot") ||
-    id.includes("strafe") ||
-    id.includes("reposition")
+    id.includes("shield")
   ) {
     return { stage: "ambient", title: "⚔ 临阵周旋" };
   }

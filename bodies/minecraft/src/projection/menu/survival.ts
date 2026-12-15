@@ -9,7 +9,7 @@ import { formatHealthValue } from "../../shared/mineflayer_ext.js";
 import { coordinate, makeTopic, type MenuBuilderContext } from "./context.js";
 
 export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
-  const { view, params, allowed, hasDanger, topics, available, add, act, move } = ctx;
+  const { view, params, destination, allowed, hasDanger, topics, available, add, act, move } = ctx;
 
   add("rest", "hold_position", "Stay here and observe. Leave others room.", { kind: "hold" });
   if (view.hazards.includes("in_lava")) {
@@ -151,6 +151,16 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       "survival",
     );
   }
+  if (available("honey_bottle") > 0 && view.activeEffects.some((e) => e.name === "poison")) {
+    act(
+      "consume:honey_bottle",
+      "Drink honey_bottle to cure poison and restore hunger (preserves positive buffs)",
+      { action: "consume", target: "honey_bottle" },
+      undefined,
+      true,
+      "survival",
+    );
+  }
   if (available("milk_bucket") > 0 && view.hasNegativeEffect) {
     const urgentMilk = view.activeEffects.some((e) => e.name === "poison" || e.name === "wither");
     act(
@@ -162,12 +172,24 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       "survival",
     );
   }
-  // High-priority corpse recovery after death when gear actually dropped.
+  // Corpse recovery is a deliberate tactical action (respects `params.allowed` and never hijacks
+  // an unrelated travel `destination` such as heading home to a warehouse).
+  const destinationConflictsWithCorpse = Boolean(
+    destination &&
+      view.lastDeath &&
+      !allowed?.has("recover_corpse") &&
+      Math.hypot(
+        destination.x - view.lastDeath.pos.x,
+        destination.y - view.lastDeath.pos.y,
+        destination.z - view.lastDeath.pos.z,
+      ) > 16,
+  );
   if (
     view.lastDeath &&
     !view.lastDeath.recovered &&
     view.lastDeath.missing_items_count > 0 &&
-    view.lastDeath.distance_m !== null
+    view.lastDeath.distance_m !== null &&
+    !destinationConflictsWithCorpse
   ) {
     const deathCoord = coordinate(view.lastDeath.pos);
     const etaLabel =
@@ -178,7 +200,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       { action: "recover_corpse", pos: view.lastDeath.pos },
       { ref: null, pos: view.lastDeath.pos },
       false,
-      "aid",
+      "assignment_primary",
     );
   }
   if (view.window) {

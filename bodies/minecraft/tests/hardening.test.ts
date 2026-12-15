@@ -174,9 +174,12 @@ describe("hardening regressions", () => {
       },
     });
 
-    // Survival actions survive restrictive `allowed`, and food falls back from reserved cooked_beef -> bread!
-    expect(menu.actions.has("evade")).toBe(true);
-    expect(menu.actions.has("defend:42")).toBe(true);
+    // Pure self-preservation actions survive restrictive `allowed`, offensive combat respects `allowed`,
+    // and food falls back from reserved cooked_beef -> bread!
+    expect(menu.actions.has("reposition")).toBe(true);
+    expect(menu.actions.has("retreat")).toBe(true);
+    expect(menu.actions.has("melee:42")).toBe(false);
+    expect(menu.actions.has("shoot:42")).toBe(false);
     expect(menu.actions.has("eat:cooked_beef")).toBe(false);
     expect(menu.actions.has("eat:bread")).toBe(true);
     expect(menu.options.find((o) => o.id === "eat:bread")?.interruptible).toBe(false);
@@ -200,10 +203,13 @@ describe("hardening regressions", () => {
     const history = new OptionHistory();
     history.recordOutcome("escape_lava", false, "blocked", 1, 100);
     history.recordOutcome("escape_lava", false, "blocked", 1, 200);
-    history.recordOutcome("evade:42", false, "blocked", 1, 100);
-    history.recordOutcome("evade:42", false, "blocked", 1, 200);
+    history.recordOutcome("reposition", false, "blocked", 1, 100);
+    history.recordOutcome("reposition", false, "blocked", 1, 200);
+    history.recordOutcome("retreat", false, "blocked", 1, 100);
+    history.recordOutcome("retreat", false, "blocked", 1, 200);
     expect(history.isTabu("escape_lava", 250)).toBe(false);
-    expect(history.isTabu("evade:42", 250)).toBe(false);
+    expect(history.isTabu("reposition", 250)).toBe(false);
+    expect(history.isTabu("retreat", 250)).toBe(false);
   });
 
   it("exposes open GUI window slots when allowed includes 'window' while keeping unapproved popups safe", () => {

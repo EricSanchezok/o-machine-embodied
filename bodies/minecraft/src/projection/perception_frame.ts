@@ -194,6 +194,8 @@ function formatWorldSnapshotToFrame(
           .join(", ")}`
       : "no players nearby";
 
+  const formatHostileElevation = (dy: number): string =>
+    dy >= 2 ? `, +${dy}m upstairs` : dy <= -2 ? `, ${dy}m below` : "";
   const exposedHostiles = view.hostiles.filter((h) => h.access === "open_path" || h.access === "direct_los");
   const uncertain = view.hostiles.filter((h) => h.access === "unknown");
   const barrierHostiles = view.hostiles.filter((h) => h.access === "blocked_by_barrier");
@@ -203,21 +205,22 @@ function formatWorldSnapshotToFrame(
           .slice(0, 3)
           .map(
             (hostile) =>
-              `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m(${hostile.access})`,
+              `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m(${hostile.access}${formatHostileElevation(hostile.height_diff)})`,
           )
           .join(", ")}${barrierHostiles.length > 0 ? ` (+${barrierHostiles.length} behind_barrier)` : ""}`
       : barrierHostiles.length > 0
         ? `behind_barrier: ${barrierHostiles
             .slice(0, 3)
             .map(
-              (hostile) => `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m`,
+              (hostile) =>
+                `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m${formatHostileElevation(hostile.height_diff)}`,
             )
             .join(", ")} (no exposed hostiles)`
         : "no hostiles";
 
   const hostileBrief = uncertain.length
     ? [confirmedBrief === "no hostiles" ? "" : confirmedBrief,
-        "access unknown: " + uncertain.slice(0, 3).map(h => h.name + "@" + h.distance.toFixed(1) + "m").join(", ")]
+        "access unknown: " + uncertain.slice(0, 3).map(h => h.name + "@" + h.distance.toFixed(1) + "m" + formatHostileElevation(h.height_diff)).join(", ")]
         .filter(Boolean).join(" · ")
     : confirmedBrief;
   const topInventory = Object.entries(view.inventoryCounts)
@@ -230,9 +233,24 @@ function formatWorldSnapshotToFrame(
   const activeSummaryHazards = view.hazards.filter((h) => h !== "dark_area_needs_torch");
   const hazardBrief =
     activeSummaryHazards.length > 0 ? ` | HAZARDS: ${activeSummaryHazards.join(",")}` : "";
+  const minArmorPct = view.armorDetail.reduce(
+    (min, piece) =>
+      typeof piece.durability_pct === "number" ? Math.min(min, piece.durability_pct) : min,
+    100,
+  );
+  const armorBrief =
+    view.armorEquipped.length === 0
+      ? " armor=none"
+      : minArmorPct <= 40
+        ? ` armor=low(${minArmorPct}%)`
+        : "";
+  const effectBrief =
+    view.activeEffects.length > 0
+      ? ` effects=${view.activeEffects.map((e) => e.name).join(",")}`
+      : "";
 
   const summaryText = metadata.redactor.scrub(
-    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20 light=${view.lightLevel} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
+    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20 light=${view.lightLevel}${armorBrief}${effectBrief} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
   );
 
   const landmarks = view.landmarks.slice(0, 8).map((landmark) => ({
@@ -614,10 +632,12 @@ export function projectThreats(
       z: Number(hostile.pos.z.toFixed(1)),
     },
     distance_m: Number(hostile.distance.toFixed(1)),
+    dy: hostile.height_diff,
     relative_dir: hostile.relative_dir,
     has_los: hostile.has_los,
     access: hostile.access,
     is_ranged: hostile.is_ranged,
+    ...(hostile.magic_splash ? { magic_splash: true } : {}),
     is_neutral: hostile.is_neutral,
     ...(hostile.is_provoked ? { is_provoked: true } : {}),
     ...(hostile.is_swelling ? { is_swelling: true, swell_elapsed_ms: hostile.swell_elapsed_ms } : {}),

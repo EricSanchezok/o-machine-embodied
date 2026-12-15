@@ -1,26 +1,30 @@
 /**
- * Tier-1 Substrate A Skill (`action/skills/combat.ts`) — High-precision 20Hz Java 1.21.4 melee
- * and ranged combat engine with discrete-tick moving-target ballistics, anti-friendly-fire,
- * 1.5x jump-crits, W-tap sprint-reset knockback, hazard-safe strafing, dynamic 5-tick shield
- * timing, axe shield-disable avoidance, fireball deflection, and 3A companion flank peeling.
+ * Tier-1 Substrate A Skill (`action/skills/combat/combat.ts`) — Close-quarters melee combat
+ * engine (`meleeHostileBurst`) and shared 20Hz combat footwork / hazard helpers.
+ *
+ * Design invariants:
+ * - `meleeHostileBurst` is STRICTLY close-quarters melee: 1.5x jump-crits, W-tap sprint-reset
+ *   knockback, shield-blockable-only timing (`SHIELD_BLOCKABLE_PROJECTILE_NAMES` — never raising
+ *   shields against unblockable witch splash potions), potion-cloud lateral dodging, axe avoidance,
+ *   and fireball deflect.
+ * - Pure ranged shooting lives cleanly in sibling `action/skills/combat/ranged.ts`.
  *
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or choose when
- * to fight vs flee (`policy/*`).
+ * to shoot vs melee vs retreat (`policy/*`).
  */
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import {
   CREEPER_DEFUSE_DISTANCE,
   getMobCombatProfile,
   getWeaponAttackCooldownMs,
-  solveBallisticLead,
+  predictProjectileImpact,
   type MobCombatProfile,
 } from "../../../knowledge/combat.js";
-import { readSight } from "../../../observation/read/sight.js";
+import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
 import {
   assessCurrentFooting,
   countAdjacentDropEdges,
@@ -34,10 +38,9 @@ import { findIncomingProjectiles, findNearestHostiles } from "../../../observati
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { getPathfinderEx } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
-import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
+import { aimImmediate } from "../../kinematics.js";
 import {
   equipBestMeleeWeapon,
-  equipBestRangedWeapon,
   syncCombatEquipment,
 } from "../primitives/loadout.js";
 import { buildDoorAwareMovements } from "../primitives/navigation.js";
@@ -55,7 +58,7 @@ export interface CombatEffectCallbacks {
   ) => void;
 }
 
-function getNearbySwellingCreeper(
+export function getNearbySwellingCreeper(
   bot: Bot,
   store?: ObservationStore,
   radius = 4.8,
@@ -83,18 +86,37 @@ function getNearbySwellingCreeper(
   return nearest;
 }
 
-function isAllyBlockingArc(bot: Bot, samples: readonly { x: number; y: number; z: number }[]): boolean {
-  for (const [username, player] of Object.entries(bot.players ?? {})) {
-    if (username === bot.username || !player.entity) continue;
-    const pos = player.entity.position;
-    for (const pt of samples) {
-      const horiz = Math.hypot(pt.x - pos.x, pt.z - pos.z);
-      if (horiz <= 0.85 && pt.y >= pos.y - 0.1 && pt.y <= pos.y + 2.0) {
-        return true;
-      }
+/**
+ * Collects predicted impact points of incoming unblockable projectiles (`potion`, `dragon_fireball`,
+ * `wither_skull`) and live lingering `area_effect_cloud` entities so 20Hz footwork sidesteps them
+ * cleanly instead of futilely raising a shield.
+ */
+export function findUnblockableHazardPoints(bot: Bot, store?: ObservationStore): Vec3[] {
+  if (!bot.entity) return [];
+  const points: Vec3[] = [];
+  const selfPos = bot.entity.position;
+  const incoming = findIncomingProjectiles(bot, store, 18);
+  for (const proj of incoming) {
+    if (proj.target !== "self" || isShieldBlockableProjectile(proj.name) || proj.eta_ms > 1_000) {
+      continue;
+    }
+    const pred = predictProjectileImpact({
+      projectileName: proj.name,
+      pos: proj.pos,
+      vel: proj.vel,
+      targetPos: selfPos,
+      targetHeight: bot.entity.height ?? 1.8,
+      targetRadius: 1.5,
+    });
+    points.push(new Vec3(pred.impactPoint.x, pred.impactPoint.y, pred.impactPoint.z));
+  }
+  for (const entity of Object.values(bot.entities ?? {})) {
+    if (!entity || !entity.isValid || entity.name !== "area_effect_cloud") continue;
+    if (entity.position.distanceTo(selfPos) <= 7.5) {
+      points.push(entity.position.clone());
     }
   }
-  return false;
+  return points;
 }
 
 function isAllyInMeleeCone(bot: Bot, targetPos: Vec3): boolean {
@@ -115,19 +137,6 @@ function isAllyInMeleeCone(bot: Bot, targetPos: Vec3): boolean {
     if (perpSq < 0.55 * 0.55) return true;
   }
   return false;
-}
-
-function isArcTerrainClear(bot: Bot, samples: readonly { x: number; y: number; z: number }[]): boolean {
-  // Check interior trajectory sample points with a ±0.16 vertical clearance margin matching
-  // Java 1.21.4 arrow hitbox height so shots never repeatedly clip stone ledge lips.
-  for (let i = 0; i < samples.length - 1; i++) {
-    const pt = samples[i]!;
-    for (const dy of [0, -0.16, 0.16]) {
-      const blk = bot.blockAt(new Vec3(Math.floor(pt.x), Math.floor(pt.y + dy), Math.floor(pt.z)));
-      if (blk && blk.boundingBox === "block") return false;
-    }
-  }
-  return true;
 }
 
 function eyeToHitboxDistance(bot: Bot, target: NonNullable<Bot["entities"][number]>): number {
@@ -186,13 +195,19 @@ function findPointBlankMeleeAmbush(
  * Projects a target adjacent 3D cell onto Mineflayer's facing-relative WASD + jump controls so
  * the bot kites, steps up ledges, and avoids cliffs/pits/surrounds while keeping aim locked.
  */
-function applyRelativeFootworkControls(bot: Bot, stepCell: Vec3, stayInPlace: boolean): void {
+export function applyRelativeFootworkControls(
+  bot: Bot,
+  stepCell: Vec3,
+  stayInPlace: boolean,
+  allowSprint = true,
+): void {
   if (!bot.entity || stayInPlace) {
     bot.setControlState("forward", false);
     bot.setControlState("back", false);
     bot.setControlState("left", false);
     bot.setControlState("right", false);
     bot.setControlState("jump", false);
+    if (!allowSprint) bot.setControlState("sprint", false);
     return;
   }
   const pos = bot.entity.position;
@@ -205,6 +220,7 @@ function applyRelativeFootworkControls(bot: Bot, stepCell: Vec3, stayInPlace: bo
     bot.setControlState("left", false);
     bot.setControlState("right", false);
     bot.setControlState("jump", stepCell.y > Math.floor(pos.y));
+    if (!allowSprint) bot.setControlState("sprint", false);
     return;
   }
   const yaw = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : 0;
@@ -220,15 +236,15 @@ function applyRelativeFootworkControls(bot: Bot, stepCell: Vec3, stayInPlace: bo
   bot.setControlState("right", rightProj > 0.28);
   bot.setControlState("left", rightProj < -0.28);
   bot.setControlState("jump", stepCell.y > Math.floor(pos.y));
-  bot.setControlState("sprint", fwdProj > 0.55 && (bot.food ?? 20) > 6);
+  bot.setControlState("sprint", allowSprint && fwdProj > 0.55 && (bot.food ?? 20) > 6);
 }
 
 /**
- * Executes a short, interruptible, 20Hz local combat burst against `entityId`.
- * Runs under S1/S2 authorization with zero network RTT inside the burst for frame-exact crits,
- * W-tap knockback, ballistic lead shooting, dynamic shield timing, and companion flank cover.
+ * Close-quarters melee combat primitive (`melee`): executes a bounded 20Hz local combat burst
+ * against `entityId` with 1.5x jump-crits, W-tap sprint-reset knockback, blockable-only shield
+ * timing, lateral splash-potion dodging, fireball deflection, and anti-pit EQS footwork.
  */
-export async function engageHostileBurst(
+export async function meleeHostileBurst(
   bot: Bot,
   options: {
     entityId: number;
@@ -274,177 +290,13 @@ export async function engageHostileBurst(
     );
   const profile = getMobCombatProfile(mobName, entityHoldsAxe);
 
-  // 3. Programmatic-precision ranged combat (exact 1.21.4 discrete-tick ballistic lead + anti-FF).
-  const initialDistance = targetEntity.position.distanceTo(bot.entity.position);
-  const targetFarBelow = bot.entity.position.y - targetEntity.position.y >= 2.5;
-  const targetElevated = targetEntity.position.y - bot.entity.position.y >= 1.8;
-  const activeRangedCrossfire =
-    !profile.isAerial &&
-    !profile.hitAndRunFuse &&
-    !profile.axeBreaksShield &&
-    !targetElevated &&
-    initialDistance < 13.5 &&
-    findNearestHostiles(bot, 18, store).filter(
-      (h) => (!h.is_neutral || h.is_provoked) && h.is_ranged && h.has_los,
-    ).length >= 2;
-  const canTryRanged =
-    profile.allowArrows &&
-    !activeRangedCrossfire &&
-    ((profile.preferRanged && initialDistance >= profile.rangedMinDist && initialDistance <= profile.rangedMaxDist) ||
-      (targetFarBelow && initialDistance >= 4.0 && initialDistance <= 26) ||
-      (initialDistance >= 8.5 && initialDistance <= 26));
-
-  if (canTryRanged && !getNearbySwellingCreeper(bot, store, 4.8)) {
-    const rangedWeapon = await equipBestRangedWeapon(bot, isCancelled);
-    if (rangedWeapon && !isCancelled() && bot.entity) {
-      const solveClearShot = (ent: NonNullable<Bot["entities"][number]>) => {
-        const eye = bot.entity.position.offset(0, 1.62, 0);
-        const sol = solveBallisticLead({
-          shooterEye: eye,
-          targetPos: ent.position,
-          targetHeight: ent.height ?? 1.8,
-          targetVel: ent.velocity,
-          weapon: rangedWeapon.name,
-          leadDamping: profile.isAerial ? 0.55 : 1.0,
-        });
-        const ok =
-          sol !== null &&
-          sol.missDistance < 0.75 &&
-          !isAllyBlockingArc(bot, sol.arcSamples) &&
-          isArcTerrainClear(bot, sol.arcSamples) &&
-          readSight(bot, ent.position.offset(0, (ent.height ?? 1.8) * 0.55, 0), false)
-            .collision_blocked !== true;
-        return ok ? sol : null;
-      };
-
-      let initialSolution = solveClearShot(targetEntity);
-
-      // If trapped under a low overhang/pit blocking our bow arc against an aerial or elevated mob,
-      // step out to open sky/clear LOS first instead of slamming a sword into stone walls!
-      if (
-        !initialSolution &&
-        (profile.isAerial || targetEntity.position.y - bot.entity.position.y >= 2.0) &&
-        !findPointBlankMeleeAmbush(bot, entityId, store)
-      ) {
-        const footing = assessCurrentFooting(bot, bot.entity.position, findNearestHostiles(bot, 18, store));
-        if (footing.isPitOrPocket || footing.overhead === "low_overhang") {
-          const movedOut = await repositionTactically(bot, {
-            store,
-            goalMode: "ranged_los",
-            primaryTargetPos: targetEntity.position.offset(0, (targetEntity.height ?? 1.8) * 0.55, 0),
-            timeoutMs: 1_250,
-            isCancelled,
-            markProgress: callbacks?.markProgress,
-          });
-          if (movedOut.ok && !isCancelled() && bot.entity) {
-            const refreshed = bot.entities[entityId];
-            if (refreshed && refreshed.isValid) {
-              initialSolution = solveClearShot(refreshed);
-            }
-          }
-        }
-      }
-
-      if (initialSolution && !isCancelled() && bot.entity) {
-        await aimAnglesImmediate(bot, initialSolution.yaw, initialSolution.pitch);
-        if (isCancelled() || !bot.entity) return false;
-
-        let released = false;
-        let abortToMelee = false;
-        const drawDurationMs = rangedWeapon.name === "crossbow" ? 1_260 : 1_020;
-        bot.activateItem();
-        try {
-          const drawDeadline = Date.now() + drawDurationMs;
-          while (!isCancelled() && Date.now() < drawDeadline && bot.entity) {
-            // Abort bow cleanly & fall through to melee/defuse if a creeper or rear melee ambush closes in!
-            if (
-              getNearbySwellingCreeper(bot, store, 4.4) ||
-              findPointBlankMeleeAmbush(bot, entityId, store)
-            ) {
-              abortToMelee = true;
-              break;
-            }
-            const liveProj = findIncomingProjectiles(bot, store, 16).find(
-              (p) => p.target === "self" && p.eta_ms <= 320,
-            );
-            if (
-              liveProj &&
-              bot.inventory.slots[45]?.name === "shield" &&
-              (store?.combat.getItemCooldownRemainingMs("shield") ?? 0) === 0
-            ) {
-              abortToMelee = true;
-              break;
-            }
-            // Continuously track moving target while drawing.
-            const tracked = bot.entities[entityId];
-            if (tracked && tracked.isValid) {
-              const stepSol = solveBallisticLead({
-                shooterEye: bot.entity.position.offset(0, 1.62, 0),
-                targetPos: tracked.position,
-                targetHeight: tracked.height ?? 1.8,
-                targetVel: tracked.velocity,
-                weapon: rangedWeapon.name,
-                leadDamping: profile.isAerial ? 0.55 : 1.0,
-              });
-              if (stepSol) await aimAnglesImmediate(bot, stepSol.yaw, stepSol.pitch);
-            }
-            await delay(50);
-          }
-          if (isCancelled() || !bot.entity) return false;
-
-          if (!abortToMelee) {
-            const liveTarget = bot.entities[entityId];
-            if (!liveTarget || !liveTarget.isValid) return true;
-            const finalSol =
-              solveBallisticLead({
-                shooterEye: bot.entity.position.offset(0, 1.62, 0),
-                targetPos: liveTarget.position,
-                targetHeight: liveTarget.height ?? 1.8,
-                targetVel: liveTarget.velocity,
-                weapon: rangedWeapon.name,
-                leadDamping: profile.isAerial ? 0.55 : 1.0,
-              }) ?? initialSolution;
-
-            if (isAllyBlockingArc(bot, finalSol.arcSamples)) {
-              abortToMelee = true; // Hold fire rather than hitting a teammate; fall through to flank melee!
-            } else {
-              await aimAnglesImmediate(bot, finalSol.yaw, finalSol.pitch);
-              await waitOnePhysicsTick(bot);
-              if (isCancelled() || !bot.entity) return false;
-
-              bot.deactivateItem();
-              released = true;
-              callbacks?.markProgress?.();
-              callbacks?.onArrowShot?.(
-                {
-                  x: bot.entity.position.x,
-                  y: bot.entity.position.y + 1.52,
-                  z: bot.entity.position.z,
-                },
-                finalSol.predictedTargetPos,
-              );
-              return true;
-            }
-          }
-        } finally {
-          if (!released) {
-            try {
-              bot.deactivateItem();
-            } catch {
-              // Ignore bow cancel errors.
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // 4. Equip optimal melee weapon for this specific mob (Sharpness / Smite / BoA aware).
+  // 3. Equip optimal melee weapon for this specific mob (Sharpness / Smite / BoA aware).
   const bestMelee = await equipBestMeleeWeapon(bot, isCancelled, mobName);
   if (isCancelled() || !bot.entity) return false;
 
-  // 5. If genuinely stranded on a narrow high perch (<=2 exits, e.g. a 1x1 scaffold pillar)
+  // 4. If genuinely stranded on a narrow high perch (<=2 exits, e.g. a 1x1 scaffold pillar)
   //    >3 blocks above the target, descend safely first; NEVER jump off open high ground into ravines!
+  const initialDistance = targetEntity.position.distanceTo(bot.entity.position);
   if (
     bot.entity.position.y - targetEntity.position.y > 3.2 &&
     initialDistance < 10 &&
@@ -527,7 +379,7 @@ export async function engageHostileBurst(
 
   const startDist = targetEntity.position.distanceTo(bot.entity.position);
   let minDistReached = startDist;
-  const burstDeadlineMs = Date.now() + 2_800;
+  const burstDeadlineMs = Date.now() + 2_600;
   try {
     while (!isCancelled() && Date.now() < burstDeadlineMs && bot.entity) {
       const nowMs = Date.now();
@@ -576,7 +428,6 @@ export async function engageHostileBurst(
           canUseShieldNow() &&
           (swellingCreeper.swellElapsedMs >= 700 || swellingCreeper.distance <= 2.8)
         ) {
-          // Point-blank / blast-zone imminent explosion: 1-tick face creeper + raise shield (100% blast block!).
           clearFollowGoal();
           clearManualFootwork();
           bot.setControlState("sprint", false);
@@ -587,13 +438,12 @@ export async function engageHostileBurst(
           await delay(50);
           continue;
         }
-        // Otherwise: 3D EQS sprint-peel past 7.4m (avoiding cliffs/pits!) to reset the 30-tick fuse!
         setShield(false);
         const retreat = evaluateTacticalPositions(
           bot,
           bot.entity.position,
           [{ pos: swellingCreeper.entity.position, name: "creeper", is_swelling: true }],
-          { goalMode: "evade", desiredDistance: CREEPER_DEFUSE_DISTANCE + 2, maxDropDown: 2, maxResults: 1 },
+          { goalMode: "reposition", desiredDistance: CREEPER_DEFUSE_DISTANCE + 2, maxDropDown: 2, maxResults: 1 },
         )[0]?.pos;
         applyRelativeFootworkControls(bot, bot.entity.position.floored(), true);
         bot.setControlState("sprint", true);
@@ -621,9 +471,8 @@ export async function engageHostileBurst(
       const elapsedSinceAttack = nowMs - lastAttackAtMs;
       const remainingCooldownMs = Math.max(0, attackCooldownMs - elapsedSinceAttack);
 
-      // B. Unified Shield-Weave: block imminent ranged releases (only close <=5.5m & late draw
-      //    >=950ms so we sprint-close on distant archers while exact `inboundProj` + S0 brace catch
-      //    arrows in flight without freezing!), diving phantoms, AND close non-axe melee swings.
+      // B. Unified Shield-Weave: strictly block shield-blockable projectiles (NEVER witch potions!),
+      //    imminent ranged draws, diving phantoms, and close non-axe melee swings.
       const meta = store?.combat.getEntityCombatMeta(activeEntityId);
       const mobDrawingShot = Boolean(
         activeProfile.shieldAgainstAttacks &&
@@ -635,8 +484,8 @@ export async function engageHostileBurst(
               meta.handActiveSinceMs &&
               nowMs - meta.handActiveSinceMs >= 950)),
       );
-      const inboundProj = findIncomingProjectiles(bot, store, 18).find(
-        (p) => p.target === "self" && p.eta_ms <= 520,
+      const inboundBlockableProj = findIncomingProjectiles(bot, store, 18).find(
+        (p) => p.target === "self" && p.eta_ms <= 520 && isShieldBlockableProjectile(p.name),
       );
       const divingPhantom = isPhantomDivingClose(bot, liveEntity);
       const meleeCooldownWeave =
@@ -650,12 +499,12 @@ export async function engageHostileBurst(
       if (
         canUseShieldNow() &&
         !nearbyAxeBreaker &&
-        (mobDrawingShot || inboundProj || divingPhantom || meleeCooldownWeave)
+        (mobDrawingShot || inboundBlockableProj || divingPhantom || meleeCooldownWeave)
       ) {
         clearFollowGoal();
         clearManualFootwork();
         bot.setControlState("sprint", false);
-        await aimImmediate(bot, inboundProj ? inboundProj.pos : aimTarget);
+        await aimImmediate(bot, inboundBlockableProj ? inboundBlockableProj.pos : aimTarget);
         setShield(true);
         engagedAnyAction = true;
         callbacks?.markProgress?.();
@@ -679,6 +528,7 @@ export async function engageHostileBurst(
             primaryTargetPos: liveEntity.position,
             allThreats: hostilesToTacticalThreats(nearbyHostiles),
             allyPositions: nearestCompanion?.entity ? [nearestCompanion.entity.position] : [],
+            avoidImpactPoints: findUnblockableHazardPoints(bot, store),
             mode: "kite",
           });
           manualFootworkActive = true;
@@ -696,7 +546,6 @@ export async function engageHostileBurst(
           !nearestCompanion;
 
         if (canJumpCrit) {
-          // True Java 1.21.4 1.5x Critical Hit: disable sprint, jump, strike on downward falling frame!
           bot.setControlState("sprint", false);
           bot.setControlState("jump", true);
           const apexDeadline = Date.now() + 340;
@@ -706,7 +555,6 @@ export async function engageHostileBurst(
           }
           bot.setControlState("jump", false);
         } else {
-          // W-Tap Sprint-Reset Knockback: fresh sprint pulse triggers full knockback!
           bot.setControlState("sprint", true);
         }
 
@@ -729,17 +577,15 @@ export async function engageHostileBurst(
           callbacks?.markProgress?.();
           callbacks?.onCombatSwing?.({ x: freshAim.x, y: freshAim.y, z: freshAim.z });
 
-          // W-tap reset right after sprint hit so next hit deals full sprint knockback too.
           if (!canJumpCrit) {
             bot.setControlState("sprint", false);
           }
-          // Hit-and-run creepers: immediately back off >7m via 3D EQS after knocking them back!
           if (activeProfile.hitAndRunFuse) {
             const retreat = evaluateTacticalPositions(
               bot,
               bot.entity.position,
               [{ pos: freshTarget.position, name: "creeper", is_swelling: true }],
-              { goalMode: "evade", desiredDistance: CREEPER_DEFUSE_DISTANCE + 1.5, maxDropDown: 2, maxResults: 1 },
+              { goalMode: "reposition", desiredDistance: CREEPER_DEFUSE_DISTANCE + 1.5, maxDropDown: 2, maxResults: 1 },
             )[0]?.pos;
             if (retreat) {
               followGoalActive = false;
@@ -751,19 +597,21 @@ export async function engageHostileBurst(
           }
         }
       } else if (hitboxDist <= 5.2 && hasDirectMeleeLos && !activeProfile.isAerial) {
-        // D1. Close-quarters 20Hz EQS Footwork: anti-pit kiting, high-ground control & anti-surround!
-        //     Only engages when direct LOS is clear; if a doorway jamb, wall corner, or pillar
-        //     obstructs the target, D2's A* pathfinder routes cleanly around the obstacle first.
+        // D1. Close-quarters 20Hz EQS Footwork: anti-pit kiting, high-ground control, anti-surround,
+        //     and lateral splash-potion dodging!
         clearFollowGoal();
         await aimImmediate(bot, aimTarget);
         if (!cachedStep || nowMs - lastFootworkEvalMs >= 150) {
           lastFootworkEvalMs = nowMs;
-          // Never kite backwards away from a ranged archer once inside 5.2m melee-closing range;
-          // press decisively to finish the archer instead of letting it backpedal and shoot!
-          const isCloseGroundArcher =
-            activeProfile.preferRanged && !activeProfile.hitAndRunFuse && !activeProfile.axeBreaksShield;
+          // Press decisively ONLY against single shield-blockable archers (skeleton/pillager),
+          // NEVER against splash-potion witches (`shieldAgainstAttacks === false`)!
+          const isCloseBlockableArcher =
+            activeProfile.preferRanged &&
+            activeProfile.shieldAgainstAttacks &&
+            !activeProfile.hitAndRunFuse &&
+            !activeProfile.axeBreaksShield;
           const footMode =
-            !isCloseGroundArcher &&
+            !isCloseBlockableArcher &&
             (closeHostilesCount >= 2 || (bot.health ?? 20) <= 15 || activeProfile.dangerWeight >= 1.7)
               ? "kite"
               : "press";
@@ -771,6 +619,7 @@ export async function engageHostileBurst(
             primaryTargetPos: liveEntity.position,
             allThreats: hostilesToTacticalThreats(nearbyHostiles),
             allyPositions: nearestCompanion?.entity ? [nearestCompanion.entity.position] : [],
+            avoidImpactPoints: findUnblockableHazardPoints(bot, store),
             mode: footMode,
             preferHighGround: true,
           });
@@ -778,8 +627,7 @@ export async function engageHostileBurst(
         manualFootworkActive = true;
         applyRelativeFootworkControls(bot, cachedStep.cell, cachedStep.stayInPlace);
       } else {
-        // D2. Long-range pursuit (>5.2m) or aerial mob positioning: clear manual footwork ONCE
-        //     on transition so pathfinder's own forward/jump steering is NEVER wiped every 50ms!
+        // D2. Pursuit (>5.2m) or obstructed doorway approach.
         ensureFollowGoal(liveEntity);
         const nearDropEdge = countAdjacentDropEdges(bot, bot.entity.position.floored()) > 0;
         bot.setControlState("sprint", !nearDropEdge && (bot.food ?? 20) > 6);
@@ -800,6 +648,7 @@ export async function engageHostileBurst(
                 store,
                 goalMode: activeProfile.isAerial ? "ranged_los" : "high_ground",
                 primaryTargetPos: aimTarget,
+                avoidImpactPoints: findUnblockableHazardPoints(bot, store),
                 timeoutMs: 1_200,
                 isCancelled,
                 markProgress: callbacks?.markProgress,

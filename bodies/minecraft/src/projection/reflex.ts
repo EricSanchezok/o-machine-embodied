@@ -5,7 +5,7 @@ import {
   getFallCushionPriority,
   predictProjectileImpact,
 } from "../knowledge/combat.js";
-import { PROJECTILE_ENTITY_NAMES } from "../knowledge/entities.js";
+import { SHIELD_BLOCKABLE_PROJECTILE_NAMES } from "../knowledge/entities.js";
 import type { readBodyVolume, readBreathing } from "../observation/read/self.js";
 import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
 import type { ObservationStore } from "../observation/record/store.js";
@@ -238,9 +238,11 @@ export function projectImminentImpactBraceInput(
     }
   }
 
-  // 2. Check airborne projectiles directly intersecting bot hitbox within 350ms.
+  // 2. Check shield-blockable airborne projectiles directly intersecting bot hitbox within 350ms.
+  //    Never raise a shield for unblockable magic AoE (`potion`, `dragon_fireball`, `wither_skull`),
+  //    which deals full damage through shields while cutting movement speed to 30%.
   for (const other of Object.values(bot.entities ?? {})) {
-    if (!other || !other.name || !PROJECTILE_ENTITY_NAMES.has(other.name)) continue;
+    if (!other || !other.name || !SHIELD_BLOCKABLE_PROJECTILE_NAMES.has(other.name)) continue;
     if (store.combat.getEntityCombatMeta(other.id)?.arrowInGround) continue;
     const vel = other.velocity;
     if (!vel || Math.hypot(vel.x, vel.y, vel.z) < 0.2) continue;

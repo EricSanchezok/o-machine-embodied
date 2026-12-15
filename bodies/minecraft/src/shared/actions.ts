@@ -5,7 +5,7 @@ import type { Vec3 } from "vec3";
  * - `"ok"`: action completed its goal.
  * - `"benign"`: already satisfied, target naturally gone (picked up / despawned), or cleanly interrupted.
  * - `"transient"`: single-tick physical miss handled locally by System-1 (aerial mob out of reach,
- *   single detour, momentary evade miss, unpickable drop marked unreachable); repeated hits still escalate via stall.
+ *   single detour, momentary reposition miss, unpickable drop marked unreachable); repeated hits still escalate via stall.
  * - `"blocked"`: genuine actionable obstruction warranting `topics.blocked` escalation to the Brain.
  */
 export type ActionOutcomeDisposition = "ok" | "benign" | "transient" | "blocked";
@@ -192,12 +192,45 @@ export const ATOMIC_ACTION_SPEC = {
     dialogueGated: false,
     survivalAlways: false,
   },
-  defend: {
+  shoot: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 10,
+  },
+  melee: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 12,
+  },
+  aid_heal: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 14,
+  },
+  recover_corpse: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 16,
+  },
+  reposition: {
     nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: true,
-    directiveAllowedRank: 10,
+  },
+  retreat: {
+    nonLocking: true,
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: true,
   },
   extinguish: {
     nonLocking: true,
@@ -212,18 +245,6 @@ export const ATOMIC_ACTION_SPEC = {
     survivalAlways: true,
   },
   equip_gear: {
-    nonLocking: true,
-    cancelOnDamage: false,
-    dialogueGated: false,
-    survivalAlways: true,
-  },
-  recover_corpse: {
-    nonLocking: true,
-    cancelOnDamage: false,
-    dialogueGated: false,
-    survivalAlways: true,
-  },
-  aid_heal: {
     nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
@@ -277,12 +298,11 @@ export const DIRECTIVE_ALLOWED_VERBS: readonly string[] = [
   ),
 ];
 
-/** All survival/safety verbs exempt from `params.allowed` stripping in `projection/menu/`. */
+/** All pure self-preservation verbs exempt from `params.allowed` stripping in `projection/menu/`. */
 export const SURVIVAL_ACTION_VERBS: ReadonlySet<string> = new Set([
   "hold",
   "escape",
   "surface",
-  "evade",
   "exit",
   ...ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].survivalAlways),
 ]);
@@ -296,9 +316,12 @@ export type OptionPriorityTier =
   | "ambient";
 
 /**
- * Single-source survival & immediate-aid option classifier shared across projection, option
+ * Single-source pure self-preservation option classifier shared across projection, option
  * history, and arbiter gating so critical survival verbs are never stripped by `params.allowed`,
  * suppressed during active building, or blocked by failed-option tabu.
+ *
+ * Offensive combat (`shoot:*`, `melee:*`), teammate aid (`aid_heal:*`), and corpse recovery
+ * (`recover_corpse`) intentionally honor `params.allowed` so Brain tactical boundaries hold.
  */
 export function isSurvivalOptionId(id: string): boolean {
   return (
@@ -307,15 +330,12 @@ export function isSurvivalOptionId(id: string): boolean {
     id === "escape_entrapment" ||
     id === "extinguish_self" ||
     id === "surface" ||
-    id === "evade" ||
+    id === "reposition" ||
+    id === "retreat" ||
     id === "equip_gear" ||
-    id === "recover_corpse" ||
     id.startsWith("exit:") ||
-    id.startsWith("evade:") ||
-    id.startsWith("defend:") ||
     id.startsWith("eat:") ||
-    id.startsWith("consume:") ||
-    id.startsWith("aid_heal:")
+    id.startsWith("consume:")
   );
 }
 

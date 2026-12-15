@@ -295,7 +295,7 @@ describe("Collect pickup verification & farm-cell unreachable hygiene", () => {
 });
 
 describe("Typed disposition filtering, social emote immunity, and deduplicated rich stalls", () => {
-  it("classifies already-satisfied consume, entrapment, and missing defend targets as benign", async () => {
+  it("classifies already-satisfied consume, entrapment, and missing combat targets as benign", async () => {
     const bot = createFakeBot({
       invItems: [{ name: "cooked_mutton", count: 4, slot: 36 }],
     });
@@ -309,17 +309,29 @@ describe("Typed disposition filtering, social emote immunity, and deduplicated r
     expect(freeRes.ok).toBe(false);
     expect(freeRes.disposition).toBe("benign");
 
-    const defendGone = await executeAtomicAction(
+    const meleeGone = await executeAtomicAction(
       bot,
-      { action: "defend", entity_id: 99999, target: "phantom" },
+      { action: "melee", entity_id: 99999, target: "phantom" },
       {
         worldRecord: new WorldRecord(),
         unreachable: new UnreachableBlocks(),
         isCancelled: () => false,
       },
     );
-    expect(defendGone.ok).toBe(false);
-    expect(defendGone.disposition).toBe("benign");
+    expect(meleeGone.ok).toBe(false);
+    expect(meleeGone.disposition).toBe("benign");
+
+    const shootGone = await executeAtomicAction(
+      bot,
+      { action: "shoot", entity_id: 99999, target: "phantom" },
+      {
+        worldRecord: new WorldRecord(),
+        unreachable: new UnreachableBlocks(),
+        isCancelled: () => false,
+      },
+    );
+    expect(shootGone.ok).toBe(false);
+    expect(shootGone.disposition).toBe("benign");
   });
 
   it("suppresses topics.blocked for benign/transient outcomes while preserving genuine blockers", () => {
@@ -346,9 +358,9 @@ describe("Typed disposition filtering, social emote immunity, and deduplicated r
     // Transient aerial phantom miss -> visible in recent_outcomes, NO topics.blocked.
     const transientHist = new OptionHistory();
     transientHist.recordOutcome(
-      "defend:1315",
+      "shoot:1315",
       false,
-      "Could not engage phantom (id=1315).",
+      "Could not shoot phantom (id=1315).",
       7,
       snapshot.nowMs,
       undefined,

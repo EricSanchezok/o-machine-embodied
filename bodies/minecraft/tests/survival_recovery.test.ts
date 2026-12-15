@@ -322,12 +322,15 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
 
     // 1. Golden apple offered as urgent survival consumable even at full 20/20 hunger!
     expect(menu.actions.get("consume:golden_apple")?.urgent).toBe(true);
-    // 2. Decision 2A: recover_corpse appears in menu prioritized ahead of routine build actions!
+    // 2. ADR 0032: recover_corpse appears alongside build:advance in assignment_primary
+    //    (behind urgent survival consumables rather than hijacking survival/travel tiers).
     expect(menu.actions.has("recover_corpse")).toBe(true);
+    const appleIdx = menu.options.findIndex((o) => o.id === "consume:golden_apple");
     const recoverIdx = menu.options.findIndex((o) => o.id === "recover_corpse");
     const buildIdx = menu.options.findIndex((o) => o.id === "build:advance");
+    expect(appleIdx).toBeGreaterThan(-1);
+    expect(recoverIdx).toBeGreaterThan(appleIdx);
     expect(buildIdx).toBeGreaterThan(-1);
-    expect(recoverIdx).toBeLessThan(buildIdx);
   });
 
   it("restores full armor + offhand death snapshot from 2.5s peak alive loadout when Paper/AxGraves strips slots pre-death", () => {

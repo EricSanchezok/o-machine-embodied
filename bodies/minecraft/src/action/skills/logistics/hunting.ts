@@ -6,7 +6,7 @@
  * - Resolve drop item names (`bone`, `string`, `leather`, `wool`, `milk_bucket`, etc.) or mob
  *   names into valid non-protected wild targets via `scanHuntablePrey`,
  * - Prefer renewable non-lethal extraction (`shears` on `sheep`, `bucket` on `cow`) when possible,
- * - Delegate hostile combat 100% to Substrate A (`engageHostileBurst`) + sweep loot drops cleanly.
+ * - Delegate hostile combat 100% to Substrate A (`meleeHostileBurst` / `shootHostileBurst`) + sweep loot drops cleanly.
  *
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
@@ -21,7 +21,8 @@ import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate } from "../../kinematics.js";
-import { engageHostileBurst, type CombatEffectCallbacks } from "../combat/combat.js";
+import { meleeHostileBurst, type CombatEffectCallbacks } from "../combat/combat.js";
+import { shootHostileBurst } from "../combat/ranged.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { equipBestMeleeWeapon, syncCombatEquipment } from "../primitives/loadout.js";
 import { collectNearbyDrops, navigateToGoal } from "../primitives/navigation.js";
@@ -151,11 +152,12 @@ export async function huntForResource(
     }
   }
 
-  // 2. Hostile mob hunting: 100% reuse Substrate A (`engageHostileBurst`) + drop sweep!
+  // 2. Hostile mob hunting: reuse Substrate A (`shootHostileBurst` for aerial/ranged prey, `meleeHostileBurst` for CQC) + drop sweep!
   const lastKnownPos = entity.position.clone();
   if (HOSTILE_HUNT_MOBS.has(mobName)) {
     let killed = false;
     let engagedBursts = 0;
+    const preferRangedHunt = mobName === "ghast" || mobName === "phantom" || mobName === "blaze";
     for (let burst = 0; burst < 6 && !isCancelled() && entity.isValid; burst++) {
       if (bot.health <= 8) {
         return {
@@ -164,7 +166,7 @@ export async function huntForResource(
           data: { mob: mobName, hp: Math.round(bot.health), aborted_low_hp: true },
         };
       }
-      if (bot.entity.position.distanceTo(entity.position) > 8) {
+      if (!preferRangedHunt && bot.entity.position.distanceTo(entity.position) > 8) {
         await navigateToGoal(
           bot,
           new goals.GoalNear(entity.position.x, entity.position.y, entity.position.z, 4.5),
@@ -174,13 +176,26 @@ export async function huntForResource(
       if (isCancelled() || !entity.isValid) break;
       lastKnownPos.set(entity.position.x, entity.position.y, entity.position.z);
       options.onSubmitted?.();
-      const engaged = await engageHostileBurst(bot, {
-        entityId: entity.id,
-        mobName,
-        store,
-        isCancelled,
-        callbacks: options.callbacks,
-      });
+      let engaged = false;
+      if (preferRangedHunt && bot.entity.position.distanceTo(entity.position) > 5) {
+        const ranged = await shootHostileBurst(bot, {
+          entityId: entity.id,
+          mobName,
+          store,
+          isCancelled,
+          callbacks: options.callbacks,
+        });
+        engaged = ranged.ok;
+      }
+      if (!engaged && entity.isValid && !isCancelled()) {
+        engaged = await meleeHostileBurst(bot, {
+          entityId: entity.id,
+          mobName,
+          store,
+          isCancelled,
+          callbacks: options.callbacks,
+        });
+      }
       if (engaged) engagedBursts++;
       if (!entity.isValid) {
         killed = true;

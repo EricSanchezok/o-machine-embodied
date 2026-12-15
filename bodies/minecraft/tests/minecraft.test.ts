@@ -542,8 +542,9 @@ describe("@omachine/body-minecraft v0.5", () => {
       redactor: new SecretRedactor(),
     });
     const combatIds = combatFrame.options.map((o) => o.id);
-    expect(combatIds).toContain("defend:3");
-    expect(combatIds).toContain("evade");
+    expect(combatIds).toContain("melee:3");
+    expect(combatIds).toContain("reposition");
+    expect(combatIds).toContain("retreat");
     expect(combatIds).toContain("interact:acacia_door:2,64,0");
     expect(combatIds).toContain("follow:Eric");
     // ADR 0028: Unbiased S1 menu keeps everyday options alongside factual combat choices (no activeCombatFocus hide switch).

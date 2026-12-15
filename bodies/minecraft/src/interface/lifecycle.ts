@@ -175,7 +175,7 @@ export async function startViewerIfEnabled(options: {
   }
 }
 
-const STATIONARY_HOLD_VERBS = new Set(["hold", "away", "defend"]);
+const STATIONARY_HOLD_VERBS = new Set(["hold", "away", "shoot", "reposition", "retreat"]);
 
 /** True when the active directive pins posture/work so ambient idle drift should stay paused. */
 export function isPinnedHoldAssignment(

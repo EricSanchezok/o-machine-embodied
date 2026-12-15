@@ -18,9 +18,16 @@ import type { AtomicActionParams } from "../shared/actions.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
 import { smoothLookAngles, smoothLookAt } from "./kinematics.js";
-import { engageHostileBurst } from "./skills/combat/combat.js";
+import { meleeHostileBurst } from "./skills/combat/combat.js";
+import { shootHostileBurst } from "./skills/combat/ranged.js";
 import { consumeSurvivalItem } from "./skills/combat/consume.js";
-import { aidTeammate, extinguishSelf, recoverCorpse } from "./skills/combat/survival.js";
+import {
+  aidTeammate,
+  executeTacticalReposition,
+  executeTacticalRetreat,
+  extinguishSelf,
+  recoverCorpse,
+} from "./skills/combat/survival.js";
 import { escapeSuffocation } from "./skills/mobility/entrapment.js";
 import {
   elytraTravelToTarget,
@@ -354,6 +361,28 @@ async function executeMoveToAction(
   };
 }
 
+function resolveHostileTarget(
+  bot: Bot,
+  params: AtomicActionParams,
+  maxRadius: number,
+): NonNullable<Bot["entities"][number]> | undefined {
+  let targetEntity = params.entity_id !== undefined ? bot.entities[params.entity_id] : undefined;
+  if (!targetEntity && params.target) {
+    const origin = bot.entity.position;
+    targetEntity = Object.values(bot.entities ?? {})
+      .filter(
+        (e) =>
+          Boolean(e) &&
+          e.isValid &&
+          e !== bot.entity &&
+          e.name === params.target &&
+          e.position.distanceTo(origin) <= maxRadius,
+      )
+      .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0];
+  }
+  return targetEntity && targetEntity.isValid ? targetEntity : undefined;
+}
+
 async function dispatchCombatAndSurvivalAction(
   bot: Bot,
   params: AtomicActionParams,
@@ -361,23 +390,43 @@ async function dispatchCombatAndSurvivalAction(
 ): Promise<AtomicActionOutcome | null> {
   const { isCancelled, store, markProgress } = context;
   switch (params.action) {
-    case "defend": {
-      let targetEntity =
-        params.entity_id !== undefined ? bot.entities[params.entity_id] : undefined;
-      if (!targetEntity && params.target) {
-        const origin = bot.entity.position;
-        targetEntity = Object.values(bot.entities ?? {})
-          .filter(
-            (e) =>
-              Boolean(e) &&
-              e.isValid &&
-              e !== bot.entity &&
-              e.name === params.target &&
-              e.position.distanceTo(origin) <= 20,
-          )
-          .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0];
+    case "shoot": {
+      const targetEntity = resolveHostileTarget(bot, params, 30);
+      if (!targetEntity) {
+        return {
+          ok: false,
+          summary: `No hostile target '${params.target ?? String(params.entity_id ?? "")}' visible within ranged reach.`,
+          disposition: "benign",
+        };
       }
-      if (!targetEntity || !targetEntity.isValid) {
+      const mobName = targetEntity.name ?? params.target ?? "hostile";
+      const shot = await shootHostileBurst(bot, {
+        entityId: targetEntity.id,
+        mobName,
+        store,
+        isCancelled,
+        callbacks: {
+          markProgress,
+          onCombatSwing: context.onCombatSwing,
+          onArrowShot: context.onArrowShot,
+        },
+      });
+      return {
+        ok: shot.ok,
+        summary: shot.summary,
+        data: {
+          entity_id: targetEntity.id,
+          target: mobName,
+          ...(shot.weapon ? { weapon: shot.weapon } : {}),
+          ...(shot.distance_m !== undefined ? { distance_m: shot.distance_m } : {}),
+        },
+        ...(shot.ok ? {} : { disposition: "transient" as const }),
+      };
+    }
+
+    case "melee": {
+      const targetEntity = resolveHostileTarget(bot, params, 20);
+      if (!targetEntity) {
         return {
           ok: false,
           summary: `No hostile target '${params.target ?? String(params.entity_id ?? "")}' visible nearby.`,
@@ -385,7 +434,7 @@ async function dispatchCombatAndSurvivalAction(
         };
       }
       const mobName = targetEntity.name ?? params.target ?? "hostile";
-      const engaged = await engageHostileBurst(bot, {
+      const engaged = await meleeHostileBurst(bot, {
         entityId: targetEntity.id,
         mobName,
         store,
@@ -399,12 +448,18 @@ async function dispatchCombatAndSurvivalAction(
       return {
         ok: engaged,
         summary: engaged
-          ? `Engaged ${mobName} (id=${targetEntity.id}). Recheck nearby threats.`
-          : `Could not engage ${mobName} (id=${targetEntity.id}).`,
+          ? `Engaged ${mobName} in melee (id=${targetEntity.id}). Recheck nearby threats.`
+          : `Could not engage ${mobName} in melee (id=${targetEntity.id}).`,
         data: { entity_id: targetEntity.id, target: mobName },
         ...(engaged ? {} : { disposition: "transient" as const }),
       };
     }
+
+    case "reposition":
+      return executeTacticalReposition(bot, { store, isCancelled, markProgress });
+
+    case "retreat":
+      return executeTacticalRetreat(bot, { store, isCancelled, markProgress });
 
     case "extinguish":
       return extinguishSelf(bot, { isCancelled, markProgress });

@@ -122,6 +122,8 @@ export function buildDecisionMenu(
   if (hasDanger) {
     const threatSummaries = danger.immediateThreats.slice(0, 4).map((h) => {
       const tags: string[] = [h.access];
+      if (h.height_diff >= 2) tags.push(`+${h.height_diff}m upstairs`);
+      else if (h.height_diff <= -2) tags.push(`${h.height_diff}m below`);
       if (h.is_swelling) tags.push("swelling");
       if (h.targeting_player) tags.push(`near ${h.targeting_player}`);
       else if (h.is_charging_ranged) tags.push("drawing");

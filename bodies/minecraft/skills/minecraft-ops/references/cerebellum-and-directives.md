@@ -21,7 +21,10 @@ Once you call `set_directive`, your body's real-time controller runs continuousl
    - Narrow `allowed` only when the goal truly forbids other actions:
      - Calm standby: `params: { allowed: ["hold"] }` (add `quiet: true` for completely silent waiting).
      - Pure companion stroll without mining/building: `params: { partner: "Eric", allowed: ["follow", "approach", "away", "nod"] }`.
-   - Survival actions (`hold`, `escape`, `surface`, `evade`, `defend`, `extinguish`, `consume`, `equip_gear`, `recover_corpse`, `aid_heal`) stay available regardless of `allowed`.
+     - Ranged cover only (no melee rushing): `params: { partner: "Eric", allowed: ["follow", "shoot"] }`.
+     - Pure travel / retreat without combat or corpse detours: `params: { destination: { x, y, z }, allowed: ["travel", "hold"], until: { distance: 8 } }`.
+     - Deliberate corpse recovery run: `params: { destination: { x, y, z }, allowed: ["travel", "recover_corpse"], until: { distance: 6 } }`.
+   - Only pure self-preservation actions (`hold`, `escape`, `surface`, `reposition`, `retreat`, `extinguish`, `consume`, `equip_gear`) stay available regardless of `allowed`. Offensive actions (`shoot`, `melee`), teammate healing (`aid_heal`), and corpse runs (`recover_corpse`) strictly respect `allowed`.
 
 ## Spatial & Barrier Awareness Before Setting Posture
 
@@ -32,12 +35,13 @@ Before deciding whether to fight, shelter, or move, check the structured facts f
   - `open_path` — reachable without breaking barriers; decide whether to engage or shut a door.
   - `unknown` — an incomplete ray or route search gives insufficient evidence. Check current observations, footing and confirmed events.
   - `blocked_by_barrier` — behind walls/closed doors; **do not** order a charge outside just because a mob is detected through a wall unless the player asks to go clear outside!
+- `threats[].dy` & `threats[].magic_splash` — check whether a threat is on your floor or separated vertically upstairs/below, and whether it throws shield-piercing splash potions (`witch`).
 - `nearby_doors`, `tactical_footing`, `sky_light`, `light_level`, `depth_band` — confirm whether you are indoors, underground, on a cliff rim, or in daylight before choosing `intent`.
 
 ## Clean Handoffs, Concurrency & Recovery
 
 - `activity_stalled` reports a repeated failure under the current assignment. The companion is still active. Inspect recent outcomes, inventory, `feet_cell` and `blocks_below_feet` (one to four blocks down, null for unknown). Check clearance, available materials and an exit before changing the assignment.
-- **End your turn after `set_directive`**: never poll `observe()` or run synchronous `sleep` loops waiting for arrival, gathering, or building. Automatic wakeups notify you when `until` completes, `ttl_secs` expires, an escalation/stall occurs, health drops critically, or a player speaks.
+- **End your turn immediately after `set_directive`**: never poll `observe()` or run synchronous `sleep 20` / `sleep 30` shell waits while traveling, fighting, gathering, or building. Blocking a turn in `sleep` delays your reaction to teammate chat, `/tpahere` teleports, and damage events — end the turn cleanly so automatic wakeups fire immediately.
+- **Do not freeze yourself with `stop()` in combat**: `stop()` halts the live controller. Under active danger, prefer `act(action="retreat")` or a retreat `set_directive` over calling `stop()` followed by multi-turn read-only queries; reserve `stop(emergency=true)` for genuine hard freezes or cancelling an unwanted physical move right before redirecting, and call `stop(emergency=false)` to release a hold you initiated.
 - **Non-interrupting tools**: read-only (`query`, `server_status`, `materials`, `inspect_blueprint`) and non-physical (`chat`, `pin_waypoint`, `update_project`, `design_blueprint`) tools — whether called directly or via `om-call` in a background script — **never pause** ongoing movement and never interfere with your dialogue-interruption guard.
 - **Direct `act` batching**: multiple physical `act` calls in one turn run sequentially in arrival order, temporarily pause ongoing movement only while executing, and automatically resume the active directive once your turn finishes.
-- **Emergency stop**: reserve `stop(emergency=true)` for genuine danger or hard freezes; call `stop(emergency=false)` to release a hold you initiated.

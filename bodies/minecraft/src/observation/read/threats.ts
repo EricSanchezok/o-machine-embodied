@@ -59,10 +59,12 @@ export interface HostileInfo {
   display_name?: string;
   id: number;
   distance: number;
+  height_diff: number;
   pos: Vec3;
   velocity: { x: number; y: number; z: number };
   relative_dir: string;
   is_ranged: boolean;
+  magic_splash: boolean;
   is_neutral: boolean;
   is_provoked: boolean;
   has_los: boolean | null;
@@ -239,6 +241,7 @@ export function findNearestHostiles(
       ...(displayName ? { display_name: displayName } : {}),
       id: entity.id,
       distance,
+      height_diff: Math.round(entity.position.y - origin.y),
       pos: entity.position.clone(),
       velocity: {
         x: Number((vel?.x ?? 0).toFixed(3)),
@@ -247,6 +250,7 @@ export function findNearestHostiles(
       },
       relative_dir: getRelativeDirection(bot, entity.position),
       is_ranged: entityHoldsRangedWeapon(entity),
+      magic_splash: entity.name === "witch",
       is_neutral: isNeutralUnprovoked,
       is_provoked: isProvoked || Boolean(meta?.endermanAggro),
       has_los: hasLos,
@@ -371,7 +375,19 @@ export function findNearbyPlayers(
     const entityFlags = playerEntity.metadata?.[0];
     const isSneaking = getEntityPhysicsFlags(playerEntity).crouching;
     const nearbyThreats = hostiles
-      .filter((hostile) => !hostile.is_neutral && hostile.pos.distanceTo(playerPosition) <= 8.0)
+      .filter((hostile) => {
+        if (hostile.is_neutral || hostile.pos.distanceTo(playerPosition) > 8.0) return false;
+        // Require same-floor vertical proximity (<=3.5m) or direct LOS so a mob sealed on another
+        // story never triggers false alarms beside a teammate on a different floor.
+        if (Math.abs(hostile.pos.y - playerPosition.y) <= 3.5) return true;
+        return (
+          hasLineOfSightBetween(
+            bot,
+            hostile.pos.offset(0, 1.2, 0),
+            playerPosition.offset(0, 1.4, 0),
+          ) === true
+        );
+      })
       .slice(0, 3)
       .map((hostile) => `${hostile.name}@${hostile.pos.distanceTo(playerPosition).toFixed(1)}m`);
 

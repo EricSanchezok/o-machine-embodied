@@ -6,7 +6,7 @@ import { AttentionController, type ExplicitGazeTarget } from "../../action/atten
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import { executeBlueprintAdvance } from "../../action/skills/building/builder_runner.js";
-import { escapeLava, executeGroupEvade } from "../../action/skills/combat/survival.js";
+import { escapeLava } from "../../action/skills/combat/survival.js";
 import { moveContinuously, type MotionControls } from "../../action/skills/mobility/locomotion.js";
 import { buildDoorAwareMovements } from "../../action/skills/primitives/navigation.js";
 import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social/social.js";
@@ -368,19 +368,6 @@ export class CerebellumExecutor {
             try {
               const escaped = await escapeLava(bot, isCancelled);
               return finish(escaped, escaped ? "Out of lava." : "Still in lava.");
-            } finally {
-              releaseHeadLock();
-            }
-          }
-          case "evade": {
-            const releaseHeadLock = this.attention.acquireActionLock();
-            try {
-              const evaded = await executeGroupEvade(bot, {
-                store: runtime.store,
-                isCancelled,
-                markProgress,
-              });
-              return finish(evaded.ok, evaded.summary, evaded.ok ? "ok" : "transient");
             } finally {
               releaseHeadLock();
             }

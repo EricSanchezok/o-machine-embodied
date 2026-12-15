@@ -1,8 +1,8 @@
 /**
  * Tier-1 Substrate A Skill (`action/skills/survival.ts`) — Critical self-preservation,
  * S0/S1 physical rescue primitives (`startAscent`, `escapeLava`, `executeMlgFallSave`,
- * `executeShieldBrace`), fire/hazard extinguishing, always-edible consumables, multi-threat
- * group evade, companion healing aid, and full batch death corpse recovery.
+ * `executeShieldBrace`), fire/hazard extinguishing, always-edible consumables, tactical
+ * reposition/retreat, companion healing aid, and full batch death corpse recovery.
  *
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
@@ -25,6 +25,7 @@ import { travelToTarget } from "../mobility/travel.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { equipFallCushionItem, syncCombatEquipment } from "../primitives/loadout.js";
 import { navigateToGoal } from "../primitives/navigation.js";
+import { findUnblockableHazardPoints } from "./combat.js";
 import { repositionTactically } from "./tactical_reposition.js";
 
 const { goals } = pathfinderPkg;
@@ -438,29 +439,62 @@ export async function extinguishSelf(
 }
 
 /**
- * Multi-threat 3D tactical retreat (`evade` S1 option): evaluates 3D footing/cover/high-ground EQS,
- * descends safely if stranded on a narrow pillar, sprints to higher/clearer ground, and climbs out
- * of pits/overhangs via fast block step-up or natural-lip cuts when walkable egress is blocked.
- * Strictly truthful: returns `ok: false` if no positional/tactical improvement occurred.
+ * In-fight 3D tactical reposition (`reposition`, 3-8m): breaks ranged/potion LOS, finds clean
+ * footing/high ground, sidesteps splash potions, and climbs out of pits/overhangs while staying
+ * ready to continue the fight.
  */
-export async function executeGroupEvade(
+export async function executeTacticalReposition(
   bot: Bot,
   options: {
     store?: ObservationStore;
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
-): Promise<{ ok: boolean; summary: string }> {
+): Promise<BlockActionOutcome> {
   const result = await repositionTactically(bot, {
     store: options.store,
-    goalMode: "evade",
-    desiredDistance: 12,
-    timeoutMs: 2_800,
+    goalMode: "reposition",
+    desiredDistance: 9,
+    timeoutMs: 2_200,
     allowTerrainEscape: true,
+    avoidImpactPoints: findUnblockableHazardPoints(bot, options.store),
     isCancelled: options.isCancelled,
     markProgress: options.markProgress,
   });
-  return { ok: result.ok, summary: result.summary };
+  return {
+    ok: result.ok,
+    summary: result.summary,
+    ...(result.ok ? {} : { disposition: "transient" as const }),
+  };
+}
+
+/**
+ * Full 3D tactical retreat (`retreat`, 12-24m): disengages decisively out of enclosed kill-boxes
+ * or multi-mob surrounds toward open sky, lower exits, and maximal clearance from threats.
+ */
+export async function executeTacticalRetreat(
+  bot: Bot,
+  options: {
+    store?: ObservationStore;
+    isCancelled: () => boolean;
+    markProgress?: () => void;
+  },
+): Promise<BlockActionOutcome> {
+  const result = await repositionTactically(bot, {
+    store: options.store,
+    goalMode: "retreat",
+    desiredDistance: 18,
+    timeoutMs: 3_400,
+    allowTerrainEscape: true,
+    avoidImpactPoints: findUnblockableHazardPoints(bot, options.store),
+    isCancelled: options.isCancelled,
+    markProgress: options.markProgress,
+  });
+  return {
+    ok: result.ok,
+    summary: result.summary,
+    ...(result.ok ? {} : { disposition: "transient" as const }),
+  };
 }
 
 /**
@@ -741,14 +775,41 @@ export async function recoverCorpse(
     options.markProgress?.();
   }
 
-  // Step 3: Reconcile recovery BEFORE equipping so an interruption during armor equip never leaves
-  // `lastDeath.recovered === false` after the grave/drops were already collected!
+  // Step 3: Allow brief WAN inventory settle (140ms) so grave dumps and armor slots sync before
+  // reconciling `lastDeath` and auto-equipping. Mark recovered once drops are clear OR the grave
+  // itself is gone and we already recovered all missing gear / filled inventory (prevents looping
+  // indefinitely on unrelated mob drops like spider string or sugar inside a hostile room).
+  if (!options.isCancelled()) {
+    await delay(140);
+  }
   const itemsGained = Math.max(0, countTotalItems() - itemsBeforeGrave);
+  const invAfter = readInventory(bot, options.store?.inventory);
   const remainingDropsNearDeath = findNearbyDrops(bot, options.store, 10).filter(
     (d) => d.pos.distanceTo(dest) <= 9.5,
   ).length;
+  const remainingGraveEntities = findNearbyGraveEntities().length;
+  let remainingMissingAfter = 0;
+  if (death) {
+    const totalAfter: Record<string, number> = { ...invAfter.totals };
+    for (const piece of invAfter.armor) totalAfter[piece.name] = (totalAfter[piece.name] ?? 0) + 1;
+    if (invAfter.offhand) {
+      totalAfter[invAfter.offhand.name] =
+        (totalAfter[invAfter.offhand.name] ?? 0) + invAfter.offhand.count;
+    }
+    for (const [name, expectedCount] of Object.entries(death.inventory)) {
+      if ((totalAfter[name] ?? 0) < expectedCount) {
+        remainingMissingAfter += expectedCount - (totalAfter[name] ?? 0);
+      }
+    }
+  }
+  const freeSlotsAfter = Math.max(0, 36 - invAfter.carried.length);
+  const graveClearedAndSatisfied =
+    remainingDropsNearDeath === 0 ||
+    (remainingGraveEntities === 0 &&
+      (remainingMissingAfter === 0 ||
+        (itemsGained > 0 && (freeSlotsAfter === 0 || collectedPasses > 0))));
 
-  if (death && remainingDropsNearDeath === 0) {
+  if (death && graveClearedAndSatisfied) {
     death.recovered = true;
     options.store?.worldRecord.removeLandmark("last_death");
   }
@@ -758,10 +819,9 @@ export async function recoverCorpse(
 
   return {
     ok: true,
-    summary:
-      remainingDropsNearDeath === 0
-        ? `Recovered corpse gear at (${dest.x},${dest.y},${dest.z}) (gained=${itemsGained} item(s), grave_slots=${graveLootedCount}, sweeps=${collectedPasses}; equipped: ${equipped.join(", ") || "unchanged"}).`
-        : `Swept corpse drops (${remainingDropsNearDeath} drop(s) still nearby; gained=${itemsGained}; equipped: ${equipped.join(", ") || "unchanged"}).`,
+    summary: graveClearedAndSatisfied
+      ? `Recovered corpse gear at (${dest.x},${dest.y},${dest.z}) (gained=${itemsGained} item(s), grave_slots=${graveLootedCount}, sweeps=${collectedPasses}; equipped: ${equipped.join(", ") || "unchanged"}).`
+      : `Swept corpse drops (${remainingDropsNearDeath} drop(s) still nearby; gained=${itemsGained}; equipped: ${equipped.join(", ") || "unchanged"}).`,
     data: {
       arrived: true,
       items_gained: itemsGained,
@@ -769,7 +829,7 @@ export async function recoverCorpse(
       sweeps: collectedPasses,
       equipped,
       remaining_drops: remainingDropsNearDeath,
-      recovered: remainingDropsNearDeath === 0,
+      recovered: graveClearedAndSatisfied,
     },
   };
 }

@@ -1,8 +1,10 @@
 /**
- * Projection Menu (`projection/menu/social.ts`) — Companion follow/spacing/gifts, hostile combat
- * peel/evade responses, injured teammate aid, and nearby item drops.
+ * Projection Menu (`projection/menu/social.ts`) — Companion follow/spacing/gifts, orthogonal
+ * combat options (`shoot:<id>`, `melee:<id>`, `reposition`, `retreat`), injured teammate aid,
+ * and nearby item drops.
  */
 
+import { getMobCombatProfile } from "../../knowledge/combat.js";
 import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
 
 /** Raw bulk mining/terrain rubble suppressed from unrequested `give:<player>:<item>` menu noise. */
@@ -145,9 +147,11 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
 }
 
 export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
-  const { view, danger, gaze, gazeChoices, available, add, act, move } = ctx;
+  const { view, danger, gaze, gazeChoices, available, move, act } = ctx;
 
-  // Single group-aware 3D tactical reposition/retreat option (replaces noisy 2xN `evade:<id>` flood).
+  // Two distinct 3D survival movement primitives whenever active danger is present:
+  // - `reposition`: short in-fight micro-positioning (3-8m cover, bow angle, potion sidestep, pit climb)
+  // - `retreat`: full tactical disengagement (12-24m exit out of enclosed rooms / surrounds to open safety)
   if (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0) {
     const top = danger.immediateThreats[0];
     const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
@@ -157,44 +161,104 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       : footing?.overhead === "low_overhang"
         ? " — step clear of low overhang"
         : footing && footing.rangedLosThreatCount > 0
-          ? " — break ranged line of sight / take cover"
+          ? " — break ranged/potion line of sight or take cover"
           : "";
-    const evadeLabel =
+    const repositionLabel =
       swellingCount > 0
-        ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) toward safe cover${terrainHint}`
+        ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) (3-8m)${terrainHint}`
         : top
-          ? `Reposition to safer footing/cover (${danger.immediateThreats.length} exposed threat(s); closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir}, ${top.access})${terrainHint}`
-          : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name}${terrainHint}`;
-    add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, swellingCount > 0 || view.incomingProjectiles.length > 0, "survival");
+          ? `Reposition in fight (3-8m; ${danger.immediateThreats.length} exposed threat(s), closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})${terrainHint}`
+          : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name} (3-8m)${terrainHint}`;
+    act(
+      "reposition",
+      repositionLabel,
+      { action: "reposition" },
+      undefined,
+      swellingCount > 0 || view.incomingProjectiles.length > 0,
+      "survival",
+    );
+
+    const urgentRetreat =
+      (view.health ?? 20) <= 10 ||
+      danger.immediateThreats.length >= 3 ||
+      (view.armorEquipped.length === 0 && danger.immediateThreats.length >= 2);
+    const retreatContext =
+      footing && footing.overhead !== "open_sky"
+        ? " — exit enclosed room to open sky"
+        : " — break contact toward open safe ground";
+    act(
+      "retreat",
+      `Retreat / disengage (12-24m; ${danger.immediateThreats.length} exposed threat(s))${retreatContext}`,
+      { action: "retreat" },
+      undefined,
+      urgentRetreat,
+      "survival",
+    );
   }
 
-  // Expose `defend:<id>` strictly for physically reachable (`direct_los` | `open_path`) threats
-  // (up to 6) matching `state.threats` so sealed-wall mobs never emit unexecutable dead options.
+  // Expose orthogonal `shoot:<id>` (pure ranged, never charges upstairs) and `melee:<id>` (CQC)
+  // strictly for physically reachable (`direct_los` | `open_path`) threats.
+  const canUseRanged = view.hasRangedBow || available("trident") > 0;
+  let shootOffered = 0;
+  let meleeOffered = 0;
   for (const threat of danger.immediateThreats.slice(0, 6)) {
     if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
+    const elevNote =
+      threat.height_diff >= 2
+        ? `, +${threat.height_diff}m upstairs`
+        : threat.height_diff <= -2
+          ? `, ${threat.height_diff}m below`
+          : "";
     const tags: string[] = [];
     if (threat.targeting_player) tags.push(`engaged near ${threat.targeting_player}`);
     if (threat.is_swelling) tags.push("swelling");
     if (threat.is_charging_ranged) tags.push("drawing ranged");
+    if (threat.magic_splash) tags.push("magic potions bypass shield");
     if (threat.has_axe) tags.push("axe");
     if (threat.is_provoked) tags.push("provoked");
     tags.push(threat.access === "open_path" ? "open path" : threat.has_los ? "direct LOS" : "occluded");
     const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
-    act(
-      "defend:" + threat.id,
-      `Defend vs ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})${detail}`,
-      { action: "defend", entity_id: threat.id, target: threat.name },
-      target,
-      threat.is_swelling || Boolean(threat.targeting_player),
-      threat.targeting_player ? "aid" : "survival",
-    );
+    const sameFloorTeammatePeel =
+      Boolean(threat.targeting_player) && Math.abs(threat.height_diff) <= 2;
+
+    const profile = getMobCombatProfile(threat.name, threat.has_axe);
+    const canShootThreat =
+      canUseRanged &&
+      profile.allowArrows &&
+      threat.distance <= 28 &&
+      (threat.has_los === true ||
+        (threat.access === "open_path" && Math.abs(threat.height_diff) <= 3 && threat.distance <= 18));
+    if (canShootThreat && shootOffered < 4) {
+      act(
+        "shoot:" + threat.id,
+        `Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}`,
+        { action: "shoot", entity_id: threat.id, target: threat.name },
+        target,
+        threat.is_swelling || (sameFloorTeammatePeel && threat.distance <= 14),
+        sameFloorTeammatePeel ? "aid" : "assignment_primary",
+      );
+      shootOffered++;
+    }
+
+    if (meleeOffered < 4) {
+      act(
+        "melee:" + threat.id,
+        `Melee ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}`,
+        { action: "melee", entity_id: threat.id, target: threat.name },
+        target,
+        threat.is_swelling || (sameFloorTeammatePeel && threat.distance <= 8),
+        sameFloorTeammatePeel ? "aid" : "assignment_primary",
+      );
+      meleeOffered++;
+    }
+
     // Fulfill gaze axis promise: expose top 2 immediate threats as explicit gaze targets.
     if (gaze.size < 40 && danger.immediateThreats.indexOf(threat) < 2) {
       const gazeId = `threat:${threat.id}`;
       gaze.set(gazeId, target);
       gazeChoices[gazeId] =
-        `Watch threat ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir})`;
+        `Watch threat ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})`;
     }
   }
 

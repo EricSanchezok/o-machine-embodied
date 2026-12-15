@@ -170,8 +170,18 @@ export async function consumeSurvivalItem(
   const countBefore = carried.filter((i) => i.name === itemName).reduce((s, i) => s + i.count, 0);
   const foodBefore = bot.food ?? 20;
   const freshItem = readCarriedItems(bot).find((i) => i.name === itemName) ?? item;
+  // Clear sprint before swapping/activating consumables so sprint packets never cancel eating.
+  try {
+    bot.setControlState("sprint", false);
+  } catch {
+    // Ignore disconnect errors.
+  }
   await bot.equip(freshItem, "hand").catch(() => {});
-  await delay(50);
+  // Wait for WAN hotbar swap confirmation when the item lived in main inventory (slots 9-35).
+  const equipDeadline = Date.now() + 240;
+  while (bot.heldItem?.name !== itemName && Date.now() < equipDeadline && !options.isCancelled()) {
+    await delay(40);
+  }
   if (options.isCancelled() || !bot.entity) {
     return { ok: false, summary: `Consumption of ${itemName} interrupted before starting.` };
   }
@@ -224,10 +234,11 @@ export async function consumeSurvivalItem(
   };
 
   const manualHoldConsume = async () => {
-    // Java 1.21.4 eating/drinking takes 32 ticks (1600ms) + WAN RTT; allow 2450ms hold.
+    // Java 1.21.4 eating/drinking takes 32 ticks (1600ms) + WAN RTT; allow 2600ms hold.
+    bot.setControlState("sprint", false);
     bot.activateItem();
     try {
-      const deadline = Date.now() + 2_450;
+      const deadline = Date.now() + 2_600;
       let lastSteerMs = 0;
       while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
         if (countNow() < countBefore) break;
@@ -292,11 +303,11 @@ export async function consumeSurvivalItem(
       options.markProgress?.();
     }
   }
-  // Allow up to 250ms for the server's `set_slot` packet to settle over WAN before verifying count.
+  // Allow up to 400ms for the server's `set_slot` / `health` packet to settle over WAN before verifying.
   let countAfter = countNow();
   const foodRose = () => !canAlwaysConsume && (bot.food ?? 20) > foodBefore;
   if (countAfter >= countBefore && !foodRose() && !options.isCancelled()) {
-    const settleDeadline = Date.now() + 250;
+    const settleDeadline = Date.now() + 400;
     while (Date.now() < settleDeadline && countAfter >= countBefore && !foodRose()) {
       await delay(50);
       countAfter = countNow();

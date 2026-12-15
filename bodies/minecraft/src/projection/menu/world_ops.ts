@@ -631,7 +631,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
 
   for (const name of Object.keys(view.inventoryCounts)) {
     if (available(name) <= 0) continue;
-    // `mine`/`place`/`defend`/`hunt`/`eat`/`use`/`build_advance` auto-equip internally and
+    // `mine`/`place`/`shoot`/`melee`/`hunt`/`eat`/`use`/`build_advance` auto-equip internally and
     // `equip_gear` equips optimal armor/shield/weapon; keep high-utility held tools (water bucket,
     // ender pearl, wind charge, shears, spyglass, etc.) accessible across all modes.
     const shouldOfferEquip =

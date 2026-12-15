@@ -52,8 +52,10 @@ export interface TacticalRepositionOptions {
   goalMode?: TacticalGoalMode;
   primaryTargetPos?: Vec3 | null;
   desiredDistance?: number;
+  maxRadius?: number;
   timeoutMs?: number;
   allowTerrainEscape?: boolean;
+  avoidImpactPoints?: readonly Vec3[];
   isCancelled: () => boolean;
   markProgress?: () => void;
 }
@@ -243,8 +245,8 @@ async function executePitOrOverhangEscape(
 }
 
 /**
- * Single-source 3D tactical reposition & escape actuator. Replaces legacy 2D `evade` and powers
- * overhang step-outs during ranged combat as well as cover-seeking before eating.
+ * Single-source 3D tactical reposition & retreat actuator powering in-fight `reposition` (3-8m),
+ * full `retreat` (12-24m), ranged micro-peeks, and cover-seeking before eating.
  * Strictly truthful: returns `ok: true` ONLY when measurable positional or tactical improvement
  * actually occurred.
  */
@@ -307,29 +309,34 @@ export async function repositionTactically(
   const companionEntity = Object.values(bot.players ?? {}).find(
     (p) => p.username !== bot.username && p.entity,
   )?.entity;
+  const resolvedMode = options.goalMode ?? "reposition";
+  const isRetreat = resolvedMode === "retreat";
   const candidates = evaluateTacticalPositions(bot, bot.entity.position, threats, {
-    goalMode: options.goalMode ?? "evade",
-    desiredDistance: options.desiredDistance ?? 11,
+    goalMode: resolvedMode,
+    desiredDistance: options.desiredDistance ?? (isRetreat ? 18 : 10),
+    ...(options.maxRadius !== undefined ? { maxRadius: options.maxRadius } : {}),
     maxDropDown: 2,
     primaryTargetPos: options.primaryTargetPos ?? null,
     companionPos: companionEntity?.position ?? null,
     lowHealth: (bot.health ?? 20) <= 13,
+    avoidImpactPoints: options.avoidImpactPoints,
     maxResults: 4,
   });
 
-  const totalTimeoutMs = options.timeoutMs ?? 2_600;
+  const totalTimeoutMs = options.timeoutMs ?? (isRetreat ? 3_400 : 2_400);
   const deadline = Date.now() + totalTimeoutMs;
   let chosenTarget: Vec3 | null = candidates[0]?.pos ?? footingBefore.nearestOpenHighGround?.pos ?? null;
   let usedTerrainAction: TacticalRepositionResult["usedTerrainAction"] = "none";
 
   // 2. Try fast walkable sprint navigation to top 2 non-step-up candidates first.
+  const minMoveAccept = isRetreat ? 4.5 : 2.2;
   for (const cand of candidates.filter((c) => !c.needsStepUp).slice(0, 2)) {
     if (options.isCancelled() || !bot.entity || Date.now() >= deadline) break;
     chosenTarget = cand.pos;
-    const perTryTimeout = Math.min(1_500, Math.max(500, deadline - Date.now()));
+    const perTryTimeout = Math.min(isRetreat ? 2_400 : 1_500, Math.max(500, deadline - Date.now()));
     const reached = await navigateToGoal(
       bot,
-      new goals.GoalNear(cand.pos.x, cand.pos.y, cand.pos.z, 1.5),
+      new goals.GoalNear(cand.pos.x, cand.pos.y, cand.pos.z, isRetreat ? 2.0 : 1.5),
       {
         pace: "urgent",
         maxDropDown: 2,
@@ -337,7 +344,7 @@ export async function repositionTactically(
         isCancelled: options.isCancelled,
       },
     );
-    if (reached || bot.entity.position.distanceTo(startPos) >= 2.2) {
+    if (reached || bot.entity.position.distanceTo(startPos) >= minMoveAccept) {
       options.markProgress?.();
       break;
     }
@@ -411,9 +418,10 @@ export async function repositionTactically(
 
   if (ok) options.markProgress?.();
 
+  const verb = isRetreat ? "Retreated" : "Repositioned";
   const summary = ok
-    ? `Repositioned ${movedM.toFixed(1)}m (dy=${climbedY >= 0 ? "+" : ""}${climbedY.toFixed(1)}${escapedPit ? ", escaped pit/overhang" : ""}${usedTerrainAction !== "none" ? `, via ${usedTerrainAction}` : ""}${brokeRangedLos ? ", broke ranged LOS" : ""}).`
-    : `Could not reposition out of current footing (${footingBefore.walkableExits8Dir} exits, ${footingBefore.overhead}, moved ${movedM.toFixed(1)}m).`;
+    ? `${verb} ${movedM.toFixed(1)}m (dy=${climbedY >= 0 ? "+" : ""}${climbedY.toFixed(1)}${escapedPit ? ", escaped pit/overhang" : ""}${usedTerrainAction !== "none" ? `, via ${usedTerrainAction}` : ""}${brokeRangedLos ? ", broke ranged LOS" : ""}${isRetreat && footingAfter.overhead === "open_sky" && footingBefore.overhead !== "open_sky" ? ", exited to open sky" : ""}).`
+    : `Could not ${isRetreat ? "retreat" : "reposition"} out of current footing (${footingBefore.walkableExits8Dir} exits, ${footingBefore.overhead}, moved ${movedM.toFixed(1)}m).`;
 
   return {
     ok,
