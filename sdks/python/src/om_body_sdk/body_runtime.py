@@ -18,6 +18,7 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 
 from om_body_sdk.contract import (
+    BodyActivityEvent,
     BodyAlertEvent,
     BodyControlCommand,
     BodyControlMode,
@@ -316,6 +317,10 @@ class BodyAdapter(abc.ABC):
         """Handles cooperative cancellation of an in-flight `body.invoke_tool`."""
         _ = cmd
 
+    async def on_activity(self, event: BodyActivityEvent) -> None:
+        """Optional fire-and-forget System-2 Brain activity sideband hook (`body.activity`)."""
+        _ = event
+
     async def run_background(
         self,
         ack: BodyHandshakeAck,
@@ -485,6 +490,12 @@ async def _dispatch_outbound_message(
         if task:
             task.cancel()
         await adapter.on_tool_cancel(cmd)
+    elif msg_type == "body.activity":
+        try:
+            event = BodyActivityEvent.model_validate(raw)
+            await adapter.on_activity(event)
+        except Exception:
+            logger.debug("ignoring invalid or failing body.activity sideband frame", exc_info=True)
     else:
         logger.debug("ignoring unknown outbound message type: %s", msg_type)
 

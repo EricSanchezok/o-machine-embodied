@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  BodyActivityEventSchema,
   BodyHandshakeSchema,
   BodyPerceptionFrameSchema,
   toHandshakeWire,
@@ -197,5 +198,35 @@ describe("om-body/0-beta contracts & conformance", () => {
     });
     expect(badPathErrs.some((e) => e.includes("invalid skill"))).toBe(true);
     expect(badPathErrs.some((e) => e.includes("duplicate file path"))).toBe(true);
+  });
+
+  it("validates fire-and-forget body.activity sideband events", () => {
+    const toolEv = BodyActivityEventSchema.parse({
+      type: "body.activity",
+      phase: "tool_running",
+      turn_id: 9,
+      tool_name: "ext_workspace_ws__exec",
+      tool_hint: "om-call minecraft design_blueprint dry_run",
+      started_at_ms: 1_700_000_000_000,
+      timestamp_ms: 1_700_000_001_000,
+    });
+    expect(toolEv.phase).toBe("tool_running");
+    expect(toolEv.tool_hint).toBe("om-call minecraft design_blueprint dry_run");
+
+    const idleEv = BodyActivityEventSchema.parse({
+      type: "body.activity",
+      phase: "idle",
+      timestamp_ms: 1_700_000_002_000,
+    });
+    expect(idleEv.phase).toBe("idle");
+    expect(idleEv.tool_name).toBeUndefined();
+
+    expect(() =>
+      BodyActivityEventSchema.parse({
+        phase: "tool_running",
+        tool_hint: "x".repeat(81),
+        timestamp_ms: 1,
+      }),
+    ).toThrow();
   });
 });

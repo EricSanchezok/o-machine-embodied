@@ -81,12 +81,13 @@ case "${cmd}" in
           ;;
       esac
     done
+    repo_root="$(cd "${ROOT_DIR}/../../../.." && pwd)"
     if [[ -n "${platform}" ]]; then
       echo "[mc] building thin image ${IMAGE_TAG} for ${platform} ..."
-      docker buildx build --platform "${platform}" --load -t "${IMAGE_TAG}" .
+      docker buildx build --platform "${platform}" --load -f "${ROOT_DIR}/Dockerfile" -t "${IMAGE_TAG}" "${repo_root}"
     else
       echo "[mc] building thin image ${IMAGE_TAG} for host architecture ..."
-      docker build -t "${IMAGE_TAG}" .
+      docker build -f "${ROOT_DIR}/Dockerfile" -t "${IMAGE_TAG}" "${repo_root}"
     fi
     ;;
 
@@ -196,7 +197,9 @@ case "${cmd}" in
       "imageframe.clone" \
       "imageframe.playback" \
       "imageframe.select" \
-      "imageframe.marker"; do
+      "imageframe.marker" \
+      "om.bubble" \
+      "om.bubble.toggle"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
 

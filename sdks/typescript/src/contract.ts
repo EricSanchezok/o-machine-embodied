@@ -394,6 +394,19 @@ export const BodyToolCancelCommandSchema = z.object({
 });
 export type BodyToolCancelCommand = z.infer<typeof BodyToolCancelCommandSchema>;
 
+export const BodyActivityPhaseSchema = z.enum(["thinking", "tool_running", "responding", "idle"]);
+export type BodyActivityPhase = z.infer<typeof BodyActivityPhaseSchema>;
+
+export const BodyActivityEventSchema = z.object({
+  phase: BodyActivityPhaseSchema,
+  turn_id: z.number().int().nonnegative().optional(),
+  tool_name: z.string().min(1).optional(),
+  tool_hint: z.string().max(80).optional(),
+  started_at_ms: z.number().int().optional(),
+  timestamp_ms: z.number().int(),
+});
+export type BodyActivityEvent = z.infer<typeof BodyActivityEventSchema>;
+
 export const BodyToolPartSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string() }),
   z.object({ kind: z.literal("media"), frame: MediaFrameRefSchema }),

@@ -1,0 +1,20 @@
+name: om-thought-bubble
+version: 0.1.0
+main: dev.omachine.bubble.ThoughtBubblePlugin
+api-version: '1.21'
+description: Zero-OP 3D overhead thought bubbles and ambient status capsules for O-Machine embodied companions
+author: O-Machine
+
+commands:
+  om-bubble:
+    description: Silently update or clear your own 3D overhead thought bubble
+    usage: /om-bubble <set|clear|toggle>
+    permission: om.bubble
+
+permissions:
+  om.bubble:
+    description: Allow a player or companion bot to update its own overhead thought bubble
+    default: true
+  om.bubble.toggle:
+    description: Allow a player to toggle local visibility of overhead thought bubbles
+    default: true

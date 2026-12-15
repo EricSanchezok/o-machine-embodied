@@ -26,6 +26,8 @@ services:
       MOTD: "O-Machine Embodied Survival Test Server (Paper 1.21.4 + AuthMe)"
     volumes:
       - omachine_mc_data:/data
+      # Optional local build of `plugins/paper-thought-bubble` (`./build.sh` -> auto-copied into /data/plugins)
+      - ../../../plugins/paper-thought-bubble/build/libs:/plugins:ro
     healthcheck:
       test: ["CMD", "mc-health"]
       interval: 10s

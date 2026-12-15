@@ -1,0 +1,15 @@
+# Optional case-insensitive username allowlist for `/om-bubble set|clear`.
+# Leave empty (`[]`) to allow any player holding permission `om.bubble` (default: true).
+allowed-players: []
+
+# Automatic failsafe expiration (seconds) so crashed/disconnected bots never leave stale bubbles.
+brain-ttl-seconds: 18
+ambient-ttl-seconds: 14
+
+# Native TextDisplay geometry & visibility settings.
+view-range: 0.45
+base-height: 2.38
+sneak-height: 2.02
+brain-scale: 0.70
+ambient-scale: 0.56
+line-width: 175

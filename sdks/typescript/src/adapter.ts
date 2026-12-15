@@ -3,6 +3,7 @@
  */
 
 import type {
+  BodyActivityEvent,
   BodyEvent,
   BodyExecuteAck,
   BodyExecuteCommand,
@@ -148,6 +149,9 @@ export abstract class BodyAdapter {
 
   /** Required when advertising `supports_projection_context: true`. Install before sending the next menu. */
   onProjectionContext?(context: BodyProjectionContext): Promise<void>;
+
+  /** Optional fire-and-forget System-2 Brain activity sideband hook (`body.activity`). */
+  onActivity?(event: BodyActivityEvent): void | Promise<void>;
 
   abstract onControl(cmd: BodyControlCommand): Promise<void>;
 

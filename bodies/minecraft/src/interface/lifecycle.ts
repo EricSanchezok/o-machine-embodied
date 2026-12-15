@@ -13,6 +13,7 @@ import type { Bot } from "mineflayer";
 import type { SessionConnectResult } from "../connection/session.js";
 import { readServerOverview } from "../observation/read/server.js";
 import { getEntityMaxHealth } from "../shared/mineflayer_ext.js";
+import type { AttentionController } from "../action/attention.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import { readInventory } from "../observation/read/inventory.js";
 import { detectBiomeName } from "../observation/read/sensors.js";
@@ -26,7 +27,7 @@ import {
   type MinecraftVisionCapturer,
   resolveRequestedStreams,
 } from "../observation/view/vision.js";
-import type { BlueprintProgress } from "../shared/actions.js";
+import { SURVIVES_WORLD_TRANSITION_SET, type AtomicActionName, type BlueprintProgress } from "../shared/actions.js";
 import type { WorldProject } from "./project.js";
 
 export async function captureSenseMedia(options: {
@@ -252,5 +253,69 @@ export function buildJoinServerSummary(options: {
     server_recipe_count: options.store.serverRecipes.size(),
     vision_ready: options.visionReady,
     viewer_url: viewerUrl,
+  };
+}
+
+/** 20Hz idle glance stepper while no active Cerebellum or Brain motor action owns the head. */
+export class IdleGlanceStepper {
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  start(bot: Bot, attention: AttentionController, shouldContinue: () => boolean): void {
+    attention.step(bot, { step: null, isMoving: false, mode: "hold" }, 50);
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      if (!shouldContinue()) {
+        this.stop();
+        return;
+      }
+      attention.step(bot, { step: null, isMoving: false, mode: "hold" }, 50);
+    }, 50);
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+}
+
+/** Handles Minecraft respawn events: invalidates control, stops non-persistent actions, and reconciles keepInventory. */
+export function attachRespawnHandler(options: {
+  bot: Bot;
+  getLiveBot: () => Bot | null;
+  invalidateControl: () => void;
+  getActiveOptionId: () => string | null;
+  stopCerebellum: () => void;
+  clearLastInterruption: () => void;
+  onWorldTransition: () => void;
+  store: ObservationStore;
+  project: WorldProject;
+  scheduleReflex: () => void;
+}): () => void {
+  const { bot } = options;
+  const onRespawn = () => {
+    options.invalidateControl();
+    const activeId = options.getActiveOptionId() ?? "";
+    const activeBrainVerb = activeId.startsWith("brain:")
+      ? activeId.slice("brain:".length).split(":")[0]
+      : "";
+    if (!SURVIVES_WORLD_TRANSITION_SET.has(activeBrainVerb as AtomicActionName)) {
+      options.stopCerebellum();
+    }
+    options.clearLastInterruption();
+    queueMicrotask(() => {
+      if (options.getLiveBot() === bot) options.onWorldTransition();
+    });
+    setTimeout(() => {
+      if (options.getLiveBot() === bot) {
+        reconcileKeepInventoryAfterRespawn(bot, options.store, options.project);
+      }
+    }, 650);
+    options.scheduleReflex();
+  };
+  bot._client.on("respawn", onRespawn);
+  return () => {
+    bot._client.off("respawn", onRespawn);
   };
 }

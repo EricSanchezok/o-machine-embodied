@@ -12,6 +12,7 @@
 
 import {
   type BinaryMediaAttachment,
+  type BodyActivityEvent,
   BodyAdapter,
   type BodyControlCommand,
   type BodyExecuteAck,
@@ -63,20 +64,21 @@ import { LocalProtectionCoordinator } from "../policy/reflex/reflex.js";
 import { projectBrainView } from "../projection/brain_view.js";
 import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import { projectPerceptionFrame } from "../projection/perception_frame.js";
-import { SURVIVES_WORLD_TRANSITION_SET, type AtomicActionName } from "../shared/actions.js";
 import { SecretRedactor } from "../shared/redaction.js";
 import { sleepAbortable } from "../shared/timing.js";
 import { buildHandshake } from "./handshake.js";
 import {
+  attachRespawnHandler,
   buildJoinServerSummary,
   captureSenseMedia,
   evaluateActiveBlueprintProgress,
+  IdleGlanceStepper,
   isPinnedHoldAssignment,
-  reconcileKeepInventoryAfterRespawn,
   startViewerIfEnabled,
 } from "./lifecycle.js";
 import { WorldProject } from "./project.js";
 import { BodyReporter } from "./reporting.js";
+import { ThoughtBubbleController } from "./thought_bubble.js";
 
 const MENU_TTL_MS = 8_000;
 
@@ -109,6 +111,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly blueprints = new BlueprintBuilder();
   private readonly cerebellum: CerebellumExecutor;
   private readonly reporter: BodyReporter;
+  private readonly thoughtBubble: ThoughtBubbleController;
   private readonly chatIngest: ChatIngest;
   private readonly session: MinecraftSession;
   private readonly viewerPort?: number;
@@ -122,7 +125,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private viewer: ViewerHandle | null = null;
   private detachPacketIngest: (() => void) | null = null;
   private detachBotHooks: Array<() => void> = [];
-  private idleGlanceTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly idleGlance = new IdleGlanceStepper();
   private sequence = 0;
   private lastCommandAtMs = 0;
   private checkBreathing?: () => void;
@@ -159,6 +162,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       getActiveSession: () => this.activeSession,
       getActiveOptionId: () => this.arbiter.getActiveOptionId(),
       log: (message) => this.log(message),
+    });
+    this.thoughtBubble = new ThoughtBubbleController({
+      getBot: () => this.session.getBot(),
+      getStore: () => this.observationStore,
+      isAuthInProgress: () => this.session.isAuthHandshakeInProgress(),
     });
     const onSalientStimulus = (
       stimulus: import("../observation/record/store.js").SalientStimulus,
@@ -217,6 +225,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
       onAfterAuth: async (bot) => ({ viewerUrl: await this.ensureViewerStarted(bot) }),
       onWillDisconnect: (bot) => {
+        this.thoughtBubble.reset();
         this.project.flushSync();
         this.menus.clear();
         this.control.invalidate();
@@ -503,10 +512,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     };
   }
 
+  onActivity(event: BodyActivityEvent): void {
+    this.thoughtBubble.onBrainActivity(event);
+  }
+
   async onControl(command: BodyControlCommand): Promise<void> {
     this.menus.clear();
     this.cerebellum.updateDirectiveRevisionOnStop(command.directive_revision);
     this.cerebellum.stop(this.session.getBot());
+    this.thoughtBubble.onAmbientUpdate(null, null);
     this.log(`Body control (${command.mode}): ${command.reason}`);
   }
 
@@ -586,7 +600,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const locksHead = command.tool_name === "act";
     let releaseHeadLock: (() => void) | null = null;
     if (locksHead) {
-      this.stopIdleGlanceStepper();
+      this.idleGlance.stop();
       this.ambient.clearActive();
       this.attention.clearAmbientTarget();
       releaseHeadLock = this.attention.acquireActionLock();
@@ -598,6 +612,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       releaseHeadLock?.();
     }
     const { result, attachments } = response;
+    if (command.tool_name === "chat" && !result.is_error) {
+      this.thoughtBubble.onOutgoingChat();
+    }
     if (!result.is_error && reviewed) this.optionHistory.resolve(reviewed, false);
     if (command.tool_name === "act" && command.args.action === "recover_corpse") {
       this.project.remember(this.observationStore);
@@ -614,6 +631,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onDisconnected(reason: string): Promise<void> {
+    this.thoughtBubble.reset();
     this.project.flushSync();
     this.activeSession = null;
     this.assignment = undefined;
@@ -776,7 +794,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       }
     }
     const recentOutcomes = this.optionHistory.getRecentOutcomes(6, rev, 35_000);
-    if (snapshot.connected) this.optionHistory.observeProgress(computeProgressDigest(snapshot, blueprintProgress));
+    if (snapshot.connected) {
+      this.optionHistory.observeProgress(computeProgressDigest(snapshot, blueprintProgress));
+      this.thoughtBubble.onAmbientUpdate(this.arbiter.getActiveOptionId(), blueprintProgress);
+    }
     return projectPerceptionFrame({
       assignment: this.assignment,
       movement: this.cerebellum.getMovement(),
@@ -816,36 +837,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.viewer?.url ?? null;
   }
 
-  private startIdleGlanceStepper(bot: Bot): void {
-    this.attention.step(bot, { step: null, isMoving: false, mode: "hold" }, 50);
-    if (this.idleGlanceTimer) return;
-    this.idleGlanceTimer = setInterval(() => {
-      const liveBot = this.session.getBot();
-      if (
-        !liveBot?.entity ||
-        liveBot !== bot ||
-        this.control.held ||
-        this.arbiter.getActiveOptionId() ||
-        this.arbiter.isReflexActive() ||
-        this.arbiter.isBrainActionActive() ||
-        !this.attention.getActiveGlance()
-      ) {
-        this.stopIdleGlanceStepper();
-        return;
-      }
-      this.attention.step(liveBot, { step: null, isMoving: false, mode: "hold" }, 50);
-    }, 50);
-  }
-
-  private stopIdleGlanceStepper(): void {
-    if (this.idleGlanceTimer) {
-      clearInterval(this.idleGlanceTimer);
-      this.idleGlanceTimer = null;
-    }
-  }
-
   private detachAllHooks(includePacketIngest: boolean): void {
-    this.stopIdleGlanceStepper();
+    this.idleGlance.stop();
     for (const detach of this.detachBotHooks) {
       detach();
     }
@@ -863,7 +856,18 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const bot = this.session.getBot();
     const glanced = this.attention.onStimulus(stimulus, bot);
     if (glanced && bot?.entity && !this.arbiter.getActiveOptionId() && !this.control.held) {
-      this.startIdleGlanceStepper(bot);
+      this.idleGlance.start(
+        bot,
+        this.attention,
+        () =>
+          this.session.getBot() === bot &&
+          Boolean(bot.entity) &&
+          !this.control.held &&
+          !this.arbiter.getActiveOptionId() &&
+          !this.arbiter.isReflexActive() &&
+          !this.arbiter.isBrainActionActive() &&
+          Boolean(this.attention.getActiveGlance()),
+      );
     }
     if (stimulus.urgency === "alert") {
       void this.emitPerceptionIfReady();
@@ -904,38 +908,27 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const timer = setInterval(schedule, 100);
     const onPhysicsTick = () => schedule();
     bot.on("physicsTick", onPhysicsTick);
-    const onRespawn = () => {
-      this.control.invalidate();
-      const activeId = this.arbiter.getActiveOptionId() ?? "";
-      const activeBrainVerb = activeId.startsWith("brain:")
-        ? activeId.slice("brain:".length).split(":")[0]
-        : "";
-      if (!SURVIVES_WORLD_TRANSITION_SET.has(activeBrainVerb as AtomicActionName)) {
-        this.cerebellum.stop(bot);
-      }
-      this.arbiter.lastInterruption = null;
-      // Run world-transition side effects right on respawn (outside frame projection).
-      queueMicrotask(() => {
-        if (this.session.getBot() === bot) {
-          this.handleWorldTransition(bot);
-        }
-      });
-      // Reconcile `keepInventory` after respawn inventory packets settle so we never chase an empty corpse.
-      setTimeout(() => {
-        if (this.session.getBot() === bot) {
-          reconcileKeepInventoryAfterRespawn(bot, this.observationStore, this.project);
-        }
-      }, 650);
-      schedule();
-    };
-    bot._client.on("respawn", onRespawn);
+    const detachRespawn = attachRespawnHandler({
+      bot,
+      getLiveBot: () => this.session.getBot(),
+      invalidateControl: () => this.control.invalidate(),
+      getActiveOptionId: () => this.arbiter.getActiveOptionId(),
+      stopCerebellum: () => this.cerebellum.stop(bot),
+      clearLastInterruption: () => {
+        this.arbiter.lastInterruption = null;
+      },
+      onWorldTransition: () => this.handleWorldTransition(bot),
+      store: this.observationStore,
+      project: this.project,
+      scheduleReflex: schedule,
+    });
     this.detachBotHooks = [
       attachDoorNavigationHelper(bot),
+      detachRespawn,
       () => {
         clearInterval(timer);
         bot.off("physicsTick", onPhysicsTick);
         this.checkBreathing = undefined;
-        bot._client.off("respawn", onRespawn);
       },
       this.chatIngest.attach(bot),
       attachWorldEventIngest(bot, this.observationStore, {

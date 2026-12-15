@@ -34,6 +34,7 @@ Authoritative Rust source: `o-machine/extensions/embodied/src/contract/mod.rs` a
 5. `body.invoke_tool` carries `call_id`, `tool_name`, schema-faithful `args`, optional out-of-band `blobs` map (`Record<BlobId, { blob_id, mime, name?, size_bytes, data_base64 }>` resolved from handshake `tool_blob_inputs` without mutating `args`), `control_revision`, optional `dialogue_watermark` (highest `Utterance.sequence` already visible to the Brain when this call was generated, enabling local pre-commit `checkAction` gating), and `timeout_ms`. `body.tool_cancel` addresses one call by `call_id`.
 6. `body.ping` — `{ type: "body.ping", timestamp_ms }`
 7. `body.projection_context` — `{ type: "body.projection_context", directive_revision, intent, rules[], params, created_at_ms, expires_at_ms? }` (sent only to Bodies advertising `supports_projection_context: true`).
+8. `body.activity` — Optional fire-and-forget System-2 Brain activity milestone (`{ type: "body.activity", phase: "thinking"|"tool_running"|"responding"|"idle", turn_id?, tool_name?, tool_hint?, started_at_ms?, timestamp_ms }`) pushed strictly as one-way sideband telemetry (no acknowledgement, no control revision, no raw reasoning/transcript content). Bodies that omit `onActivity` ignore it silently.
 
 ### Control and evidence
 

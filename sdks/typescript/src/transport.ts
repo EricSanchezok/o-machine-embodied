@@ -15,6 +15,7 @@ import {
   unixNowMs,
 } from "./adapter.js";
 import {
+  BodyActivityEventSchema,
   BodyExecuteCommandSchema,
   BodyHandshakeAckSchema,
   BodyInvokeToolCommandSchema,
@@ -420,6 +421,18 @@ class SessionController implements BodySessionHandle {
           cancelFn(cmd.reason);
         } else if (this.pendingToolCancels.has(cmd.call_id)) {
           this.pendingToolCancels.set(cmd.call_id, cmd.reason);
+        }
+        return;
+      }
+
+      case "body.activity": {
+        if (!this.adapter.onActivity) return;
+        const parsed = BodyActivityEventSchema.safeParse(msg);
+        if (!parsed.success) return;
+        try {
+          await this.adapter.onActivity(parsed.data);
+        } catch {
+          // Sideband telemetry is strictly best-effort and never breaks transport ordering.
         }
         return;
       }

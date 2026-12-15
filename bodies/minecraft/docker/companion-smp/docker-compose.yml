@@ -11,8 +11,8 @@
 services:
   minecraft:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ../../../..
+      dockerfile: bodies/minecraft/docker/companion-smp/Dockerfile
     image: ${MC_IMAGE:-omachine-mc-companion-smp:1.21.4}
     container_name: ${MC_CONTAINER_NAME:-omachine-mc-smp}
     restart: unless-stopped

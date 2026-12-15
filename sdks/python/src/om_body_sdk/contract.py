@@ -366,6 +366,22 @@ class BodyToolCancelCommand(BaseModel):
     reason: str
 
 
+class BodyActivityPhase(str, Enum):
+    THINKING = "thinking"
+    TOOL_RUNNING = "tool_running"
+    RESPONDING = "responding"
+    IDLE = "idle"
+
+
+class BodyActivityEvent(BaseModel):
+    phase: BodyActivityPhase
+    turn_id: int | None = Field(default=None, ge=0)
+    tool_name: str | None = Field(default=None, min_length=1)
+    tool_hint: str | None = Field(default=None, max_length=80)
+    started_at_ms: int | None = None
+    timestamp_ms: int
+
+
 class BodyToolPart(BaseModel):
     kind: Literal["text", "media", "json"]
     text: str | None = None

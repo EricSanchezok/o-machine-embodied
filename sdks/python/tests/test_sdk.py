@@ -914,3 +914,45 @@ async def test_python_runtime_read_only_and_non_actuating_bypass_hold_and_revisi
     assert a1_res["call_id"] == "a1" and a1_res["is_error"] is True
 
     await session.close()
+
+
+async def test_body_activity_sideband_dispatch() -> None:
+    from om_body_sdk import BodyActivityEvent, BodyActivityPhase
+    from om_body_sdk.body_runtime import _dispatch_outbound_message
+
+    received: list[BodyActivityEvent] = []
+
+    class ActivityBody(_DummyBody):
+        async def on_activity(self, event: BodyActivityEvent) -> None:
+            received.append(event)
+
+    body = ActivityBody()
+    session = BodySessionHandle(supports_binary=False)
+    await _dispatch_outbound_message(
+        body,
+        session,
+        {
+            "type": "body.activity",
+            "phase": "tool_running",
+            "turn_id": 5,
+            "tool_name": "ext_workspace_ws__exec",
+            "tool_hint": "python3 mc_toolkit.py",
+            "timestamp_ms": 1_700_000_000_000,
+        },
+    )
+    await _dispatch_outbound_message(
+        body,
+        session,
+        {"type": "body.activity", "phase": "idle", "timestamp_ms": 1_700_000_001_000},
+    )
+    # Malformed sideband payload is swallowed silently without breaking transport.
+    await _dispatch_outbound_message(
+        body,
+        session,
+        {"type": "body.activity", "phase": "invalid_phase", "timestamp_ms": 1},
+    )
+    assert len(received) == 2
+    assert received[0].phase == BodyActivityPhase.TOOL_RUNNING
+    assert received[0].tool_hint == "python3 mc_toolkit.py"
+    assert received[1].phase == BodyActivityPhase.IDLE
+    await session.close()
