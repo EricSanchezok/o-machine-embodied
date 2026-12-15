@@ -108,7 +108,25 @@ export async function handleBlueprintTool(
   if (command.tool_name === "inspect_blueprint") {
     const builder = host.getBlueprints();
     const plan = builder.getActive();
-    if (!plan) throw new Error("No design is active.");
+    if (!plan) {
+      const archived = builder.getLastCompleted();
+      if (!archived) throw new Error("No design is active.");
+      return okToolResult(
+        command.call_id,
+        `Last blueprint '${archived.name}' (rev ${archived.revision}, ${archived.voxels.length} cells) is completed and archived; live diffing is off.`,
+        {
+          status: "completed",
+          name: archived.name,
+          revision: archived.revision,
+          mode: archived.mode,
+          origin: { x: archived.origin.x, y: archived.origin.y, z: archived.origin.z },
+          total: archived.voxels.length,
+          placed: archived.voxels.length,
+          complete: true,
+          completed_at_ms: archived.completedAtMs ?? null,
+        },
+      );
+    }
     const offset = Math.max(0, Number(args.offset ?? 0));
     const limit = Math.min(128, Math.max(1, Number(args.limit ?? 32)));
     const progress = builder.evaluateProgress(bot, store, { offset, limit })!;

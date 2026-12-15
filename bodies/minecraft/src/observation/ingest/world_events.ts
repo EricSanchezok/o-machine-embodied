@@ -15,6 +15,7 @@ import type { Bot } from "mineflayer";
 import { isContainerBlock } from "../../knowledge/blocks.js";
 import { getArmorSlotKind } from "../../knowledge/combat.js";
 import { PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
+import { formatHealthValue, getEntityMaxHealth } from "../../shared/mineflayer_ext.js";
 import { readInventory } from "../read/inventory.js";
 import { detectBiomeName } from "../read/sensors.js";
 import { findNearestHostiles } from "../read/threats.js";
@@ -24,9 +25,11 @@ export interface WorldEventIngestCallbacks {
   onObservedChange?: () => void;
   onBodyUpdate?: () => void;
   onSalientStimulus?: (stimulus: SalientStimulus) => void;
-  onLowHealth?: (event: { health: number; threatNote: string }) => void;
+  onLowHealth?: (event: { health: number; maxHealth: number; threatNote: string }) => void;
   onDeath?: () => void;
 }
+
+const LOW_HEALTH_CONFIRM_DELAY_MS = 120;
 
 export function attachWorldEventIngest(
   bot: Bot,
@@ -36,6 +39,7 @@ export function attachWorldEventIngest(
   const lastTeammateHurtByPlayerMs = new Map<string, number>();
   let lastLowHealthAlertMs = 0;
   let lastObservedHealth = bot.health ?? 20;
+  let lowHealthConfirmTimer: ReturnType<typeof setTimeout> | null = null;
   let lastScenicPhase: string | null = null;
 
   const onEntityHurt = (
@@ -201,6 +205,13 @@ export function attachWorldEventIngest(
     }
   };
 
+  const cancelPendingLowHealthAlert = () => {
+    if (lowHealthConfirmTimer) {
+      clearTimeout(lowHealthConfirmTimer);
+      lowHealthConfirmTimer = null;
+    }
+  };
+
   const onHealth = () => {
     const currentHealth = bot.health ?? 20;
     if (currentHealth > 0) maybeCacheAliveInventory();
@@ -210,19 +221,40 @@ export function attachWorldEventIngest(
     if (tookDamage) {
       callbacks.onObservedChange?.();
     }
-    if (currentHealth <= 8 && nowMs - lastLowHealthAlertMs > 8_000) {
-      lastLowHealthAlertMs = nowMs;
+    const maxHealth = getEntityMaxHealth(bot);
+    const lowThreshold = Math.min(8, maxHealth * 0.4);
+    if (currentHealth <= 0 || currentHealth > lowThreshold) {
+      // Fatal `0 HP` is handled by `onDeath` (`avatar_died`); healthy rebounds cancel transient 1-tick glitches.
+      cancelPendingLowHealthAlert();
+      return;
+    }
+    if (nowMs - lastLowHealthAlertMs <= 8_000 || lowHealthConfirmTimer) {
+      return;
+    }
+    lowHealthConfirmTimer = setTimeout(() => {
+      lowHealthConfirmTimer = null;
+      if (!bot.entity) return;
+      const settledHealth = bot.health ?? 20;
+      const settledMax = getEntityMaxHealth(bot);
+      const settledThreshold = Math.min(8, settledMax * 0.4);
+      if (settledHealth <= 0 || settledHealth > settledThreshold) return;
+      const confirmNowMs = unixNowMs();
+      if (confirmNowMs - lastLowHealthAlertMs <= 8_000) return;
+      lastLowHealthAlertMs = confirmNowMs;
       const hostiles = findNearestHostiles(bot, 14, store);
       const threatNote = hostiles[0]
         ? `nearest hostile: ${hostiles[0].display_name ?? hostiles[0].name} at ${hostiles[0].distance.toFixed(1)}m`
         : "environmental/fall damage";
-      store.eventLog.push(`Low health (${Math.round(currentHealth)}/20 HP, ${threatNote})`);
+      store.eventLog.push(
+        `Low health (${formatHealthValue(settledHealth)}/${formatHealthValue(settledMax)} HP, ${threatNote})`,
+      );
       callbacks.onObservedChange?.();
-      callbacks.onLowHealth?.({ health: currentHealth, threatNote });
-    }
+      callbacks.onLowHealth?.({ health: settledHealth, maxHealth: settledMax, threatNote });
+    }, LOW_HEALTH_CONFIRM_DELAY_MS);
   };
 
   const onDeath = () => {
+    cancelPendingLowHealthAlert();
     store.resetBody();
     if (bot.entity) {
       const liveSnap = captureLoadoutSnapshot();
@@ -379,6 +411,7 @@ export function attachWorldEventIngest(
   bot.on("death", onDeath);
 
   const detach = () => {
+    cancelPendingLowHealthAlert();
     invEmitter?.off?.("updateSlot", onUpdateSlot);
     bot.off("move", onMove);
     bot.off("blockUpdate", onBlockUpdate);

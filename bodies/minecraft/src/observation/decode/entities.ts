@@ -128,12 +128,39 @@ export function isPluginGeneratedMobLabel(
   const clean = customName.trim();
   if (!clean) return false;
   if (/\b(?:lv|lvl|level)\s*\.?\s*\d+\b/i.test(clean)) return true;
-  if (/[❤♥★☆⚔☠༻༺]|ꓧꓑ|\b\d+\s*\/\s*\d+\b|\bHP\b/i.test(clean)) return true;
+  if (/[❤♥★☆⚔☠༻༺]|ꓧꓑ|ꓡꓦꓡ|\b\d+\s*\/\s*\d+\b|\bHP\b/i.test(clean)) return true;
   const speciesWord = entityName.replaceAll("_", " ").trim();
   if (speciesWord && new RegExp(`\\b${speciesWord}\\b`, "i").test(clean) && /\d/.test(clean)) {
     return true;
   }
   return false;
+}
+
+/**
+ * Normalizes noisy RPG plugin mob display names (e.g. LevelledMobs Unicode homoglyphs & raw
+ * translation keys like `ꓡꓦꓡ18 ༺ entity.minecraft.phantom༻ 38ꓧꓑ`) into compact, readable labels
+ * such as `phantom(Lv18, 38HP)`. Preserves genuine player-assigned names and custom boss titles.
+ */
+export function normalizeMobDisplayName(
+  rawDisplayName: string | null | undefined,
+  speciesName: string,
+  rawCustomNameMeta?: unknown,
+): string | null {
+  if (!rawDisplayName) return null;
+  const trimmed = rawDisplayName.trim();
+  if (!trimmed) return null;
+  if (!isPluginGeneratedMobLabel(trimmed, speciesName, rawCustomNameMeta)) {
+    return trimmed;
+  }
+  const levelMatch = trimmed.match(/(?:ꓡꓦꓡ|\b(?:lv|lvl|level)\.?)\s*(\d+)/i);
+  const hpMatch =
+    trimmed.match(/(\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?)\s*(?:ꓧꓑ|hp\b|[❤♥])/i) ??
+    trimmed.match(/(?:ꓧꓑ|\bhp\b|[❤♥])\s*(\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?)/i);
+  const tags: string[] = [];
+  if (levelMatch?.[1]) tags.push(`Lv${levelMatch[1]}`);
+  if (hpMatch?.[1]) tags.push(`${hpMatch[1].replace(/\s+/g, "")}HP`);
+  if (tags.length === 0) return null;
+  return `${speciesName}(${tags.join(", ")})`;
 }
 
 /**

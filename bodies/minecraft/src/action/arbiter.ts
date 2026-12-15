@@ -52,6 +52,15 @@ function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
   }
 }
 
+function isExplicitWindowAction(actionId: string | null | undefined): boolean {
+  return Boolean(
+    actionId &&
+      (actionId === "brain:window" ||
+        actionId.startsWith("brain:window:") ||
+        actionId.startsWith("window:")),
+  );
+}
+
 export class BodyArbiter {
   private current: Execution | null = null;
   private activeReflexRelease: (() => void) | null = null;
@@ -117,7 +126,7 @@ export class BodyArbiter {
   }
 
   private begin(bot: Bot, owner: Execution["owner"], actionId: string): Execution {
-    const continuingExplicitWindowClick = actionId.startsWith("window:");
+    const continuingExplicitWindowClick = isExplicitWindowAction(actionId);
     // Close any orphaned GUI window (chest, furnace, crafting, villager, enchanting, anvil, etc.)
     // when preempting unless the incoming action is explicitly operating on that open window.
     const closeWindow = Boolean(bot.currentWindow) && !continuingExplicitWindowClick;
@@ -156,7 +165,7 @@ export class BodyArbiter {
 
     const shouldCloseWindow =
       options.closeWindow === true ||
-      (Boolean(bot?.currentWindow) && previousId !== null && !previousId.startsWith("window:"));
+      (Boolean(bot?.currentWindow) && previousId !== null && !isExplicitWindowAction(previousId));
     clearActuators(bot, shouldCloseWindow);
   }
 
@@ -308,7 +317,7 @@ export class BodyArbiter {
           this.current = null;
           clearActuators(
             bot,
-            cancelled && Boolean(bot.currentWindow) && !execution.actionId.startsWith("brain:window"),
+            cancelled && Boolean(bot.currentWindow) && !isExplicitWindowAction(execution.actionId),
           );
         }
       }

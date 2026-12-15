@@ -25,7 +25,11 @@ import { isVehicleOrMount } from "../../../knowledge/entities.js";
 import { summarizeOpenWindow } from "../../../observation/read/scans.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
-import { getBlockProperties } from "../../../shared/mineflayer_ext.js";
+import {
+  forceReleaseSneak,
+  getBlockProperties,
+  getRawClient,
+} from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import type { UnreachableBlocks } from "../../reachability.js";
@@ -50,6 +54,7 @@ export async function interactWithWorldTarget(
     mode?: string;
     item?: string;
     signText?: string[];
+    sneak?: boolean;
     worldRecord: WorldRecord;
     store?: ObservationStore;
     unreachable: UnreachableBlocks;
@@ -122,8 +127,38 @@ export async function interactWithWorldTarget(
         });
       }
       options.onSubmitted?.();
-      await bot.activateEntity(entityMatch);
-      await delay(220);
+      if (options.sneak) {
+        try {
+          bot.setControlState("sneak", true);
+          await delay(60);
+          const client = getRawClient(bot);
+          if (client?.write) {
+            client.write("use_entity", {
+              target: entityMatch.id,
+              mouse: 2,
+              x: 0,
+              y: 1.0,
+              z: 0,
+              hand: 0,
+              sneaking: true,
+            });
+            client.write("use_entity", {
+              target: entityMatch.id,
+              mouse: 0,
+              hand: 0,
+              sneaking: true,
+            });
+          } else {
+            await bot.activateEntity(entityMatch);
+          }
+          await delay(220);
+        } finally {
+          forceReleaseSneak(bot);
+        }
+      } else {
+        await bot.activateEntity(entityMatch);
+        await delay(220);
+      }
       if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       options.markProgress?.();
       if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
@@ -341,8 +376,19 @@ export async function interactWithWorldTarget(
     if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   }
   options.onSubmitted?.();
-  await bot.activateBlock(freshBlock);
-  await delay(220);
+  if (options.sneak) {
+    try {
+      bot.setControlState("sneak", true);
+      await delay(60);
+      await bot.activateBlock(freshBlock);
+      await delay(220);
+    } finally {
+      forceReleaseSneak(bot);
+    }
+  } else {
+    await bot.activateBlock(freshBlock);
+    await delay(220);
+  }
   if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   options.markProgress?.();
   if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);

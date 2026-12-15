@@ -13,6 +13,7 @@ import mineflayer, { type Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import toolPkg from "mineflayer-tool";
 
+import { installJava1214LightProtocolCompat } from "../shared/light_compat.js";
 import {
   installJava1214InventoryProtocolCompat,
   installSneakProtocolCompat,
@@ -170,6 +171,7 @@ export class MinecraftSession {
     bot.loadPlugin(toolPkg.plugin);
     bot.loadPlugin(installSneakProtocolCompat);
     bot.loadPlugin(installJava1214InventoryProtocolCompat);
+    bot.loadPlugin(installJava1214LightProtocolCompat);
 
     this.lastKickReason = null;
     this.lastDisconnectReason = null;

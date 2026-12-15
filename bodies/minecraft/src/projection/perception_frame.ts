@@ -26,6 +26,7 @@ import {
   type WorldSnapshot,
 } from "../observation/read/snapshot.js";
 import type { BlueprintProgress } from "../shared/actions.js";
+import { formatHealthValue } from "../shared/mineflayer_ext.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import {
   buildDecisionMenu,
@@ -224,7 +225,7 @@ function formatWorldSnapshotToFrame(
     activeSummaryHazards.length > 0 ? ` | HAZARDS: ${activeSummaryHazards.join(",")}` : "";
 
   const summaryText = metadata.redactor.scrub(
-    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${view.health}/20 food=${view.food}/20 light=${view.lightLevel} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
+    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20 light=${view.lightLevel} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
   );
 
   const landmarks = view.landmarks.slice(0, 8).map((landmark) => ({
@@ -295,6 +296,7 @@ function formatWorldSnapshotToFrame(
       weather: view.weather,
       light_level: view.lightLevel,
       health: view.health,
+      max_health: view.maxHealth,
       ...(view.absorption > 0 ? { absorption: view.absorption } : {}),
       food: view.food,
       saturation: view.saturation,
@@ -571,16 +573,21 @@ export function projectNearbyDoors(
   interactables: ConnectedWorldSnapshot["interactables"],
   limit = 6,
 ) {
-  return interactables
+  const allDoors = interactables
     .filter((entry) => entry.category === "door")
-    .sort((a, b) => a.distance_m - b.distance_m)
-    .slice(0, limit)
-    .map((entry) => ({
-      block: entry.target,
-      pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
-      distance_m: entry.distance_m,
-      open: entry.open ?? null,
-    }));
+    .sort((a, b) => a.distance_m - b.distance_m);
+  const walkthrough = allDoors.filter((entry) => !entry.target.endsWith("_trapdoor"));
+  const trapdoors = allDoors.filter((entry) => entry.target.endsWith("_trapdoor"));
+  const selected = [
+    ...walkthrough.slice(0, limit),
+    ...trapdoors.slice(0, Math.min(2, Math.max(0, limit - walkthrough.length))),
+  ];
+  return selected.map((entry) => ({
+    block: entry.target,
+    pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
+    distance_m: entry.distance_m,
+    open: entry.open ?? null,
+  }));
 }
 
 export function projectThreats(

@@ -3,9 +3,17 @@
  * post-respawn `keepInventory` reconciliation extracted from `interface/adapter.ts`.
  */
 
-import { type BinaryMediaAttachment, unixNowMs } from "@omachine/body-sdk";
+import {
+  type BinaryMediaAttachment,
+  type BodyProjectionContext,
+  unixNowMs,
+} from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
+import type { SessionConnectResult } from "../connection/session.js";
+import { readServerOverview } from "../observation/read/server.js";
+import { getEntityMaxHealth } from "../shared/mineflayer_ext.js";
+import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import { readInventory } from "../observation/read/inventory.js";
 import { detectBiomeName } from "../observation/read/sensors.js";
 import type { ObservationStore } from "../observation/record/store.js";
@@ -18,6 +26,7 @@ import {
   type MinecraftVisionCapturer,
   resolveRequestedStreams,
 } from "../observation/view/vision.js";
+import type { BlueprintProgress } from "../shared/actions.js";
 import type { WorldProject } from "./project.js";
 
 export async function captureSenseMedia(options: {
@@ -163,4 +172,85 @@ export async function startViewerIfEnabled(options: {
     );
     return null;
   }
+}
+
+const STATIONARY_HOLD_VERBS = new Set(["hold", "away", "defend"]);
+
+/** True when the active directive pins posture/work so ambient idle drift should stay paused. */
+export function isPinnedHoldAssignment(
+  assignmentParams: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!assignmentParams) return false;
+  const allowedList = Array.isArray(assignmentParams["allowed"])
+    ? (assignmentParams["allowed"] as string[])
+    : null;
+  return (
+    Boolean(assignmentParams["once"]) ||
+    assignmentParams["build_revision"] !== undefined ||
+    assignmentParams["destination"] !== undefined ||
+    (allowedList !== null &&
+      allowedList.length > 0 &&
+      allowedList.includes("hold") &&
+      allowedList.every((k) => STATIONARY_HOLD_VERBS.has(k)))
+  );
+}
+
+/**
+ * Evaluates active blueprint progress and auto-archives it once 100% matched with 0 scaffolds and
+ * no pending `until.built` directive milestone, preventing finished structures from nagging on
+ * subsequent player/teammate renovations.
+ */
+export function evaluateActiveBlueprintProgress(options: {
+  bot: Bot;
+  store: ObservationStore;
+  blueprints: BlueprintBuilder;
+  project: WorldProject;
+  assignment: BodyProjectionContext | null | undefined;
+}): BlueprintProgress | null {
+  const { bot, store, blueprints, project, assignment } = options;
+  const progress = blueprints.evaluateProgress(bot, store);
+  if (!progress) return null;
+  if (progress.complete && progress.unknown === 0 && progress.scaffoldCount === 0) {
+    const params = assignment?.params as
+      | { build_revision?: number; until?: { built?: boolean } }
+      | undefined;
+    const activeBuiltUntil =
+      Boolean(params?.until?.built) &&
+      params?.build_revision === progress.revision &&
+      (assignment?.expires_at_ms ?? Infinity) > unixNowMs();
+    if (!activeBuiltUntil) {
+      blueprints.markCompleted();
+      project.saveDesign(blueprints);
+      return null;
+    }
+  }
+  return progress;
+}
+
+/** Formats the structured response returned by `join_server`. */
+export function buildJoinServerSummary(options: {
+  result: SessionConnectResult;
+  store: ObservationStore;
+  onlinePlayers: string[];
+  visionReady: boolean;
+}): Record<string, unknown> {
+  const { bot, serverLabel, authMode, authMe, viewerUrl } = options.result;
+  const position = bot.entity.position;
+  return {
+    connected: true,
+    server: serverLabel,
+    username: bot.username,
+    version: bot.version,
+    auth_mode: authMode,
+    authme_action: authMe.actionTaken,
+    authme_note: authMe.note,
+    pos: { x: position.x, y: position.y, z: position.z },
+    health: bot.health ?? null,
+    max_health: getEntityMaxHealth(bot),
+    food: bot.food ?? null,
+    ...readServerOverview(options.store, options.onlinePlayers),
+    server_recipe_count: options.store.serverRecipes.size(),
+    vision_ready: options.visionReady,
+    viewer_url: viewerUrl,
+  };
 }

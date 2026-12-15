@@ -43,7 +43,6 @@ import { ChatIngest } from "../observation/ingest/chat.js";
 import { attachPacketIngest } from "../observation/ingest/packets.js";
 import { attachWorldEventIngest } from "../observation/ingest/world_events.js";
 import { listedPlayerNames } from "../observation/read/entities.js";
-import { readServerOverview } from "../observation/read/server.js";
 import { evaluateActiveDanger, readWorldSnapshot } from "../observation/read/snapshot.js";
 import { ObservationStore } from "../observation/record/store.js";
 import type { ViewerCameraMode, ViewerHandle } from "../observation/view/viewer.js";
@@ -69,7 +68,10 @@ import { SecretRedactor } from "../shared/redaction.js";
 import { sleepAbortable } from "../shared/timing.js";
 import { buildHandshake } from "./handshake.js";
 import {
+  buildJoinServerSummary,
   captureSenseMedia,
+  evaluateActiveBlueprintProgress,
+  isPinnedHoldAssignment,
   reconcileKeepInventoryAfterRespawn,
   startViewerIfEnabled,
 } from "./lifecycle.js";
@@ -549,7 +551,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         interruption: this.arbiter.lastInterruption ?? undefined,
         pendingEffects: this.optionHistory.pendingEffects(),
         recentOutcomes: this.optionHistory.getRecentOutcomes(),
-        blueprintProgress: freshBot?.entity ? this.blueprints.evaluateProgress(freshBot, store) : null,
+        blueprintProgress: freshBot?.entity
+          ? evaluateActiveBlueprintProgress({
+              bot: freshBot,
+              store,
+              blueprints: this.blueprints,
+              project: this.project,
+              assignment: this.assignment,
+            })
+          : null,
         lastGiftTossAtMs: this.lastGiftTossAtMs,
         redactor: this.redactor,
       },
@@ -678,24 +688,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     onProgress: (message: string) => Promise<void>,
   ): Promise<Record<string, unknown>> {
     const result = await this.session.connect(params, onProgress);
-    const { bot, serverLabel, authMode, authMe, viewerUrl } = result;
-    const position = bot.entity.position;
-    return {
-      connected: true,
-      server: serverLabel,
-      username: bot.username,
-      version: bot.version,
-      auth_mode: authMode,
-      authme_action: authMe.actionTaken,
-      authme_note: authMe.note,
-      pos: { x: position.x, y: position.y, z: position.z },
-      health: bot.health ?? null,
-      food: bot.food ?? null,
-      ...readServerOverview(this.observationStore, this.getOnlinePlayers()),
-      server_recipe_count: this.observationStore.serverRecipes.size(),
-      vision_ready: this.isVisionReady(),
-      viewer_url: viewerUrl,
-    };
+    return buildJoinServerSummary({
+      result,
+      store: this.observationStore,
+      onlinePlayers: this.getOnlinePlayers(),
+      visionReady: this.isVisionReady(),
+    });
   }
 
   async leaveServer(reason = "requested by Brain"): Promise<string> {
@@ -726,8 +724,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private buildCurrentPerceptionFrame(sequence: number) {
     const bot = this.session.getBot();
-    const blueprintProgress =
-      bot && bot.entity ? this.blueprints.evaluateProgress(bot, this.observationStore) : null;
+    let blueprintProgress =
+      bot && bot.entity
+        ? evaluateActiveBlueprintProgress({
+            bot,
+            store: this.observationStore,
+            blueprints: this.blueprints,
+            project: this.project,
+            assignment: this.assignment,
+          })
+        : null;
     const snapshot = readWorldSnapshot({
       sequence,
       bot,
@@ -736,19 +742,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       assignmentParams: (this.assignment?.params ?? null) as Record<string, unknown> | null,
       blueprintMissing: blueprintProgress?.missing ?? null,
     });
-    const assignmentParams = (this.assignment?.params ?? {}) as Record<string, unknown>;
-    const allowedList = Array.isArray(assignmentParams["allowed"])
-      ? (assignmentParams["allowed"] as string[])
-      : null;
-    const stationaryHoldVerbs = new Set(["hold", "away", "defend"]);
-    const isPinnedHold =
-      Boolean(assignmentParams["once"]) ||
-      assignmentParams["build_revision"] !== undefined ||
-      assignmentParams["destination"] !== undefined ||
-      (allowedList !== null &&
-        allowedList.length > 0 &&
-        allowedList.includes("hold") &&
-        allowedList.every((k) => stationaryHoldVerbs.has(k)));
+    const isPinnedHold = isPinnedHoldAssignment(
+      (this.assignment?.params ?? null) as Record<string, unknown> | null,
+    );
     const hasDanger = snapshot.connected && evaluateActiveDanger(snapshot).hasDanger;
     this.cerebellum.setAmbientContext({ allowAmbientDrift: !isPinnedHold && !hasDanger, hasDanger });
     const agreement = this.assignment;
@@ -766,6 +762,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     ) {
       const evidence = this.optionHistory.finishIfObserved(agreement.params, snapshot, blueprintProgress);
       if (evidence) {
+        if ((agreement.params.until as { built?: boolean }).built && blueprintProgress?.complete) {
+          this.blueprints.markCompleted();
+          this.project.saveDesign(this.blueprints);
+          blueprintProgress = null;
+        }
         this.menus.clear();
         this.cerebellum.stop(bot);
         this.reporter.reportMilestone(evidence);
@@ -940,8 +941,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         onObservedChange: () => {
           void this.emitPerceptionIfReady();
         },
-        onLowHealth: ({ health, threatNote }) => {
-          this.reporter.reportLowHealth(health, threatNote);
+        onLowHealth: ({ health, maxHealth, threatNote }) => {
+          this.reporter.reportLowHealth(health, maxHealth, threatNote);
         },
         onDeath: () => {
           this.cerebellum.stop(bot);

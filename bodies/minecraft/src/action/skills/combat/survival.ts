@@ -472,6 +472,7 @@ export async function recoverCorpse(
   bot: Bot,
   options: {
     store?: ObservationStore;
+    entityId?: number;
     targetPos?: { x: number; y: number; z: number };
     isCancelled: () => boolean;
     markProgress?: () => void;
@@ -480,10 +481,24 @@ export async function recoverCorpse(
   if (!bot.entity || options.isCancelled()) {
     return { ok: false, summary: "Corpse recovery cancelled." };
   }
+  const explicitEntity =
+    options.entityId !== undefined ? bot.entities[options.entityId] : undefined;
+  if (options.entityId !== undefined && !explicitEntity && !options.targetPos) {
+    return {
+      ok: false,
+      summary: `Target grave/corpse entity (id=${options.entityId}) is not loaded or no longer present.`,
+    };
+  }
   const death = options.store?.lastDeath;
   const dest = options.targetPos
-    ? new Vec3(Math.floor(options.targetPos.x), Math.floor(options.targetPos.y), Math.floor(options.targetPos.z))
-    : death?.pos?.clone() ?? null;
+    ? new Vec3(
+        Math.floor(options.targetPos.x),
+        Math.floor(options.targetPos.y),
+        Math.floor(options.targetPos.z),
+      )
+    : explicitEntity?.position
+      ? explicitEntity.position.floored()
+      : (death?.pos?.clone() ?? null);
   if (!dest) {
     return { ok: false, summary: "No active death location recorded." };
   }
@@ -567,18 +582,23 @@ export async function recoverCorpse(
   // and vanilla skulls/containers without hardcoding any plugin name).
   let graveLootedCount = 0;
   const itemsBeforeGrave = countTotalItems();
-  const findNearbyGraveEntities = () =>
-    Object.values(bot.entities ?? {})
+  const findNearbyGraveEntities = () => {
+    const nearby = Object.values(bot.entities ?? {})
       .filter(
         (e) =>
           Boolean(e) &&
-          e.isValid &&
+          e.isValid !== false &&
           e.id !== bot.entity.id &&
           e.name &&
           GRAVE_ENTITY_NAMES.has(e.name) &&
           e.position.distanceTo(dest) <= 4.0,
       )
       .sort((a, b) => a.position.distanceTo(dest) - b.position.distanceTo(dest));
+    if (explicitEntity && explicitEntity.isValid !== false) {
+      return [explicitEntity, ...nearby.filter((e) => e.id !== explicitEntity.id)];
+    }
+    return nearby;
+  };
 
   const graveEntities = findNearbyGraveEntities();
   for (const graveEntity of graveEntities.slice(0, 3)) {

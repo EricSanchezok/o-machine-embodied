@@ -7,23 +7,11 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import { parseLightMaskBigInt as lightMask } from "../../shared/light_compat.js";
 import { clearMountedVehicle, getMountedVehicle } from "../../shared/mineflayer_ext.js";
 import { decodeBiomeColumn } from "../decode/biomes.js";
 import { extractComponentPlainText } from "../decode/text.js";
 import type { ObservationStore } from "../record/store.js";
-
-/** Java marks both transmitted and explicitly empty sections as known. Bit zero is below minY. */
-function lightMask(raw: unknown): bigint {
-  if (!Array.isArray(raw)) return 0n;
-  let bits = 0n;
-  for (const [index, value] of raw.entries()) {
-    const word = Array.isArray(value)
-      ? (BigInt(value[0] >>> 0) << 32n) | BigInt(value[1] >>> 0)
-      : BigInt.asUintN(64, BigInt(value));
-    bits |= word << BigInt(index * 64);
-  }
-  return bits;
-}
 
 export function handlePositionPacket(
   store: ObservationStore,

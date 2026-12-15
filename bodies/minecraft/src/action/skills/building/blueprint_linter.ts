@@ -241,12 +241,12 @@ export function lintBlueprint(
 
   if (protectedCollisions > 0) {
     warnings.push(
-      `${protectedCollisions} cell(s) overlap protected/container blocks (${protectedExamples.join(", ")}). Empty or move containers before demolishing/overwriting.`,
+      `${protectedCollisions} cell(s) overlap existing container/utility block(s) (${protectedExamples.join(", ")}) — omit those cells to keep them intact.`,
     );
   }
   if (structureCollisions > 0 && plan.mode !== "demolish") {
     warnings.push(
-      `${structureCollisions} cell(s) collide with existing non-natural blocks; verify this renovation/overlap is intentional.`,
+      `${structureCollisions} cell(s) overlap existing non-natural block(s) (renovation/replacement).`,
     );
   }
 
@@ -295,7 +295,7 @@ export function lintBlueprint(
     floatingCells = solidCells - anchored.size;
     if (floatingCells > 0) {
       warnings.push(
-        `${floatingCells} floating solid cell(s) have no direct 6-neighbor anchor to the live world (e.g. overhanging eaves or diagonal stair courses — the builder will auto-place temporary scaffold backing when scaffold blocks are carried, or anchor them explicitly).`,
+        `${floatingCells} floating overhang cell(s); auto-scaffolding will back them if scaffold blocks are carried.`,
       );
     }
   }
@@ -326,14 +326,22 @@ export function lintBlueprint(
       if (
         (foot &&
           !isAirBlock(foot.block) &&
+          !foot.block.endsWith("_door") &&
+          !foot.block.endsWith("_fence_gate") &&
           !foot.block.endsWith("_stairs") &&
           !foot.block.endsWith("_slab") &&
           !foot.block.endsWith("_carpet") &&
-          !foot.block.endsWith("_pressure_plate")) ||
-        (head && !isAirBlock(head.block))
+          !foot.block.endsWith("_pressure_plate") &&
+          foot.block !== "ladder" &&
+          foot.block !== "scaffolding") ||
+        (head &&
+          !isAirBlock(head.block) &&
+          !head.block.endsWith("_door") &&
+          head.block !== "ladder" &&
+          head.block !== "scaffolding")
       ) {
         warnings.push(
-          `Door at rel (${v.dx},${v.dy},${v.dz}) may be blocked on approach (${sx},${v.dy},${sz}).`,
+          `Door at rel (${v.dx},${v.dy},${v.dz}) has '${(foot && !isAirBlock(foot.block) ? foot.block : head?.block) ?? "block"}' on approach (${sx},${v.dy},${sz}).`,
         );
       }
     }
@@ -477,18 +485,29 @@ export function lintBlueprint(
         }
       }
       if (!hasRoof) continue;
-      const lit = lightPositions.some(
+      const litByPlan = lightPositions.some(
         ([lx, ly, lz]) => Math.abs(lx - v.dx) + Math.abs(ly - (v.dy + 1)) + Math.abs(lz - v.dz) <= 9,
       );
-      if (!lit) darkFloorSamples++;
+      if (litByPlan) continue;
+      if (hasBlockAt) {
+        const liveAir = bot.blockAt(plan.origin.offset(v.dx, v.dy + 1, v.dz));
+        if (
+          liveAir &&
+          ((typeof liveAir.light === "number" && liveAir.light >= 8) ||
+            (typeof liveAir.skyLight === "number" && liveAir.skyLight >= 10))
+        ) {
+          continue;
+        }
+      }
+      darkFloorSamples++;
     }
     if (darkFloorSamples > 0 && lightPositions.length === 0) {
       warnings.push(
-        `Enclosed interior has ${darkFloorSamples} unlit floor cell(s) and 0 light sources; add torches or lanterns to prevent mob spawns.`,
+        `Enclosed interior has ${darkFloorSamples} unlit floor cell(s) (blockLight < 8) and 0 planned light sources.`,
       );
     } else if (darkFloorSamples >= 12) {
       warnings.push(
-        `Enclosed interior still has ${darkFloorSamples} dark floor cell(s) > 9 blocks from any light source.`,
+        `Enclosed interior has ${darkFloorSamples} dark floor cell(s) > 9 blocks from any light source.`,
       );
     }
   }

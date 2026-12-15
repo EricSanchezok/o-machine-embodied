@@ -5,6 +5,7 @@
 
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { getArmorSlotKind, scoreArmorPiece } from "../../knowledge/combat.js";
+import { formatHealthValue } from "../../shared/mineflayer_ext.js";
 import { coordinate, makeTopic, type MenuBuilderContext } from "./context.js";
 
 export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
@@ -124,15 +125,16 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
   }
   // Always-edible combat consumables (work even at 20/20 full hunger!).
   const hp = view.health ?? 20;
-  if (hp <= 12) {
+  const maxHp = view.maxHealth ?? 20;
+  if (hp <= Math.max(12, maxHp * 0.6)) {
     for (const apple of ["enchanted_golden_apple", "golden_apple"] as const) {
       if (available(apple) > 0) {
         act(
           `consume:${apple}`,
-          `Eat ${apple} for absorption & regeneration (HP=${Math.round(hp)}/20)`,
+          `Eat ${apple} for absorption & regeneration (HP=${formatHealthValue(hp)}/${formatHealthValue(maxHp)})`,
           { action: "consume", target: apple },
           undefined,
-          hp <= 10,
+          hp <= Math.max(10, maxHp * 0.5),
           "survival",
         );
         break;

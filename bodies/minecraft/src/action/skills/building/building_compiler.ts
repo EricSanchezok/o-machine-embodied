@@ -153,6 +153,8 @@ export interface BlueprintDefinition {
   material?: string;
   mode: "build" | "demolish";
   revision: number;
+  status?: "active" | "completed";
+  completedAtMs?: number;
   voxels: VoxelSpec[];
   scaffoldCells?: string[];
 }

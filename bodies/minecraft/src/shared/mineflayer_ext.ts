@@ -335,6 +335,7 @@ export function reconcileServerSneakDesync(
 }
 
 export const DEFAULT_BLOCK_INTERACTION_RANGE = 4.5;
+export const DEFAULT_MAX_HEALTH = 20;
 
 interface RawEntityAttribute {
   value?: number;
@@ -342,24 +343,33 @@ interface RawEntityAttribute {
 }
 
 /**
- * Reads the server-authoritative `minecraft:block_interaction_range` player attribute
- * (Java 1.20.5+ / 1.21.4 `player.block_interaction_range`), applying active attribute modifiers
- * and falling back to vanilla Survival `4.5` blocks on unmodified servers.
+ * Evaluates a server-authoritative Minecraft entity attribute using Java's standard 3-pass
+ * modifier calculation (`add_value` -> `add_multiplied_base` -> `add_multiplied_total`).
  */
-export function getBlockInteractionRange(bot: Bot | null | undefined): number {
+function readEntityAttribute(
+  bot: Bot | null | undefined,
+  candidateKeys: readonly string[],
+  suffix: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
   const attrs = (
     bot?.entity as (Bot["entity"] & { attributes?: Record<string, RawEntityAttribute> }) | undefined
   )?.attributes;
-  if (!attrs || typeof attrs !== "object") return DEFAULT_BLOCK_INTERACTION_RANGE;
-  const entry =
-    attrs["player.block_interaction_range"] ??
-    attrs["minecraft:player.block_interaction_range"] ??
-    attrs["block_interaction_range"] ??
-    attrs["minecraft:block_interaction_range"] ??
-    attrs["generic.block_interaction_range"] ??
-    Object.entries(attrs).find(([key]) => key.endsWith("block_interaction_range"))?.[1];
+  if (!attrs || typeof attrs !== "object") return fallback;
+  let entry: RawEntityAttribute | undefined;
+  for (const key of candidateKeys) {
+    if (attrs[key]) {
+      entry = attrs[key];
+      break;
+    }
+  }
+  if (!entry) {
+    entry = Object.entries(attrs).find(([key]) => key.endsWith(suffix))?.[1];
+  }
   if (!entry || typeof entry.value !== "number" || !Number.isFinite(entry.value)) {
-    return DEFAULT_BLOCK_INTERACTION_RANGE;
+    return fallback;
   }
   let base = entry.value;
   let addMultBase = 0;
@@ -372,8 +382,57 @@ export function getBlockInteractionRange(bot: Bot | null | undefined): number {
     else if (op === 2 || op === "add_multiplied_total") multTotal *= 1 + mod.amount;
   }
   const effective = base * (1 + addMultBase) * multTotal;
-  if (!Number.isFinite(effective)) return DEFAULT_BLOCK_INTERACTION_RANGE;
-  return Math.min(64.0, Math.max(2.0, effective));
+  if (!Number.isFinite(effective)) return fallback;
+  return Math.min(max, Math.max(min, effective));
+}
+
+/**
+ * Reads the server-authoritative `minecraft:block_interaction_range` player attribute
+ * (Java 1.20.5+ / 1.21.4 `player.block_interaction_range`), applying active attribute modifiers
+ * and falling back to vanilla Survival `4.5` blocks on unmodified servers.
+ */
+export function getBlockInteractionRange(bot: Bot | null | undefined): number {
+  return readEntityAttribute(
+    bot,
+    [
+      "player.block_interaction_range",
+      "minecraft:player.block_interaction_range",
+      "block_interaction_range",
+      "minecraft:block_interaction_range",
+      "generic.block_interaction_range",
+    ],
+    "block_interaction_range",
+    DEFAULT_BLOCK_INTERACTION_RANGE,
+    2.0,
+    64.0,
+  );
+}
+
+/**
+ * Reads the server-authoritative `generic.max_health` / `minecraft:max_health` attribute
+ * (supporting RPG plugins that increase or decrease max hearts), falling back to `20`.
+ */
+export function getEntityMaxHealth(bot: Bot | null | undefined): number {
+  const effective = readEntityAttribute(
+    bot,
+    ["generic.max_health", "minecraft:generic.max_health", "minecraft:max_health", "max_health"],
+    "max_health",
+    DEFAULT_MAX_HEALTH,
+    1.0,
+    1024.0,
+  );
+  const liveHealth = bot?.health;
+  if (typeof liveHealth === "number" && Number.isFinite(liveHealth) && liveHealth > effective) {
+    return Math.min(1024.0, liveHealth);
+  }
+  return effective;
+}
+
+/** Formats health cleanly to at most 1 decimal place (stripping `.0`), never leaking raw float noise. */
+export function formatHealthValue(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "?";
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
 const inventoryCompatInstalled = new WeakSet<Bot>();

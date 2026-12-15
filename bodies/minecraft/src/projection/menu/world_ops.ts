@@ -12,6 +12,7 @@ import {
   requiredPickaxeTierForBlock,
   TOOL_TIER_RANK,
 } from "../../knowledge/resources.js";
+import { formatHealthValue } from "../../shared/mineflayer_ext.js";
 import { blockCenter, coordinate, makeTopic, point, type MenuBuilderContext, type Target } from "./context.js";
 
 const UTILITY_PLACEABLE_ITEMS = new Set([
@@ -673,8 +674,9 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         : needsFastCombatRegen
           ? ", fast regen needs 20/20"
           : "";
+      const maxHp = view.maxHealth ?? 20;
       const eatLabel = urgentEat
-        ? `Eat ${name} (HP=${Math.round(healthNow)}/20, food=${foodNow}/20${regenNote}; moves to cover while eating)`
+        ? `Eat ${name} (HP=${formatHealthValue(healthNow)}/${formatHealthValue(maxHp)}, food=${foodNow}/20${regenNote}; moves to cover while eating)`
         : `Eat ${name} (food=${foodNow}/20)`;
       act(
         "eat:" + name,

@@ -1,6 +1,10 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
-import { getEntityPhysicsFlags, getMountedVehicle } from "../../shared/mineflayer_ext.js";
+import {
+  getEntityMaxHealth,
+  getEntityPhysicsFlags,
+  getMountedVehicle,
+} from "../../shared/mineflayer_ext.js";
 import {
   decodeMountMetadataFlags,
   getElytraRemainingDurability,
@@ -148,6 +152,7 @@ export function readSelf(bot: Bot, store: ObservationStore) {
       air_revision: store.air?.revision ?? null,
       air_source: breathing.airTicks === null ? "not_received" : "self_entity_metadata",
       health: bot.health,
+      max_health: getEntityMaxHealth(bot),
       food: bot.food,
       saturation: bot.foodSaturation,
       experience: bot.experience,

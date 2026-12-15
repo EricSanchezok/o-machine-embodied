@@ -83,6 +83,7 @@ export async function dispatchWorldAndInventoryAction(
         mode: params.mode,
         item: params.held_item,
         signText: params.sign_text,
+        sneak: params.sneak,
         onSubmitted: context.onSubmitted,
         markProgress,
         worldRecord,

@@ -96,3 +96,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0026 — Baritone-Grade 3D Subterranean Mining Planner, Survival Reach Decoupling & Zero-Ambiguity Underground Menus](0026-3d-subterranean-mining-planner-and-zero-ambiguity-menus.md)
 - [0027 — Unified 3D Tactical Terrain EQS, Combat Footwork, Shield-Weave & Mobile Recovery](0027-unified-3d-tactical-terrain-combat-and-footwork.md)
 - [0028 — Dual-Brain Stage Cadence, Pure-Voxel Barrier Accessibility & Unbiased S1 Menus](0028-dual-brain-stage-cadence-barrier-accessibility-and-unbiased-s1-menus.md)
+- [0029 — Java 1.21.4 Linear Light Decoding, Inventory Window Sync, Window Arbiter Preservation, and Blueprint Auto-Archival](0029-minecraft-1214-light-inventory-sync-window-arbiter-and-blueprint-lifecycle.md)

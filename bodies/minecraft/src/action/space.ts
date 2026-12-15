@@ -431,6 +431,7 @@ async function dispatchCombatAndSurvivalAction(
     case "recover_corpse":
       return recoverCorpse(bot, {
         store,
+        entityId: params.entity_id,
         targetPos: params.pos,
         isCancelled,
         markProgress,

@@ -9,8 +9,15 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -84,6 +91,7 @@ export class WorldProject {
   private commitTimer: ReturnType<typeof setTimeout> | null = null;
   private writeChain: Promise<void> = Promise.resolve();
   private pendingDesign: unknown | null = null;
+  private deleteDesignPending = false;
   private dirtyData = false;
 
   constructor(
@@ -169,12 +177,17 @@ export class WorldProject {
   }
 
   saveDesign(plans: BlueprintBuilder): void {
-    const plan = plans.getActive();
-    if (this.file && plan) {
+    if (!this.file) return;
+    const plan = plans.getActive() ?? plans.getLastCompleted();
+    if (plan) {
       this.pendingDesign = structuredClone(plan);
-      WorldProject.dirtyByFile.set(this.file, this);
-      this.scheduleCommit();
+      this.deleteDesignPending = false;
+    } else {
+      this.pendingDesign = null;
+      this.deleteDesignPending = true;
     }
+    WorldProject.dirtyByFile.set(this.file, this);
+    this.scheduleCommit();
   }
 
   remember(store: ObservationStore): void {
@@ -203,6 +216,14 @@ export class WorldProject {
         // Ignore flush error on shutdown.
       }
       this.pendingDesign = null;
+      this.deleteDesignPending = false;
+    } else if (this.deleteDesignPending) {
+      try {
+        rmSync(this.file + ".design", { force: true });
+      } catch {
+        // Ignore cleanup error on shutdown.
+      }
+      this.deleteDesignPending = false;
     }
     if (WorldProject.dirtyByFile.get(this.file) === this) {
       WorldProject.dirtyByFile.delete(this.file);
@@ -229,8 +250,10 @@ export class WorldProject {
       const shouldWriteData = this.dirtyData;
       const snapshot = shouldWriteData ? (JSON.parse(JSON.stringify(this.data)) as RecordData) : null;
       const designSnapshot = this.pendingDesign;
+      const shouldDeleteDesign = this.deleteDesignPending;
       this.dirtyData = false;
       this.pendingDesign = null;
+      this.deleteDesignPending = false;
       if (WorldProject.dirtyByFile.get(targetFile) === this) {
         WorldProject.dirtyByFile.delete(targetFile);
       }
@@ -238,6 +261,7 @@ export class WorldProject {
         .then(async () => {
           if (snapshot) await saveAsync(targetFile, snapshot);
           if (designSnapshot !== null) await saveAsync(targetFile + ".design", designSnapshot);
+          else if (shouldDeleteDesign) await rm(targetFile + ".design", { force: true });
         })
         .catch(() => {});
     }, COMMIT_DEBOUNCE_MS);

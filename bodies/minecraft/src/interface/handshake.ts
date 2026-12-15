@@ -234,7 +234,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "object",
             required: ["x", "y", "z"],
             description:
-              "Optional exact block coordinate for place, mine, interact, chest, use, or move_to. Placing at your feet jumps onto the block if there is headroom. For move_to, returns ok=true only when reaching the target cell or within 1.5m arrival tolerance (reports blocked_reason and within_pickup_reach otherwise).",
+              "Optional exact block coordinate for place, mine, interact, chest, use, recover_corpse, or move_to. Placing at your feet jumps onto the block if there is headroom. For move_to, returns ok=true only when reaching the target cell or within 1.5m arrival tolerance (reports blocked_reason and within_pickup_reach otherwise).",
             properties: {
               x: { type: "number", description: "World X coordinate." },
               y: { type: "number", description: "World Y coordinate." },
@@ -244,7 +244,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           },
           entity_id: {
             type: "integer",
-            description: "Exact entity ID for an interaction, when known.",
+            description: "Exact entity ID for interact, mount, hunt, defend, or recover_corpse, when known.",
           },
           count: {
             type: "integer",
@@ -276,6 +276,11 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "boolean",
             description:
               "For action='dismount': break and collect the boat/raft back into inventory immediately after stepping ashore.",
+          },
+          sneak: {
+            type: "boolean",
+            description:
+              "For action='interact': hold sneak/shift while interacting (e.g. shift-right-clicking graves or plugin blocks); always released automatically afterward.",
           },
           recursive: {
             type: "boolean",

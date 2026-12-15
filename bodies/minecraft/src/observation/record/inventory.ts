@@ -63,6 +63,43 @@ export class InventoryRecord {
     }
   }
 
+  /**
+   * Evicts a single cached player slot when live Mineflayer state (`bot.inventory.slots[slot]`)
+   * diverges in `(name, count)` — e.g. Java 1.17–1.21.4 `ContainerSynchronizer` omitting redundant
+   * `set_slot` echoes after accurate client-predicted clicks (`withdraw`, `deposit`, `craft`, `equip`).
+   * Preserves rich 1.21.4 component metadata (`custom_name`, `lore`, enchants) whenever `(name, count)` match.
+   */
+  reconcilePlayerSlotWithLive(
+    slot: number,
+    liveItem: { name?: string; count?: number } | null | undefined,
+  ): boolean {
+    const cached = this.player.get(slot);
+    if (cached === undefined) return false;
+    const cachedName = cached?.name ?? null;
+    const cachedCount = cached?.count ?? 0;
+    const liveName = liveItem?.name ?? null;
+    const liveCount = liveItem?.count ?? 0;
+    if (cachedName !== liveName || cachedCount !== liveCount) {
+      this.player.delete(slot);
+      return true;
+    }
+    return false;
+  }
+
+  /** Reconciles the 36-slot player inventory grid (`9..44`) against live Mineflayer slots on window close. */
+  reconcilePlayerGridWithLiveSlots(
+    liveSlots: readonly ({ name?: string; count?: number } | null | undefined)[] | null | undefined,
+  ): number {
+    if (!Array.isArray(liveSlots)) return 0;
+    let evicted = 0;
+    for (let slot = 9; slot <= 44; slot++) {
+      if (this.reconcilePlayerSlotWithLive(slot, liveSlots[slot])) {
+        evicted++;
+      }
+    }
+    return evicted;
+  }
+
   applySlots(update: {
     windowId: number;
     stateId?: number;

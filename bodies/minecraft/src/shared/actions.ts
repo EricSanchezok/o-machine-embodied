@@ -341,6 +341,8 @@ export interface AtomicActionParams {
   replant?: boolean;
   recursive?: boolean;
   reclaim_boat?: boolean;
+  /** Hold sneak/shift during `interact` (for server plugin shift-right-click graves/blocks). */
+  sneak?: boolean;
   yaw?: number;
   pitch?: number;
 }

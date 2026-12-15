@@ -73,6 +73,7 @@ import { getCompassDirectionFromDelta } from "../../shared/coords.js";
 import {
   type AvatarPosture,
   decodeSelfPosture,
+  getEntityMaxHealth,
   getEntityPhysicsFlags,
 } from "../../shared/mineflayer_ext.js";
 
@@ -118,6 +119,7 @@ export interface ConnectedWorldSnapshot {
   position: Vec3;
   feetCell: { x: number; y: number; z: number };
   health: number | null;
+  maxHealth: number;
   absorption: number;
   food: number | null;
   saturation: number | null;
@@ -274,6 +276,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const feetCell = position.floored();
 
   const health = bot.health ?? null;
+  const maxHealth = getEntityMaxHealth(bot);
   const food = bot.food ?? null;
   const saturation = bot.foodSaturation ?? null;
   const breathing = readBreathing(bot, input.store);
@@ -481,7 +484,13 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   }
   if (physicsFlags.isInWater) hazards.push("in_water");
   if (isSubmerged && oxygen !== null && oxygen < 14) hazards.push("low_oxygen");
-  if (lightLevel !== null && lightLevel <= 7) hazards.push("dark_area_needs_torch");
+  if (
+    lightLevel !== null &&
+    lightLevel <= 7 &&
+    !(timePhase === "day" && light.skyLight !== null && light.skyLight >= 10)
+  ) {
+    hazards.push("dark_area_needs_torch");
+  }
   if (neighborhood.lavaNearby) hazards.push("lava_nearby");
 
   const registry = getMinecraftRegistry(bot);
@@ -566,6 +575,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     position,
     feetCell,
     health,
+    maxHealth,
     absorption: combatVitals.absorption,
     food,
     saturation,

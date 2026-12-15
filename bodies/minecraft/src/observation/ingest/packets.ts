@@ -145,6 +145,18 @@ export function attachPacketIngest(
       );
       store.inventory.close();
     }
+    store.inventory.reconcilePlayerGridWithLiveSlots(bot.inventory?.slots);
+  };
+
+  const onInventorySlotUpdate = (
+    slot: number,
+    _oldItem: unknown,
+    newItem: { name?: string; count?: number } | null,
+  ) => {
+    if (store.connection !== connection) return;
+    if (slot >= 0 && slot <= 45) {
+      store.inventory.reconcilePlayerSlotWithLive(slot, newItem);
+    }
   };
 
   const onPacket = (packet: Record<string, unknown>, meta: { name: string; state: string }) => {
@@ -324,12 +336,26 @@ export function attachPacketIngest(
     client.off("declare_commands", onCommands);
     client.off("action_bar", onBar);
     bot.off("windowClose", onClose);
+    (
+      bot.inventory as
+        | (typeof bot.inventory & {
+            off?: (event: string, listener: typeof onInventorySlotUpdate) => void;
+          })
+        | undefined
+    )?.off?.("updateSlot", onInventorySlotUpdate);
     bot.off("end", detach);
   };
   client.on("packet", onPacket);
   client.on("declare_commands", onCommands);
   client.on("action_bar", onBar);
   bot.on("windowClose", onClose);
+  (
+    bot.inventory as
+      | (typeof bot.inventory & {
+          on?: (event: string, listener: typeof onInventorySlotUpdate) => void;
+        })
+      | undefined
+  )?.on?.("updateSlot", onInventorySlotUpdate);
   bot.once("end", detach);
   return detach;
 }

@@ -17,6 +17,7 @@ import type { Bot } from "mineflayer";
 
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { eyeHeight } from "../read/self.js";
+import { sampleAvatarBlockLight } from "../read/sensors.js";
 import { buildCustomIndexHtml } from "./viewer_client_script.js";
 
 const require = createRequire(import.meta.url);
@@ -156,11 +157,14 @@ interface CinemaTelemetryFrame {
 }
 
 /**
- * Pure deterministic Minecraft time-of-day & weather -> WebGL sky color + mood mapping.
+ * Pure deterministic Minecraft time-of-day, weather & local `blockLight` -> WebGL sky color + mood mapping.
+ * When standing in torch/lantern-lit areas at night (`localBlockLight >= 8`), lifts canvas brightness
+ * so illuminated rooms and villages render clearly in headless VLM captures.
  */
 export function computeAtmosphereState(
   timeOfDay: number,
   weather: "clear" | "rain" | "thunder",
+  localBlockLight?: number | null,
 ): AtmosphereState {
   const t = ((timeOfDay % 24_000) + 24_000) % 24_000;
   const timePhase: AtmosphereState["timePhase"] =
@@ -171,6 +175,12 @@ export function computeAtmosphereState(
         : t < 13_500
           ? "sunset"
           : "night";
+  const litNightFilter =
+    typeof localBlockLight === "number" && localBlockLight >= 12
+      ? "brightness(0.94) contrast(1.03)"
+      : typeof localBlockLight === "number" && localBlockLight >= 8
+        ? "brightness(0.80) contrast(1.05)"
+        : null;
 
   if (weather === "thunder") {
     return {
@@ -179,7 +189,7 @@ export function computeAtmosphereState(
       skyRgb: timePhase === "night" ? [0.05, 0.07, 0.13] : [0.28, 0.33, 0.40],
       canvasFilter:
         timePhase === "night"
-          ? "brightness(0.58) contrast(1.08)"
+          ? (litNightFilter ?? "brightness(0.58) contrast(1.08)")
           : "brightness(0.78) saturate(0.85)",
       label: `Thunderstorm (${timePhase})`,
     };
@@ -191,7 +201,7 @@ export function computeAtmosphereState(
       skyRgb: timePhase === "night" ? [0.06, 0.09, 0.16] : [0.44, 0.52, 0.60],
       canvasFilter:
         timePhase === "night"
-          ? "brightness(0.62) contrast(1.05)"
+          ? (litNightFilter ?? "brightness(0.62) contrast(1.05)")
           : "brightness(0.86) saturate(0.88)",
       label: `Rain (${timePhase})`,
     };
@@ -227,7 +237,7 @@ export function computeAtmosphereState(
         timePhase,
         weather,
         skyRgb: [0.04, 0.06, 0.14],
-        canvasFilter: "brightness(0.62) contrast(1.08) saturate(0.92)",
+        canvasFilter: litNightFilter ?? "brightness(0.62) contrast(1.08) saturate(0.92)",
         label: "Night",
       };
   }
@@ -514,7 +524,7 @@ export async function startPrismarineViewer(
     const timeOfDay = bot.time?.timeOfDay ?? 6_000;
     const weather: AtmosphereState["weather"] =
       bot.thunderState > 0 ? "thunder" : bot.isRaining ? "rain" : "clear";
-    return computeAtmosphereState(timeOfDay, weather);
+    return computeAtmosphereState(timeOfDay, weather, sampleAvatarBlockLight(bot));
   };
 
   const clients = new Map<string, ClientEntry>();

@@ -20,6 +20,7 @@ import {
 import type { Bot } from "mineflayer";
 
 import type { SystemMessageKind } from "../observation/decode/commands.js";
+import { formatHealthValue } from "../shared/mineflayer_ext.js";
 
 const MAX_PENDING_PLAYER_LINES = 64;
 const MAX_PENDING_SYSTEM_NOTICES = 32;
@@ -139,13 +140,13 @@ export class BodyReporter {
     });
   }
 
-  reportLowHealth(health: number, threatNote: string): void {
+  reportLowHealth(health: number, maxHealth: number, threatNote: string): void {
     this.emitEventSafely({
       event_kind: "alert",
       code: "low_health_danger",
       urgency: "high",
       halt_cerebellum: false,
-      summary: `Low health warning (${Math.round(health)}/20 HP, ${threatNote}).`,
+      summary: `Low health warning (${formatHealthValue(health)}/${formatHealthValue(maxHealth)} HP, ${threatNote}).`,
     });
   }
 

@@ -42,6 +42,7 @@ export type { BlueprintDefinition, DesignInput, VoxelSpec } from "./building_com
 export class BlueprintBuilder {
   private revision = 0;
   private active: BlueprintDefinition | null = null;
+  private lastCompleted: BlueprintDefinition | null = null;
   private scaffoldCells = new Set<string>();
   private lastSurvey?: {
     plan: BlueprintDefinition;
@@ -53,6 +54,28 @@ export class BlueprintBuilder {
   getActive(): BlueprintDefinition | null {
     this.syncActiveScaffoldCells();
     return this.active;
+  }
+
+  getLastCompleted(): BlueprintDefinition | null {
+    return this.lastCompleted;
+  }
+
+  /**
+   * Transitions the active blueprint into the completed archive so finished structures are never
+   * re-diffed against subsequent player/teammate renovations or resurrected on restart.
+   */
+  markCompleted(nowMs = Date.now()): BlueprintDefinition | null {
+    if (!this.active) return this.lastCompleted;
+    this.lastCompleted = {
+      ...this.active,
+      status: "completed",
+      completedAtMs: nowMs,
+      scaffoldCells: [],
+    };
+    this.active = null;
+    this.scaffoldCells.clear();
+    this.lastSurvey = undefined;
+    return this.lastCompleted;
   }
 
   getScaffoldCells(): Set<string> {
@@ -102,12 +125,14 @@ export class BlueprintBuilder {
 
   clear(): void {
     this.active = null;
+    this.lastCompleted = null;
     this.scaffoldCells.clear();
     this.lastSurvey = undefined;
   }
 
   restore(bot: Bot, saved: BlueprintDefinition): void {
-    const { origin, voxels, name, revision, material, mode, scaffoldCells } = saved;
+    const { origin, voxels, name, revision, material, mode, scaffoldCells, status, completedAtMs } =
+      saved;
     if (!Number.isSafeInteger(revision) || revision <= 0) {
       throw new Error("Invalid saved revision.");
     }
@@ -129,10 +154,25 @@ export class BlueprintBuilder {
       mode,
     });
     this.revision = Math.max(this.revision, revision);
+    const compiled = compileBlueprintDesign(bot, parsed);
+    if (status === "completed") {
+      this.active = null;
+      this.scaffoldCells.clear();
+      this.lastCompleted = {
+        ...compiled,
+        revision,
+        status: "completed",
+        completedAtMs: typeof completedAtMs === "number" ? completedAtMs : undefined,
+        scaffoldCells: [],
+      };
+      this.lastSurvey = undefined;
+      return;
+    }
     this.scaffoldCells = new Set(Array.isArray(scaffoldCells) ? scaffoldCells : []);
     this.active = {
-      ...compileBlueprintDesign(bot, parsed),
+      ...compiled,
       revision,
+      status: "active",
       scaffoldCells: [...this.scaffoldCells],
     };
     this.lastSurvey = undefined;
@@ -151,6 +191,7 @@ export class BlueprintBuilder {
     this.active = {
       ...compiled,
       revision: ++this.revision,
+      status: "active",
       scaffoldCells: [...this.scaffoldCells],
     };
     this.lastSurvey = undefined;

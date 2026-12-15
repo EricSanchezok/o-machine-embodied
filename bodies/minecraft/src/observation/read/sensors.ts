@@ -464,6 +464,11 @@ function decodeInteractablePositions(
     const distanceMeters = Number(position.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1));
 
     const properties = getBlockProperties(block);
+    // Deduplicate 2-tall Minecraft doors at source: canonical lower half (`y`) carries identical
+    // `open` state and walkable coordinate, avoiding duplicate upper-half entries and bloat.
+    if (block.name.endsWith("_door") && properties["half"] === "upper") {
+      continue;
+    }
     const record: NearbyInteractable = {
       ref: store.blockRef(position),
       target: block.name,
@@ -769,12 +774,12 @@ export function scanNeighborhoodCached(
   return data;
 }
 
-export function readLight(
+function readCellLight(
   bot: Bot,
   store: ObservationStore,
   position: Vec3,
   block: { light?: number; skyLight?: number } | null,
-) {
+): { light: number | null; skyLight: number | null } {
   const column = store.columns.get(Math.floor(position.x / 16) + "," + Math.floor(position.z / 16));
   const minY = (bot.game as { minY?: number })?.minY;
   if (!column || minY === undefined) return { light: null, skyLight: null };
@@ -785,6 +790,50 @@ export function readLight(
     light: column.blockLight & mask ? (block?.light ?? null) : null,
     skyLight: column.skyLight & mask ? (block?.skyLight ?? null) : null,
   };
+}
+
+function maxNullableLight(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
+
+/**
+ * Reads avatar light cleanly, checking both feet and head (+1y) when the avatar stands inside a
+ * non-air partial block (stairs, slabs, `dirt_path`, farmland, carpets, beds, hoppers) whose
+ * block cell stores `0/0` light in Minecraft's lighting engine.
+ */
+export function readLight(
+  bot: Bot,
+  store: ObservationStore,
+  position: Vec3,
+  block: { name?: string; light?: number; skyLight?: number } | null,
+): { light: number | null; skyLight: number | null } {
+  const feetLight = readCellLight(bot, store, position, block);
+  const feetIsNonAir = Boolean(block && typeof block.name === "string" && !isAirBlock(block.name));
+  if (!feetIsNonAir) return feetLight;
+  const headPos = position.offset(0, 1, 0);
+  const headBlock = typeof bot.blockAt === "function" ? bot.blockAt(headPos.floored()) : null;
+  const headLight = readCellLight(bot, store, headPos, headBlock);
+  return {
+    light: maxNullableLight(feetLight.light, headLight.light),
+    skyLight: maxNullableLight(feetLight.skyLight, headLight.skyLight),
+  };
+}
+
+/**
+ * Samples the avatar's live local `blockLight` (0..15) for atmosphere rendering without requiring
+ * `ObservationStore`. Falls back to the eye cell when standing inside non-air partial blocks.
+ */
+export function sampleAvatarBlockLight(bot: Bot): number | null {
+  if (!bot.entity || typeof bot.blockAt !== "function") return null;
+  const feetCell = bot.entity.position.floored();
+  const feet = bot.blockAt(feetCell);
+  const feetLight = typeof feet?.light === "number" ? feet.light : null;
+  if (!feet || isAirBlock(feet.name)) return feetLight;
+  const head = bot.blockAt(feetCell.offset(0, 1, 0));
+  const headLight = typeof head?.light === "number" ? head.light : null;
+  return maxNullableLight(feetLight, headLight);
 }
 
 /**

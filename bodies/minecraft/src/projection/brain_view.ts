@@ -39,6 +39,7 @@ export function projectBrainView(
         posture: s.posture,
         ...(s.serverCrouching ? { server_crouching: true } : {}),
         health: s.health,
+        max_health: s.maxHealth,
         ...(s.absorption > 0 ? { absorption: s.absorption } : {}),
         food: s.food,
         saturation: s.saturation,

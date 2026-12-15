@@ -20,7 +20,7 @@ import {
 } from "../../knowledge/entities.js";
 import { getCompassDirectionFromDelta } from "../../shared/coords.js";
 import { getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
-import { extractEntityDisplayName } from "../decode/entities.js";
+import { extractEntityDisplayName, normalizeMobDisplayName } from "../decode/entities.js";
 import type { ObservationStore } from "../record/store.js";
 import { readSight } from "./sight.js";
 import {
@@ -228,7 +228,11 @@ export function findNearestHostiles(
     if (isProvoked || meta?.endermanAggro) threatScore += 12;
     if (isNeutralUnprovoked) threatScore *= 0.15;
 
-    const displayName = extractEntityDisplayName(entity);
+    const rawDisplayName = extractEntityDisplayName(entity);
+    const rawCustomMeta = Array.isArray((entity as { metadata?: unknown[] }).metadata)
+      ? (entity as { metadata: unknown[] }).metadata[2]
+      : undefined;
+    const displayName = normalizeMobDisplayName(rawDisplayName, entity.name, rawCustomMeta);
     const vel = entity.velocity;
     hostiles.push({
       name: entity.name,

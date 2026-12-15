@@ -309,6 +309,7 @@ async function handleAtomicActTool(
     replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
     recursive: typeof args["recursive"] === "boolean" ? args["recursive"] : undefined,
     reclaim_boat: typeof args["reclaim_boat"] === "boolean" ? args["reclaim_boat"] : undefined,
+    sneak: typeof args["sneak"] === "boolean" ? args["sneak"] : undefined,
     held_item: typeof args.held_item === "string" ? args.held_item : undefined,
     ingredients: parseIngredientsArgument(args.ingredients),
     items: parseIngredientsArgument(args.items),
