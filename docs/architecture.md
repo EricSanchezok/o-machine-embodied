@@ -18,7 +18,8 @@ o-machine-embodied/
 │   ├── libero-kitchen/        # Flagship 3D household kitchen MuJoCo LIBERO robot arm with dual OMBF cameras & launch scripts
 │   └── minecraft/             # Flagship survival Minecraft Body (`@omachine/body-minecraft`, Mineflayer + AuthMe + PaperMC Docker)
 ├── plugins/
-│   └── paper-thought-bubble/  # Zero-dependency Paper 1.21.4 `TextDisplay` overhead thought-bubble & ambient capsule plugin (`om-thought-bubble.jar`)
+│   ├── paper-thought-bubble/  # Zero-dependency Paper 1.21.4 `TextDisplay` overhead thought-bubble & ambient capsule plugin (`om-thought-bubble.jar`)
+│   └── paper-chat-style/      # Zero-dependency Paper 1.21.4 calm RGB chat typography & social formatting plugin (`om-chat-style.jar`)
 ├── cerebellums/               # Isolated remote API-first System-1 Cerebellum inference servers
 │   ├── template-python/       # Canonical 3-file blank HTTP policy server (`main.py`, `policy.py`, `config.py`)
 │   └── smolvla/               # Lightweight 450M SmolVLA (`HuggingFaceVLA/smolvla_libero`) ActionChunk HTTP server (Apple Silicon MPS / CUDA / CPU)

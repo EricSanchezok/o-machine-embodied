@@ -1,0 +1,20 @@
+name: om-chat-style
+version: 0.1.0
+main: dev.omachine.chat.ChatStylePlugin
+api-version: '1.21'
+description: Calm, natural RGB chat typography and social formatting for Paper 1.21.4 (ChatHeads & Mineflayer compatible)
+author: O-Machine
+
+commands:
+  om-chat:
+    description: Customize personal chat color/timestamp, preview the palette, or reload chat styling
+    usage: /om-chat <color|timestamp|preview|reload>
+    permission: om.chat.self
+
+permissions:
+  om.chat.self:
+    description: Allow a player to change their own chat color, toggle local timestamps, or preview chat styling
+    default: true
+  om.chat.admin:
+    description: Allow operators to hot-reload om-chat-style configuration
+    default: op

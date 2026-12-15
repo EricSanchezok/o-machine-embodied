@@ -102,12 +102,46 @@ export class ChatIngest {
   }
 
   attach(bot: Bot): () => void {
+    // Paper 1.21.4 custom `AsyncChatEvent.renderer(...)` packets (e.g. `om-chat-style`, LPC,
+    // CarbonChat) arrive as `player_chat` with `translate === "%s"`, `unsigned` containing the
+    // rendered component, and `senderUuid` carrying the exact speaker UUID. Mineflayer's built-in
+    // `messagestr` regex only inspects the bare `plainMessage` (`msg.toString()`), so we resolve
+    // the speaker directly from `senderUuid` here and suppress any duplicate/mis-parsed `chat`
+    // event for that exact `jsonMsg` instance.
+    let handledRawPlayerChatMsg: unknown = null;
+
+    const onMessage = (
+      jsonMsg: { translate?: string; unsigned?: { toString?: () => string }; toString?: () => string } | null,
+      position?: string,
+      senderUuid?: string | null,
+    ) => {
+      if (position !== "chat" || !jsonMsg || !jsonMsg.unsigned || jsonMsg.translate !== "%s") {
+        return;
+      }
+      if (typeof senderUuid !== "string" || !senderUuid) return;
+      const speakerEntry = Object.values(bot.players ?? {}).find((p) => p?.uuid === senderUuid);
+      const speaker = speakerEntry?.username?.trim();
+      if (!speaker) return;
+      handledRawPlayerChatMsg = jsonMsg;
+      if (speaker === bot.username) return;
+      const unsignedLine =
+        typeof jsonMsg.unsigned.toString === "function"
+          ? stripMinecraftFormatting(jsonMsg.unsigned.toString())
+          : "";
+      if (unsignedLine && isAnyWhisperLine(unsignedLine, bot.username)) return;
+      const plainText =
+        typeof jsonMsg.toString === "function" ? stripMinecraftFormatting(jsonMsg.toString()) : "";
+      if (!plainText) return;
+      this.handleIncomingPlayerChat(bot, speaker, plainText, "chat");
+    };
+
     const onChat = (
       username: string,
       message: string,
       _translate?: string | null,
       jsonMsg?: { toString?: () => string } | null,
     ) => {
+      if (jsonMsg && jsonMsg === handledRawPlayerChatMsg) return;
       if (username === bot.username) return;
       // Mineflayer's built-in `LEGACY_VANILLA_CHAT_REGEX` mis-matches EssentialsX/plugin whispers
       // (`[Eric -> me] secret`, `[me -> Eric] reply`) as public `chat` events! Drop them here.
@@ -137,11 +171,13 @@ export class ChatIngest {
       this.handleIncomingSystemMessage(bot, message, messagePosition);
     };
 
+    bot.on("message", onMessage as never);
     bot.on("chat", onChat);
     bot.on("whisper", onWhisper);
     bot.on("messagestr", onMessageStr);
 
     const detach = () => {
+      bot.off("message", onMessage as never);
       bot.off("chat", onChat);
       bot.off("whisper", onWhisper);
       bot.off("messagestr", onMessageStr);

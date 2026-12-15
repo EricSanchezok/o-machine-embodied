@@ -1,0 +1,72 @@
+# om-chat-style — Calm, natural RGB chat typography for Paper 1.21.4
+# Edit and run `/om-chat reload` in-game to apply changes live with zero server restart.
+
+# Separator between speaker name and message body.
+# Keep "»", ":", or ">" for 100% native Mineflayer & ChatHeads compatibility.
+separator: "»"
+separator-color: "#68707D"
+bold-names: false
+
+# Local timezone used in hover cards and optional [HH:mm] prefixes.
+timezone: "Asia/Shanghai"
+timestamp-default: false
+timestamp-color: "#5C6370"
+
+# Softly tint online player names mentioned inside chat messages (CJK-boundary safe).
+highlight-mentions: true
+mention-sound: false
+
+# Calm join / quit lines (replaces bright yellow vanilla notices).
+style-join-quit: true
+join-plus-color: "#7BC494"
+join-text: "进入了世界"
+quit-text: "离开了"
+muted-color: "#7D8590"
+
+# Hover tooltip copy (shown only when hovering over a speaker's name).
+hover-hint: "点击快速私聊"
+hover-hint-color: "#9DA5B4"
+
+# Default body color for players without an explicit per-player body override.
+default-body-color: "#E8ECEF"
+
+# Curated low-glare Morandi presets (usable via `/om-chat color <preset>` and deterministic fallback).
+presets:
+  gold:
+    name: "#E8C57B"
+    body: "#F4F6F8"
+  rose:
+    name: "#E8A8C0"
+    body: "#DCD8E4"
+  sky:
+    name: "#8EC2E6"
+    body: "#D7E3EC"
+  sage:
+    name: "#94CFA8"
+    body: "#E2ECE5"
+  periwinkle:
+    name: "#A8B8EE"
+    body: "#E0E4F0"
+  peach:
+    name: "#E6B08A"
+    body: "#EFE7E0"
+  seafoam:
+    name: "#88CCC4"
+    body: "#DFECEA"
+  lavender:
+    name: "#C9AEE6"
+    body: "#E8E2F0"
+
+# Explicit per-player styling (matched case-insensitively by Minecraft username).
+players:
+  Eric:
+    name: "#E8C57B"
+    body: "#F4F6F8"
+  Emily:
+    name: "#E8A8C0"
+    body: "#DCD8E4"
+    role-label: "同伴"
+  CodexBuild:
+    name: "#8EC2E6"
+    body: "#D7E3EC"
+    role-label: "建造伙伴"

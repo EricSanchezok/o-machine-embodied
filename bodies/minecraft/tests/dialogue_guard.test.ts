@@ -257,6 +257,47 @@ describe("Whisper isolation, dedup, channel-pure batching, and zero leakage", ()
     expect(store.eventLog.list()).toHaveLength(0);
     expect(store.dialogue.checkWhisperLeakGuard()).toMatchObject({ blocked: true, peer: "Eric" });
   });
+
+  it("ingests Paper 1.21.4 custom AsyncChatEvent.renderer player_chat via senderUuid without duplicate or colon false-matching", () => {
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const fakeEventBot = {
+      ...makeFakeBot(),
+      players: {
+        Emily: { username: "Emily", uuid: "uuid-emily" },
+        Eric: { username: "Eric", uuid: "uuid-eric" },
+      },
+      on: (ev: string, fn: (...args: unknown[]) => void) => listeners.set(ev, fn),
+      off: (ev: string) => listeners.delete(ev),
+      once: vi.fn(),
+    } as unknown as Bot;
+    const store = new ObservationStore();
+    const received: Array<{ speaker: string; text: string }> = [];
+    const chatIngest = new ChatIngest(store, new SecretRedactor(), {
+      onPlayerMessage: (line) => received.push({ speaker: line.speaker, text: line.text }),
+    });
+    chatIngest.attach(fakeEventBot);
+
+    // Paper 1.21.4 custom ChatRenderer sends translate="%s", plain text in msg, styled text in msg.unsigned.
+    const ericMsg = {
+      translate: "%s",
+      toString: () => "time: 22:30 看一下铁剑",
+      unsigned: { toString: () => "Eric » time: 22:30 看一下铁剑" },
+    };
+    listeners.get("message")?.(ericMsg, "chat", "uuid-eric");
+    // Even if Mineflayer's legacy regex mis-fires `chat` on the colon inside `time: 22:30`, it is ignored.
+    listeners.get("chat")?.("time", "22:30 看一下铁剑", "%s", ericMsg);
+
+    // Self-authored message with colon must NOT be re-ingested via legacy regex either.
+    const selfMsg = {
+      translate: "%s",
+      toString: () => "note: 铁剑已经放箱子了",
+      unsigned: { toString: () => "Emily » note: 铁剑已经放箱子了" },
+    };
+    listeners.get("message")?.(selfMsg, "chat", "uuid-emily");
+    listeners.get("chat")?.("note", "铁剑已经放箱子了", "%s", selfMsg);
+
+    expect(received).toEqual([{ speaker: "Eric", text: "time: 22:30 看一下铁剑" }]);
+  });
 });
 
 describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", () => {
