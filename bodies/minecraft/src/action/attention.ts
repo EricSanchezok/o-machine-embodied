@@ -77,7 +77,7 @@ const COMPANION_CHECKIN_DURATION_MS = 900;
 
 export class AttentionController {
   readonly kinematics = new HeadKinematics();
-  private actionLocked = false;
+  private actionLockCount = 0;
   private explicitGaze: ExplicitGazeTarget = { kind: "natural" };
   private explicitSinceMs = 0;
   private transientGlance: TransientGlance | null = null;
@@ -88,7 +88,7 @@ export class AttentionController {
   private nextCompanionCheckInMs = 0;
 
   reset(): void {
-    this.actionLocked = false;
+    this.actionLockCount = 0;
     this.explicitGaze = { kind: "natural" };
     this.explicitSinceMs = 0;
     this.transientGlance = null;
@@ -100,15 +100,25 @@ export class AttentionController {
     this.kinematics.reset();
   }
 
-  setActionLock(locked: boolean): void {
-    this.actionLocked = locked;
-    if (locked) {
+  /**
+   * Acquires a reference-counted motor head lock and returns an idempotent release handle.
+   * Prevents overlapping S1/S2 actions from prematurely clearing each other's head ownership.
+   */
+  acquireActionLock(): () => void {
+    if (this.actionLockCount === 0) {
       this.kinematics.reset();
     }
+    this.actionLockCount += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.actionLockCount = Math.max(0, this.actionLockCount - 1);
+    };
   }
 
   isActionLocked(): boolean {
-    return this.actionLocked;
+    return this.actionLockCount > 0;
   }
 
   setExplicitGaze(target: ExplicitGazeTarget, nowMs = Date.now()): void {
@@ -168,7 +178,7 @@ export class AttentionController {
       this.lastSpeechSpeaker = stimulus.speaker ?? null;
     }
 
-    if (this.actionLocked || this.explicitGaze.kind !== "natural") {
+    if (this.isActionLocked() || this.explicitGaze.kind !== "natural") {
       return false;
     }
 
@@ -458,7 +468,7 @@ export class AttentionController {
   /** Steps the underlying `HeadKinematics` controller toward the resolved target for one tick. */
   step(bot: Bot, context: AttentionFrameContext, dtMs = 50): ResolvedHeadTarget {
     const resolved = this.resolveLook(bot, context);
-    if (!this.actionLocked) {
+    if (!this.isActionLocked()) {
       this.kinematics.step(bot, resolved.yaw, resolved.pitch, {
         speed: resolved.speed,
         dtMs,

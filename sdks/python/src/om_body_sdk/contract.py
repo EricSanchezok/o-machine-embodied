@@ -15,9 +15,15 @@ from pydantic import BaseModel, Field, TypeAdapter
 
 BODY_PROTOCOL_VERSION = "om-body/0-beta"
 MAX_MEDIA_FRAME_BYTES = 16 * 1024 * 1024
+MAX_CEREBELLUM_GUIDANCE_BYTES = 16 * 1024
 MAX_TOOL_BLOB_INPUT_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_TOOL_BLOB_INPUT_BYTES = 16 * 1024 * 1024
 MAX_HANDSHAKE_SCHEMA_BYTES = 64 * 1024
+SKILL_ENTRY_FILE = "SKILL.md"
+MAX_SKILL_PATH_LEN = 256
+MAX_SKILL_FILES = 256
+MAX_SKILL_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_REMOTE_SKILLS_PER_EXTENSION = 256
 INTERFACE_CONTRACT_PATTERN = r"^[a-z0-9-]+@[0-9]+\.[0-9]+$"
 
 
@@ -170,10 +176,17 @@ class BodyBlobAttachment(BaseModel):
     data_base64: str
 
 
+class BodySkillFileSpec(BaseModel):
+    path: str = Field(min_length=1, max_length=MAX_SKILL_PATH_LEN)
+    content: str
+    executable: bool = False
+
+
 class BodySkillSpec(BaseModel):
     name: str
     description: str
-    content: str
+    content: str = ""
+    files: list[BodySkillFileSpec] = Field(default_factory=list, max_length=MAX_SKILL_FILES)
     requires: list[InterfaceRequirement] = Field(default_factory=list, max_length=32)
 
 
@@ -223,6 +236,7 @@ class BodyHandshake(BaseModel):
     decision_axes: list[DecisionAxisSpec] = Field(default_factory=list)
     escalation_codes: list[str] = Field(default_factory=list)
     domain_tools: list[CapabilitySpec] = Field(default_factory=list)
+    non_actuating_tools: list[str] = Field(default_factory=list)
     tool_blob_inputs: list[ToolBlobInputSpec] = Field(default_factory=list)
     skills: list[BodySkillSpec] = Field(default_factory=list)
     disconnect_policy: Literal["stop", "local_protection"] = "stop"

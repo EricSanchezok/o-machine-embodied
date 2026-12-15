@@ -59,4 +59,4 @@ Adopt **Option 1: Orthogonal three-layer split** for `@omachine/body-minecraft`:
 ## Links
 - [ADR 0004](0004-isolated-multi-adapter-sdk-architecture.md) — isolated multi-adapter SDK architecture for `o-machine-embodied`.
 - [`bodies/minecraft/src/interface/handshake.ts`](../../bodies/minecraft/src/interface/handshake.ts) — declared `om-body/0-alpha` domain tools and handshake contract.
-- [`bodies/minecraft/SKILL.md`](../../bodies/minecraft/SKILL.md) — companion operational runbook for System-2 / System-1 coordination.
+- [`bodies/minecraft/skills/minecraft-ops/SKILL.md`](../../bodies/minecraft/skills/minecraft-ops/SKILL.md) — companion operational runbook for System-2 / System-1 coordination.

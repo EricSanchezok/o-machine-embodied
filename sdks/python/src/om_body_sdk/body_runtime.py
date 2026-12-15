@@ -86,7 +86,12 @@ class BinaryMediaAttachment:
 class BodySessionHandle:
     """Thread-safe outbound handle passed to a `BodyAdapter` for emitting perceptions and events."""
 
-    def __init__(self, *, supports_binary: bool) -> None:
+    def __init__(
+        self,
+        *,
+        supports_binary: bool,
+        handshake: BodyHandshake | None = None,
+    ) -> None:
         self.supports_binary = supports_binary
         self._queue: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=256)
         self._send_lock = asyncio.Lock()
@@ -95,7 +100,20 @@ class BodySessionHandle:
         self.directive_revision = 0
         self.execution: asyncio.Task[None] | None = None
         self.tools: dict[str, asyncio.Task[None]] = {}
+        self.read_only_tool_tasks: dict[str, asyncio.Task[None]] = {}
         self.reads: set[asyncio.Task[None]] = set()
+        self.read_only_tools: frozenset[str] = (
+            frozenset(
+                tool.name
+                for tool in handshake.domain_tools
+                if tool.effect is not None and tool.effect.type == "read_only"
+            )
+            if handshake is not None
+            else frozenset()
+        )
+        self.non_actuating_tools: frozenset[str] = (
+            frozenset(handshake.non_actuating_tools) if handshake is not None else frozenset()
+        )
         self._closed = False
 
     def record_perception(self, frame: BodyPerceptionFrame) -> None:
@@ -112,9 +130,11 @@ class BodySessionHandle:
     async def close(self) -> None:
         self._closed = True
         self.cancel_work()
+        for task in self.read_only_tool_tasks.values():
+            task.cancel()
         for task in self.reads:
             task.cancel()
-        pending = [*self.tools.values(), *self.reads]
+        pending = [*self.tools.values(), *self.read_only_tool_tasks.values(), *self.reads]
         if self.execution:
             pending.append(self.execution)
         await asyncio.gather(*pending, return_exceptions=True)
@@ -404,10 +424,18 @@ async def _dispatch_outbound_message(
         task.add_done_callback(session.reads.discard)
     elif msg_type == "body.invoke_tool":
         tool = BodyInvokeToolCommand.model_validate(raw)
+        is_read_only = tool.tool_name in session.read_only_tools
+        is_non_actuating = tool.tool_name in session.non_actuating_tools
 
         async def invoke() -> None:
             attachments: list[BinaryMediaAttachment] = []
-            if adapter.held or tool.control_revision != adapter.control_revision:
+            blocked_by_hold = (not is_read_only) and adapter.held
+            blocked_by_revision = (
+                (not is_read_only)
+                and (not is_non_actuating)
+                and tool.control_revision != adapter.control_revision
+            )
+            if blocked_by_hold or blocked_by_revision:
                 result = BodyToolResult(
                     call_id=tool.call_id,
                     is_error=True,
@@ -444,12 +472,16 @@ async def _dispatch_outbound_message(
             await session.emit_tool_result(result, attachments)
 
         task = asyncio.create_task(invoke())
-        session.tools[tool.call_id] = task
-        task.add_done_callback(lambda _: session.tools.pop(tool.call_id, None))
+        if is_read_only:
+            session.read_only_tool_tasks[tool.call_id] = task
+            task.add_done_callback(lambda _: session.read_only_tool_tasks.pop(tool.call_id, None))
+        else:
+            session.tools[tool.call_id] = task
+            task.add_done_callback(lambda _: session.tools.pop(tool.call_id, None))
         await asyncio.sleep(0)
     elif msg_type == "body.tool_cancel":
         cmd = BodyToolCancelCommand.model_validate(raw)
-        task = session.tools.get(cmd.call_id)
+        task = session.tools.get(cmd.call_id) or session.read_only_tool_tasks.get(cmd.call_id)
         if task:
             task.cancel()
         await adapter.on_tool_cancel(cmd)
@@ -516,7 +548,7 @@ class ReverseWsClient:
                 raise RuntimeError(f"unexpected handshake reply: {ack_doc.get('type')}")
 
             ack = BodyHandshakeAck.model_validate(ack_doc)
-            session = BodySessionHandle(supports_binary=True)
+            session = BodySessionHandle(supports_binary=True, handshake=handshake)
             session_stop = asyncio.Event()
             self.adapter.remote_hold |= handshake.require_safety_unlock
             await self.adapter.on_connected(ack, session)
@@ -583,7 +615,7 @@ class StdioRunner:
             raise RuntimeError(f"handshake rejected: {ack_doc}")
         ack = BodyHandshakeAck.model_validate(ack_doc)
 
-        session = BodySessionHandle(supports_binary=False)
+        session = BodySessionHandle(supports_binary=False, handshake=handshake)
         session_stop = asyncio.Event()
         self.adapter.remote_hold |= handshake.require_safety_unlock
         await self.adapter.on_connected(ack, session)

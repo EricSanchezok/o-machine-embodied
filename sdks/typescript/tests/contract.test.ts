@@ -146,4 +146,56 @@ describe("om-body/0-beta contracts & conformance", () => {
     const wire = toHandshakeWire(valid);
     expect(wire["requires"]).toEqual([{ interface: "workspace@1.0", operations: ["exec"] }]);
   });
+
+  it("validates multi-file BodySkillSpec trees and rejects traversal, duplicates, and SKILL.md conflicts", () => {
+    const valid = {
+      protocol_version: "om-body/0-beta" as const,
+      body_id: "skill_tree_body",
+      display_name: "Skill Tree Body",
+      supported_action_modes: ["discrete_choice" as const],
+      skills: [
+        {
+          name: "minecraft-ops",
+          description: "Layered handbook with toolkit script",
+          files: [
+            { path: "SKILL.md", content: "# Router\nRead references." },
+            { path: "references/building.md", content: "# Building\nDetails." },
+            { path: "scripts/mc_toolkit.py", content: "#!/usr/bin/env python3\n", executable: true },
+          ],
+        },
+      ],
+    };
+    expect(validateHandshake(valid)).toEqual([]);
+
+    const conflictErrs = validateHandshake({
+      ...valid,
+      skills: [
+        {
+          name: "minecraft-ops",
+          description: "Both top-level content and SKILL.md",
+          content: "# Top-level",
+          files: [{ path: "SKILL.md", content: "# Duplicate entry" }],
+        },
+      ],
+    });
+    expect(conflictErrs.some((e) => e.includes("must not provide both"))).toBe(true);
+
+    const badPathErrs = validateHandshake({
+      ...valid,
+      skills: [
+        {
+          name: "minecraft-ops",
+          description: "Bad paths and duplicates",
+          content: "# Entry",
+          files: [
+            { path: "../escape.md", content: "bad" },
+            { path: "references/a.md", content: "1" },
+            { path: "references/a.md", content: "2" },
+          ],
+        },
+      ],
+    });
+    expect(badPathErrs.some((e) => e.includes("invalid skill"))).toBe(true);
+    expect(badPathErrs.some((e) => e.includes("duplicate file path"))).toBe(true);
+  });
 });

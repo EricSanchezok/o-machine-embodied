@@ -1,4 +1,5 @@
 /** Read one version of the world. Only continuations may use a previously captured version. */
+import { type BinaryMediaAttachment, MediaKindByte } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { searchAllRecipes } from "../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
@@ -16,6 +17,7 @@ import { readSelf } from "./self.js";
 import { readCommandNodes, readServer, readWorld } from "./server.js";
 import { pointToVec3 } from "./spatial.js";
 import { inspectBookshelfRing, readVillagers } from "./villagers.js";
+import { readVolumeSnapshot, TERRAIN_GRID_INLINE_MAX_BYTES } from "./volume.js";
 export type { QueryKind, QueryParams } from "./query_params.js";
 
 type Fields = Record<string, unknown>;
@@ -28,6 +30,7 @@ export interface QueryResult {
   data: Fields;
   ascii?: string;
   rawJsonOnly?: boolean;
+  attachments?: BinaryMediaAttachment[];
 }
 
 function describeResult(data: Fields): QueryResult {
@@ -72,7 +75,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
     if (ref && kind !== "changes") info.ref_status = rows.length ? "current" : "unavailable";
     const safeInfo = publicEvidence(info, store.redactor) as Fields;
     // Long item descriptions, sidebar lines and server fields must remain recoverable.
-    if (Buffer.byteLength(JSON.stringify(safeInfo)) > 5000) {
+    if (Buffer.byteLength(JSON.stringify(safeInfo)) > 20_000) {
       const entries = Object.entries({ ...safeInfo, [key]: rows }).map(([name, value]) => ({
         name,
         value,
@@ -94,7 +97,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
   }
   function fields(values: Fields, source: string): QueryResult {
     const data = publicEvidence({ ...values, ...version, kind, source }, store.redactor) as Fields;
-    if (Buffer.byteLength(JSON.stringify(data)) <= 7000) return describeResult(data);
+    if (Buffer.byteLength(JSON.stringify(data)) <= 28_000) return describeResult(data);
     return page(
       "fields",
       Object.entries(data).map(([name, value]) => ({ name, value })),
@@ -125,32 +128,69 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
           .slice(0, 12),
       );
       if (isGrid) {
+        const gridMeta = {
+          ...version,
+          kind,
+          source: "terrain",
+          format: "grid",
+          origin: survey.origin,
+          width: survey.width,
+          depth: survey.depth,
+          min_y: survey.min_y,
+          max_y: survey.max_y,
+          base_y: survey.base_y,
+          observed_min_y: survey.observed_min_y,
+          observed_max_y: survey.observed_max_y,
+          coverage_stats: {
+            ...survey.coverage_stats,
+            surface_block_counts: topSurfaceBlocks,
+          },
+          flattest_origins: survey.flattest_origins,
+          axis: "heights[dz][dx] and surface_blocks[dz][dx] run north->south (dz=0..depth-1) and west->east (dx=0..width-1) from origin={x,z}. Null means empty or unknown.",
+        };
         const gridData = publicEvidence(
           {
-            ...version,
-            kind,
-            source: "terrain",
-            format: "grid",
-            origin: survey.origin,
-            width: survey.width,
-            depth: survey.depth,
-            min_y: survey.min_y,
-            max_y: survey.max_y,
-            base_y: survey.base_y,
-            observed_min_y: survey.observed_min_y,
-            observed_max_y: survey.observed_max_y,
+            ...gridMeta,
             heights: survey.heights ?? [],
             surface_blocks: survey.surface_blocks ?? [],
-            coverage_stats: {
-              ...survey.coverage_stats,
-              surface_block_counts: topSurfaceBlocks,
-            },
-            flattest_origins: survey.flattest_origins,
-            axis: "heights[dz][dx] and surface_blocks[dz][dx] run north->south (dz=0..depth-1) and west->east (dx=0..width-1) from origin={x,z}. Null means empty or unknown.",
           },
           store.redactor,
         ) as Fields;
-        return { ...describeResult(gridData), rawJsonOnly: true };
+        const encodedGrid = JSON.stringify(gridData);
+        const gridBytes = Buffer.byteLength(encodedGrid, "utf8");
+        if (params.export_blob === true || gridBytes > TERRAIN_GRID_INLINE_MAX_BYTES) {
+          const frameId = `terrain_grid_r${store.revision}_${now}`;
+          const attachment: BinaryMediaAttachment = {
+            frameId,
+            streamId: "terrain_grid",
+            sequence: store.revision,
+            timestampMs: now,
+            mime: "application/json",
+            mediaKind: MediaKindByte.Custom,
+            payload: Buffer.from(encodedGrid, "utf8"),
+          };
+          const summaryData = publicEvidence(
+            {
+              ...gridMeta,
+              exported_as_blob: true,
+              blob_frame_id: frameId,
+              blob_stream_id: "terrain_grid",
+              blob_mime: "application/json",
+              blob_bytes: gridBytes,
+            },
+            store.redactor,
+          ) as Fields;
+          return {
+            summary: `terrain grid ${survey.width}×${survey.depth} at revision ${store.revision}. Exported lossless grid (${gridBytes} bytes) as JSON attachment '${frameId}'.`,
+            data: summaryData,
+            attachments: [attachment],
+            rawJsonOnly: true,
+          };
+        }
+        return {
+          ...describeResult({ ...gridData, exported_as_blob: false }),
+          rawJsonOnly: true,
+        };
       }
       const res = page("spans", survey.spans, {
         min_y: survey.min_y,
@@ -183,6 +223,8 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       const res = fields(meta, "terrain");
       return { ...res, ascii };
     }
+    case "volume":
+      return readVolumeSnapshot(bot, store, params, version, now);
     case "world": {
       if (params.shape === "slice") {
         const radius = Math.ceil(params.radius ?? 16);

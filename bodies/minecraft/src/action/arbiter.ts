@@ -81,7 +81,7 @@ export class BodyArbiter {
   }
 
   isBrainActionActive(): boolean {
-    return this.current?.owner === "brain";
+    return this.current?.owner === "brain" || this.brainLockHeld;
   }
 
   getActiveOptionId(): string | null {
@@ -290,7 +290,7 @@ export class BodyArbiter {
     }
 
     try {
-      if (isBlocked() || this.isBrainActionActive()) {
+      if (isBlocked() || this.current?.owner === "brain") {
         throw new Error(
           this.describeBlockOrInterruptReason(bot, null, externalCancelReason, "start"),
         );

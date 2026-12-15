@@ -10,7 +10,7 @@ it("fits multilingual rows into complete JSON parts, retaining stable counts and
     let p = pages.start("blocks", "blocks", rows, { revision: 42, total_matched: 441 }, limit);
     const all = [];
     for (;;) {
-      expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(7168);
+      expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(28 * 1024);
       expect(p).toMatchObject({ revision: 42, total_matched: 441 });
       all.push(...(p.blocks as unknown[]));
       if (!p.next_cursor) break;
@@ -25,7 +25,7 @@ it("can recover a single oversized field with quotes and astral characters", () 
   let p = pages.start("window", "slots", [value], { total_matched: 1 }, 150);
   let text = "";
   for (;;) {
-    expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(7168);
+    expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(28 * 1024);
     for (const part of p.slots as { fragment: string }[]) text += part.fragment;
     if (!p.next_cursor) break;
     p = pages.next("window", p.next_cursor as string, 150);

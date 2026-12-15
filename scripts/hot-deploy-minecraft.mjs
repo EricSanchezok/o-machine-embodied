@@ -2,10 +2,10 @@
 /**
  * Fast local-compile hot-deploy for `@omachine/body-minecraft` via host bind-mount overlay.
  *
- * Compiles `bodies/minecraft` locally (~1.5 s), uploads `dist/` + `SKILL.md` to the target OMS
- * BlobStore via `om blob upload` / `om blob presign`, and atomically swaps the read-only host
- * overlay (`/opt/o-machine-ops/runtime/minecraft-overlay/{dist,SKILL.md}`) on the cloud host
- * before restarting `o-machine-oms-body-minecraft-1` (~5-8 s end-to-end vs ~4 min Docker rebuild).
+ * Compiles `bodies/minecraft` locally (~1.5 s), uploads `dist/` (including `dist/skills/`) to the
+ * target OMS BlobStore via `om blob upload` / `om blob presign`, and atomically swaps the read-only
+ * host overlay (`/opt/o-machine-ops/runtime/minecraft-overlay/dist`) on the cloud host before
+ * restarting `o-machine-oms-body-minecraft-1` (~5-8 s end-to-end vs ~4 min Docker rebuild).
  *
  * Usage:
  *   node scripts/hot-deploy-minecraft.mjs                 # local build + ~6 s overlay hot-deploy
@@ -109,12 +109,10 @@ if (isRollback) {
   const script = `#!/usr/bin/env bash
 set -euo pipefail
 test -d "${OVERLAY_DIR}/.prev/dist"
-test -f "${OVERLAY_DIR}/.prev/SKILL.md"
 docker stop -t 3 "${CONTAINER}" >/dev/null || true
 find "${OVERLAY_DIR}/dist" -mindepth 1 -delete
 cp -a "${OVERLAY_DIR}/.prev/dist/." "${OVERLAY_DIR}/dist/"
-cp -f "${OVERLAY_DIR}/.prev/SKILL.md" "${OVERLAY_DIR}/SKILL.md"
-chmod -R a+rX "${OVERLAY_DIR}/dist" "${OVERLAY_DIR}/SKILL.md"
+chmod -R a+rX "${OVERLAY_DIR}/dist"
 docker start "${CONTAINER}" >/dev/null
 sleep 1
 docker ps --filter "name=^/${CONTAINER}$" --format "container={{.Names}} status={{.Status}}"
@@ -148,8 +146,8 @@ if (!skipBuild) {
 const stageTmp = mkdtempSync(join(tmpdir(), "om-mc-overlay-"));
 try {
   const tarball = join(stageTmp, "mc-overlay.tar.gz");
-  console.log(`[hot-deploy] 2/4 Packing dist/ + SKILL.md (${elapsed()})...`);
-  run("tar", ["--no-xattrs", "-czf", tarball, "-C", MC_DIR, "dist", "SKILL.md"], {
+  console.log(`[hot-deploy] 2/4 Packing dist/ (with dist/skills/) (${elapsed()})...`);
+  run("tar", ["--no-xattrs", "-czf", tarball, "-C", MC_DIR, "dist"], {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
   });
   const sizeKb = (statSync(tarball).size / 1024).toFixed(1);
@@ -177,19 +175,17 @@ trap 'rm -rf "$STAGE" /tmp/mc-overlay.tar.gz' EXIT
 curl -kfsSL "${url}" -o /tmp/mc-overlay.tar.gz
 tar -xzf /tmp/mc-overlay.tar.gz -C "$STAGE"
 test -f "$STAGE/dist/index.js"
-test -f "$STAGE/SKILL.md"
+test -f "$STAGE/dist/skills/minecraft-ops/SKILL.md"
 chmod -R a+rX "$STAGE"
 
 docker stop -t 3 "${CONTAINER}" >/dev/null || true
 rm -rf "${OVERLAY_DIR}/.prev"
 mkdir -p "${OVERLAY_DIR}/.prev/dist"
 cp -a "${OVERLAY_DIR}/dist/." "${OVERLAY_DIR}/.prev/dist/"
-cp -f "${OVERLAY_DIR}/SKILL.md" "${OVERLAY_DIR}/.prev/SKILL.md"
 
 find "${OVERLAY_DIR}/dist" -mindepth 1 -delete
 cp -a "$STAGE/dist/." "${OVERLAY_DIR}/dist/"
-cp -f "$STAGE/SKILL.md" "${OVERLAY_DIR}/SKILL.md"
-chmod -R a+rX "${OVERLAY_DIR}/dist" "${OVERLAY_DIR}/SKILL.md"
+chmod -R a+rX "${OVERLAY_DIR}/dist"
 printf '%s\\n' "${commitSha}" > "${OVERLAY_DIR}/.deployed_rev"
 
 docker start "${CONTAINER}" >/dev/null

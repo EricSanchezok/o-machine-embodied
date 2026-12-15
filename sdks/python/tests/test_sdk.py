@@ -723,3 +723,194 @@ def test_handshake_requires_and_cli_only_validation() -> None:
     wire = valid.to_wire_dict()
     assert wire["requires"] == [{"interface": "workspace@1.0", "operations": ["exec"]}]
     assert wire["domain_tools"][0]["surface"] == "cli_only"
+
+
+def test_handshake_multifile_skills_guidance_and_non_actuating_validation() -> None:
+    from om_body_sdk import BodySkillFileSpec, ReadOnlyEffect
+
+    hs = BodyHandshake(
+        body_id="rich_body",
+        display_name="Rich Body",
+        supported_action_modes=[ActionMode.DISCRETE_CHOICE],
+        cerebellum_guidance="Stay safe and respect barriers.",
+        domain_tools=[
+            CapabilitySpec(
+                name="inspect",
+                description="Read-only query",
+                effect=ReadOnlyEffect(),
+                params_schema={"type": "object", "properties": {}, "additionalProperties": False},
+            ),
+            CapabilitySpec(
+                name="note",
+                description="Non-actuating note",
+                params_schema={"type": "object", "properties": {}, "additionalProperties": False},
+            ),
+        ],
+        non_actuating_tools=["note"],
+        skills=[
+            BodySkillSpec(
+                name="rich-ops",
+                description="Multi-file skill",
+                files=[
+                    BodySkillFileSpec(path="SKILL.md", content="# Entry\n"),
+                    BodySkillFileSpec(path="references/guide.md", content="# Guide\n"),
+                    BodySkillFileSpec(
+                        path="scripts/helper.py",
+                        content="#!/usr/bin/env python3\n",
+                        executable=True,
+                    ),
+                ],
+            )
+        ],
+    )
+    assert validate_handshake(hs) == []
+
+    bad = hs.model_copy(
+        update={
+            "cerebellum_guidance": "   ",
+            "non_actuating_tools": ["missing_tool", "note", "note"],
+            "skills": [
+                BodySkillSpec(
+                    name="rich-ops",
+                    description="Conflicting and traversing",
+                    content="# Duplicate",
+                    files=[
+                        BodySkillFileSpec(path="SKILL.md", content="# Also here"),
+                        BodySkillFileSpec(path="../bad.md", content="nope"),
+                    ],
+                )
+            ],
+        }
+    )
+    errs = validate_handshake(bad)
+    assert any("cerebellum_guidance must not be blank" in e for e in errs)
+    assert any("unknown domain_tool 'missing_tool'" in e for e in errs)
+    assert any("duplicate non_actuating_tools entry 'note'" in e for e in errs)
+    assert any("must not provide both" in e for e in errs)
+    assert any("invalid skill 'rich-ops' file path '../bad.md'" in e for e in errs)
+
+
+@pytest.mark.asyncio
+async def test_python_runtime_read_only_and_non_actuating_bypass_hold_and_revision() -> None:
+    from om_body_sdk import ReadOnlyEffect
+    from om_body_sdk.body_runtime import BodySessionHandle, _dispatch_outbound_message
+
+    read_started = asyncio.Event()
+    read_release = asyncio.Event()
+
+    class GuardedBody(_DummyBody):
+        def build_handshake(self) -> BodyHandshake:
+            return BodyHandshake(
+                body_id="guarded_body",
+                display_name="Guarded Body",
+                supported_action_modes=[ActionMode.DISCRETE_CHOICE],
+                domain_tools=[
+                    CapabilitySpec(
+                        name="query",
+                        description="Read-only inspection",
+                        effect=ReadOnlyEffect(),
+                        params_schema={
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": False,
+                        },
+                    ),
+                    CapabilitySpec(
+                        name="chat",
+                        description="Non-actuating message",
+                        params_schema={
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": False,
+                        },
+                    ),
+                    CapabilitySpec(
+                        name="act",
+                        description="Actuating motor command",
+                        params_schema={
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": False,
+                        },
+                    ),
+                ],
+                non_actuating_tools=["chat"],
+            )
+
+        async def on_invoke_tool(
+            self,
+            cmd: BodyInvokeToolCommand,
+            session: BodySessionHandle,
+        ) -> tuple[BodyToolResult, list[BinaryMediaAttachment]]:
+            _ = session
+            if cmd.tool_name == "query":
+                read_started.set()
+                await read_release.wait()
+            return (
+                BodyToolResult(
+                    call_id=cmd.call_id,
+                    parts=[BodyToolPart.text_part(f"ok:{cmd.tool_name}")],
+                ),
+                [],
+            )
+
+    body = GuardedBody()
+    hs = body.build_handshake()
+    session = BodySessionHandle(supports_binary=False, handshake=hs)
+
+    # Start an in-flight read_only query, then enter manual hold (bumps control_revision -> 1).
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.invoke_tool", control_revision=0, call_id="q1", tool_name="query", args={}),
+    )
+    await asyncio.wait_for(read_started.wait(), timeout=1.0)
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.control", mode="manual", directive_revision=1, reason="hold"),
+    )
+    ack_hold = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1.0))
+    assert ack_hold["type"] == "body.control_ack" and ack_hold["held"] is True
+
+    # Release the read_only query: it MUST NOT have been cancelled by body.control!
+    read_release.set()
+    q1_res = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1.0))
+    assert q1_res["call_id"] == "q1" and q1_res["is_error"] is False
+
+    # A new read_only query while held + stale control_revision=0 MUST succeed.
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.invoke_tool", control_revision=0, call_id="q2", tool_name="query", args={}),
+    )
+    q2_res = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1.0))
+    assert q2_res["call_id"] == "q2" and q2_res["is_error"] is False
+
+    # Release hold (control_revision -> 2). A non_actuating tool with stale control_revision=0
+    # succeeds, whereas an actuating tool with stale control_revision=0 fails.
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.control", mode="release", directive_revision=2, reason="resume"),
+    )
+    ack_rel = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1.0))
+    assert ack_rel["type"] == "body.control_ack" and ack_rel["held"] is False
+
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.invoke_tool", control_revision=0, call_id="c1", tool_name="chat", args={}),
+    )
+    c1_res = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1.0))
+    assert c1_res["call_id"] == "c1" and c1_res["is_error"] is False
+
+    await _dispatch_outbound_message(
+        body,
+        session,
+        dict(type="body.invoke_tool", control_revision=0, call_id="a1", tool_name="act", args={}),
+    )
+    a1_res = json.loads(await asyncio.wait_for(session.next_outbound(), timeout=1.0))
+    assert a1_res["call_id"] == "a1" and a1_res["is_error"] is True
+
+    await session.close()

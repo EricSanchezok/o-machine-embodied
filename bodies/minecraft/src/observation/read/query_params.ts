@@ -18,6 +18,7 @@ export const queryParams = z.strictObject({
       "world",
       "terrain",
       "slice",
+      "volume",
       "players",
       "entities",
       "villagers",
@@ -33,7 +34,7 @@ export const queryParams = z.strictObject({
       "changes",
     ])
     .describe(
-      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), resources (loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey with dimension/Y hints), villagers (nearby villagers & wandering traders with decoded professions, career levels, and cached trade offers searchable by item or enchantment name such as 'mending'), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
+      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), volume (compact lossless 3D voxel + blockstate + light + biome + sign/container snapshot, auto-spilling to a JSON attachment above 128 KiB), resources (loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey with dimension/Y hints), villagers (nearby villagers & wandering traders with decoded professions, career levels, and cached trade offers searchable by item or enchantment name such as 'mending'), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
     ),
   query: z
     .string()
@@ -117,14 +118,14 @@ export const queryParams = z.strictObject({
     .positive()
     .optional()
     .describe(
-      "Radius in blocks (default 16; slice default 8, max 24; terrain 1..64; world slice up to 255).",
+      "Radius in blocks (default 16; slice/volume default 8, max 24; terrain 1..64; world slice up to 255).",
     ),
   height: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Height of the moving body for path, or vertical reach above and below a cylinder, ring or sector. For terrain use 1 to 32 above and below center, default 8. Omit for box and column.",
+      "Height of the moving body for path, vertical reach above and below a cylinder/ring/sector/terrain (terrain 1..32, default 8), or total upward Y span starting at center.y for volume when end is omitted (1..32, default 12). Omit for box and column.",
     ),
   width: z.number().positive().optional().describe("Body width for a path in blocks, default 0.6."),
   inner_radius: z
@@ -156,6 +157,28 @@ export const queryParams = z.strictObject({
     .boolean()
     .optional()
     .describe("For recipes, show only currently craftable results."),
+  export_blob: z
+    .boolean()
+    .optional()
+    .describe(
+      "For volume or terrain(format='grid'): force exporting the full JSON matrix/snapshot as a binary JSON attachment instead of inlining it.",
+    ),
+  include_states: z
+    .boolean()
+    .optional()
+    .describe("For volume: include sparse blockstate properties (default true)."),
+  include_light: z
+    .boolean()
+    .optional()
+    .describe("For volume: include packed sky/block light levels per voxel (default true)."),
+  include_biomes: z
+    .boolean()
+    .optional()
+    .describe("For volume: include per-column biome palette and indices (default true)."),
+  include_block_entities: z
+    .boolean()
+    .optional()
+    .describe("For volume: include sparse sign texts and known container stock (default true)."),
 });
 export type QueryParams = z.output<typeof queryParams>;
 export type QueryKind = QueryParams["kind"];
@@ -191,6 +214,12 @@ export function parseQuery(input: unknown): QueryParams {
     axis: params.kind === "slice",
     layers: params.kind === "slice",
     format: params.kind === "terrain",
+    export_blob:
+      params.kind === "volume" || (params.kind === "terrain" && params.format === "grid"),
+    include_states: params.kind === "volume",
+    include_light: params.kind === "volume",
+    include_biomes: params.kind === "volume",
+    include_block_entities: params.kind === "volume",
     ref: ["blocks", "containers", "entities", "changes"].includes(params.kind),
     detail: [
       "blocks",
@@ -203,14 +232,20 @@ export function parseQuery(input: unknown): QueryParams {
       "hud",
       "server",
     ].includes(params.kind),
-    query: !["self", "hud", "world", "terrain", "slice"].includes(params.kind),
+    query: !["self", "hud", "world", "terrain", "slice", "volume"].includes(params.kind),
     shape:
       ["blocks", "containers", "entities", "changes"].includes(params.kind) ||
       (params.kind === "world" && params.shape === "slice"),
     center: true,
-    radius: !["point", "column", "box", "ray", "path"].includes(shape),
-    end: ["box", "ray", "path", "sector", "frustum"].includes(shape),
-    height: params.kind === "terrain" || ["cylinder", "ring", "sector", "path"].includes(shape),
+    radius:
+      params.kind === "volume"
+        ? !params.end
+        : !["point", "column", "box", "ray", "path"].includes(shape),
+    end: params.kind === "volume" || ["box", "ray", "path", "sector", "frustum"].includes(shape),
+    height:
+      (params.kind === "volume" && !params.end) ||
+      params.kind === "terrain" ||
+      ["cylinder", "ring", "sector", "path"].includes(shape),
     width: shape === "path",
     angle: shape === "frustum" || shape === "sector",
     inner_radius: ["ring", "sector", "cylinder"].includes(shape),
@@ -223,6 +258,7 @@ export function parseQuery(input: unknown): QueryParams {
         !allowed.shape &&
         params.kind !== "terrain" &&
         params.kind !== "slice" &&
+        params.kind !== "volume" &&
         params.kind !== "resources" &&
         params.kind !== "villagers")
     )

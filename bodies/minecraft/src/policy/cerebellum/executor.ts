@@ -297,35 +297,37 @@ export class CerebellumExecutor {
             }
             return finish(result.ok, result.detail);
           }
-          case "nod":
-            this.attention.setActionLock(true);
+          case "nod": {
+            const releaseHeadLock = this.attention.acquireActionLock();
             try {
               await friendlyCrouchNod(bot, isCancelled);
             } finally {
-              this.attention.setActionLock(false);
+              releaseHeadLock();
             }
             this.history.recordSocialEmote(Date.now());
             return finish(true, "Nodded.");
-          case "wave":
-            this.attention.setActionLock(true);
+          }
+          case "wave": {
+            const releaseHeadLock = this.attention.acquireActionLock();
             try {
               await friendlyWave(bot, isCancelled);
             } finally {
-              this.attention.setActionLock(false);
+              releaseHeadLock();
             }
             this.history.recordSocialEmote(Date.now());
             return finish(true, "Waved.");
+          }
           case "escape": {
-            this.attention.setActionLock(true);
+            const releaseHeadLock = this.attention.acquireActionLock();
             try {
               const escaped = await escapeLava(bot, isCancelled);
               return finish(escaped, escaped ? "Out of lava." : "Still in lava.");
             } finally {
-              this.attention.setActionLock(false);
+              releaseHeadLock();
             }
           }
           case "evade": {
-            this.attention.setActionLock(true);
+            const releaseHeadLock = this.attention.acquireActionLock();
             try {
               const evaded = await executeGroupEvade(bot, {
                 store: runtime.store,
@@ -334,11 +336,11 @@ export class CerebellumExecutor {
               });
               return finish(evaded.ok, evaded.summary);
             } finally {
-              this.attention.setActionLock(false);
+              releaseHeadLock();
             }
           }
           case "build_advance": {
-            this.attention.setActionLock(true);
+            const releaseHeadLock = this.attention.acquireActionLock();
             try {
               const bp = runtime.blueprints;
               const store = runtime.store;
@@ -362,11 +364,11 @@ export class CerebellumExecutor {
               });
               return finish(outcome.ok, outcome.summary);
             } finally {
-              this.attention.setActionLock(false);
+              releaseHeadLock();
             }
           }
           case "act": {
-            this.attention.setActionLock(true);
+            const releaseHeadLock = this.attention.acquireActionLock();
             try {
               getPathfinderEx(bot)?.setMovements?.(
                 buildDoorAwareMovements(bot, "cautious", {
@@ -455,7 +457,7 @@ export class CerebellumExecutor {
               }
               return finish(completed === steps.length, completed + " confirmed.");
             } finally {
-              this.attention.setActionLock(false);
+              releaseHeadLock();
             }
           }
         }

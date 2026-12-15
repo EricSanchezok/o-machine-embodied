@@ -111,6 +111,11 @@ export const INTERFACE_CONTRACT_RE = /^[a-z0-9-]+@[0-9]+\.[0-9]+$/;
 export const MAX_TOOL_BLOB_INPUT_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_TOOL_BLOB_INPUT_BYTES = 16 * 1024 * 1024;
 export const MAX_HANDSHAKE_SCHEMA_BYTES = 64 * 1024;
+export const SKILL_ENTRY_FILE = "SKILL.md";
+export const MAX_SKILL_PATH_LEN = 256;
+export const MAX_SKILL_FILES = 256;
+export const MAX_SKILL_TOTAL_BYTES = 64 * 1024 * 1024;
+export const MAX_REMOTE_SKILLS_PER_EXTENSION = 256;
 
 export const CapabilityEffectSchema = z.discriminatedUnion("type", [
   z.object({
@@ -166,13 +171,23 @@ export const BodyBlobAttachmentSchema = z.object({
 });
 export type BodyBlobAttachment = z.infer<typeof BodyBlobAttachmentSchema>;
 
+export const BodySkillFileSpecSchema = z.object({
+  path: z.string().min(1).max(MAX_SKILL_PATH_LEN),
+  content: z.string(),
+  executable: z.boolean().default(false),
+});
+export type BodySkillFileSpec = z.input<typeof BodySkillFileSpecSchema>;
+export type ParsedBodySkillFileSpec = z.infer<typeof BodySkillFileSpecSchema>;
+
 export const BodySkillSpecSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1),
-  content: z.string().min(1),
+  content: z.string().default(""),
+  files: z.array(BodySkillFileSpecSchema).max(MAX_SKILL_FILES).default([]),
   requires: z.array(InterfaceRequirementSchema).max(32).optional(),
 });
-export type BodySkillSpec = z.infer<typeof BodySkillSpecSchema>;
+export type BodySkillSpec = z.input<typeof BodySkillSpecSchema>;
+export type ParsedBodySkillSpec = z.infer<typeof BodySkillSpecSchema>;
 
 export const HysteresisHintSchema = z.object({
   switch_margin: z.number().min(0).max(1).optional(),
@@ -499,6 +514,75 @@ export function toEventWire(event: BodyEvent): Record<string, unknown> {
 const BODY_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const WINDOWS_RESERVED_NAMES = new Set([
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  "com1",
+  "com2",
+  "com3",
+  "com4",
+  "com5",
+  "com6",
+  "com7",
+  "com8",
+  "com9",
+  "lpt1",
+  "lpt2",
+  "lpt3",
+  "lpt4",
+  "lpt5",
+  "lpt6",
+  "lpt7",
+  "lpt8",
+  "lpt9",
+]);
+
+/** Validates a normalized POSIX relative path inside a Body skill directory tree. */
+export function isValidSkillFilePath(filePath: string): boolean {
+  if (
+    !filePath ||
+    Buffer.byteLength(filePath, "utf8") > MAX_SKILL_PATH_LEN ||
+    filePath.startsWith("/") ||
+    filePath.endsWith("/") ||
+    filePath.includes("\\")
+  ) {
+    return false;
+  }
+  for (const segment of filePath.split("/")) {
+    if (
+      !segment ||
+      segment === "." ||
+      segment === ".." ||
+      segment.endsWith(" ") ||
+      segment.endsWith(".")
+    ) {
+      return false;
+    }
+    for (let i = 0; i < segment.length; i++) {
+      const code = segment.charCodeAt(i);
+      if (
+        code < 0x20 ||
+        code === 0x7f ||
+        segment[i] === ":" ||
+        segment[i] === "*" ||
+        segment[i] === "?" ||
+        segment[i] === '"' ||
+        segment[i] === "<" ||
+        segment[i] === ">" ||
+        segment[i] === "|"
+      ) {
+        return false;
+      }
+    }
+    const stem = segment.split(".")[0]?.toLowerCase() ?? "";
+    if (WINDOWS_RESERVED_NAMES.has(stem)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Statically validates a `BodyHandshake` against `oms-ext-embodied` server rules.
@@ -652,9 +736,14 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     }
   }
 
+  if (hs.skills.length > MAX_REMOTE_SKILLS_PER_EXTENSION) {
+    errors.push(
+      `skills declares ${hs.skills.length} skills exceeding limit (${MAX_REMOTE_SKILLS_PER_EXTENSION})`,
+    );
+  }
   const seenSkills = new Set<string>();
   for (const skill of hs.skills) {
-    if (!SKILL_NAME_RE.test(skill.name)) {
+    if (!SKILL_NAME_RE.test(skill.name) || skill.name.length > 64) {
       errors.push(`invalid skill name '${skill.name}' (expected lowercase kebab-case [a-z0-9-])`);
     }
     if (seenSkills.has(skill.name)) {
@@ -664,8 +753,45 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     if (skill.description.length > 1024) {
       errors.push(`skill '${skill.name}' description exceeds 1024 chars`);
     }
-    if (!skill.content.trim()) {
-      errors.push(`skill '${skill.name}' content must not be empty`);
+    const hasTopContent = skill.content.trim().length > 0;
+    const seenPaths = new Set<string>();
+    let totalFiles = hasTopContent ? 1 : 0;
+    let totalBytes = hasTopContent ? Buffer.byteLength(skill.content, "utf8") : 0;
+    let hasEntryInFiles = false;
+    for (const file of skill.files ?? []) {
+      if (!isValidSkillFilePath(file.path)) {
+        errors.push(`invalid skill '${skill.name}' file path '${file.path}'`);
+      }
+      if (seenPaths.has(file.path)) {
+        errors.push(`skill '${skill.name}' declares duplicate file path '${file.path}'`);
+      }
+      seenPaths.add(file.path);
+      if (file.path === SKILL_ENTRY_FILE) {
+        if (hasTopContent) {
+          errors.push(
+            `skill '${skill.name}' must not provide both top-level content and files['${SKILL_ENTRY_FILE}']`,
+          );
+        }
+        if (!file.content.trim()) {
+          errors.push(`skill '${skill.name}' entry file '${SKILL_ENTRY_FILE}' must not be empty`);
+        }
+        hasEntryInFiles = true;
+      }
+      totalFiles += 1;
+      totalBytes += Buffer.byteLength(file.content, "utf8");
+    }
+    if (!hasTopContent && !hasEntryInFiles) {
+      errors.push(
+        `skill '${skill.name}' must provide non-empty content or files['${SKILL_ENTRY_FILE}']`,
+      );
+    }
+    if (totalFiles > MAX_SKILL_FILES) {
+      errors.push(`skill '${skill.name}' declares ${totalFiles} files exceeding limit (${MAX_SKILL_FILES})`);
+    }
+    if (totalBytes > MAX_SKILL_TOTAL_BYTES) {
+      errors.push(
+        `skill '${skill.name}' total size ${totalBytes} bytes exceeds limit (${MAX_SKILL_TOTAL_BYTES})`,
+      );
     }
     const seenIfaces = new Set<string>();
     for (const req of skill.requires ?? []) {

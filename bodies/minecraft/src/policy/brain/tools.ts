@@ -12,8 +12,11 @@
 import {
   type BodyInvokeToolCommand,
   type BodySessionHandle,
+  type BodyToolPart,
   type BodyToolResult,
+  type ToolResponse,
   jsonPart,
+  mediaPart,
   textPart,
   type ToolCancelToken,
 } from "@omachine/body-sdk";
@@ -108,7 +111,7 @@ export async function dispatchMinecraftTool(
   host: MinecraftToolHost,
   session: BodySessionHandle,
   cancelToken: ToolCancelToken,
-): Promise<BodyToolResult> {
+): Promise<ToolResponse> {
   const args = command.args ?? {};
   const redactor = host.getRedactor();
 
@@ -118,7 +121,9 @@ export async function dispatchMinecraftTool(
 
   try {
     if (cancelToken.isCancelled) {
-      return errorToolResult(command.call_id, `cancelled: ${cancelToken.reason ?? "aborted"}`);
+      return {
+        result: errorToolResult(command.call_id, `cancelled: ${cancelToken.reason ?? "aborted"}`),
+      };
     }
 
     switch (command.tool_name) {
@@ -127,7 +132,7 @@ export async function dispatchMinecraftTool(
       case "server_status":
       case "update_project":
       case "pin_waypoint":
-        return await handleConnectionTool(command, args, host, reportProgress);
+        return { result: await handleConnectionTool(command, args, host, reportProgress) };
 
       case "command":
       case "chat":
@@ -135,7 +140,7 @@ export async function dispatchMinecraftTool(
         return await handleCommunicationTool(command, args, host);
 
       case "act":
-        return await handleAtomicActTool(command, args, host, cancelToken);
+        return { result: await handleAtomicActTool(command, args, host, cancelToken) };
 
       case "design_blueprint":
       case "materials":
@@ -143,14 +148,16 @@ export async function dispatchMinecraftTool(
         return await handleBlueprintTool(command, args, host);
 
       default:
-        return errorToolResult(
-          command.call_id,
-          `Unknown Minecraft domain tool '${command.tool_name}'.`,
-        );
+        return {
+          result: errorToolResult(
+            command.call_id,
+            `Unknown Minecraft domain tool '${command.tool_name}'.`,
+          ),
+        };
     }
   } catch (error) {
     const message = redactor.scrub(error instanceof Error ? error.message : String(error));
-    return errorToolResult(command.call_id, message);
+    return { result: errorToolResult(command.call_id, message) };
   }
 }
 
@@ -158,7 +165,7 @@ async function handleCommunicationTool(
   command: BodyInvokeToolCommand,
   args: Record<string, unknown>,
   host: MinecraftToolHost,
-): Promise<BodyToolResult> {
+): Promise<ToolResponse> {
   const redactor = host.getRedactor();
 
   if (command.tool_name === "command") {
@@ -172,31 +179,54 @@ async function handleCommunicationTool(
       throw new Error("Provide one non-sensitive server command.");
     }
     const interrupted = await checkActionDialogueGate(command, `Command '${line}'`, host);
-    if (interrupted) return interrupted;
+    if (interrupted) return { result: interrupted };
     const replies = await host.sendCommandAndCapture(line, 650);
-    return okToolResult(
-      command.call_id,
-      "Sent the command. Check the server response and resulting state.",
-      { replies: replies.map((r) => redactor.scrub(r)) },
-    );
+    return {
+      result: okToolResult(
+        command.call_id,
+        "Sent the command. Check the server response and resulting state.",
+        { replies: replies.map((r) => redactor.scrub(r)) },
+      ),
+    };
   }
 
   if (command.tool_name === "query") {
     const bot = requireConnectedBot(host);
     const result = executeWorldQuery(args, { bot, store: host.getObservationStore() });
+    const attachments = result.attachments;
+    const mediaParts: BodyToolPart[] = (attachments ?? []).map((att) =>
+      mediaPart({
+        frame_id: att.frameId,
+        stream_id: att.streamId,
+        mime: att.mime,
+        ...(att.width !== undefined ? { width: att.width } : {}),
+        ...(att.height !== undefined ? { height: att.height } : {}),
+      }),
+    );
     if (result.rawJsonOnly) {
-      return { call_id: command.call_id, parts: [jsonPart(result.data)], is_error: false };
+      return {
+        result: {
+          call_id: command.call_id,
+          parts: [jsonPart(result.data), ...mediaParts],
+          is_error: false,
+        },
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      };
     }
     const summary = result.ascii
       ? `${redactor.scrub(result.summary)}\n\n${redactor.scrub(result.ascii)}`
       : redactor.scrub(result.summary);
-    return okToolResult(command.call_id, summary, result.data);
+    const base = okToolResult(command.call_id, summary, result.data);
+    return {
+      result: { ...base, parts: [...(base.parts ?? []), ...mediaParts] },
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    };
   }
 
   const bot = requireConnectedBot(host);
   const rawMessage = String(args["message"] ?? "").trim();
   if (!rawMessage) {
-    return errorToolResult(command.call_id, "chat requires a non-empty message.");
+    return { result: errorToolResult(command.call_id, "chat requires a non-empty message.") };
   }
   const safeMessage = redactor.scrub(rawMessage).slice(0, 200);
   if (safeMessage.startsWith("/") || /[\r\n]/.test(safeMessage)) {
@@ -207,45 +237,55 @@ async function handleCommunicationTool(
 
   if (rawWhisperTo) {
     if (!VALID_WHISPER_TARGET_PATTERN.test(rawWhisperTo)) {
-      return errorToolResult(
-        command.call_id,
-        "whisper_to must be a single valid player username (letters, digits, underscores; no spaces).",
-      );
+      return {
+        result: errorToolResult(
+          command.call_id,
+          "whisper_to must be a single valid player username (letters, digits, underscores; no spaces).",
+        ),
+      };
     }
     if (bot.username && rawWhisperTo.toLowerCase() === bot.username.toLowerCase()) {
-      return errorToolResult(command.call_id, "Cannot send a private whisper to yourself.");
+      return {
+        result: errorToolResult(command.call_id, "Cannot send a private whisper to yourself."),
+      };
     }
     const online = host.getOnlinePlayers();
     const matchedPlayer = online.find(
       (player) => player.toLowerCase() === rawWhisperTo.toLowerCase(),
     );
     if (online.length > 0 && !matchedPlayer) {
-      return errorToolResult(
-        command.call_id,
-        `Cannot whisper '${rawWhisperTo}': player is not currently online. Online players: ${online.join(", ")}.`,
-      );
+      return {
+        result: errorToolResult(
+          command.call_id,
+          `Cannot whisper '${rawWhisperTo}': player is not currently online. Online players: ${online.join(", ")}.`,
+        ),
+      };
     }
     const targetPlayer = matchedPlayer ?? rawWhisperTo;
     const advertised = host.getObservationStore().getAvailableCommands().commands;
     const whisperCmd = sendWhisperMessage(bot, targetPlayer, safeMessage, advertised);
     dialogue.markWhisperReplied();
-    return okToolResult(command.call_id, `Sent private whisper to ${targetPlayer}: ${safeMessage}`, {
-      sent: safeMessage,
-      channel: "whisper",
-      peer: targetPlayer,
-      command: whisperCmd,
-      is_command: false,
-    });
+    return {
+      result: okToolResult(command.call_id, `Sent private whisper to ${targetPlayer}: ${safeMessage}`, {
+        sent: safeMessage,
+        channel: "whisper",
+        peer: targetPlayer,
+        command: whisperCmd,
+        is_command: false,
+      }),
+    };
   }
 
   const leakGuard = dialogue.checkWhisperLeakGuard();
   const confirmPublic = args["confirm_public"] === true;
   if (leakGuard.blocked && !confirmPublic) {
     const peer = leakGuard.peer ?? "the player";
-    return errorToolResult(
-      command.call_id,
-      `[whisper_privacy_guard] Public chat was NOT sent because the latest unread conversation is a private whisper from '${peer}'. Reply privately with whisper_to='${peer}', or pass confirm_public=true only if you intentionally want to address public chat without revealing private details.`,
-    );
+    return {
+      result: errorToolResult(
+        command.call_id,
+        `[whisper_privacy_guard] Public chat was NOT sent because the latest unread conversation is a private whisper from '${peer}'. Reply privately with whisper_to='${peer}', or pass confirm_public=true only if you intentionally want to address public chat without revealing private details.`,
+      ),
+    };
   }
   if (leakGuard.blocked && confirmPublic) {
     dialogue.acknowledgePublicAfterWhisper();
@@ -253,11 +293,13 @@ async function handleCommunicationTool(
 
   sendChatMessage(bot, safeMessage);
   host.prunePlayerChatCues();
-  return okToolResult(command.call_id, `Sent public chat message: ${safeMessage}`, {
-    sent: safeMessage,
-    channel: "public",
-    is_command: false,
-  });
+  return {
+    result: okToolResult(command.call_id, `Sent public chat message: ${safeMessage}`, {
+      sent: safeMessage,
+      channel: "public",
+      is_command: false,
+    }),
+  };
 }
 
 async function handleAtomicActTool(

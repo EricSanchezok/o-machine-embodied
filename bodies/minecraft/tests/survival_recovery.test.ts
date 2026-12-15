@@ -452,7 +452,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
       joinServer: async () => ({}),
       leaveServer: async () => "left",
     };
-    const res = await dispatchMinecraftTool(
+    const { result: res } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "test-gear",

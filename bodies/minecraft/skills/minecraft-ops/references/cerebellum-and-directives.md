@@ -1,0 +1,41 @@
+# Live Controller & `set_directive` Mastery
+
+Once you call `set_directive`, your body's real-time controller runs continuously (2–5 Hz) with built-in obstacle avoidance, drop collection, automatic tool/weapon/food selection, hazard reaction, and companion etiquette. Your job is **clear short-horizon goal setting, tactical transitions, engineering/planning, batch logistics, and precision steps** — never micromanaging footsteps.
+
+## Writing Crisp, Effective Directives
+
+1. **Short single-focus `intent` (1–2 sentences, <= 120 words)**:
+   - State the immediate stage objective, tactical posture, and natural stop condition.
+   - Never pack multi-stage essays, coordinate lists, or conflicting priorities into `intent` — the live controller needs one unmistakable goal for the next 30–60 seconds (or until `params.until` finishes).
+2. **Choose `params.until` vs `ttl_secs` deliberately**:
+   - **Bounded, verifiable goals** → set `params.until` and omit `ttl_secs`. Completion pauses and wakes you automatically:
+     - Travel: `params: { destination: { x, y, z }, until: { distance: 8 } }`
+     - Gather: `params: { until: { inventory: { raw_iron: 16 } } }`
+     - Build or demolish: `params: { build_revision: 4, until: { built: true } }`
+   - **Fluid tactical situations** (sheltering indoors, defending a doorway, escorting through rough terrain, scouting) → set `ttl_secs: 30` to `60` with a clear tactical posture (`shelter indoors`, `sortie & return`, `escort & peel`, `reposition & heal`). Expiry wakes you cleanly so you can reassess while movement stays smooth.
+3. **Keep `rules` mission-specific, never generic scripts**:
+   - Good rules express real boundaries or tactical overrides: `["Stay inside the wooden cabin unless Eric goes outside"]`, `["Do not mine player-built structures or open Eric's labeled chests"]`, `["Prioritize hunting skeletons even at medium risk"]`.
+   - Avoid blanket hardcoded rules like *"always flee below 12 HP"* or *"never approach creepers"* — your live controller already weighs health, armor, weapons, food, and threats dynamically.
+4. **Leave `params.allowed` omitted by default**:
+   - Omitting `allowed` lets the controller walk, detour, eat, pick up drops, place temporary scaffolds, restock chests, and react to danger naturally.
+   - Narrow `allowed` only when the goal truly forbids other actions:
+     - Calm standby: `params: { allowed: ["hold"] }` (add `quiet: true` for completely silent waiting).
+     - Pure companion stroll without mining/building: `params: { partner: "Eric", allowed: ["follow", "approach", "away", "nod"] }`.
+   - Survival actions (`hold`, `escape`, `surface`, `evade`, `defend`, `extinguish`, `consume`, `equip_gear`, `recover_corpse`, `aid_heal`) stay available regardless of `allowed`.
+
+## Spatial & Barrier Awareness Before Setting Posture
+
+Before deciding whether to fight, shelter, or move, check the structured facts from `observe` or `om-call -o json minecraft server_status`:
+
+- `threats[].access`:
+  - `direct_los` — unobstructed threat; engage, shield, or reposition immediately.
+  - `open_path` — reachable without breaking barriers; decide whether to engage or shut a door.
+  - `blocked_by_barrier` — behind walls/closed doors; **do not** order a charge outside just because a mob is detected through a wall unless the player asks to go clear outside!
+- `nearby_doors`, `tactical_footing`, `sky_light`, `light_level`, `depth_band` — confirm whether you are indoors, underground, on a cliff rim, or in daylight before choosing `intent`.
+
+## Clean Handoffs, Concurrency & Recovery
+
+- **End your turn after `set_directive`**: never poll `observe()` or run synchronous `sleep` loops waiting for arrival, gathering, or building. Automatic wakeups notify you when `until` completes, `ttl_secs` expires, an escalation/stall occurs, health drops critically, or a player speaks.
+- **Non-interrupting tools**: read-only (`query`, `server_status`, `materials`, `inspect_blueprint`) and non-physical (`chat`, `pin_waypoint`, `update_project`, `design_blueprint`) tools — whether called directly or via `om-call` in a background script — **never pause** ongoing movement and never interfere with your dialogue-interruption guard.
+- **Direct `act` batching**: multiple physical `act` calls in one turn run sequentially in arrival order, temporarily pause ongoing movement only while executing, and automatically resume the active directive once your turn finishes.
+- **Emergency stop**: reserve `stop(emergency=true)` for genuine danger or hard freezes; call `stop(emergency=false)` to release a hold you initiated.

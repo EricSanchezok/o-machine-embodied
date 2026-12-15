@@ -178,29 +178,48 @@ export class BlueprintBuilder {
     this.lastSurvey = undefined;
   }
 
-  registerBlueprint(bot: Bot, params: DesignInput): BlueprintDefinition {
+  /**
+   * Pure offline blueprint compilation for `design_blueprint(dry_run=true)` — validates input,
+   * compiles primitives/layers/voxels, and checks `editRevision` without mutating active state,
+   * revision counter, scaffold ledger, or survey cache.
+   */
+  compileDraft(bot: Bot, params: DesignInput): BlueprintDefinition {
     const input = designInputSchema.parse(params);
     if (input.editRevision !== undefined && input.editRevision !== this.active?.revision) {
       throw new Error("The design changed. Inspect the current revision before editing.");
     }
     const base = input.editRevision ? this.active! : undefined;
     const compiled = compileBlueprintDesign(bot, input, base);
-    if (!base) {
+    return {
+      ...compiled,
+      revision: this.revision + 1,
+      status: "active",
+      scaffoldCells: base ? [...this.scaffoldCells] : [],
+    };
+  }
+
+  registerBlueprint(bot: Bot, params: DesignInput): BlueprintDefinition {
+    const draft = this.compileDraft(bot, params);
+    const isEdit = params.editRevision !== undefined;
+    if (!isEdit) {
       this.scaffoldCells.clear();
     }
+    this.revision = draft.revision;
     this.active = {
-      ...compiled,
-      revision: ++this.revision,
-      status: "active",
+      ...draft,
       scaffoldCells: [...this.scaffoldCells],
     };
     this.lastSurvey = undefined;
     return this.active;
   }
 
+  lintPlan(bot: Bot, plan: BlueprintDefinition, store?: ObservationStore): BlueprintLintReport {
+    return lintBlueprint(bot, plan, store);
+  }
+
   lintActive(bot: Bot, store?: ObservationStore): BlueprintLintReport | null {
     if (!this.active) return null;
-    return lintBlueprint(bot, this.active, store);
+    return this.lintPlan(bot, this.active, store);
   }
 
   evaluateProgress(
@@ -248,6 +267,25 @@ export class BlueprintBuilder {
     ) {
       return this.lastSurvey.progress;
     }
+
+    const progress = this.evaluatePlanProgress(bot, store, plan, this.scaffoldCells, page);
+    this.lastSurvey = cacheKey ? { plan, store, key: cacheKey, progress } : undefined;
+    return progress;
+  }
+
+  /**
+   * Pure progress evaluator against an arbitrary `BlueprintDefinition` (used by both live
+   * `evaluateProgress` and zero-mutation `design_blueprint(dry_run=true)`).
+   */
+  evaluatePlanProgress(
+    bot: Bot,
+    store: ObservationStore,
+    plan: BlueprintDefinition,
+    scaffoldCells: ReadonlySet<string> = new Set(),
+    page?: { offset: number; limit: number },
+  ): BlueprintProgress {
+    const here = bot.entity.position;
+    const feet = here.floored();
 
     const footprint = new Set<string>();
     const solidFootprint = new Set<string>();
@@ -557,9 +595,9 @@ export class BlueprintBuilder {
 
     // Highest temporary scaffold cell for top-down cleanup.
     let nextScaffoldClearCell: Vec3 | null = null;
-    if (this.scaffoldCells.size > 0) {
+    if (scaffoldCells.size > 0) {
       let bestY = -Infinity;
-      for (const key of this.scaffoldCells) {
+      for (const key of scaffoldCells) {
         const pos = parseScaffoldCoordKey(key);
         if (!pos) continue;
         if (pos.y > bestY) {
@@ -569,7 +607,7 @@ export class BlueprintBuilder {
       }
     }
 
-    const complete = placed === total && this.scaffoldCells.size === 0;
+    const complete = placed === total && scaffoldCells.size === 0;
     const progress: BlueprintProgress = {
       name: plan.name,
       mode: plan.mode,
@@ -589,7 +627,7 @@ export class BlueprintBuilder {
       nearestActionableCell,
       nearestUnloadedCell,
       needsScaffoldAt,
-      scaffoldCount: this.scaffoldCells.size,
+      scaffoldCount: scaffoldCells.size,
       nextScaffoldClearCell,
       cells,
       pctDone: Math.floor((100 * placed) / total),
@@ -598,7 +636,6 @@ export class BlueprintBuilder {
     };
     Object.defineProperty(progress, "footprint", { value: footprint, enumerable: false });
     Object.defineProperty(progress, "solidFootprint", { value: solidFootprint, enumerable: false });
-    this.lastSurvey = cacheKey ? { plan, store, key: cacheKey, progress } : undefined;
     return progress;
   }
 }

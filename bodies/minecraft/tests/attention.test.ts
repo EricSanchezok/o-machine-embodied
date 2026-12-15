@@ -73,13 +73,20 @@ describe("AttentionController 3-tier event-driven gaze", () => {
     expect(attention.onStimulus(doorSound, bot, 6_000)).toBe(true); // accepted again after cooldown
   });
 
-  it("respects Tier 1 Action Lock and Tier 2 Explicit S1/S2 gaze intent", () => {
+  it("respects ref-counted Tier 1 Action Lock and Tier 2 Explicit S1/S2 gaze intent", () => {
     const { bot } = makeBot();
     const attention = new AttentionController();
 
-    attention.setActionLock(true);
+    const releaseOuter = attention.acquireActionLock();
+    const releaseInner = attention.acquireActionLock();
+    expect(attention.isActionLocked()).toBe(true);
     expect(attention.onStimulus(makeStimulus({}), bot, 1_000)).toBe(false);
-    attention.setActionLock(false);
+    // Releasing inner lock (even twice) must NOT release outer lock.
+    releaseInner();
+    releaseInner();
+    expect(attention.isActionLocked()).toBe(true);
+    releaseOuter();
+    expect(attention.isActionLocked()).toBe(false);
 
     attention.setExplicitGaze({ kind: "direction", yaw: Math.PI, pitch: 0 }, 1_100);
     expect(attention.onStimulus(makeStimulus({}), bot, 1_200)).toBe(false);

@@ -581,33 +581,33 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         ? this.project.pendingOption(command.args.reviewed)
         : undefined;
     const locksHead = command.tool_name === "act";
+    let releaseHeadLock: (() => void) | null = null;
     if (locksHead) {
       this.stopIdleGlanceStepper();
       this.ambient.clearActive();
       this.attention.clearAmbientTarget();
-      this.attention.setActionLock(true);
+      releaseHeadLock = this.attention.acquireActionLock();
     }
-    let result: Awaited<ReturnType<typeof dispatchMinecraftTool>>;
+    let response: ToolResponse;
     try {
-      result = await dispatchMinecraftTool(command, this, session, cancelToken);
+      response = await dispatchMinecraftTool(command, this, session, cancelToken);
     } finally {
-      if (locksHead) this.attention.setActionLock(false);
+      releaseHeadLock?.();
     }
+    const { result, attachments } = response;
     if (!result.is_error && reviewed) this.optionHistory.resolve(reviewed, false);
     if (command.tool_name === "act" && command.args.action === "recover_corpse") {
       this.project.remember(this.observationStore);
     }
-    if (
+    const isDryRunBlueprint =
+      command.tool_name === "design_blueprint" && command.args.dry_run === true;
+    const emitsPerception =
       command.tool_name === "act" ||
       command.tool_name === "chat" ||
-      (!result.is_error &&
-        (command.tool_name === "pin_waypoint" ||
-          command.tool_name === "design_blueprint" ||
-          command.tool_name === "join_server"))
-    ) {
-      void this.emitPerceptionIfReady(true);
-    }
-    return { result };
+      (!result.is_error && !isDryRunBlueprint &&
+        (command.tool_name === "pin_waypoint" || command.tool_name === "design_blueprint" || command.tool_name === "join_server"));
+    if (emitsPerception) void this.emitPerceptionIfReady(true);
+    return attachments?.length ? { result, attachments } : { result };
   }
 
   async onDisconnected(reason: string): Promise<void> {

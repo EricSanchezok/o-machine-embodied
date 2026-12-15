@@ -9,11 +9,16 @@
   "bin": {
     "om-body-minecraft": "./dist/main.js"
   },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
   "engines": {
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/copy-skills.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "npx tsx ../../sdks/typescript/src/check.ts --module ./src/interface/handshake.ts"

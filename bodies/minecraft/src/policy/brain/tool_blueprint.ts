@@ -1,12 +1,15 @@
 /**
  * Policy — System-2 Brain (`policy/brain/tool_blueprint.ts`) — Handles `design_blueprint`,
- * `inspect_blueprint`, and `materials` supply-chain planning tools.
+ * `inspect_blueprint`, and `materials` supply-chain planning tools with zero-Base64 OMBF binary
+ * PNG attachments, zero-mutation `dry_run` validation, and interior cutaway + floorplan previews.
  */
 
 import {
+  type BinaryMediaAttachment,
   type BodyInvokeToolCommand,
   type BodyToolPart,
-  type BodyToolResult,
+  MediaKindByte,
+  type ToolResponse,
   jsonPart,
   mediaPart,
   readToolBlobJson,
@@ -21,6 +24,7 @@ import { searchAllRecipes } from "../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import { scanResourcesForQuery } from "../../observation/read/resources.js";
+import { renderBlueprintInteriorPng } from "../../observation/view/blueprint_interior_preview.js";
 import {
   renderBlueprintAsciiSummary,
   renderBlueprintPreviewPng,
@@ -32,11 +36,69 @@ import {
   type MinecraftToolHost,
 } from "./tool_helpers.js";
 
+function parseOptionalInt(raw: unknown, field: string): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "number" || !Number.isInteger(raw)) {
+    throw new Error(`'${field}' must be an integer.`);
+  }
+  return raw;
+}
+
+function parseOptionalFloorYs(raw: unknown): number[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 4) {
+    throw new Error("'floor_ys' must be an array of 1 to 4 integer relative Y levels.");
+  }
+  const out: number[] = [];
+  for (const item of raw) {
+    if (typeof item !== "number" || !Number.isInteger(item)) {
+      throw new Error("Every entry in 'floor_ys' must be an integer.");
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function attachPng(
+  parts: BodyToolPart[],
+  attachments: BinaryMediaAttachment[],
+  spec: {
+    frameId: string;
+    streamId: string;
+    sequence: number;
+    timestampMs: number;
+    width: number;
+    height: number;
+    png: Buffer;
+  },
+): void {
+  attachments.push({
+    frameId: spec.frameId,
+    streamId: spec.streamId,
+    sequence: spec.sequence,
+    timestampMs: spec.timestampMs,
+    mime: "image/png",
+    mediaKind: MediaKindByte.Image,
+    width: spec.width,
+    height: spec.height,
+    payload: spec.png,
+  });
+  parts.push(
+    mediaPart({
+      frame_id: spec.frameId,
+      stream_id: spec.streamId,
+      mime: "image/png",
+      width: spec.width,
+      height: spec.height,
+    }),
+  );
+}
+
 export async function handleBlueprintTool(
   command: BodyInvokeToolCommand,
   args: Record<string, unknown>,
   host: MinecraftToolHost,
-): Promise<BodyToolResult> {
+): Promise<ToolResponse> {
   const redactor = host.getRedactor();
   const bot = requireConnectedBot(host);
   const store = host.getObservationStore();
@@ -93,16 +155,18 @@ export async function handleBlueprintTool(
           ];
         }),
     );
-    return okToolResult(
-      command.call_id,
-      "Estimated multi-stage supply route (deducting carried inventory and known containers, plus acquisition routes and tool prerequisites).",
-      {
-        ...estimate,
-        nearby_availability: nearbyAvailability,
-        unknown: plan?.unknown,
-        revision: plan?.revision,
-      },
-    );
+    return {
+      result: okToolResult(
+        command.call_id,
+        "Estimated multi-stage supply route (deducting carried inventory and known containers, plus acquisition routes and tool prerequisites).",
+        {
+          ...estimate,
+          nearby_availability: nearbyAvailability,
+          unknown: plan?.unknown,
+          revision: plan?.revision,
+        },
+      ),
+    };
   }
 
   if (command.tool_name === "inspect_blueprint") {
@@ -111,21 +175,23 @@ export async function handleBlueprintTool(
     if (!plan) {
       const archived = builder.getLastCompleted();
       if (!archived) throw new Error("No design is active.");
-      return okToolResult(
-        command.call_id,
-        `Last blueprint '${archived.name}' (rev ${archived.revision}, ${archived.voxels.length} cells) is completed and archived; live diffing is off.`,
-        {
-          status: "completed",
-          name: archived.name,
-          revision: archived.revision,
-          mode: archived.mode,
-          origin: { x: archived.origin.x, y: archived.origin.y, z: archived.origin.z },
-          total: archived.voxels.length,
-          placed: archived.voxels.length,
-          complete: true,
-          completed_at_ms: archived.completedAtMs ?? null,
-        },
-      );
+      return {
+        result: okToolResult(
+          command.call_id,
+          `Last blueprint '${archived.name}' (rev ${archived.revision}, ${archived.voxels.length} cells) is completed and archived; live diffing is off.`,
+          {
+            status: "completed",
+            name: archived.name,
+            revision: archived.revision,
+            mode: archived.mode,
+            origin: { x: archived.origin.x, y: archived.origin.y, z: archived.origin.z },
+            total: archived.voxels.length,
+            placed: archived.voxels.length,
+            complete: true,
+            completed_at_ms: archived.completedAtMs ?? null,
+          },
+        ),
+      };
     }
     const offset = Math.max(0, Number(args.offset ?? 0));
     const limit = Math.min(128, Math.max(1, Number(args.limit ?? 32)));
@@ -138,34 +204,57 @@ export async function handleBlueprintTool(
     } = progress;
     const summaryText = `${progress.placed}/${progress.total} match. ${progress.unknown} unknown. ${progress.scaffoldCount} temporary scaffold(s) active.`;
     const parts: BodyToolPart[] = [textPart(summaryText)];
+    const attachments: BinaryMediaAttachment[] = [];
+    const nowMs = Date.now();
+    const previewInput = {
+      name: plan.name,
+      revision: plan.revision,
+      mode: plan.mode,
+      voxels: plan.voxels,
+    };
     if (args.include_preview === true) {
-      const preview = renderBlueprintPreviewPng({
-        name: plan.name,
-        revision: plan.revision,
-        mode: plan.mode,
-        voxels: plan.voxels,
+      const preview = renderBlueprintPreviewPng(previewInput);
+      attachPng(parts, attachments, {
+        frameId: `blueprint_inspect_rev_${plan.revision}_${nowMs}`,
+        streamId: "blueprint_preview",
+        sequence: plan.revision,
+        timestampMs: nowMs,
+        width: preview.width,
+        height: preview.height,
+        png: preview.png,
       });
-      parts.push(
-        mediaPart({
-          frame_id: `blueprint_inspect_rev_${plan.revision}_${Date.now()}`,
-          stream_id: "blueprint_preview",
-          mime: "image/png",
-          width: preview.width,
-          height: preview.height,
-          data_base64: preview.png.toString("base64"),
-        }),
-      );
+    }
+    let interiorMeta: { cutaway_y: number; floor_ys: number[] } | undefined;
+    if (args.include_interior === true) {
+      const interior = renderBlueprintInteriorPng(previewInput, {
+        cutawayY: parseOptionalInt(args.cutaway_y, "cutaway_y"),
+        floorYs: parseOptionalFloorYs(args.floor_ys),
+      });
+      interiorMeta = { cutaway_y: interior.cutawayY, floor_ys: interior.floorYs };
+      attachPng(parts, attachments, {
+        frameId: `blueprint_inspect_interior_rev_${plan.revision}_${nowMs}`,
+        streamId: "blueprint_interior",
+        sequence: plan.revision,
+        timestampMs: nowMs,
+        width: interior.width,
+        height: interior.height,
+        png: interior.png,
+      });
     }
     parts.push(
       jsonPart({
         ...progressRest,
         lint,
+        ...(interiorMeta ? { interior_preview: interiorMeta } : {}),
         offset,
         expected: plan.voxels.slice(offset, offset + limit),
         next_offset: offset + limit < progress.total ? offset + limit : null,
       }),
     );
-    return { call_id: command.call_id, parts, is_error: false };
+    return {
+      result: { call_id: command.call_id, parts, is_error: false },
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
   }
 
   // `design_blueprint`
@@ -173,6 +262,9 @@ export async function handleBlueprintTool(
   if (!origin) {
     throw new Error("Provide 'origin' as an integer coordinate object { x, y, z }.");
   }
+  const dryRun = args.dry_run === true;
+  const cutawayY = parseOptionalInt(args.cutaway_y, "cutaway_y");
+  const floorYs = parseOptionalFloorYs(args.floor_ys);
   const blobId =
     typeof args.blueprint_blob === "string" && args.blueprint_blob.trim()
       ? args.blueprint_blob.trim()
@@ -193,7 +285,7 @@ export async function handleBlueprintTool(
     }
   }
   const builder = host.getBlueprints();
-  const plan = builder.registerBlueprint(bot, {
+  const designParams = {
     name: args.name,
     originX: origin.x,
     originY: origin.y,
@@ -204,10 +296,19 @@ export async function handleBlueprintTool(
     layers: geometry.layers,
     voxels: geometry.voxels,
     editRevision: args.edit_revision,
-  } as Parameters<BlueprintBuilder["registerBlueprint"]>[1]);
-  host.project.saveDesign(builder);
-  const progress = builder.evaluateProgress(bot, store)!;
-  const lint = builder.lintActive(bot, store)!;
+  } as Parameters<BlueprintBuilder["registerBlueprint"]>[1];
+
+  const plan = dryRun
+    ? builder.compileDraft(bot, designParams)
+    : builder.registerBlueprint(bot, designParams);
+  if (!dryRun) {
+    host.project.saveDesign(builder);
+  }
+
+  const progress = dryRun
+    ? builder.evaluatePlanProgress(bot, store, plan, new Set())
+    : builder.evaluateProgress(bot, store)!;
+  const lint = builder.lintPlan(bot, plan, store);
   const previewInput = {
     name: plan.name,
     revision: plan.revision,
@@ -234,34 +335,65 @@ export async function handleBlueprintTool(
       ? "All required materials covered by carried inventory, known chests, or craftables."
       : `Raw shortage: ${shortageEntries.map(([k, v]) => `${k}×${v}`).join(", ")}`;
   const summaryLines = [
-    `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells (${plan.mode}, ${dimW}W×${dimH}H×${dimD}D). No blocks changed yet.`,
+    dryRun
+      ? `Dry-run validated ${plan.name} (NOT saved; next revision would be ${plan.revision}). ${progress.total} cells (${plan.mode}, ${dimW}W×${dimH}H×${dimD}D). No world or project state changed.`
+      : `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells (${plan.mode}, ${dimW}W×${dimH}H×${dimD}D). No blocks changed yet.`,
     lintSummary,
     materialsSummary,
-    `To execute, call set_directive with params={ build_revision: ${plan.revision}, until: { built: true } } (omit allowed unless restricting actions; temporary scaffolding, chest restock, and multi-sector travel run automatically).`,
+    dryRun
+      ? "Re-run without dry_run once the lint report and previews look right to save this design."
+      : `To execute, call set_directive with params={ build_revision: ${plan.revision}, until: { built: true } } (omit allowed unless restricting actions; temporary scaffolding, chest restock, and multi-sector travel run automatically).`,
     "",
     asciiPreview,
   ];
 
   const parts: BodyToolPart[] = [textPart(redactor.scrub(summaryLines.join("\n")))];
+  const attachments: BinaryMediaAttachment[] = [];
+  const nowMs = Date.now();
+  let interiorMeta: { cutaway_y: number; floor_ys: number[] } | undefined;
+
   if (args.preview !== false) {
     const preview = renderBlueprintPreviewPng(previewInput);
-    parts.push(
-      mediaPart({
-        frame_id: `blueprint_rev_${plan.revision}_${Date.now()}`,
-        stream_id: "blueprint_preview",
-        mime: "image/png",
-        width: preview.width,
-        height: preview.height,
-        data_base64: preview.png.toString("base64"),
-      }),
-    );
+    attachPng(parts, attachments, {
+      frameId: `blueprint_${dryRun ? "dry_" : ""}rev_${plan.revision}_${nowMs}`,
+      streamId: "blueprint_preview",
+      sequence: plan.revision,
+      timestampMs: nowMs,
+      width: preview.width,
+      height: preview.height,
+      png: preview.png,
+    });
+
+    const wantInterior =
+      args.preview_interior === true ||
+      (args.preview_interior !== false && plan.mode !== "demolish" && dimH >= 4);
+    if (wantInterior) {
+      const interior = renderBlueprintInteriorPng(previewInput, { cutawayY, floorYs });
+      interiorMeta = { cutaway_y: interior.cutawayY, floor_ys: interior.floorYs };
+      attachPng(parts, attachments, {
+        frameId: `blueprint_${dryRun ? "dry_" : ""}interior_rev_${plan.revision}_${nowMs}`,
+        streamId: "blueprint_interior",
+        sequence: plan.revision,
+        timestampMs: nowMs,
+        width: interior.width,
+        height: interior.height,
+        png: interior.png,
+      });
+    }
   }
+
   parts.push(
     jsonPart({
       ...progressRest,
+      dry_run: dryRun,
+      saved: !dryRun,
+      ...(interiorMeta ? { interior_preview: interiorMeta } : {}),
       cells: progress.cells.slice(0, 12),
       lint,
     }),
   );
-  return { call_id: command.call_id, parts, is_error: false };
+  return {
+    result: { call_id: command.call_id, parts, is_error: false },
+    ...(attachments.length > 0 ? { attachments } : {}),
+  };
 }

@@ -272,7 +272,7 @@ describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", (
     chatIngest.handleIncomingPlayerChat(bot, "Eric", "悄悄把金苹果留给我", "whisper");
 
     // 1. Accidental public chat without whisper_to MUST be deterministically blocked
-    const blocked = await dispatchMinecraftTool(
+    const { result: blocked } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_pub_blocked",
@@ -291,7 +291,7 @@ describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", (
     expect(chatSpy).not.toHaveBeenCalled();
 
     // 2. Sending whisper to offline player or malformed username fails cleanly
-    const offline = await dispatchMinecraftTool(
+    const { result: offline } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_offline",
@@ -307,7 +307,7 @@ describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", (
     expect(offline.is_error).toBe(true);
     expect(JSON.stringify(offline.parts)).toContain("not currently online");
 
-    const injected = await dispatchMinecraftTool(
+    const { result: injected } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_inject",
@@ -323,7 +323,7 @@ describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", (
     expect(injected.is_error).toBe(true);
 
     // 3. Replying privately via whisper_to succeeds (case-normalized) and clears unread whisper lock
-    const privOk = await dispatchMinecraftTool(
+    const { result: privOk } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_priv_ok",
@@ -341,7 +341,7 @@ describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", (
 
     // 4. Subsequent public chat is now unlocked! (advance past 350ms outgoing rate-limit)
     await new Promise((resolve) => setTimeout(resolve, 380));
-    const pubAfterReply = await dispatchMinecraftTool(
+    const { result: pubAfterReply } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_pub_after",
@@ -360,7 +360,7 @@ describe("Outgoing chat(whisper_to) and deterministic anti-leakage guardrail", (
     // 5. Explicit confirm_public=true allows intentional public message even with unread whisper
     chatIngest.handleIncomingPlayerChat(bot, "Eric", "顺便公屏喊一声出发", "whisper");
     await new Promise((resolve) => setTimeout(resolve, 380));
-    const pubConfirmed = await dispatchMinecraftTool(
+    const { result: pubConfirmed } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_pub_confirm",
@@ -404,7 +404,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     expect(store.dialogue.latestRelevantSeq).toBe(0);
 
     // Mutating command with watermark=0 MUST NOT be blocked by distant unrelated chatter!
-    const cmdAllowed = await dispatchMinecraftTool(
+    const { result: cmdAllowed } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_cmd_ok",
@@ -426,7 +426,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     expect(store.dialogue.latestRelevantSeq).toBe(2);
 
     // 1. Mutating act(mine) with stale watermark=0 MUST be intercepted BEFORE touching world!
-    const mineBlocked = await dispatchMinecraftTool(
+    const { result: mineBlocked } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_mine_block",
@@ -448,7 +448,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
 
     // 2. Command with stale watermark=0 MUST also be intercepted!
     sendCmdSpy.mockClear();
-    const cmdBlocked = await dispatchMinecraftTool(
+    const { result: cmdBlocked } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_cmd_block",
@@ -471,7 +471,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     chatIngest.handleIncomingPlayerChat(bot, "Eric", "跑快点！", "chat");
     expect(store.dialogue.latestRelevantSeq).toBe(3);
 
-    const lookAllowed = await dispatchMinecraftTool(
+    const { result: lookAllowed } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_look_exempt",
@@ -487,7 +487,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     );
     expect(lookAllowed.is_error).toBe(false);
 
-    const defendAllowed = await dispatchMinecraftTool(
+    const { result: defendAllowed } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_defend_exempt",
@@ -507,7 +507,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     // 4. Distant stranger mentioning "Emily" IS relevant -> triggers checkAction!
     chatIngest.handleIncomingPlayerChat(bot, "Stranger", "Emily 等等别放方块", "chat");
     expect(store.dialogue.latestRelevantSeq).toBe(4);
-    const placeBlocked = await dispatchMinecraftTool(
+    const { result: placeBlocked } = await dispatchMinecraftTool(
       {
         control_revision: 1,
         call_id: "c_place_mention",

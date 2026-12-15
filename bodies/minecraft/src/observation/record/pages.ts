@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-const MAX_PAGE_BYTES = 7 * 1024; // The receiving extension wraps each part within 8192 UTF-8 bytes.
+const MAX_PAGE_BYTES = 28 * 1024; // Comfortably below the 32 KiB inline tool ceiling while avoiding excessive tiny pages.
 const MAX_CACHED_BYTES = 32 * 1024 * 1024;
 const IDLE_MS = 60_000;
 type Fields = Record<string, unknown>;

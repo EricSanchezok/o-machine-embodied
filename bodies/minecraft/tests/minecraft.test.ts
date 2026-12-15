@@ -1051,7 +1051,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     const blobId = "blob_bp_01";
     const blobBytes = Buffer.from(geometryJson, "utf8");
     const args = { name: "hut", origin: { x: 4, y: 64, z: 4 }, blueprint_blob: blobId };
-    const ok = await dispatchMinecraftTool(
+    const okResp = await dispatchMinecraftTool(
       {
         control_revision: 0,
         call_id: "bp-ok",
@@ -1071,7 +1071,8 @@ describe("@omachine/body-minecraft v0.5", () => {
       fakeSession,
       noCancel,
     );
-    const textPart = (result: Awaited<ReturnType<typeof dispatchMinecraftTool>>): string =>
+    const ok = okResp.result;
+    const textPart = (result: typeof ok): string =>
       (result.parts ?? [])
         .filter((p): p is { kind: "text"; text: string } => p.kind === "text")
         .map((p) => p.text)
@@ -1081,9 +1082,11 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(textPart(ok)).toContain("Saved hut, revision 1. 8 cells");
     const previewPart = (ok.parts ?? []).find((p) => p.kind === "media");
     expect(previewPart).toBeDefined();
+    expect(previewPart && previewPart.kind === "media" ? previewPart.frame.data_base64 : "x").toBeUndefined();
+    expect(okResp.attachments?.length).toBeGreaterThanOrEqual(1);
     expect(args.blueprint_blob).toBe(blobId);
 
-    const conflict = await dispatchMinecraftTool(
+    const { result: conflict } = await dispatchMinecraftTool(
       {
         control_revision: 0,
         call_id: "bp-conflict",
@@ -1112,7 +1115,7 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(textPart(conflict)).toContain("either one attachment or inline geometry");
 
     const badPayload = Buffer.from(JSON.stringify({ shapes: [], unexpected: true }), "utf8");
-    const extraKey = await dispatchMinecraftTool(
+    const { result: extraKey } = await dispatchMinecraftTool(
       {
         control_revision: 0,
         call_id: "bp-extra",

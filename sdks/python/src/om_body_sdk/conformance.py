@@ -10,7 +10,13 @@ import sys
 
 from om_body_sdk.contract import (
     BODY_PROTOCOL_VERSION,
+    MAX_CEREBELLUM_GUIDANCE_BYTES,
     MAX_HANDSHAKE_SCHEMA_BYTES,
+    MAX_REMOTE_SKILLS_PER_EXTENSION,
+    MAX_SKILL_FILES,
+    MAX_SKILL_PATH_LEN,
+    MAX_SKILL_TOTAL_BYTES,
+    SKILL_ENTRY_FILE,
     ActionMode,
     BodyHandshake,
 )
@@ -19,6 +25,42 @@ from om_body_sdk.ombf import MediaFrameHeader, MediaKindByte, decode_ombf_frame,
 _BODY_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+
+
+def is_valid_skill_file_path(file_path: str) -> bool:
+    """Validates a normalized POSIX relative path inside a Body skill directory tree."""
+    if (
+        not file_path
+        or len(file_path.encode("utf-8")) > MAX_SKILL_PATH_LEN
+        or file_path.startswith("/")
+        or file_path.endswith("/")
+        or "\\" in file_path
+    ):
+        return False
+    for segment in file_path.split("/"):
+        if (
+            not segment
+            or segment in (".", "..")
+            or segment.endswith(" ")
+            or segment.endswith(".")
+        ):
+            return False
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in ':*?"<>|' for ch in segment):
+            return False
+        stem = segment.split(".", 1)[0].lower()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            return False
+    return True
 
 
 def validate_handshake(handshake: BodyHandshake) -> list[str]:
@@ -62,6 +104,12 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
                     errors.append(
                         f"dimension '{dim.name}' has invalid bounds min={dim.min} >= max={dim.max}"
                     )
+
+    if handshake.cerebellum_guidance is not None:
+        if not handshake.cerebellum_guidance.strip():
+            errors.append("cerebellum_guidance must not be blank")
+        if len(handshake.cerebellum_guidance.encode("utf-8")) > MAX_CEREBELLUM_GUIDANCE_BYTES:
+            errors.append(f"cerebellum_guidance exceeds {MAX_CEREBELLUM_GUIDANCE_BYTES} bytes")
 
     if handshake.directive_params_schema is not None:
         raw_dir = json.dumps(handshake.directive_params_schema, separators=(",", ":")).encode(
@@ -121,6 +169,14 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
                 f"{MAX_HANDSHAKE_SCHEMA_BYTES} bytes"
             )
 
+    seen_non_actuating: set[str] = set()
+    for tool_name in handshake.non_actuating_tools:
+        if tool_name not in seen_tools:
+            errors.append(f"non_actuating_tools references unknown domain_tool '{tool_name}'")
+        if tool_name in seen_non_actuating:
+            errors.append(f"duplicate non_actuating_tools entry '{tool_name}'")
+        seen_non_actuating.add(tool_name)
+
     if handshake.default_activity is not None and not handshake.default_activity.strip():
         errors.append("default_activity must not be blank when supplied")
 
@@ -149,9 +205,14 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
                 f"tool_blob_inputs '{spec.tool_name}.{spec.arg_name}' must match a string property"
             )
 
+    if len(handshake.skills) > MAX_REMOTE_SKILLS_PER_EXTENSION:
+        errors.append(
+            f"skills declares {len(handshake.skills)} skills exceeding limit "
+            f"({MAX_REMOTE_SKILLS_PER_EXTENSION})"
+        )
     seen_skills: set[str] = set()
     for skill in handshake.skills:
-        if not _SKILL_NAME_RE.match(skill.name):
+        if not _SKILL_NAME_RE.match(skill.name) or len(skill.name) > 64:
             errors.append(
                 f"invalid skill name '{skill.name}' (expected lowercase kebab-case [a-z0-9-])"
             )
@@ -160,8 +221,47 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
         seen_skills.add(skill.name)
         if len(skill.description) > 1024:
             errors.append(f"skill '{skill.name}' description exceeds 1024 chars")
-        if not skill.content.strip():
-            errors.append(f"skill '{skill.name}' content must not be empty")
+        has_top_content = bool(skill.content.strip())
+        seen_paths: set[str] = set()
+        total_files = 1 if has_top_content else 0
+        total_bytes = len(skill.content.encode("utf-8")) if has_top_content else 0
+        has_entry_in_files = False
+        for file_spec in skill.files:
+            if not is_valid_skill_file_path(file_spec.path):
+                errors.append(f"invalid skill '{skill.name}' file path '{file_spec.path}'")
+            if file_spec.path in seen_paths:
+                errors.append(
+                    f"skill '{skill.name}' declares duplicate file path '{file_spec.path}'"
+                )
+            seen_paths.add(file_spec.path)
+            if file_spec.path == SKILL_ENTRY_FILE:
+                if has_top_content:
+                    errors.append(
+                        f"skill '{skill.name}' must not provide both top-level content and "
+                        f"files['{SKILL_ENTRY_FILE}']"
+                    )
+                if not file_spec.content.strip():
+                    errors.append(
+                        f"skill '{skill.name}' entry file '{SKILL_ENTRY_FILE}' must not be empty"
+                    )
+                has_entry_in_files = True
+            total_files += 1
+            total_bytes += len(file_spec.content.encode("utf-8"))
+        if not has_top_content and not has_entry_in_files:
+            errors.append(
+                f"skill '{skill.name}' must provide non-empty content or "
+                f"files['{SKILL_ENTRY_FILE}']"
+            )
+        if total_files > MAX_SKILL_FILES:
+            errors.append(
+                f"skill '{skill.name}' declares {total_files} files exceeding limit "
+                f"({MAX_SKILL_FILES})"
+            )
+        if total_bytes > MAX_SKILL_TOTAL_BYTES:
+            errors.append(
+                f"skill '{skill.name}' total size {total_bytes} bytes exceeds limit "
+                f"({MAX_SKILL_TOTAL_BYTES})"
+            )
         seen_ifaces: set[str] = set()
         for req in skill.requires:
             if req.interface in seen_ifaces:
