@@ -201,7 +201,10 @@ case "${cmd}" in
       "om.bubble" \
       "om.bubble.toggle" \
       "om.chat.self" \
-      "om.voice.self"; do
+      "om.voice.self" \
+      "voicechat.listen" \
+      "voicechat.speak" \
+      "voicechat.groups"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
 
