@@ -8,7 +8,7 @@
 
 ## Combat Posture, Shelter Defense & Teammate Aid
 
-- **Read barrier access first**: check `threats[].access` (`direct_los` | `open_path` | `blocked_by_barrier`). If you and the player are safe inside a shelter with doors shut, set an indoor posture (`"Stay inside the shelter and keep the door closed while monsters pass outside"`) rather than chasing `blocked_by_barrier` mobs.
+- **Read barrier access first**: check `threats[].access` (`direct_los` | `open_path` | `blocked_by_barrier` | `unknown`). If you and the player are safe inside a shelter with doors shut, set an indoor posture (`"Stay inside the shelter and keep the door closed while monsters pass outside"`) rather than chasing `blocked_by_barrier` mobs.
 - **Pre-fight readiness**: before heading into night, caves, Nether, or a blood moon, run `act(action="equip_gear")` so your strongest armor, shield, and weapon are equipped, verify food and healing supplies (`query(kind="inventory")`), and brew/carry potions if available.
 - **Immediate combat & self-care actions**:
   - `act(action="defend", target?, entity_id?)` — engage a hostile mob using equipped weapons and shield timing.

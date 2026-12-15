@@ -618,9 +618,6 @@ export async function writeSignText(
   try {
     if (options.openFirst) {
       const reached = await approachBlockWithinReach(bot, target, {
-        walkThreshold: 3.4,
-        standDistance: 2.3,
-        maxReach: 4.5,
         timeoutMs: 7_000,
         isCancelled,
       });

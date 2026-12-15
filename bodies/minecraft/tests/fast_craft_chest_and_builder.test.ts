@@ -761,6 +761,13 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
     expect(finalProgress.placed).toBe(4);
     expect(finalProgress.scaffoldCount).toBe(0);
     expect(finalProgress.complete).toBe(true);
+    const retry = await executeBlueprintAdvance(bot, {
+      blueprints,
+      store,
+      unreachable: new UnreachableBlocks(),
+      isCancelled: () => false,
+    });
+    expect(retry).toMatchObject({ ok: true, data: { complete: true, ops_done: 0 } });
   });
 
   it("eliminates false suffocation in open doors/stairs, accepts all *_planks as scaffold, and surfaces structured place diagnostics", async () => {

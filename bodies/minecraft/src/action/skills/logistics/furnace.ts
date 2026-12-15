@@ -142,7 +142,6 @@ async function operateSingleFurnace(
   const reached = await approachBlockWithinReach(bot, blockPos, {
     walkThreshold: 3.5,
     standDistance: 2,
-    maxReach: 4.5,
     timeoutMs: 8_000,
     isCancelled,
   });

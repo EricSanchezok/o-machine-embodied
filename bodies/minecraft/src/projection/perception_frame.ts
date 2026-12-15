@@ -193,9 +193,10 @@ function formatWorldSnapshotToFrame(
           .join(", ")}`
       : "no players nearby";
 
-  const exposedHostiles = view.hostiles.filter((h) => h.access !== "blocked_by_barrier");
+  const exposedHostiles = view.hostiles.filter((h) => h.access === "open_path" || h.access === "direct_los");
+  const uncertain = view.hostiles.filter((h) => h.access === "unknown");
   const barrierHostiles = view.hostiles.filter((h) => h.access === "blocked_by_barrier");
-  const hostileBrief =
+  const confirmedBrief =
     exposedHostiles.length > 0
       ? `HOSTILES(exposed): ${exposedHostiles
           .slice(0, 3)
@@ -213,6 +214,11 @@ function formatWorldSnapshotToFrame(
             .join(", ")} (no exposed hostiles)`
         : "no hostiles";
 
+  const hostileBrief = uncertain.length
+    ? [confirmedBrief === "no hostiles" ? "" : confirmedBrief,
+        "access unknown: " + uncertain.slice(0, 3).map(h => h.name + "@" + h.distance.toFixed(1) + "m").join(", ")]
+        .filter(Boolean).join(" · ")
+    : confirmedBrief;
   const topInventory = Object.entries(view.inventoryCounts)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8)
@@ -288,6 +294,7 @@ function formatWorldSnapshotToFrame(
       username: view.username,
       pos: { x: view.position.x, y: view.position.y, z: view.position.z },
       feet_cell: view.feetCell,
+      blocks_below_feet: view.blocksBelowFeet,
       facing: view.facing,
       dimension: view.dimension,
       depth_band: view.depthBand,

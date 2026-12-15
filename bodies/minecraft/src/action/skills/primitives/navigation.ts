@@ -393,10 +393,10 @@ export async function approachBlockWithinReach(
   const reach = getBlockInteractionRange(bot);
   const walkThreshold = options.walkThreshold ?? Math.max(3.4, reach - 1.1);
   const standDistance = options.standDistance ?? Math.min(Math.max(2.3, reach - 2.2), 5.5);
-  const maxReach = options.maxReach ?? reach;
+  const maxReach = Math.min(reach, options.maxReach ?? reach);
   const eyeDist = () => bot.entity.position.offset(0, 1.62, 0).distanceTo(center);
 
-  if (eyeDist() > walkThreshold) {
+  if (eyeDist() > Math.min(walkThreshold, maxReach)) {
     const isOverhead = blockPos.y > bot.entity.position.y + 2.2;
     const goal = isOverhead
       ? new goals.GoalNear(blockPos.x, Math.floor(bot.entity.position.y), blockPos.z, 1.5)

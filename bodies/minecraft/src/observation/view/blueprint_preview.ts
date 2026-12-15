@@ -30,7 +30,7 @@ export type { PreviewBlueprintInput, PreviewVoxel } from "./blueprint_canvas.js"
  * Renders a 960x640 4-panel architectural blueprint review PNG (`SW ISO`, `NE ISO`, `Front Elevation`,
  * `Top Plan`) in pure TypeScript with zero browser or native image dependencies.
  */
-export function renderBlueprintPreviewPng(plan: PreviewBlueprintInput): {
+export function renderBlueprintPreviewPng(plan: PreviewBlueprintInput, terrain: readonly PreviewVoxel[] = []): {
   png: Buffer;
   width: number;
   height: number;
@@ -41,7 +41,7 @@ export function renderBlueprintPreviewPng(plan: PreviewBlueprintInput): {
   canvas.fillRect(0, 0, W, H, 18, 24, 38, 255);
 
   const solid = plan.voxels.filter((v) => !isAirBlock(v.block));
-  const voxels = selectSolidVoxels(plan.voxels);
+  const voxels = [...terrain, ...selectSolidVoxels(plan.voxels)];
   const bounds = computeVoxelBounds(voxels);
   const { minX, minY, minZ, maxX, maxZ, sizeX, sizeY, sizeZ } = bounds;
 

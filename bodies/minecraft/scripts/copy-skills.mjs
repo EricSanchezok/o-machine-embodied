@@ -21,4 +21,8 @@ if (!existsSync(srcSkills)) {
 
 rmSync(distSkills, { recursive: true, force: true });
 mkdirSync(path.dirname(distSkills), { recursive: true });
-cpSync(srcSkills, distSkills, { recursive: true, preserveTimestamps: true });
+cpSync(srcSkills, distSkills, {
+  recursive: true,
+  preserveTimestamps: true,
+  filter: (file) => path.basename(file) !== "__pycache__" && !file.endsWith(".pyc"),
+});

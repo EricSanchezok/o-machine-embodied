@@ -102,7 +102,7 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
         continue;
       }
       clearableLocalCells++;
-    } else if (cell.state === "sign_text" && cell.signText && cell.signText.length > 0) {
+    } else if (cell.state === "toggle_open" || (cell.state === "sign_text" && cell.signText?.length)) {
       readyLocalCells++;
     } else if (
       cell.state === "empty" &&
@@ -118,8 +118,7 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
     }
   }
 
-  const needsScaffoldCleanupOnly =
-    building.placed === building.total && building.scaffoldCount > 0;
+  const needsScaffoldCleanupOnly = building.cleanupOnly;
   const canClimbScaffold = Boolean(building.needsScaffoldAt && hasScaffoldStock);
   const hasUnreservedBuildStock =
     building.mode === "demolish" ||
@@ -136,6 +135,7 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
     overhangStockedCells > 0 ||
     clearableLocalCells > 0 ||
     canClimbScaffold ||
+    building.standingOnScaffold ||
     needsScaffoldCleanupOnly ||
     (hasDistantSector && containerPrepOffered === 0);
 
@@ -144,6 +144,8 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
   const progressTag = `${building.placed}/${building.total}, ${building.pctDone}%`;
   const phaseHint = needsScaffoldCleanupOnly
     ? `dismantle ${building.scaffoldCount} remaining temporary scaffold(s)`
+    : building.standingOnScaffold && readyLocalCells + overhangStockedCells + clearableLocalCells === 0
+      ? "step down from temporary support to reach supplies or another work area"
     : canClimbScaffold && readyLocalCells === 0 && clearableLocalCells === 0
       ? `climb temporary scaffold to y=${building.needsScaffoldAt!.y} and continue ${building.mode}`
       : readyLocalCells > 0 || overhangStockedCells > 0 || clearableLocalCells > 0

@@ -18,7 +18,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import {
   isGravityBlock,
   isScaffoldMaterial,
@@ -129,11 +129,13 @@ export function findScaffoldBaseColumn(
         const blk = bot.blockAt(new Vec3(sx, y, sz));
         if (!blk) break;
         if (!REPLACEABLE_BLOCK_NAMES.has(blk.name)) {
+          if (blk.boundingBox !== "block" || HAZARD_BLOCK_NAMES.has(blk.name)) break;
           baseY = y + 1;
           break;
         }
       }
-      if (baseY === null) continue;
+      // A ceiling, or the top of a wall above the desired feet, is not a base.
+      if (baseY === null || baseY > desiredStandY) continue;
       if (!isScaffoldColumnClear(bot, sx, sz, baseY, desiredStandY, solidBlueprintCells)) {
         continue;
       }
@@ -236,6 +238,9 @@ export async function executeScaffoldClimb(
     }
   }
 
+  if (bot.entity.position.floored().y >= desiredStandY) {
+    return { ok: true, summary: "Reached working height on existing terrain.", data: { placed: 0 } };
+  }
   const { placed, finalFeet: nowFeet } = await pillarUp(bot, {
     material,
     targetStandY: desiredStandY,
@@ -271,6 +276,7 @@ export async function executeScaffoldClear(
   bot: Bot,
   options: {
     scaffoldCells: Set<string>;
+    forbidden?: ReadonlySet<string>;
     targetPos?: Vec3;
     unreachable: UnreachableBlocks;
     maxSteps?: number;
@@ -299,12 +305,8 @@ export async function executeScaffoldClear(
 
   const ordered = [...options.scaffoldCells]
     .map((key) => ({ key, pos: parseScaffoldCoordKey(key)! }))
-    .filter((entry) => Boolean(entry.pos))
+    .filter(({ pos }) => pos && (!options.targetPos || pos.equals(options.targetPos)))
     .sort((a, b) => {
-      if (options.targetPos) {
-        if (a.pos.equals(options.targetPos)) return -1;
-        if (b.pos.equals(options.targetPos)) return 1;
-      }
       return b.pos.y - a.pos.y || a.pos.distanceTo(bot.entity.position) - b.pos.distanceTo(bot.entity.position);
     });
 
@@ -320,19 +322,24 @@ export async function executeScaffoldClear(
     if (cleared >= maxSteps || options.isCancelled() || !bot.entity) break;
     if ((bot.health ?? 20) < startHealth - 0.5) break;
     const live = bot.blockAt(entry.pos);
-    if (!live || isAirBlock(live.name)) {
+    if (!live || options.forbidden?.has(entry.key)) continue;
+    if (isAirBlock(live.name)) {
       options.scaffoldCells.delete(entry.key);
       options.onScaffoldChanged?.();
       continue;
     }
 
+    // A collaborator may have replaced the temporary support while we were away.
+    if (!isScaffoldMaterial(live.name)) continue;
+    if (Object.values(bot.players ?? {}).some(p => p.entity && p.entity !== bot.entity &&
+        p.entity.position.floored().offset(0,-1,0).equals(entry.pos))) continue;
     // If standing directly on top of this top scaffold block, check if stepping safely down 1 block
     // (or stepping onto adjacent solid ground) is safe first; otherwise dig directly underneath ONLY
     // when the block below it is solid (`drop == 1`).
     const feetBelow = bot.entity.position.floored().offset(0, -1, 0);
     if (feetBelow.equals(entry.pos)) {
       const belowScaffold = bot.blockAt(entry.pos.offset(0, -1, 0));
-      const safeOneBlockDrop = Boolean(belowScaffold && belowScaffold.boundingBox === "block");
+      const safeOneBlockDrop = Boolean(belowScaffold && belowScaffold.boundingBox === "block" && !HAZARD_BLOCK_NAMES.has(belowScaffold.name));
       if (!safeOneBlockDrop) {
         // Step onto adjacent walkable ground before clearing.
         let steppedOff = false;
@@ -341,7 +348,7 @@ export async function executeScaffoldClear(
           const f = bot.blockAt(adj);
           const h = bot.blockAt(adj.offset(0, 1, 0));
           const g = bot.blockAt(adj.offset(0, -1, 0));
-          if (f?.boundingBox === "empty" && h?.boundingBox === "empty" && g?.boundingBox === "block") {
+          if (f?.boundingBox === "empty" && h?.boundingBox === "empty" && g?.boundingBox === "block" && !HAZARD_BLOCK_NAMES.has(g.name)) {
             steppedOff = await navigateToGoal(bot, new goals.GoalBlock(adj.x, adj.y, adj.z), {
               timeoutMs: 2_500,
               isCancelled: options.isCancelled,
@@ -371,6 +378,7 @@ export async function executeScaffoldClear(
       }
     }
 
+    if (options.isCancelled() || !bot.entity || bot.blockAt(entry.pos)?.name !== live.name) continue;
     let res = await mineTargetBlock(bot, {
       target: live.name,
       pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
@@ -401,7 +409,7 @@ export async function executeScaffoldClear(
         });
       }
     }
-    if (res.ok) {
+    if (res.ok && isAirBlock(bot.blockAt(entry.pos)?.name ?? "unknown")) {
       options.scaffoldCells.delete(entry.key);
       options.onScaffoldChanged?.();
       cleared++;

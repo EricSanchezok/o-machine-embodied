@@ -77,6 +77,8 @@ import {
   getEntityPhysicsFlags,
 } from "../../shared/mineflayer_ext.js";
 
+import { readBuildingSupplies } from "./building_supplies.js";
+
 export interface WorldSnapshotInput {
   sequence: number;
   bot: Bot | null;
@@ -113,11 +115,13 @@ export interface ConnectedWorldSnapshot {
   steadyViewMs: number | null;
   harvestableBlocks: HarvestableBlockFact[];
   craftableRecipes: RecipeSearchEntry[];
+  buildingSupplies?: ReturnType<typeof readBuildingSupplies>;
   nearbyCraftingTable: boolean;
   hasFurnaceAndFuel: boolean;
   serverLabel: string | null;
   position: Vec3;
   feetCell: { x: number; y: number; z: number };
+  blocksBelowFeet: (string | null)[];
   health: number | null;
   maxHealth: number;
   absorption: number;
@@ -568,12 +572,21 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     },
     harvestableBlocks: neighborhood.harvestableBlocks,
     craftableRecipes,
+    buildingSupplies: input.blueprintMissing && input.assignmentParams?.build_revision !== undefined
+      ? readBuildingSupplies(bot, input.store, inventoryCounts, input.blueprintMissing,
+          input.assignmentParams.reserve as Record<string,number> | undefined,
+          input.assignmentParams.allow_chest_restock !== false)
+      : undefined,
     nearbyCraftingTable: nearbyTableDistance !== null,
     hasFurnaceAndFuel:
       carried.some((item) => isValidFuel(item.name)) && nearbyFurnaceDistance !== null,
     serverLabel: input.serverLabel,
     position,
     feetCell,
+    // Report actual observations in descending order. A missing chunk is not an air pocket.
+    blocksBelowFeet: [1, 2, 3, 4].map((depth) =>
+      (depth === 1 ? standingOnBlock : bot.blockAt(feetCell.offset(0, -depth, 0)))?.name ?? null
+    ),
     health,
     maxHealth,
     absorption: combatVitals.absorption,

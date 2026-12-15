@@ -16,12 +16,14 @@ import {
   textPart,
 } from "@omachine/body-sdk";
 
+import { reviewPlan } from "./blueprint_review.js";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import { summarizeCarriedToolCapabilities } from "../../action/skills/primitives/loadout.js";
 import { getReverseSmeltingMap } from "../../knowledge/items.js";
 import { estimateMaterials } from "../../knowledge/materials.js";
 import { searchAllRecipes } from "../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { sampleBlueprintSite } from "../../observation/read/blueprint_site.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import { scanResourcesForQuery } from "../../observation/read/resources.js";
 import { renderBlueprintInteriorPng } from "../../observation/view/blueprint_interior_preview.js";
@@ -171,10 +173,11 @@ export async function handleBlueprintTool(
 
   if (command.tool_name === "inspect_blueprint") {
     const builder = host.getBlueprints();
-    const plan = builder.getActive();
-    if (!plan) {
-      const archived = builder.getLastCompleted();
-      if (!archived) throw new Error("No design is active.");
+    const active = builder.getActive();
+    const plan = active ?? builder.getLastCompleted();
+    if (!plan) throw new Error("No saved design. Preview and save a blueprint first.");
+    if (!active && args.recheck !== true && args.export_compiled !== true) {
+      const archived = plan;
       return {
         result: okToolResult(
           command.call_id,
@@ -186,8 +189,7 @@ export async function handleBlueprintTool(
             mode: archived.mode,
             origin: { x: archived.origin.x, y: archived.origin.y, z: archived.origin.z },
             total: archived.voxels.length,
-            placed: archived.voxels.length,
-            complete: true,
+            evidence: "archive",
             completed_at_ms: archived.completedAtMs ?? null,
           },
         ),
@@ -195,8 +197,10 @@ export async function handleBlueprintTool(
     }
     const offset = Math.max(0, Number(args.offset ?? 0));
     const limit = Math.min(128, Math.max(1, Number(args.limit ?? 32)));
-    const progress = builder.evaluateProgress(bot, store, { offset, limit })!;
-    const lint = builder.lintActive(bot, store)!;
+    const review = reviewPlan(bot, plan, args.export_compiled === true);
+    const progress = active ? builder.evaluateProgress(bot, store, { offset, limit })!
+      : builder.evaluatePlanProgress(bot, store, plan, new Set(), { offset, limit });
+    const lint = builder.lintPlan(bot, plan, store, progress);
     const {
       footprint: _omitFootprint,
       solidFootprint: _omitSolidFootprint,
@@ -241,9 +245,13 @@ export async function handleBlueprintTool(
         png: interior.png,
       });
     }
+    review.attach(parts, attachments, nowMs);
     parts.push(
       jsonPart({
         ...progressRest,
+        ...review.metadata,
+        evidence: "live",
+        archived: !active,
         lint,
         ...(interiorMeta ? { interior_preview: interiorMeta } : {}),
         offset,
@@ -298,17 +306,16 @@ export async function handleBlueprintTool(
     editRevision: args.edit_revision,
   } as Parameters<BlueprintBuilder["registerBlueprint"]>[1];
 
-  const plan = dryRun
-    ? builder.compileDraft(bot, designParams)
-    : builder.registerBlueprint(bot, designParams);
-  if (!dryRun) {
-    host.project.saveDesign(builder);
+  const plan = builder.compileDraft(bot, designParams);
+  const review = reviewPlan(bot, plan, args.export_compiled === true);
+  const radius = parseOptionalInt(args.site_radius, "site_radius");
+  if (radius !== undefined && (radius < 1 || radius > 24)) throw new Error("Use a site_radius between 1 and 24.");
+  const site = radius && args.preview !== false ? sampleBlueprintSite(bot, plan.origin, plan.voxels, radius) : null;
+  if (args.expected_review_hash !== undefined && args.expected_review_hash !== review.metadata.review_hash) {
+    throw new Error("Design, revision or surveyed blocks changed. Run dry_run again and review the new site before saving. Nothing saved.");
   }
-
-  const progress = dryRun
-    ? builder.evaluatePlanProgress(bot, store, plan, new Set())
-    : builder.evaluateProgress(bot, store)!;
-  const lint = builder.lintPlan(bot, plan, store);
+  const progress = builder.evaluatePlanProgress(bot, store, plan, new Set(plan.scaffoldCells));
+  const lint = builder.lintPlan(bot, plan, store, progress);
   const previewInput = {
     name: plan.name,
     revision: plan.revision,
@@ -330,18 +337,19 @@ export async function handleBlueprintTool(
         ? `Lint warnings (${lint.warnings.length}): ${lint.warnings.join(" | ")}`
         : "Lint clean (0 errors, 0 warnings).";
   const shortageEntries = Object.entries(lint.materials.raw_shortage);
-  const materialsSummary =
+  const stockSummary =
     shortageEntries.length === 0
-      ? "All required materials covered by carried inventory, known chests, or craftables."
+      ? "Known remaining cells covered by inventory, recorded nearby stock or recipes. Verify access before using supplies."
       : `Raw shortage: ${shortageEntries.map(([k, v]) => `${k}×${v}`).join(", ")}`;
   const summaryLines = [
     dryRun
       ? `Dry-run validated ${plan.name} (NOT saved; next revision would be ${plan.revision}). ${progress.total} cells (${plan.mode}, ${dimW}W×${dimH}H×${dimD}D). No world or project state changed.`
       : `Saved ${plan.name}, revision ${plan.revision}. ${progress.total} cells (${plan.mode}, ${dimW}W×${dimH}H×${dimD}D). No blocks changed yet.`,
     lintSummary,
-    materialsSummary,
+    stockSummary,
+    ...(progress.unknown ? [`Unobserved cells excluded from material costs: ${progress.unknown}. Survey them before committing supplies.`] : []),
     dryRun
-      ? "Re-run without dry_run once the lint report and previews look right to save this design."
+      ? "Review the plan, then save with expected_review_hash set to this review_hash."
       : `To execute, call set_directive with params={ build_revision: ${plan.revision}, until: { built: true } } (omit allowed unless restricting actions; temporary scaffolding, chest restock, and multi-sector travel run automatically).`,
     "",
     asciiPreview,
@@ -353,7 +361,7 @@ export async function handleBlueprintTool(
   let interiorMeta: { cutaway_y: number; floor_ys: number[] } | undefined;
 
   if (args.preview !== false) {
-    const preview = renderBlueprintPreviewPng(previewInput);
+    const preview = renderBlueprintPreviewPng(previewInput, site?.terrain);
     attachPng(parts, attachments, {
       frameId: `blueprint_${dryRun ? "dry_" : ""}rev_${plan.revision}_${nowMs}`,
       streamId: "blueprint_preview",
@@ -382,9 +390,16 @@ export async function handleBlueprintTool(
     }
   }
 
+  review.attach(parts, attachments, nowMs);
+  if (!dryRun) {
+    builder.commitDraft(plan, designParams.editRevision);
+    host.project.saveDesign(builder);
+  }
   parts.push(
     jsonPart({
       ...progressRest,
+      ...review.metadata,
+      ...(site ? { site_unknown_columns: site.missing } : {}),
       dry_run: dryRun,
       saved: !dryRun,
       ...(interiorMeta ? { interior_preview: interiorMeta } : {}),

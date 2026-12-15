@@ -14,6 +14,7 @@ import type { Vec3 } from "vec3";
 const moduleRequire = createRequire(import.meta.url);
 
 export interface RawMinecraftClient {
+  uuid?: string;
   write?: (name: string, params: Record<string, unknown>) => void;
   on?: (event: string, listener: (...args: unknown[]) => void) => void;
   off?: (event: string, listener: (...args: unknown[]) => void) => void;

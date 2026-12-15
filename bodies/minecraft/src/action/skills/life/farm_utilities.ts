@@ -225,9 +225,6 @@ export async function bonemealTargets(
   for (const pos of targets) {
     if (isCancelled() || !bot.entity || applied >= maxUses) break;
     const reached = await approachBlockWithinReach(bot, pos, {
-      walkThreshold: 3.4,
-      standDistance: 2.2,
-      maxReach: 4.5,
       timeoutMs: 5_000,
       isCancelled,
     });

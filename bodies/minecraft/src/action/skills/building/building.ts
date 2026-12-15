@@ -11,6 +11,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import {
   isAirBlock,
+  isDoorLikeBlock,
   isFluidBlock,
   isFluidSourceBlock,
   isSignBlock,
@@ -199,8 +200,14 @@ export class BlueprintBuilder {
   }
 
   registerBlueprint(bot: Bot, params: DesignInput): BlueprintDefinition {
-    const draft = this.compileDraft(bot, params);
-    const isEdit = params.editRevision !== undefined;
+    return this.commitDraft(this.compileDraft(bot, params), params.editRevision);
+  }
+
+  commitDraft(draft: BlueprintDefinition, editRevision?: number): BlueprintDefinition {
+    if (draft.revision !== this.revision + 1 || (editRevision !== undefined && editRevision !== this.active?.revision)) {
+      throw new Error("Design changed during review. Inspect the latest revision and preview again.");
+    }
+    const isEdit = editRevision !== undefined;
     if (!isEdit) {
       this.scaffoldCells.clear();
     }
@@ -213,13 +220,18 @@ export class BlueprintBuilder {
     return this.active;
   }
 
-  lintPlan(bot: Bot, plan: BlueprintDefinition, store?: ObservationStore): BlueprintLintReport {
-    return lintBlueprint(bot, plan, store);
+  lintPlan(
+    bot: Bot,
+    plan: BlueprintDefinition,
+    store: ObservationStore,
+    progress: BlueprintProgress,
+  ): BlueprintLintReport {
+    return lintBlueprint(bot, plan, store, progress);
   }
 
-  lintActive(bot: Bot, store?: ObservationStore): BlueprintLintReport | null {
+  lintActive(bot: Bot, store: ObservationStore): BlueprintLintReport | null {
     if (!this.active) return null;
-    return this.lintPlan(bot, this.active, store);
+    return this.lintPlan(bot, this.active, store, this.evaluateProgress(bot, store)!);
   }
 
   evaluateProgress(
@@ -292,6 +304,7 @@ export class BlueprintBuilder {
     const cells: BlueprintProgress["cells"] = [];
     const missing: Record<string, number> = {};
     let placed = 0;
+    let deferredScaffolds = 0;
     let unknown = 0;
     let conflicts = 0;
     let clear = 0;
@@ -304,12 +317,13 @@ export class BlueprintBuilder {
     let nearestScaffoldDist = Infinity;
     const distinctPhases = new Set<number>();
     let activePhase = Infinity;
+    type Adjustment = "toggle_open" | "sign_text" | undefined;
     const unmatched: Array<{
       index: number;
       distance: number;
       worldY: number;
       phase: number;
-      needsSignTextOnly: boolean;
+      adjustment: Adjustment;
       loaded: boolean;
     }> = [];
     const total = plan.voxels.length;
@@ -387,18 +401,34 @@ export class BlueprintBuilder {
         !v.signText ||
         !blockMatches ||
         (isSignBlock(v.block) && signLinesMatch(readBlockSignText(block).front, v.signText));
-      const needsSignTextOnly = blockMatches && !signTextMatches;
+      // A player passing through a door must never turn it into demolition work.
+      let adjustment: Adjustment = blockMatches && !signTextMatches ? "sign_text" : undefined;
+      if (!blockMatches && block && isDoorLikeBlock(v.block) && v.properties?.open !== undefined) {
+        const { open, ...fixed } = v.properties;
+        if (
+          ["true", "false"].includes(String(open)) &&
+          matchesExpectedBlockState(block.name, block.getProperties(), v.block, fixed)
+        ) {
+          adjustment = "toggle_open";
+        }
+      }
       if (blockMatches && signTextMatches) {
         placed++;
         continue;
       }
 
-      if (vPhase < activePhase) activePhase = vPhase;
+      // Tracked backing in planned clearance stays usable until the rest of the work is done.
+      // It is still a real discrepancy, visible in inspection and never counted as placed.
+      const deferred = block && v.block === "air" && scaffoldCells.has(coordStr);
+      if (deferred) {
+        deferredScaffolds++;
+        if (!page) continue;
+      } else if (vPhase < activePhase) activePhase = vPhase;
 
       if (!block) {
         unknown++;
-      } else if (needsSignTextOnly) {
-        // Sign block is already placed with right facing; only its text needs writing.
+      } else if (adjustment) {
+        // Adjust the existing block in place. No item is required.
       } else if (v.block === "air") {
         clear++;
       } else if (!isPlaceableSpace) {
@@ -407,7 +437,7 @@ export class BlueprintBuilder {
 
       if (
         block &&
-        !needsSignTextOnly &&
+        !adjustment &&
         v.block !== "air" &&
         v.properties?.half !== "upper" &&
         v.properties?.part !== "head"
@@ -421,16 +451,15 @@ export class BlueprintBuilder {
         distance: dist,
         worldY: pos.y,
         phase: vPhase,
-        needsSignTextOnly,
+        adjustment,
         loaded: Boolean(block),
       });
     }
 
     const blockReach = getBlockInteractionRange(bot);
     const localScanRadius = Math.max(24, Math.ceil(blockReach) + 4);
-    const verticalSideReach = Math.max(4, Math.floor(blockReach));
     const resolvedActivePhase = Number.isFinite(activePhase) ? activePhase : 0;
-    const local: Array<{ index: number; distance: number; worldY: number; needsSignTextOnly: boolean }> = [];
+    const local: Array<{ index: number; distance: number; worldY: number; adjustment: Adjustment }> = [];
     for (const item of unmatched) {
       const v = plan.voxels[item.index]!;
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
@@ -453,14 +482,14 @@ export class BlueprintBuilder {
       }
       if (page) {
         if (item.index >= page.offset && item.index < page.offset + page.limit) {
-          local.push({ index: item.index, distance: 0, worldY: pos.y, needsSignTextOnly: item.needsSignTextOnly });
+          local.push({ index: item.index, distance: 0, worldY: pos.y, adjustment: item.adjustment });
         }
       } else if (item.loaded && item.distance <= localScanRadius) {
         local.push({
           index: item.index,
           distance: item.distance,
           worldY: pos.y,
-          needsSignTextOnly: item.needsSignTextOnly,
+          adjustment: item.adjustment,
         });
       }
     }
@@ -479,9 +508,8 @@ export class BlueprintBuilder {
 
     let ready = false;
     let hasReachableActionNow = false;
-    const bandMinY = activeLayerY ?? feet.y;
     const bandMaxY = activeLayerY !== null ? activeLayerY + 3 : feet.y + 4;
-    for (const { index, needsSignTextOnly } of local) {
+    for (const { index, adjustment } of local) {
       const v = plan.voxels[index]!;
       const pos = plan.origin.offset(v.dx, v.dy, v.dz);
       // Enforce strict bottom-up (build) / top-down (demolish) vertical band gating so Cerebellum
@@ -502,22 +530,16 @@ export class BlueprintBuilder {
       );
       const state: BlueprintProgress["cells"][number]["state"] = !block
         ? "unknown"
-        : needsSignTextOnly
-          ? "sign_text"
-          : v.block === "air"
-            ? "clear"
-            : isPlaceableSpace
-              ? "empty"
-              : "conflict";
+        : adjustment ?? (v.block === "air" ? "clear" : isPlaceableSpace ? "empty" : "conflict");
       // Single-source support validation matching `placeBlockAtPosition` / `pourFluidAtPosition` 1:1.
       const faceRecord =
         state === "empty"
           ? selectPlacementFace(v.block, v.properties ?? {}, isSolidSupportAt(pos))
           : null;
-      const supported = state === "sign_text" || faceRecord !== null;
+      const supported = adjustment !== undefined || faceRecord !== null;
       const itemName = blockToInventoryItemName(v.block);
       const buildable =
-        state === "sign_text" ||
+        adjustment !== undefined ||
         (supported &&
           v.properties?.half !== "upper" &&
           v.properties?.part !== "head" &&
@@ -525,23 +547,13 @@ export class BlueprintBuilder {
       const actionable = buildable || state === "clear" || state === "conflict";
       ready ||= buildable;
 
-      // Determine whether a side/bottom support face exists (visible from below up to +4y) vs
-      // top-face-only support (requires eyes above `pos.y`, i.e., `pos.y <= feet.y + 1`).
-      const hasNonTopSupport =
-        state === "sign_text" ||
-        (state === "empty" &&
-          selectPlacementFace(
-            v.block,
-            v.properties ?? {},
-            (dx, dy, dz) => dy !== -1 && isSolidSupportAt(pos)(dx, dy, dz),
-          ) !== null);
-      const maxReachableY =
-        state === "empty" && isFluidTarget
-          ? feet.y
-          : state === "empty" && !hasNonTopSupport
-            ? feet.y + 1
-            : feet.y + verticalSideReach;
-      const verticallyReachable = pos.y <= maxReachableY;
+      // Treat the server interaction radius as a sphere around the player.
+      // A preferred click face is not a reason to strand reachable work behind a pillar.
+      const eye = here.offset(0, 1.62, 0);
+      const withinReach = eye.distanceTo(pos.offset(0.5, 0.5, 0.5)) <= blockReach;
+      const verticallyReachable = isFluidTarget
+        ? pos.y <= feet.y
+        : withinReach || pos.y <= feet.y + 1;
 
       if (actionable) {
         if (verticallyReachable) {
@@ -586,7 +598,6 @@ export class BlueprintBuilder {
       }
       if (!page && cells.length >= 96) break;
     }
-    void bandMinY;
 
     // Only request scaffold climbing when elevated cells exist AND no lower reachable work remains.
     if (hasReachableActionNow) {
@@ -628,6 +639,8 @@ export class BlueprintBuilder {
       nearestUnloadedCell,
       needsScaffoldAt,
       scaffoldCount: scaffoldCells.size,
+      cleanupOnly: placed + deferredScaffolds === total && scaffoldCells.size > 0,
+      standingOnScaffold: scaffoldCells.has(scaffoldCoordKey(feet.offset(0, -1, 0))),
       nextScaffoldClearCell,
       cells,
       pctDone: Math.floor((100 * placed) / total),

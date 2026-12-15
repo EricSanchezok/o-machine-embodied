@@ -60,7 +60,7 @@ function makeMinimalBot(overrides: Record<string, unknown> = {}): Bot {
     setControlState: vi.fn(),
     clearControlStates: vi.fn(),
     stopDigging: vi.fn(),
-    blockAt: () => ({ name: "air", boundingBox: "empty", stateId: 0, position: new Vec3(0, 64, 0) }),
+    blockAt: () => ({ name: "air", boundingBox: "empty", shapes: [], stateId: 0, position: new Vec3(0, 64, 0) }),
     findBlock: () => null,
     ...overrides,
   }) as unknown as Bot;

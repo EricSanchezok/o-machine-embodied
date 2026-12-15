@@ -203,7 +203,6 @@ async function openWarehouseBay(
   const reached = await approachBlockWithinReach(bot, openPos, {
     walkThreshold: 3.3,
     standDistance: 2.2,
-    maxReach: 4.5,
     timeoutMs: 8_000,
     isCancelled: options.isCancelled,
   });

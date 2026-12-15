@@ -311,3 +311,49 @@ describe("exec-native volume snapshot, terrain grid spillover, dry_run & interio
     expect(toolkit.executable).toBe(true);
   });
 });
+
+it("binds a full compiled attachment to the surveyed site and distinguishes archived from live evidence", async () => {
+  const adapter = new MinecraftBodyAdapter({bodyId:"minecraft",enableVision:false});
+  const {bot}=makeTestBot();
+  (adapter.getSession() as unknown as {bot: Bot}).bot=bot;
+  const invoke=(tool_name:string,args:Record<string,unknown>)=>dispatchMinecraftTool({
+    control_revision:0,call_id:"review",tool_name,args,blobs:{},timeout_ms:60_000
+  },adapter,{emitToolProgress:async()=>{}} as never, {isCancelled:false} as never);
+  const base={name:"sample",origin:{x:0,y:64,z:0},shapes:[{shape:"box",from:[0,0,0],to:[4,0,4],block:"oak_planks"}],
+    layers:[{y:1,grid:["S."],palette:{S:{block:"oak_stairs",properties:{facing:"east",half:"bottom"},phase:2},".":"air"}}],
+    voxels:[{dx:0,dy:2,dz:1,block:"oak_sign",sign_text:["Welcome"]}]};
+  const json=(resp:Awaited<ReturnType<typeof invoke>>)=>{
+    const part=resp.result.parts?.find(p=>p.kind==="json");
+    if (!part || part.kind!=="json") throw Error(JSON.stringify(resp.result));
+    return part.value as Record<string,unknown>;
+  };
+  const draft=await invoke("design_blueprint",{...base,dry_run:true,export_compiled:true,site_radius:3});
+  const evidence=json(draft);
+  const attachment=draft.attachments?.find(a=>a.streamId==="compiled_blueprint")!;
+  const file=JSON.parse(Buffer.from(attachment.payload).toString());
+  expect(file.total).toBe(28);
+  expect(file.voxels).toHaveLength(28);
+  expect(file.voxels).toContainEqual(expect.objectContaining({block:"air"}));
+  expect(file.voxels).toContainEqual(expect.objectContaining({sign_text:["Welcome"]}));
+  expect(file.collision_palette[file.voxels.find((v:{phase:number})=>v.phase===2).collision]).toHaveLength(2);
+  const save={...base,preview:false,expected_review_hash:evidence.review_hash};
+  const blockAt=bot.blockAt;
+  bot.blockAt=(p)=>p.equals(new Vec3(0,64,0)) ? null : blockAt(p);
+  expect((await invoke("design_blueprint",save)).result.is_error).toBe(true);
+  expect(adapter.getBlueprints().getActive()).toBeNull();
+  bot.blockAt=blockAt;
+  expect(json(await invoke("design_blueprint",save)).revision).toBe(1);
+  expect((await invoke("design_blueprint",save)).result.is_error).toBe(true);
+  adapter.getBlueprints().markCompleted();
+  expect(json(await invoke("inspect_blueprint",{}))).toMatchObject({evidence:"archive"});
+  const fresh=json(await invoke("inspect_blueprint",{recheck:true,export_compiled:true}));
+  expect(fresh).toMatchObject({evidence:"live",archived:true,complete:false,plan_hash:evidence.plan_hash});
+  expect(adapter.getBlueprints().getActive()).toBeNull();
+});
+
+it("keeps unknown block light separate from observed zero sky light",()=>{
+  const {bot,store}=makeTestBot();
+  store.columns.get("0,0")!.blockLight=0n;
+  const v=executeWorldQuery({kind:"volume",center:{x:1,y:64,z:1},end:{x:2,y:65,z:2}},{bot,store});
+  expect(v.data.light_rle).toEqual([0x200 | (15 << 4),1]);
+});

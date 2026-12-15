@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_DIR = (
     Path(__file__).resolve().parents[1] / "skills" / "minecraft-ops" / "scripts"
 )
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-import mc_toolkit  # noqa: E402
+import itertools
+
+import mc_toolkit
 
 
 def _make_sample_volume(
@@ -99,7 +103,21 @@ class TestMcToolkit(unittest.TestCase):
         voxels[(4, 1, 1)] = "oak_planks"
         voxels[(5, 1, 1)] = "oak_planks"
 
-        ok_res = mc_toolkit.check_walkability(voxels, starts=[(0, 1, 1)], targets=[(5, 2, 1)])
+        def draft():
+            return [
+                {
+                    "dx": x,
+                    "dy": y,
+                    "dz": z,
+                    "block": name,
+                    "properties": {"facing": "east"} if name == "oak_stairs" else {},
+                }
+                for (x, y, z), name in voxels.items()
+            ]
+
+        ok_res = mc_toolkit.check_walkability(
+            draft(), starts=[(0, 1, 1)], targets=[(5, 2, 1)]
+        )
         self.assertTrue(ok_res["ok"])
         self.assertEqual(ok_res["reachable_targets"], [[5, 2, 1]])
         self.assertEqual(ok_res["unreachable_targets"], [])
@@ -107,12 +125,16 @@ class TestMcToolkit(unittest.TestCase):
         # Add a low beam at (1, 2, 1) blocking the corridor and sealing off (5, 2, 1).
         for z in range(3):
             voxels[(1, 2, z)] = "oak_log"
-        blocked_res = mc_toolkit.check_walkability(voxels, starts=[(0, 1, 1)], targets=[(5, 2, 1)])
+        blocked_res = mc_toolkit.check_walkability(
+            draft(), starts=[(0, 1, 1)], targets=[(5, 2, 1)]
+        )
         self.assertFalse(blocked_res["ok"])
         self.assertEqual(blocked_res["unreachable_targets"], [[5, 2, 1]])
         self.assertIn([1, 1, 1], blocked_res["low_headroom_cells"])
 
-    def test_diff_blueprint_vs_volume_detects_missing_state_and_dark_spots(self) -> None:
+    def test_diff_blueprint_vs_volume_detects_missing_state_and_dark_spots(
+        self,
+    ) -> None:
         # Build a tiny enclosed 5x5x5 cabin (dy=0 floor, dy=1..3 walls, dy=4 roof).
         origin = (0, 64, 0)
         blueprint_voxels: list[dict[str, object]] = []
@@ -123,13 +145,19 @@ class TestMcToolkit(unittest.TestCase):
         for dx in range(5):
             for dz in range(5):
                 # Floor & roof
-                blueprint_voxels.append({"dx": dx, "dy": 0, "dz": dz, "block": "oak_planks"})
+                blueprint_voxels.append(
+                    {"dx": dx, "dy": 0, "dz": dz, "block": "oak_planks"}
+                )
                 world_blocks[(dx, 64, dz)] = "oak_planks"
-                blueprint_voxels.append({"dx": dx, "dy": 4, "dz": dz, "block": "spruce_planks"})
+                blueprint_voxels.append(
+                    {"dx": dx, "dy": 4, "dz": dz, "block": "spruce_planks"}
+                )
                 world_blocks[(dx, 68, dz)] = "spruce_planks"
                 if dx in (0, 4) or dz in (0, 4):
                     for dy in (1, 2, 3):
-                        blueprint_voxels.append({"dx": dx, "dy": dy, "dz": dz, "block": "cobblestone"})
+                        blueprint_voxels.append(
+                            {"dx": dx, "dy": dy, "dz": dz, "block": "cobblestone"}
+                        )
                         world_blocks[(dx, 64 + dy, dz)] = "cobblestone"
                 else:
                     # Interior standing cells have 0 block light (dark!).
@@ -137,7 +165,13 @@ class TestMcToolkit(unittest.TestCase):
 
         # Add a stair with expected facing=north, but world has facing=south.
         blueprint_voxels.append(
-            {"dx": 2, "dy": 1, "dz": 0, "block": "oak_stairs", "properties": {"facing": "north"}}
+            {
+                "dx": 2,
+                "dy": 1,
+                "dz": 0,
+                "block": "oak_stairs",
+                "properties": {"facing": "north"},
+            }
         )
         world_blocks[(2, 65, 0)] = "oak_stairs"
         world_states[(2, 65, 0)] = {"facing": "south"}
@@ -146,9 +180,13 @@ class TestMcToolkit(unittest.TestCase):
         del world_blocks[(2, 68, 2)]
 
         vol = mc_toolkit.load_volume(
-            _make_sample_volume(origin, (5, 5, 5), world_blocks, world_states, world_lights)
+            _make_sample_volume(
+                origin, (5, 5, 5), world_blocks, world_states, world_lights
+            )
         )
-        diff = mc_toolkit.diff_blueprint_vs_volume({"voxels": blueprint_voxels}, origin, vol)
+        diff = mc_toolkit.diff_blueprint_vs_volume(
+            {"voxels": blueprint_voxels}, origin, vol
+        )
         self.assertFalse(diff["ok"])
         self.assertEqual(diff["missing_count"], 1)
         self.assertEqual(diff["mismatched_state_count"], 1)
@@ -165,15 +203,242 @@ class TestMcToolkit(unittest.TestCase):
                 ]
             }
             bp_path.write_text(json.dumps(bp), encoding="utf-8")
-            vol = _make_sample_volume((0, 64, 0), (2, 3, 1), {(0, 64, 0): "stone", (1, 64, 0): "stone"})
+            vol = _make_sample_volume(
+                (0, 64, 0), (2, 3, 1), {(0, 64, 0): "stone", (1, 64, 0): "stone"}
+            )
             vol_path.write_text(json.dumps(vol), encoding="utf-8")
 
             rc_walk = mc_toolkit.main(
                 ["walkability", str(bp_path), "--start", "0,1,0", "--target", "1,1,0"]
             )
             self.assertEqual(rc_walk, 0)
-            rc_diff = mc_toolkit.main(["diff", str(bp_path), str(vol_path), "--origin", "0,64,0"])
+            rc_diff = mc_toolkit.main(
+                ["diff", str(bp_path), str(vol_path), "--origin", "0,64,0"]
+            )
             self.assertEqual(rc_diff, 0)
+
+
+class FieldChecks(unittest.TestCase):
+    def test_receipt_matches_exact_bytes_and_rejects_modified_local_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            attachment = Path(folder) / "plan.json"
+            original = b'{"voxels":[{"dx":1,"dy":2,"dz":3,"block":"stone"}]}'
+            attachment.write_bytes(original)
+            result = {
+                "ok": True,
+                "data": {
+                    "total": 1,
+                    "exported_as_blob": True,
+                    "plan_hash": sha256(original).hexdigest(),
+                    "review_hash": "site",
+                },
+                "blobs": [{"mime": "application/json", "saved_path": str(attachment)}],
+            }
+            with patch.object(mc_toolkit.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stderr = ""
+                run.return_value.stdout = json.dumps(result)
+                mc_toolkit.review(attachment, "shelter", (0, 0, 0), folder=folder)
+                copy = Path(folder) / "compiled.json"
+                self.assertEqual(copy.read_bytes(), original)
+                copy.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "Reviewed file changed"):
+                    mc_toolkit.save_review(attachment, folder)
+                run.assert_called_once()
+
+    def test_untracked_interior_changes_are_evidence_not_demolition_targets(self):
+        plan = [{"dx": x, "dy": 0, "dz": 0, "block": "stone"} for x in (0, 2)]
+        before = mc_toolkit.load_volume(_make_sample_volume((0, 0, 0), (5, 1, 1), {}))
+        blocks = {
+            (0, 0, 0): "stone",
+            (1, 0, 0): "dirt",
+            (2, 0, 0): "stone",
+            (4, 0, 0): "glass",
+        }
+        after = mc_toolkit.load_volume(
+            _make_sample_volume((0, 0, 0), (5, 1, 1), blocks)
+        )
+        report = mc_toolkit.diff_blueprint_vs_volume(
+            plan, (0, 0, 0), after, before=before
+        )
+        self.assertEqual(
+            (report["status"], report["unattributed_count"]), ("unverified", 1)
+        )
+        self.assertEqual(report["unattributed_sample"][0]["pos"], (1, 0, 0))
+        self.assertFalse(report["residue"])
+        tracked = mc_toolkit.diff_blueprint_vs_volume(
+            plan, (0, 0, 0), after, before=before, owned=[(1, 0, 0)]
+        )
+        self.assertEqual(
+            (tracked["status"], tracked["residue"]), ("failed", [(1, 0, 0)])
+        )
+
+    def test_unsolved_shape_and_empty_do_not_pass(self):
+        g = mc_toolkit.load_volume(_make_sample_volume((0, 0, 0), (5, 1, 5), {}))
+        for partial in (
+            {"shapes": [{}]},
+            {"shapes": [{}], "voxels": []},
+            {"voxels": []},
+            {"cells": [{}], "total": 25},
+        ):
+            with self.assertRaises(ValueError):
+                mc_toolkit.diff_blueprint_vs_volume(partial, (0, 0, 0), g)
+        floor = [
+            {"dx": x, "dy": 0, "dz": z, "block": "stone"}
+            for x in range(5)
+            for z in range(5)
+        ]
+        r = mc_toolkit.diff_blueprint_vs_volume(
+            {"voxels": floor, "total": 25}, (0, 0, 0), g
+        )
+        self.assertEqual((r["status"], r["missing_count"]), ("failed", 25))
+        with self.assertRaises(ValueError):
+            mc_toolkit.diff_blueprint_vs_volume(
+                {"voxels": floor[:3], "total": 25}, (0, 0, 0), g
+            )
+
+    def test_dark_missing_light_and_residue_are_distinct(self):
+        blocks = {(0, 0, 0): "stone", (0, 3, 0): "stone"}
+        bp = [
+            {"dx": x, "dy": y, "dz": z, "block": b} for (x, y, z), b in blocks.items()
+        ]
+        raw = _make_sample_volume((0, 0, 0), (2, 4, 1), blocks)
+        before = mc_toolkit.load_volume(raw)
+        diff = mc_toolkit.diff_blueprint_vs_volume
+        self.assertEqual(diff(bp, (0, 0, 0), before)["status"], "failed")
+        g = mc_toolkit.load_volume(dict(raw, light_rle=[0x200 + 0xF0, 8]))
+        self.assertEqual(g.light(0, 1, 0), (15, None))
+        self.assertEqual(diff(bp, (0, 0, 0), g)["status"], "unverified")
+        self.assertEqual(
+            diff(bp, (0, 0, 0), g, min_interior_block_light=None)["status"], "passed"
+        )
+        blocks[1, 1, 0] = "dirt"
+        after = mc_toolkit.load_volume(
+            _make_sample_volume(
+                (0, 0, 0), (2, 4, 1), blocks, lights={(0, 1, 0): (0, 8)}
+            )
+        )
+        self.assertTrue(diff(bp, (0, 0, 0), after)["ok"])
+        self.assertFalse(
+            diff(bp, (0, 0, 0), after, before=before, temporary=[(1, 1, 0)])["ok"]
+        )
+
+    def test_unloaded_door_and_directed_stair(self):
+        f = mc_toolkit.check_walkability
+
+        def route(b, props):
+            v = [{"dx": i, "dy": 0, "dz": 0, "block": "stone"} for i in range(3)]
+            v.append({"dx": 1, "dy": 1, "dz": 0, "block": b, "properties": props})
+            stair = b.endswith("stairs")
+            if stair:
+                v.append({"dx": 2, "dy": 1, "dz": 0, "block": "stone"})
+            return f(v, [(0, 1, 0)], [(2, 2 if stair else 1, 0)])
+
+        self.assertFalse(route("iron_door", {"open": False})["ok"])
+        self.assertTrue(route("iron_door", {"open": True})["ok"])
+        self.assertTrue(route("oak_stairs", {"facing": "east"})["ok"])
+        self.assertFalse(route("oak_stairs", {"facing": "west"})["ok"])
+        self.assertFalse(route("oak_stairs", {"facing": "east", "half": "top"})["ok"])
+        g = mc_toolkit.load_volume(
+            _make_sample_volume(
+                (0, 0, 0),
+                (3, 3, 1),
+                {
+                    (0, 0, 0): "stone",
+                    (1, 0, 0): "stone",
+                    (1, 1, 0): None,
+                    (2, 0, 0): "stone",
+                },
+            )
+        )
+        self.assertEqual(f(g, [(0, 1, 0)], [(2, 1, 0)])["status"], "unverified")
+
+    def test_no_return_and_closed_chest(self):
+        v = {(0, 2, 0): "stone", (1, 0, 0): "stone"}
+        r = mc_toolkit.check_walkability(v, [(0, 3, 0)], [(1, 1, 0)])
+        self.assertIn("return", r["issues"][0]["problem"])
+        v = {(0, 0, 0): "stone", (1, 1, 0): "chest", (1, 2, 0): "stone"}
+        self.assertFalse(
+            mc_toolkit.check_walkability(v, [(0, 1, 0)], fixtures=[(1, 1, 0)])["ok"]
+        )
+
+    def test_tiling_under_limit_and_conflict_detection(self):
+        from math import prod
+
+        for a, b in mc_toolkit.design.tiles((-54, 10, 1), (40, 52, 68)):
+            self.assertLessEqual(prod(j - i for i, j in zip(a, b)), 65536)
+
+        def g(x, n):
+            return mc_toolkit.load_volume(
+                _make_sample_volume((x, 0, 0), (2, 1, 1), {(1, 0, 0): n})
+            )
+
+        r = mc_toolkit.merge_surveys(
+            [g(0, "stone"), g(1, "stone")], (0, 0, 0), (3, 1, 1)
+        )
+        self.assertEqual(r.block(1, 0, 0), "stone")
+        self.assertEqual(r.biome(2, 0), "plains")
+        self.assertEqual(r.raw["voxel_count"], 3)
+        with self.assertRaises(ValueError):
+            mc_toolkit.merge_surveys(
+                [g(0, "stone"), g(1, "sand")], (0, 0, 0), (3, 1, 1)
+            )
+        with self.assertRaises(ValueError):
+            mc_toolkit.merge_surveys([g(0, "stone")], (0, 0, 0), (3, 1, 1))
+
+    def test_overlap_sign_and_protected_text(self):
+        def sign(x, text):
+            data = _make_sample_volume((x, 0, 0), (2, 1, 1), {(1, 0, 0): "oak_sign"})
+            data["block_entities"] = [
+                {"dx": 1 - x, "dy": 0, "dz": 0, "sign_text": [text]}
+            ]
+            return mc_toolkit.load_volume(data)
+
+        a, b = sign(0, "pier"), sign(1, "pier")
+        union = mc_toolkit.merge_surveys([a, b], (0, 0, 0), (3, 1, 1))
+        self.assertEqual(len(union.block_entities), 1)
+        changed = sign(0, "changed")
+        with self.assertRaises(ValueError):
+            mc_toolkit.merge_surveys([b, changed], (0, 0, 0), (3, 1, 1))
+        report = mc_toolkit.diff_blueprint_vs_volume(
+            [{"dx": 0, "dy": 0, "dz": 0, "block": "air"}],
+            (0, 0, 0),
+            changed,
+            before=a,
+            protected=[(1, 0, 0)],
+        )
+        self.assertEqual(report["protected_changes"], [(1, 0, 0)])
+
+    def test_orientation_outline_and_curve(self):
+        geometry = mc_toolkit.design
+        self.assertEqual(
+            geometry.frame((1, 0, 0), turns=1, mirror=True, facing="east"),
+            ((0, 0, -1), "north"),
+        )
+        self.assertEqual(
+            len(list(geometry.footprint([(0, 0), (4, 0), (4, 2), (0, 2)]))), 8
+        )
+        path = geometry.curve((0, 0), (3, 4), (8, -2))
+        self.assertTrue(
+            all(
+                sum(abs(i - j) for i, j in zip(a, b)) == 1
+                for a, b in itertools.pairwise(path)
+            )
+        )
+
+    def test_sign_text_and_wrong_origin(self):
+        v = mc_toolkit.load_volume(
+            _make_sample_volume((3, 4, 5), (1, 1, 1), {(3, 4, 5): "oak_sign"})
+        )
+        bp = {
+            "origin": {"x": 3, "y": 4, "z": 5},
+            "voxels": [
+                {"dx": 0, "dy": 0, "dz": 0, "block": "oak_sign", "sign_text": ["港口"]}
+            ],
+        }
+        self.assertFalse(mc_toolkit.diff_blueprint_vs_volume(bp, (3, 4, 5), v)["ok"])
+        with self.assertRaises(ValueError):
+            mc_toolkit.diff_blueprint_vs_volume(bp, (0, 0, 0), v)
 
 
 if __name__ == "__main__":

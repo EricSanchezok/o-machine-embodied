@@ -127,6 +127,16 @@ export class BodyReporter {
     }, delayMs);
   }
 
+  reportStall(): void {
+    this.emitEventSafely({
+      event_kind: "alert",
+      code: "activity_stalled",
+      urgency: "normal",
+      halt_cerebellum: false,
+      summary: "An assigned action repeatedly failed or made no measurable progress. Review recent outcomes and current conditions. The companion is still active.",
+    });
+  }
+
   reportMilestone(evidence: string): void {
     this.emitEventSafely({
       event_kind: "alert",

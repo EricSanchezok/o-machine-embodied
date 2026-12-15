@@ -5,7 +5,7 @@
  * Responsibility:
  * - Execute high-throughput bursts (up to 24 block mutations or 12s per Cerebellum step) while
  *   checking cancellation and live HP safety before every single block (<50ms preemption).
- * - Rapid-place reachable bottom-up clusters inside 4.5m reach with zero A* overhead.
+ * - Rapid-place reachable bottom-up clusters inside server reach with zero A* overhead.
  * - Automatically anchor overhanging eaves and diagonal pitched-roof stair courses with 1 tracked
  *   temporary scaffold backing block (persisted in `scaffoldCells` for automatic teardown).
  * - Automatically walk to the next sector, climb temporary scaffolds (supporting all `*_planks`
@@ -27,7 +27,7 @@ import {
   isSignBlock,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
-import { selectPlacementFace } from "../../../knowledge/placement.js";
+import { requiresPermanentSupport, selectPlacementFace } from "../../../knowledge/placement.js";
 import { countInventoryItem } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { getBlockInteractionRange, getPathfinderEx } from "../../../shared/mineflayer_ext.js";
@@ -42,6 +42,7 @@ import {
   pourFluidAtPosition,
   writeSignText,
 } from "../primitives/fluids_and_signs.js";
+import { interactWithWorldTarget } from "../logistics/interaction.js";
 import { buildDoorAwareMovements, navigateToGoal } from "../primitives/navigation.js";
 import type { BlueprintProgress } from "../../../shared/actions.js";
 import type { BlueprintBuilder } from "./building.js";
@@ -99,6 +100,7 @@ async function placeTemporaryBackingForOverhang(
   options: {
     blueprints: BlueprintBuilder;
     progress: BlueprintProgress;
+    forbidden: ReadonlySet<string>;
     reserve?: Record<string, number>;
     isCancelled: () => boolean;
     markProgress?: () => void;
@@ -106,10 +108,11 @@ async function placeTemporaryBackingForOverhang(
   },
 ): Promise<boolean> {
   const { blueprints, progress, reserve, isCancelled, markProgress, onScaffoldChanged } = options;
+  if (requiresPermanentSupport(cell.expectedBlock, cell.properties)) return false;
   const scaffoldMat = pickScaffoldMaterial(bot, progress.missing, reserve);
   if (!scaffoldMat || !bot.entity || isCancelled()) return false;
 
-  const solidFootprint = blueprints.getSolidFootprint();
+  const solidFootprint = options.forbidden;
   const isSolidSupportAt =
     (origin: Vec3) =>
     (dx: number, dy: number, dz: number): boolean => {
@@ -217,6 +220,20 @@ async function executeSingleBlueprintCell(
       isCancelled,
     });
     return { ok: mined.ok, detail: mined.summary };
+  }
+
+  if (cell.state === "toggle_open") {
+    const result = await interactWithWorldTarget(bot, {
+      pos: cell.pos,
+      target: cell.expectedBlock,
+      mode: String(cell.properties?.open) === "true" ? "open" : "closed",
+      store,
+      worldRecord: store.worldRecord,
+      isCancelled,
+      unreachable,
+      markProgress,
+    });
+    return { ok: result.ok, detail: result.summary };
   }
 
   if (cell.state === "sign_text" && cell.signText?.length) {
@@ -327,6 +344,8 @@ export async function executeBlueprintAdvance(
   let navigatedThisRun = 0;
   let lastBlocker = "";
 
+  const forbidden = blueprints.getSolidFootprint();
+  for (const p of protectedCells) forbidden.add(scaffoldCoordKey(p));
   const available = (name: string) => countInventoryItem(bot, name) - (reserve[name] ?? 0);
   const isProtected = (pos: Vec3) => protectedCells.some((c) => pos.equals(c));
   const shouldStop = () =>
@@ -341,11 +360,12 @@ export async function executeBlueprintAdvance(
     if (progress.complete) break;
 
     // Final stage: blueprint 100% placed -> dismantle tracked temporary scaffolds top-down.
-    if (progress.placed === progress.total && progress.scaffoldCount > 0) {
+    if (progress.cleanupOnly) {
       const cleared = await executeScaffoldClear(bot, {
         scaffoldCells: blueprints.getScaffoldCells(),
         unreachable,
         maxSteps: Math.min(6, maxOps - opsDone),
+        forbidden,
         isCancelled: shouldStop,
         markProgress,
         onScaffoldChanged,
@@ -381,6 +401,7 @@ export async function executeBlueprintAdvance(
         }
         return true;
       }
+      if (cell.state === "toggle_open") return true;
       if (cell.state === "sign_text") return Boolean(cell.signText?.length);
       if (cell.state === "empty") {
         if (cell.properties?.half === "upper" || cell.properties?.part === "head") return false;
@@ -430,6 +451,7 @@ export async function executeBlueprintAdvance(
         const ok = await placeTemporaryBackingForOverhang(bot, cell, {
           blueprints,
           progress,
+          forbidden,
           reserve,
           isCancelled: shouldStop,
           markProgress,
@@ -441,9 +463,34 @@ export async function executeBlueprintAdvance(
           anchoredAny = true;
           break;
         }
-        failedKeys.set(coordKeyOf(cell.pos), "Could not place temporary backing block for overhang.");
+        lastBlocker = requiresPermanentSupport(cell.expectedBlock, cell.properties)
+          ? `${cell.expectedBlock} at (${coordKeyOf(cell.pos)}) requires permanent support. Check neighbours and attachment state.`
+          : "Could not place temporary backing block for overhang.";
+        failedKeys.set(coordKeyOf(cell.pos), lastBlocker);
       }
       if (anchoredAny) continue;
+    }
+
+    // Leave a temporary pillar before changing sectors or restocking. Remove only
+    // the tracked block directly below the player and re-evaluate after landing.
+    if (progress.standingOnScaffold && !shouldStop()) {
+      const down = await executeScaffoldClear(bot, {
+        scaffoldCells: blueprints.getScaffoldCells(),
+        targetPos: here.floored().offset(0, -1, 0),
+        unreachable,
+        forbidden,
+        maxSteps: 1,
+        isCancelled: shouldStop,
+        markProgress,
+        onScaffoldChanged,
+      });
+      if (down.ok) {
+        opsDone++;
+        scaffoldsCleared++;
+        blueprints.invalidateSurveyCache();
+        break;
+      }
+      lastBlocker = down.summary;
     }
 
     // 3. Walk closer to nearest actionable cell in the active band (up to 3 relocations per step).
@@ -483,7 +530,7 @@ export async function executeBlueprintAdvance(
         if (walkableTarget.y > Math.floor(bot.entity.position.y) + 1) {
           const climb = await executeScaffoldClimb(bot, {
             targetPos: walkableTarget,
-            solidBlueprintCells: blueprints.getSolidFootprint(),
+            solidBlueprintCells: forbidden,
             scaffoldCells: blueprints.getScaffoldCells(),
             blueprintMissing: progress.missing,
             reserve,
@@ -513,13 +560,13 @@ export async function executeBlueprintAdvance(
     const elevatedTarget =
       progress.needsScaffoldAt ??
       candidates
-        .filter((c) => c.pos.y >= Math.floor(bot.entity.position.y) + 2)
+        .filter((c) => !failedKeys.has(coordKeyOf(c.pos)) && c.pos.y >= Math.floor(bot.entity.position.y) + 2)
         .sort(sortByBuildOrder)[0]?.pos ??
       null;
     if (elevatedTarget) {
       const climb = await executeScaffoldClimb(bot, {
         targetPos: elevatedTarget,
-        solidBlueprintCells: blueprints.getSolidFootprint(),
+        solidBlueprintCells: forbidden,
         scaffoldCells: blueprints.getScaffoldCells(),
         blueprintMissing: progress.missing,
         reserve,
@@ -545,13 +592,17 @@ export async function executeBlueprintAdvance(
     ? `${finalProgress.placed}/${finalProgress.total} (${finalProgress.pctDone}%)`
     : "updated";
 
-  if (opsDone > 0) {
+  // A final retry can arrive between the last world update and archival.
+  // Report observed completion even if this particular batch had no work.
+  if (opsDone > 0 || finalProgress?.complete) {
     const extras: string[] = [];
     if (scaffoldsPlaced > 0) extras.push(`+${scaffoldsPlaced} temp scaffold`);
     if (scaffoldsCleared > 0) extras.push(`-${scaffoldsCleared} scaffold cleared`);
     return {
       ok: true,
-      summary: `Advanced ${active.name}: ${opsDone} step(s) done (${progressStr})${extras.length ? ` [${extras.join(", ")}]` : ""}.`,
+      summary: opsDone === 0
+        ? `${active.name} already complete (${progressStr}).`
+        : `Advanced ${active.name}: ${opsDone} step(s) done (${progressStr})${extras.length ? ` [${extras.join(", ")}]` : ""}.`,
       data: {
         ops_done: opsDone,
         scaffolds_placed: scaffoldsPlaced,

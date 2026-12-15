@@ -482,7 +482,6 @@ async function approachCraftingTable(bot: Bot, isCancelled: () => boolean) {
   const reached = await approachBlockWithinReach(bot, table.position, {
     walkThreshold: 3.5,
     standDistance: 2,
-    maxReach: 4.5,
     timeoutMs: 8_000,
     isCancelled,
   });

@@ -381,7 +381,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "design_blueprint",
       surface: "cli_only",
       description:
-        "Compile and validate or save a 3D build/demolition blueprint at an exact world origin { x, y, z }. Returns a 4-panel exterior 3D isometric + elevation + top-plan PNG, an interior cutaway + multi-floor 2D floorplan PNG (automatically attached for build blueprints with height >= 4), ASCII plan/elevation, structural & physics linter report, and 4-way material readiness. Set dry_run=true to validate and render previews with zero state mutation before saving. Supports high-level architectural primitives (foundation, walls, pitched_roof, cone, dome, arch, opening, staircase, box, shell, cylinder, ellipse, line + mirror/repeat), 2D ASCII floorplans (layers), construction phases (phase 0..16), native fluid voxels ('water'/'lava'), sign text (sign_text), individual voxel overrides, or a workspace-generated JSON file via blueprint_blob. Saving makes no world changes.",
+        "Compile and validate or save a 3D build/demolition blueprint at an exact world origin { x, y, z }. Returns a 4-panel exterior 3D isometric + elevation + top-plan PNG, an interior cutaway + multi-floor 2D floorplan PNG (automatically attached for build blueprints with height >= 4), ASCII plan/elevation, structural and physics checks, remaining costs, stock and recipe estimates. Unknown cells are excluded from costs. Set dry_run=true to validate and render previews with zero state mutation before saving. Supports high-level architectural primitives (foundation, walls, pitched_roof, cone, dome, arch, opening, staircase, box, shell, cylinder, ellipse, line + mirror/repeat), 2D ASCII floorplans (layers), construction phases (phase 0..16), native fluid voxels ('water'/'lava'), sign text (sign_text), individual voxel overrides, or a workspace-generated JSON file via blueprint_blob. Saving makes no world changes.",
       params_schema: {
         type: "object",
         required: ["name", "origin"],
@@ -401,6 +401,13 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             enum: ["build", "demolish"],
             description:
               "'build' (default, bottom-up construction) or 'demolish' (top-down safe teardown with container protection).",
+          },
+          site_radius: { type: "integer", minimum: 1, maximum: 24, description: "Show the surveyed surface within this radius of the origin in exterior views. Use the same frame for alternative designs." },
+          expected_review_hash: {
+            type: "string", description: "Copy review_hash from a dry run to reject changes to the plan, revision or site before saving.",
+          },
+          export_compiled: {
+            type: "boolean", description: "Attach the complete resolved JSON plan for scripts, including relative cells, states, phases and clearance.",
           },
           dry_run: {
             type: "boolean",
@@ -686,6 +693,8 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "boolean",
             description: "Attach a fresh 4-panel 3D exterior PNG preview of the active design (default false).",
           },
+          recheck: { type: "boolean", description: "Rescan the last archived plan when no design is active. An archive alone records past completion." },
+          export_compiled: { type: "boolean", description: "Attach the complete resolved JSON plan and rescan the current site." },
           include_interior: {
             type: "boolean",
             description:

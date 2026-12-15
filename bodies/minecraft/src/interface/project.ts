@@ -21,6 +21,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { getRawClient } from "../shared/mineflayer_ext.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { NON_LOCKING_ACTION_SET, type AtomicActionParams } from "../shared/actions.js";
@@ -105,7 +106,8 @@ export class WorldProject {
       this.bodyId,
       server,
       bot.username,
-      bot.player?.uuid,
+      // Login precedes spawn, but the tab-list entry can arrive after it.
+      getRawClient(bot)?.uuid,
       bot.game.dimension,
       store.worldIdentity,
     ];

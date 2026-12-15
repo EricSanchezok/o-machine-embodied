@@ -83,7 +83,7 @@ function countRangedLosHits(bot: Bot, pos: Vec3, threats: readonly TacticalThrea
   let count = 0;
   for (const t of threats) {
     if (!t.is_ranged) continue;
-    if (hasLineOfSightBetween(bot, eye, t.pos.offset(0, 1.35, 0))) {
+    if (hasLineOfSightBetween(bot, eye, t.pos.offset(0, 1.35, 0)) !== false) {
       count++;
     }
   }
@@ -398,8 +398,8 @@ export async function repositionTactically(
     rangedLosBefore > 0 && countRangedLosHits(bot, endPos, threats) < rangedLosBefore;
   const gainedTargetLos =
     Boolean(options.primaryTargetPos) &&
-    !targetLosBefore &&
-    hasLineOfSightBetween(bot, endPos.offset(0, 1.62, 0), options.primaryTargetPos!);
+    targetLosBefore === false &&
+    hasLineOfSightBetween(bot, endPos.offset(0, 1.62, 0), options.primaryTargetPos!) === true;
 
   const ok =
     movedM >= 2.0 ||

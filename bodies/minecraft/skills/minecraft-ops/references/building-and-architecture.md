@@ -1,85 +1,65 @@
-# Scripted 3D Building, Architecture & Structured Excavation
+# Design for use, then build from a reviewed plan
 
-Use `act(action="place", target, pos, properties?, sign_text?)` directly for exact one-off block placements. For **any house, tower, bridge, warehouse, redstone/fluid contraption, teardown, or geometric 3D excavation** (staircase shafts, basements, tunnels, canals), always build through a **scripted workspace blueprint pipeline** — never write manual coordinate math inside `set_directive.intent`.
+Use a single placement for a small fix. For connected structures, keep the brief, survey, generator and receipts in one workspace project. Keep the scale proportional to the request. Read the player's latest changes before committing or resuming.
 
-## The 6-Stage Architectural Engineering Pipeline
+## Design reasoning
 
-### Stage 1 — Survey Real Terrain & Existing Structures (`exec` + `om-call`)
+1. **Rehearse a day.** Express the request as actions and views. Who arrives, where do they put a load down, who needs to pass them, what should be visible from the seat, where might an extension connect? Keep those acceptance checks separate from your drawing. A design revision cannot silently lower the original goal.
+2. **Read the ground.** Approach on foot. Sample a volume spanning the approach, foundation, headroom, neighbouring structures and intended sight lines. Mark the stable contours, water edge, horizon, important trees, paths, private containers and places that must stay intact. An unseen area needs another viewpoint. Decide where small cuts, terraces, supports or a change of orientation best preserve the setting. Compare the cost of moving the building to the cost of moving the terrain.
+3. **Resolve the route and the section together.** Start with the route carrying the most traffic. Draw arrival, turns, pauses and the return trip. Leave room at a door for the swing, a second person and a level landing. Trace the walking surface through stairs and adjoining floors. A route that climbs a step then immediately drops, a landing under a beam, a view at standing height blocked by a rail at sitting height and a chest under a full block all deserve a second pass. Reserve usable spaces before placing objects.
+4. **Compare massing cheaply.** For a substantial project, try two different relationships between use and site before detailing. Vary the levels, entrance, span, courtyard or orientation. Hold viewpoint, scale and brief fixed. Look for a dominant silhouette, a secondary volume, an interval of open space and a clear entrance. Explain which compromise improves the player's routine. A new material alone rarely changes the spatial idea.
+5. **Give construction a reason.** Align supports with loads and openings, choose a repeatable bay, and break rhythm where use changes. Carry an edge detail around a corner. Check the back, underside and roof silhouette from a distant path. Reinforce the existing landscape with a limited palette, a change of depth and texture at transitions. Preview the first bay before repeating expensive details.
+6. **Make it lived in.** Arrange furniture into activity groups. Give a tool a nearby surface, storage a loading side, a gathering spot a focal point. Preserve room to operate and room to expand. Place modest pools of light at decisions, thresholds and work surfaces. Check night light independently of daylight. Confirm a real player can use the result.
 
-Create a dedicated project folder in your workspace (e.g. `builds/<project_name>/`) so all surveys, generator scripts, previews, and revisions stay organized and easy to iterate on:
+## Survey and prototype
 
-```bash
-mkdir -p builds/cottage
-# 1) 2D elevation + surface-block matrix (lossless; auto-exports JSON attachment above 256 KiB)
-om-call -o json minecraft query --kind terrain --format grid --radius 20 --save-blobs builds/cottage/survey
+Work in a project folder under the workspace. Run small Python scripts with exec. Save bulky output to files and print a short summary. Read the script interfaces as needed.
 
-# 2) Full 3D voxel + blockstate + light + biome + sign/container snapshot of the exact build site
-om-call -o json minecraft query --kind volume --center 100,63,-40 --end 124,79,-16 --save-blobs builds/cottage/survey
+```python
+import os, sys
+
+sys.path.insert(
+    0, os.path.join(os.environ["OMACHINE_SKILLS_DIR"], "minecraft-ops", "scripts")
+)
+import mc_toolkit as mc
+from mc_toolkit import design
+
+# Define origin, lo and hi from the current survey. hi is exclusive.
+site = mc.survey(lo, hi, folder="before")
+design.checkpoint(".", "brief", goals=goals, protected=protected, origin=origin)
 ```
 
-Inside Python, `mc_toolkit.mc_call(...)` and `mc_toolkit.load_volume(...)` automatically open spilled JSON attachments and give you exact `.block(wx, wy, wz)`, `.state(wx, wy, wz)`, and `.light(wx, wy, wz)` queries across existing hills, rivers, trees, or neighbor walls!
+Volumes include states and collision boxes. Areas larger than 65,536 cells are tiled automatically. Wait for loaded terrain, move physically and rescan unknown or conflicting seams. Never interpret an unloaded column as a hole. Include approach paths and potential temporary supports in the survey. For visibility use the eye position of someone on the path or balcony. Check views again in the world.
 
-### Stage 2 — Write a Parametric Python Blueprint Generator
+## Express a design
 
-Write `builds/<project>/generate.py` to emit `plan.json` (`{ "mode": "build", "shapes": [...], "layers": [...], "voxels": [...] }`). Keeping geometry parametric in Python means any change ("make the porch 2 blocks deeper", "swap oak for spruce") takes seconds instead of rewriting coordinates by hand.
+Write a parameterised generator that emits plan.json. Keep dimensions, palette, bays, entrance, elevation, fixtures and intended clearances editable. X increases east, Z south, Y up. The world origin is fixed. Shapes, layers, and finally individual voxels write relative cells in that order. The last write to a cell wins, including its phase. Space and null in an ASCII layer leave cells alone. An unmapped dot explicitly clears a cell. Check every cleared area against the survey.
 
-Available high-level primitives (run `om-call minecraft design_blueprint --help` for every option):
-- **Architecture**: `foundation` (terrain-adaptive footing down to solid ground), `walls` (4 perimeter walls + `corner_block`), `pitched_roof` (`gable` | `hip` | `shed` | `pyramid` with auto-oriented stairs, `overhang`, `ridge_block`, `gable_block`, `trim_block`), `cone`, `dome`, `arch` (`span`, `thickness`, `spandrel_block`), `opening` (carve + `frame_block` + `door_block`/`fill_block`/`sill_block`/`arch_top`), `staircase` (`straight` | `spiral`, `clear_headroom=true`, `support_block`, `railing_block`).
-- **Geometry & Symmetry**: `box`, `shell`, `cylinder`, `ellipse`, `line`, plus `mirror: "x"|"z"|"xz"` (with automatic facing flip!), `mirror_pivot`, and `repeat` + `step`.
-- **2D Floorplans (`layers`)**: stack readable ASCII floorplans at relative `y` levels with a 1-character `palette` (maps to block name, `null`, or `{ block, properties, phase, sign_text }`).
-- **Phased Construction (`phase: 0..16`)**: phase `k` finishes completely before phase `k+1` begins. For cobblestone/stone/basalt generators or water features, put solid containment in `phase: 0`, `"water"` in `phase: 1`, and `"lava"` in `phase: 2`.
-- **Demolition (`mode: "demolish"`)**: executes top-down safely and protects containers unless `allow_container_demolition: true` is explicitly passed.
+- Use `om-call minecraft design_blueprint --schema` for legal shape fields. Use foundation, walls, pitched_roof, arch, opening, staircase, cone, dome, cylinder, ellipse, line, shell or box when their geometry fits. Keep irregular transitions explicit. Check local coordinates after mirroring.
+- Use `design.frame(point, origin=..., turns=..., mirror=..., facing=...)` to transform a point and its facing. Use `design.repeat(points,count,step)`, `design.curve(start,control,end)`, `design.footprint(outline_xz)` and `design.surface(site,columns_xz,bottom,top)` to derive a site-specific shape. Unknown surface heights remain None.
+- Build toward stable support. Phase 0 precedes 1 through 16. Establish foundations and structural support before attached details. Close containment before placing liquids. Reserve cheap backing and a way down. For a project above 100,000 final cells or 2 MiB of input, divide into independently usable sections. Review the shared interfaces explicitly. Finish a section before replacing the active plan.
+- Stairs face uphill. Translate the block state into the direction the user will face. For example, the high side of a bottom stair used as a backrest is behind the sitter. Trace the intended sightline from the low side. A bottom stair can ease ascent. An upside-down stair makes a different walking surface. Door orientation follows placement from outside. Torches, ladders and wall signs face away from support. Allow space for paired blocks. A powered mechanism needs a working activation route.
 
-### Stage 3 — Local 3D Walkability & Geometry Self-Check (`mc_toolkit.py`)
+## Review one authoritative draft
 
-Before even calling `design_blueprint`, run `mc_toolkit.check_walkability(...)` inside your generator script to verify:
-- Every room, doorway, staircase, and balcony has solid footing and **>= 2 blocks of unobstructed headroom**;
-- All key interior targets (front entrance, beds, chests, workstations, upstairs landing) are reachable via 3D flood-fill without getting trapped by low beams, wrong-facing stairs, or blocked doors;
-- Chests have clear air/slab/stair/glass overhead so lids always open.
-
-### Stage 4 — Zero-Mutation `dry_run` + Visual Exterior & Interior Inspection
-
-Validate your `plan.json` against the live world **without mutating the active blueprint or project state**:
-
-```bash
-om-call -o json minecraft design_blueprint \
-  --name oak_cottage \
-  --origin 104,64,-36 \
-  --dry-run \
-  --blob-file blueprint_blob=builds/cottage/plan.json \
-  --save-blobs builds/cottage/previews
+```python
+r = mc.review("plan.json", name, origin, folder="draft", site_radius=12)
+plan, info = r["blob_data"], r["data"]
+print(info["lint"]["errors"], info["lint"]["warnings"], info["missing"])
+print(design.section(plan, "y", floor_y))
+print(design.section(plan, "x", stair_x))
+print(mc.check_walkability(plan, [entry], destinations, site=site, fixtures=fixtures))
 ```
 
-1. Check the JSON response: `lint.errors` MUST be empty, inspect `lint.warnings`, and check `lint.materials.raw_shortage`.
-2. Inspect BOTH rendered PNG review sheets using `read_blob` on the returned `blobs[].blob_id` entries:
-   - **`blueprint_preview`**: 4-panel exterior (`3D ISO SW`, `3D ISO NE Back`, `South Elevation`, `Top Plan`) — catch missing back walls, awkward roof pitches, or floating trim.
-   - **`blueprint_interior`**: `3D Cutaway` + multi-floor `2D Interior Floorplans` (`D`=door, `B`=bed, `C`=chest, `F`=furnace/station, `*`=light, `/`=stair, red slash=low headroom) — catch cramped rooms, unlit dark corners, or blocked stairs! Pass `--cutaway-y <dy>` or `--floor-ys '[1,5]'` if you want custom slice heights.
-3. Iterate on `generate.py` and re-run `--dry-run` until lint is clean and both exterior and interior sheets look great.
+Entry, destinations and fixtures here are relative cells. Use standing cells for routes, actual block coordinates for fixtures. Compare sections with the same bounds. For a text-only view, focus on the route, silhouette, clearance, occlusion and reported problems. If image inspection is available, look at the two isometrics, elevation, cutaway and floor plans. Keep alternatives in separate folders. A surface preview samples ±8 blocks vertically. Unknown columns and hidden spaces still need measurement.
 
-### Stage 5 — Save, Stage Materials & Execute Automatically
+Budget the whole design from the supplies the player actually offered. Compare `lint.materials.remaining_needed` with carried and accessible stock. The recipe outputs depend on acquiring `raw_shortage` first. A known chest may be distant, reserved or already empty. Check how many blocks a stack yields and how much the roof, interior and temporary work consume together. When resources are tight, compare a smaller footprint, a lighter roof or a substitute material before starting. Check the effect on the original uses and views.
 
-1. Re-run `design_blueprint` **without** `--dry-run` to commit `revision`.
-2. Check exact material shortfalls with `om-call -o json minecraft materials` (omit `--goals` to read the active blueprint), then stage materials cleanly in 1–2 batch `act(chest mode="restock"|"take", items={...})` and `act(craft items={...})` calls.
-3. Launch construction via `set_directive`:
-   ```json
-   {
-     "intent": "Build the oak cottage blueprint cleanly from foundation to roof.",
-     "params": { "build_revision": 1, "until": { "built": true } }
-   }
-   ```
-   Leave `params.allowed` omitted so scaffolding, chest restocking, on-site crafting, and multi-sector movement run automatically, then end your turn and wait for the completion wakeup.
+The compiled JSON contains every resolved cell, including clearance. Keep the exact bytes of compiled.json with review.json. To make changes edit the source recipe and review again. The short reply contains a sample. A preview is a prediction. Check lint, material shortages and the route both ways before saving. Fix a problem in the generator, then preview again. If construction is still changing the site, pause that work before reviewing an edit. On changing site or revision, repeat the survey and review. To amend an active plan pass edit_revision to review, retaining its name and origin. To remove a prior cell explicitly clear it. Keep the original generator for renovations after archival.
 
-### Stage 6 — Post-Build 3D Volume Diff & Lighting Verification
+## Build and hand over
 
-Once `until: { built: true }` wakes you:
-1. Pull a fresh `query(kind="volume")` covering the build bounding box and run `mc_toolkit.diff_blueprint_vs_volume(...)` to confirm zero missing blocks, zero wrong blockstates/facings, zero stray scaffolds, and zero dark interior spawn spots (`block_light == 0`).
-2. Call `observe(include_media=true, stream_ids=["pov_overview", "pov_first_person"])` for a final real-world look before presenting the build to the player.
-
-## Minecraft 1.21.4 Coordinate & Blockstate Facts
-
-- **Axes**: `+X` = East, `-X` = West, `+Z` = South, `-Z` = North, `+Y` = Up.
-- **Stairs**: `facing` points toward the **high (rising) side** (`half: "bottom"` normal, `"top"` upside-down).
-- **Doors**: `facing` is the direction you face when placing from outside (door hinges sit at the front edge of the cell; `half: "lower"` is placed, `"upper"` auto-creates).
-- **Logs / Pillars**: `axis: "y"` vertical, `"x"` east-west, `"z"` north-south.
-- **Wall torches / signs / ladders**: `facing` points **away from the supporting wall** into the room.
-- **Depth & Beauty**: inset glass panes by 1 block behind outer log/stone frames, add 1-block roof overhangs with upside-down eave stairs, mix 2–3 complementary materials (e.g., stone brick plinth + spruce frame + oak/calcite infill + deepslate roof), and light every interior room (`torch`/`lantern`/`glowstone`) so interior block light stays >= 1.
+1. Call `saved = mc.save_review("plan.json", "draft")` from the project folder. Use `saved["revision"]` as build_revision in set_directive with until.built=true. Do not guess the revision. Use materials for remaining costs. Check actual stock, take supplies in batches from agreed containers and craft missing items. Protect other people's work. Use server-authorised player capabilities and real inventory.
+2. Keep a stable directive while work progresses. When movement stalls, check `feet_cell`, `blocks_below_feet` (one to four cells down, null when unknown), nearby exits, headroom and tracked supports. Confirm who owns a support and where you would land before removing it. Independent observation can continue. On a blocker inspect actual discrepancies, access, supports, inventory and the current stage. If missing information prevents progress, get a fresh measurement. Record any change of goal before resuming. Avoid reissuing identical calls without new evidence.
+3. On completion, use inspect_blueprint with recheck=true for fresh evidence. Survey again and run `mc.diff_blueprint_vs_volume(plan, origin, after, before=site, protected=protected, temporary=temporary)`. Supply world coordinates for these lists. Compare signs, light and supports. With both surveys, `unattributed_sample` flags changed block types inside the plan bounds without asserting ownership. Check these against the work record and the player’s changes. Remove only verified temporary work. Supply `owned` for known work outside the design too. Compare actual paths with `mc.check_walkability(after, [world_entry], world_destinations, fixtures=world_fixtures)`.
+4. Walk each important route both ways, operate fixtures and view the build from the approach and from inside. Check the original use cases. State what you actually did. Standing on a step proves access but does not prove a sitting interaction. After a manual fix compare the final survey with the saved plan, record the changed cells and explain any difference. Separate measured facts, unfinished work and uncertain results in your report. Retain the verified revision, findings and next step with design.checkpoint.

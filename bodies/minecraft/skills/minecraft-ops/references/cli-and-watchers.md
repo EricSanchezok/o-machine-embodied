@@ -47,7 +47,10 @@ Whenever a player asks you to **keep an eye out for something while doing anothe
 
 ```python
 import os, sys, time
-sys.path.insert(0, os.path.join(os.environ["OMACHINE_SKILLS_DIR"], "minecraft-ops", "scripts"))
+
+sys.path.insert(
+    0, os.path.join(os.environ["OMACHINE_SKILLS_DIR"], "minecraft-ops", "scripts")
+)
 import mc_toolkit
 
 seen = set()
@@ -58,15 +61,24 @@ while True:
         continue
     biome = status.get("biome", "unknown")
     pos = status.get("feet_cell", {})
-    if biome in ("ocean", "deep_ocean", "taiga", "old_growth_spruce_taiga") and biome not in seen:
+    if (
+        biome in ("ocean", "deep_ocean", "taiga", "old_growth_spruce_taiga")
+        and biome not in seen
+    ):
         seen.add(biome)
-        mc_toolkit.notify(f"Spotted biome '{biome}' at ({pos.get('x')}, {pos.get('y')}, {pos.get('z')}).")
+        mc_toolkit.notify(
+            f"Spotted biome '{biome}' at ({pos.get('x')}, {pos.get('y')}, {pos.get('z')})."
+        )
     # Also scan loaded chunks for village bells/villagers every tick
-    villagers = mc_toolkit.mc_call("query", {"kind": "villagers", "radius": 48})["data"].get("villagers", [])
+    villagers = mc_toolkit.mc_call("query", {"kind": "villagers", "radius": 48})[
+        "data"
+    ].get("villagers", [])
     if villagers and "village" not in seen:
         seen.add("village")
         v0 = villagers[0]
-        mc_toolkit.notify(f"Found {len(villagers)} villager(s) nearby ({v0.get('bearing')} ~{v0.get('distance')}m)!")
+        mc_toolkit.notify(
+            f"Found {len(villagers)} villager(s) nearby ({v0.get('bearing')} ~{v0.get('distance')}m)!"
+        )
         break
     time.sleep(4)
 ```
@@ -78,5 +90,5 @@ Located at `$OMACHINE_SKILLS_DIR/minecraft-ops/scripts/mc_toolkit.py` (pure Pyth
 - `mc_call(tool, args=None, *, blob_files=None, save_blobs=None, timeout=180)` → runs `om-call -o json minecraft <tool>`, raises `RuntimeError` on failure, and if the response has `data.exported_as_blob == True`, automatically loads the saved JSON attachment into `resp["blob_data"]`.
 - `notify(message, *, blob_files=None)` → sends a wakeup message via `om-call notify`.
 - `load_volume(source)` → accepts a file path, a `mc_call("query", {"kind": "volume", ...})` result, or a raw volume dict and returns a `VolumeGrid` with `.block(wx, wy, wz)`, `.state(wx, wy, wz)`, `.light(wx, wy, wz)` (returns `(sky, block)` or `None`), `.biome(wx, wz)`, and `.in_bounds(wx, wy, wz)`.
-- `check_walkability(voxels, starts, targets=None)` → runs a 3D flood-fill over blueprint/world voxels checking solid underfoot support, 2-block standing headroom, doors, and 1-block stair step-ups; returns `{ "reachable_cells", "reachable_targets", "unreachable_targets", "low_headroom_cells", "ok" }`.
-- `diff_blueprint_vs_volume(blueprint, origin, volume_grid, *, min_interior_block_light=1)` → compares expected blueprint voxels against a live `VolumeGrid`, returning `{ "matched", "total", "missing", "mismatched_blocks", "mismatched_states", "dark_interior_cells", "ok" }`.
+- `check_walkability(compiled_plan, starts, targets=None, site=survey, fixtures=fixtures)` → runs a 3D flood-fill over blueprint/world voxels checking solid underfoot support, 2-block standing headroom, doors, and 1-block stair step-ups; returns `{ "reachable_cells", "reachable_targets", "unreachable_targets", "low_headroom_cells", "ok" }`.
+- `diff_blueprint_vs_volume(compiled_plan, origin, volume_grid, *, min_interior_block_light=1)` → compares expected blueprint voxels against a live `VolumeGrid`, returning `{ "matched", "total", "missing", "mismatched_blocks", "mismatched_states", "dark_interior_cells", "ok" }`.

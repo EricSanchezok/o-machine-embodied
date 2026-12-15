@@ -35,6 +35,7 @@ export function projectBrainView(
         sky_light: s.skyLight,
         pos: { x: s.position.x, y: s.position.y, z: s.position.z },
         feet_cell: s.feetCell,
+        blocks_below_feet: s.blocksBelowFeet,
         facing: s.facing,
         posture: s.posture,
         ...(s.serverCrouching ? { server_crouching: true } : {}),
@@ -138,6 +139,8 @@ export function projectBrainView(
           total: plan.total,
           unknown: plan.unknown,
           conflicts: plan.conflicts,
+          temporary_supports: plan.scaffoldCount,
+          standing_on_scaffold: plan.standingOnScaffold,
           missing: plan.missing,
         },
       }

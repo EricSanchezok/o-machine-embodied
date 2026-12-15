@@ -472,11 +472,14 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
             menuHealth,
             nowMs: unixNowMs(),
           }),
-        onActionFinished: (optionId, ok, detail) => {
+        onActionFinished: (optionId, ok, detail, revision) => {
           this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
           if (optionId === "recover_corpse") this.project.remember(this.observationStore);
           if (ok && choice.finishAssignment && !this.control.held) {
             this.reporter.reportMilestone(detail);
+          } else if (!this.control.held && this.assignment?.directive_revision === revision &&
+              this.optionHistory.takeStallAlert(revision)) {
+            this.reporter.reportStall();
           }
           void this.emitPerceptionIfReady();
         },

@@ -26,6 +26,17 @@ function setup() {
   }
   return { open, bot };
 }
+it("binds to the logged-in identity independently of tab-list timing", () => {
+  const { bot, open } = setup();
+  Object.assign(bot, { _client: { uuid: "player-one" } });
+  const { work } = open();
+  work.update("Saved before player info arrived.");
+  Object.assign(bot, { player: { uuid: "player-one" } });
+  expect(open().work.summary().note).toBe("Saved before player info arrived.");
+  Object.assign(bot, { _client: { uuid: "player-two" } });
+  expect(open().work.summary().note).toBeUndefined();
+});
+
 it("reopens authored geometry and evidence for that identity only", () => {
   const { bot, open } = setup();
   const { work, store, plan } = open();

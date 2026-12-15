@@ -7,7 +7,6 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
-import { lintBlueprint } from "../src/action/skills/building/blueprint_linter.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { evaluateActiveBlueprintProgress } from "../src/interface/lifecycle.js";
 import { WorldProject } from "../src/interface/project.js";
@@ -193,6 +192,7 @@ describe("RPG vitals, low-health debounce, door dedup, LevelledMobs normalizatio
   it("skips false dark-interior linter warnings when live world ambient light is already bright (>= 8)", () => {
     const bot = {
       registry: registry1214,
+      entity: { position: new Vec3(0, 65, 0) },
       game: { dimension: "overworld", minY: -64, height: 384 },
       inventory: { slots: Array(46).fill(null), items: () => [] },
       blockAt: (p: Vec3) => ({
@@ -206,7 +206,7 @@ describe("RPG vitals, low-health debounce, door dedup, LevelledMobs normalizatio
     } as unknown as Bot;
 
     const builder = new BlueprintBuilder();
-    const plan = builder.registerBlueprint(bot, {
+    builder.registerBlueprint(bot, {
       name: "lit_room_shell",
       originX: 0,
       originY: 64,
@@ -216,7 +216,7 @@ describe("RPG vitals, low-health debounce, door dedup, LevelledMobs normalizatio
         { shape: "box", from: [0, 3, 0], to: [4, 3, 4], block: "oak_planks" },
       ],
     });
-    const report = lintBlueprint(bot, plan);
+    const report = builder.lintActive(bot, new ObservationStore())!;
     expect(report.errors).toEqual([]);
     expect(report.warnings.some((w) => /unlit|dark/i.test(w))).toBe(false);
   });

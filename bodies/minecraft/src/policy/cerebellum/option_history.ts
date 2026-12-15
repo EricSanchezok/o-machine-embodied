@@ -85,6 +85,8 @@ export class OptionHistory {
   private readonly okProgressLog: OkProgressEntry[] = [];
   private lastProgressDigest = "";
   private stallNotice: StallNotice | null = null;
+  private reportedDigest: string | undefined;
+  private lastReportAtMs = -Infinity;
   private lastSocialEmoteAtMs = 0;
 
   reset(): void {
@@ -93,6 +95,8 @@ export class OptionHistory {
     this.okProgressLog.length = 0;
     this.lastProgressDigest = "";
     this.stallNotice = null;
+    this.reportedDigest = undefined;
+    this.lastReportAtMs = -Infinity;
     this.lastSocialEmoteAtMs = 0;
     this.finished = false;
     this.completed.clear();
@@ -104,6 +108,17 @@ export class OptionHistory {
       this.lastProgressDigest = digest;
       this.stallNotice = null;
     }
+  }
+
+  /** Signal once per observed state, without interrupting the player's current action. */
+  takeStallAlert(directiveRevision: number, nowMs = unixNowMs()): boolean {
+    if (directiveRevision <= 0 || this.finished || !this.lastProgressDigest ||
+        !this.getActiveStallNotice(directiveRevision, nowMs) ||
+        this.reportedDigest === this.lastProgressDigest ||
+        nowMs - this.lastReportAtMs < NO_PROGRESS_LOOP_WINDOW_MS) return false;
+    this.reportedDigest = this.lastProgressDigest;
+    this.lastReportAtMs = nowMs;
+    return true;
   }
 
   getActiveStallNotice(directiveRevision: number, nowMs = unixNowMs()): string | undefined {
@@ -259,6 +274,13 @@ export class OptionHistory {
     const tabuDurationMs = isBlockedExplore
       ? EXPLORE_BLOCKED_TABU_DURATION_MS
       : FAILURE_TABU_DURATION_MS;
+    if (consecutiveFailures >= 2 && directiveRevision > 0) {
+      this.stallNotice = {
+        summary: `Repeated failure of ${optionId}. Check recent outcomes, surroundings and available resources before retrying.`,
+        directiveRevision,
+        expiresAtMs: nowMs + tabuDurationMs,
+      };
+    }
     this.optionFailures.set(optionId, {
       consecutiveFailures,
       targetRef,
@@ -287,6 +309,7 @@ export class OptionHistory {
   }
 
   beginAssignment(): void {
+    this.reportedDigest = undefined;
     this.finished = false;
     this.completed.clear();
     this.optionFailures.clear();

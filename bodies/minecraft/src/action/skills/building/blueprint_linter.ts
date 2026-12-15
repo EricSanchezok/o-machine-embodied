@@ -18,13 +18,12 @@ import {
   isSignBlock,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
-import { estimateMaterials } from "../../../knowledge/materials.js";
-import { blockToInventoryItemName } from "../../../knowledge/placement.js";
-import { searchAllRecipes } from "../../../knowledge/recipes.js";
-import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { readBuildingSupplies } from "../../../observation/read/building_supplies.js";
+import { blockToInventoryItemName, requiresPermanentSupport, selectPlacementFace } from "../../../knowledge/placement.js";
 import { SIGN_MAX_LINE_LENGTH, SIGN_MAX_LINES } from "../../../observation/decode/signs.js";
 import { readInventory } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
+import type { BlueprintProgress } from "../../../shared/actions.js";
 import type { BlueprintDefinition, VoxelSpec } from "./building_compiler.js";
 
 const LIGHT_SOURCE_BLOCKS = new Set([
@@ -100,8 +99,11 @@ export interface BlueprintLintReport {
   materials: {
     total_needed: Record<string, number>;
     in_inventory: Record<string, number>;
+    ingredients_in_known_chests: Record<string, number>;
     in_known_chests: Record<string, number>;
-    craftable_from_carried: Record<string, number>;
+    remaining_needed: Record<string, number>;
+    unknown_cells: number;
+    recipe_outputs: Record<string, number>;
     raw_shortage: Record<string, number>;
     reusable_buckets_note?: string;
   };
@@ -144,7 +146,8 @@ function isNaturalTerrain(blockName: string): boolean {
 export function lintBlueprint(
   bot: Bot,
   plan: BlueprintDefinition,
-  store?: ObservationStore,
+  store: ObservationStore,
+  progress: Pick<BlueprintProgress, "missing" | "unknown">,
 ): BlueprintLintReport {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -248,6 +251,25 @@ export function lintBlueprint(
     warnings.push(
       `${structureCollisions} cell(s) overlap existing non-natural block(s) (renovation/replacement).`,
     );
+  }
+
+  // Check the final neighbour, independently of temporary click faces and build order.
+  if (plan.mode === "build") {
+    const unsupported: string[] = [];
+    for (const v of plan.voxels) {
+      if (!requiresPermanentSupport(v.block, v.properties) ||
+          v.properties?.half === "upper" || v.properties?.part === "head") continue;
+      const face = selectPlacementFace(v.block, v.properties ?? {}, (x, y, z) => {
+        const neighbour = effectiveBlockAt(v.dx + x, v.dy + y, v.dz + z);
+        // A missing observation cannot prove that its support is absent.
+        return neighbour === null || (!isAirBlock(neighbour) &&
+          !isFluidBlock(neighbour) && !REPLACEABLE_BLOCK_NAMES.has(neighbour));
+      });
+      if (!face) unsupported.push(`${v.block}@(${v.dx},${v.dy},${v.dz})`);
+    }
+    if (unsupported.length) {
+      errors.push(`${unsupported.length} cells lack permanent support in the finished design. Check the attachment face or move the block. Relative cells: ${unsupported.slice(0, 6).join(", ")}.`);
+    }
   }
 
   // 2. Structural connectivity (3D BFS from grounded cells).
@@ -512,96 +534,8 @@ export function lintBlueprint(
     }
   }
 
-  // 7. Unified warehouse-aware 4-way material readiness (delegates stock & craft math to `estimateMaterials`).
-  const invTotals = store
-    ? readInventory(bot, store.inventory, store.getServerItemRegistries()).totals
-    : Object.fromEntries(
-        bot.inventory.items().reduce<Map<string, number>>((acc, item) => {
-          acc.set(item.name, (acc.get(item.name) ?? 0) + item.count);
-          return acc;
-        }, new Map()),
-      );
-  const chestTotals = store ? store.worldRecord.getAggregateContainerStock() : {};
-
-  const inInventory: Record<string, number> = {};
-  const inKnownChests: Record<string, number> = {};
-  const stillNeededAfterDirectStock: Record<string, number> = {};
-  for (const [item, qty] of Object.entries(neededItems)) {
-    const haveInv = invTotals[item] ?? 0;
-    const haveChest = chestTotals[item] ?? 0;
-    if (haveInv > 0) inInventory[item] = Math.min(qty, haveInv);
-    const remAfterInv = Math.max(0, qty - haveInv);
-    if (remAfterInv > 0 && haveChest > 0) {
-      inKnownChests[item] = Math.min(remAfterInv, haveChest);
-    }
-    const remTotal = Math.max(0, remAfterInv - haveChest);
-    if (remTotal > 0) stillNeededAfterDirectStock[item] = remTotal;
-  }
-
-  const craftableFromCarried: Record<string, number> = {};
-  let rawShortage: Record<string, number> = { ...stillNeededAfterDirectStock };
-
-  if (Object.keys(stillNeededAfterDirectStock).length > 0) {
-    try {
-      const remInv: Record<string, number> = { ...invTotals };
-      const remWh: Record<string, number> = { ...chestTotals };
-      for (const [item, used] of Object.entries(inInventory)) {
-        remInv[item] = Math.max(0, (remInv[item] ?? 0) - used);
-      }
-      for (const [item, used] of Object.entries(inKnownChests)) {
-        remWh[item] = Math.max(0, (remWh[item] ?? 0) - used);
-      }
-      const combinedStock: Record<string, number> = { ...remInv };
-      for (const [item, qty] of Object.entries(remWh)) {
-        combinedStock[item] = (combinedStock[item] ?? 0) + qty;
-      }
-      const { results } = searchAllRecipes(bot, store?.serverRecipes.list() ?? [], {
-        inventoryCounts: combinedStock,
-        detail: true,
-        limit: Number.MAX_SAFE_INTEGER,
-        hasNearbyCraftingTable: true,
-        itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
-      });
-      const est = estimateMaterials(
-        stillNeededAfterDirectStock,
-        remInv,
-        {},
-        results,
-        new Map(),
-        [],
-        { warehouseStock: remWh },
-      );
-      rawShortage = est.missing;
-      if (Object.values(combinedStock).some((n) => n > 0)) {
-        for (const [targetItem, targetQty] of Object.entries(stillNeededAfterDirectStock)) {
-          let lo = 1;
-          let hi = targetQty;
-          let best = 0;
-          while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            const check = estimateMaterials(
-              { [targetItem]: mid },
-              remInv,
-              {},
-              results,
-              new Map(),
-              [],
-              { warehouseStock: remWh },
-            );
-            if (Object.keys(check.missing).length === 0) {
-              best = mid;
-              lo = mid + 1;
-            } else {
-              hi = mid - 1;
-            }
-          }
-          if (best > 0) craftableFromCarried[targetItem] = best;
-        }
-      }
-    } catch {
-      // Keep direct shortage on very large recipe graphs.
-    }
-  }
+  const inventory = readInventory(bot, store.inventory, store.getServerItemRegistries()).totals;
+  const supplies = readBuildingSupplies(bot, store, inventory, progress.missing);
 
   const reusableBucketsNote =
     (neededItems.water_bucket ?? 0) > 1 || (neededItems.lava_bucket ?? 0) > 1
@@ -639,10 +573,9 @@ export function lintBlueprint(
     },
     materials: {
       total_needed: neededItems,
-      in_inventory: inInventory,
-      in_known_chests: inKnownChests,
-      craftable_from_carried: craftableFromCarried,
-      raw_shortage: rawShortage,
+      ...supplies,
+      remaining_needed: progress.missing,
+      unknown_cells: progress.unknown,
       ...(reusableBucketsNote ? { reusable_buckets_note: reusableBucketsNote } : {}),
     },
   };

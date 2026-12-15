@@ -131,7 +131,6 @@ async function clearHeadroomForTrappedVeinDrops(
     const reached = await approachBlockWithinReach(bot, headPos, {
       walkThreshold: 3.5,
       standDistance: 2.2,
-      maxReach: 4.5,
       timeoutMs: 4_000,
       isCancelled: options.isCancelled,
     });
@@ -760,7 +759,6 @@ export async function chopWildTree(
   await approachBlockWithinReach(bot, basePos, {
     walkThreshold: 3.5,
     standDistance: 2.0,
-    maxReach: 4.5,
     timeoutMs: 9_000,
     isCancelled: options.isCancelled,
   });

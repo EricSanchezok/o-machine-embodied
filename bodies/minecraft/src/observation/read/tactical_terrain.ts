@@ -22,16 +22,17 @@ import {
   isHandOpenableDoorLike,
 } from "../../knowledge/blocks.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
+import { firstObstruction } from "./sight.js";
 import type { NearbyInteractable } from "./sensors.js";
 
-export type HostileAccessKind = "direct_los" | "open_path" | "blocked_by_barrier";
+export type HostileAccessKind = "direct_los" | "open_path" | "blocked_by_barrier" | "unknown";
 
 export interface TacticalHostileLike {
   pos: Vec3;
   name?: string;
   distance: number;
   is_ranged: boolean;
-  has_los: boolean;
+  has_los: boolean | null;
   is_neutral: boolean;
   is_provoked: boolean;
   is_swelling?: boolean;
@@ -45,7 +46,7 @@ export interface TacticalThreatInput {
   is_swelling?: boolean;
   is_ranged?: boolean;
   has_axe?: boolean;
-  has_los?: boolean;
+  has_los?: boolean | null;
 }
 
 export type TacticalOverheadKind = "open_sky" | "high_cover" | "low_overhang";
@@ -161,141 +162,80 @@ function isCellPassableWithoutOpeningDoors(block: ReturnType<Bot["blockAt"]>): b
   return block.boundingBox === "empty";
 }
 
-function isStandingCellPassableWithoutBarrier(bot: Bot, cell: Vec3): boolean {
-  const floor = bot.blockAt(cell.offset(0, -1, 0));
-  if (
-    !floor ||
-    (floor.boundingBox !== "block" && floor.name !== "water") ||
-    HAZARD_BLOCK_NAMES.has(floor.name) ||
-    floor.name === "lava" ||
-    floor.name.endsWith("_fence") ||
-    floor.name.endsWith("_wall") ||
-    isDoorLikeBlock(floor.name)
-  ) {
-    return false;
-  }
-  const feet = bot.blockAt(cell);
-  const head = bot.blockAt(cell.offset(0, 1, 0));
-  return isCellPassableWithoutOpeningDoors(feet) && isCellPassableWithoutOpeningDoors(head);
-}
-
 /**
- * Fast (< 0.18 ms) pure-voxel 4-connected 3D A* answering whether a mob at `toPos` can physically
- * walk to `fromPos` (or vice versa) within `maxSteps` without breaking blocks or opening closed
- * doors/trapdoors/fence gates. Zero house/base heuristics — purely voxel collision & door state.
+ * Directed local connectivity. Expand both frontiers so either enclosed endpoint
+ * can prove isolation. Reverse expansion tests the same forward step (a two-block
+ * drop cannot be climbed). A finite search or a missing chunk cannot prove a wall.
  */
 export function hasOpenPathWithoutBarrier(
-  bot: Bot,
-  fromPos: Vec3,
-  toPos: Vec3,
-  maxSteps = 18,
-): boolean {
+  bot: Bot, fromPos: Vec3, toPos: Vec3, maxSteps = 18,
+): boolean | null {
   const start = fromPos.floored();
-  const goal = toPos.floored();
-  const manhattan =
-    Math.abs(start.x - goal.x) + Math.abs(start.y - goal.y) + Math.abs(start.z - goal.z);
-  if (manhattan > maxSteps) return false;
-  if (start.x === goal.x && start.z === goal.z && Math.abs(start.y - goal.y) <= 1) {
-    return hasLineOfSightBetween(bot, fromPos.offset(0, 1.0, 0), toPos.offset(0, 1.0, 0));
-  }
-
-  // Strictly 4-connected Manhattan-guided A* guarantees zero diagonal corner-clipping across
-  // closed walls while reaching open doorways 14-18 steps away in ~30-60 expansions (< 0.15 ms).
-  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
-  const bestG = new Map<string, number>([[key(start.x, start.y, start.z), 0]]);
-  const open: Array<{ x: number; y: number; z: number; g: number; f: number }> = [
-    { x: start.x, y: start.y, z: start.z, g: 0, f: manhattan },
-  ];
-  const maxExpanded = 260;
-  let expanded = 0;
-
-  while (open.length > 0 && expanded < maxExpanded) {
-    let bestIdx = 0;
-    for (let i = 1; i < open.length; i++) {
-      if (open[i]!.f < open[bestIdx]!.f) bestIdx = i;
+  const end = toPos.floored();
+  if (start.equals(end)) return true;
+  const lowerBound = (a: Vec3, b: Vec3) => Math.max(
+    Math.abs(a.x - b.x) + Math.abs(a.z - b.z), b.y - a.y, Math.ceil((a.y - b.y) / 2),
+  );
+  if (lowerBound(start, end) > maxSteps) return null;
+  const key = (p: Vec3) => p.x + "," + p.y + "," + p.z;
+  const frontier = (p: Vec3) => ({
+    queue: [p], costs: new Map([[key(p), 0]]), index: 0, incomplete: false,
+  });
+  const forward = frontier(start), backward = frontier(end);
+  const cells = new Map<string, ReturnType<Bot["blockAt"]>>();
+  for (let expanded = 0; expanded < 260; expanded++) {
+    const reverse = expanded % 2 === 1;
+    const side = reverse ? backward : forward;
+    const other = reverse ? forward : backward;
+    const cur = side.queue[side.index++];
+    if (!cur) {
+      if (!side.incomplete) return false;
+      if (other.index >= other.queue.length) return other.incomplete ? null : false;
+      continue;
     }
-    const cur = open[bestIdx]!;
-    open[bestIdx] = open[open.length - 1]!;
-    open.pop();
-    expanded++;
-
-    if (cur.g >= maxSteps) continue;
-
+    const read = (p: Vec3) => {
+      const k = key(p);
+      if (!cells.has(k)) cells.set(k, bot.blockAt(p));
+      const block = cells.get(k);
+      if (!block) side.incomplete = true;
+      return block ?? null;
+    };
+    const depth = side.costs.get(key(cur))! + 1;
     for (const [dx, dz] of CARDINAL_4) {
-      const nx = cur.x + dx;
-      const nz = cur.z + dz;
       for (const dy of [0, 1, -1, -2]) {
-        const ny = cur.y + dy;
-        const ng = cur.g + 1;
-        const h = Math.abs(nx - goal.x) + Math.abs(ny - goal.y) + Math.abs(nz - goal.z);
-        if (ng + h > maxSteps + 2) continue;
-
-        const k = key(nx, ny, nz);
-        const prevG = bestG.get(k);
-        if (prevG !== undefined && prevG <= ng) continue;
-
-        if (dy === 1) {
-          const curAbove = bot.blockAt(new Vec3(cur.x, cur.y + 2, cur.z));
-          if (!isCellPassableWithoutOpeningDoors(curAbove)) continue;
-        } else if (dy < 0) {
-          // Verify horizontal entry column before dropping down so we cannot clip through a wall top.
-          const entryFeet = bot.blockAt(new Vec3(nx, cur.y, nz));
-          const entryHead = bot.blockAt(new Vec3(nx, cur.y + 1, nz));
-          if (
-            !isCellPassableWithoutOpeningDoors(entryFeet) ||
-            !isCellPassableWithoutOpeningDoors(entryHead)
-          ) {
-            continue;
-          }
-        }
-
-        const nextCell = new Vec3(nx, ny, nz);
-        const reachedGoalColumn = nx === goal.x && nz === goal.z && Math.abs(ny - goal.y) <= 1;
-        if (reachedGoalColumn) {
-          const nextFeet = bot.blockAt(nextCell);
-          const nextHead = bot.blockAt(nextCell.offset(0, 1, 0));
-          if (
-            isCellPassableWithoutOpeningDoors(nextFeet) &&
-            isCellPassableWithoutOpeningDoors(nextHead)
-          ) {
-            return true;
-          }
+        const next = cur.offset(dx, reverse ? -dy : dy, dz);
+        const k = key(next);
+        if (side.costs.has(k)) continue;
+        const floor = read(next.offset(0, -1, 0));
+        if (!floor || (floor.boundingBox !== "block" && floor.name !== "water") ||
+            HAZARD_BLOCK_NAMES.has(floor.name) || floor.name === "lava" ||
+            floor.name.endsWith("_fence") || floor.name.endsWith("_wall") ||
+            isDoorLikeBlock(floor.name)) continue;
+        if (!isCellPassableWithoutOpeningDoors(read(next)) ||
+            !isCellPassableWithoutOpeningDoors(read(next.offset(0, 1, 0)))) continue;
+        const from = reverse ? next : cur;
+        const to = reverse ? cur : next;
+        if (dy === 1 && !isCellPassableWithoutOpeningDoors(read(from.offset(0, 2, 0)))) continue;
+        if (dy < 0 && (!isCellPassableWithoutOpeningDoors(read(to.offset(0, 1 - dy, 0))) ||
+            !isCellPassableWithoutOpeningDoors(read(to.offset(0, -dy, 0))))) continue;
+        const remaining = reverse ? lowerBound(start, next) : lowerBound(next, end);
+        if (depth + remaining > maxSteps) {
+          side.incomplete = true;
           continue;
         }
-
-        if (!isStandingCellPassableWithoutBarrier(bot, nextCell)) continue;
-        bestG.set(k, ng);
-        open.push({ x: nx, y: ny, z: nz, g: ng, f: ng + h });
-        break;
+        const distance = other.costs.get(k);
+        if (distance !== undefined && distance + depth <= maxSteps) return true;
+        side.costs.set(k, depth);
+        side.queue.push(next);
       }
     }
   }
-  return false;
+  return null;
 }
 
-/**
- * Fast (< 0.01 ms) 3D voxel raymarch checking unobstructed line of sight between two arbitrary
- * world coordinates (unlike `readSight`, works from ANY candidate cell, not just current eye).
- */
-export function hasLineOfSightBetween(bot: Bot, from: Vec3, to: Vec3): boolean {
-  const delta = to.minus(from);
-  const dist = delta.norm();
-  if (dist < 0.25) return true;
-  const steps = Math.min(48, Math.max(2, Math.ceil(dist * 2.5)));
-  const inv = 1 / steps;
-  for (let i = 1; i < steps; i++) {
-    const t = i * inv;
-    const sample = new Vec3(
-      Math.floor(from.x + delta.x * t),
-      Math.floor(from.y + delta.y * t),
-      Math.floor(from.z + delta.z * t),
-    );
-    const blk = bot.blockAt(sample);
-    if (blk && blk.boundingBox === "block" && !isBlockOpenDoorLike(blk)) {
-      return false;
-    }
-  }
-  return true;
+export function hasLineOfSightBetween(bot: Bot, from: Vec3, to: Vec3): boolean | null {
+  const { collision_blocked } = firstObstruction(bot, from, to, false);
+  return collision_blocked === null ? null : !collision_blocked;
 }
 
 /**
@@ -699,12 +639,12 @@ export function evaluateTacticalPositions(
     let brokenRangedCount = 0;
     if (rangedThreats.length > 0) {
       brokenRangedCount = rangedThreats.filter(
-        (rt) => !hasLineOfSightBetween(bot, candEye, rt.pos.offset(0, 1.35, 0)),
+        (rt) => hasLineOfSightBetween(bot, candEye, rt.pos.offset(0, 1.35, 0)) === false,
       ).length;
     }
     const breaksRangedLos = brokenRangedCount > 0;
     const hasClearTargetLos = options.primaryTargetPos
-      ? hasLineOfSightBetween(bot, candEye, options.primaryTargetPos)
+      ? hasLineOfSightBetween(bot, candEye, options.primaryTargetPos) === true
       : overhead === "open_sky";
 
     // Estimate whether reaching this higher cell likely requires a 1-2 block step-up from a pit.

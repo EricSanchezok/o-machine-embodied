@@ -196,7 +196,7 @@ function isCeilingAttachedBlock(
   blockName: string,
   properties: BlockStateProperties = {},
 ): boolean {
-  if ((blockName === "lantern" || blockName === "soul_lantern") && properties.hanging === true) {
+  if ((blockName === "lantern" || blockName === "soul_lantern") && String(properties.hanging) === "true") {
     return true;
   }
   if (blockName.endsWith("_hanging_sign") && !blockName.endsWith("_wall_hanging_sign")) {
@@ -231,7 +231,7 @@ function isFloorRequiredBlock(
     return true;
   }
   if (blockName === "lantern" || blockName === "soul_lantern") {
-    return properties.hanging !== true;
+    return String(properties.hanging) !== "true";
   }
   if ((blockName.endsWith("_button") || blockName === "lever") && properties.face === "floor") {
     return true;
@@ -275,6 +275,12 @@ export function classifyPlacementFamily(
   if (isHalfOrientedBlock(blockName)) return "half_oriented";
   if (isAxisOrientedBlock(blockName)) return "axis_oriented";
   return "generic";
+}
+
+/** A temporary click face cannot keep an attached or falling block in place. */
+export function requiresPermanentSupport(name: string, properties?: BlockStateProperties): boolean {
+  const family = classifyPlacementFamily(name, properties);
+  return family === "gravity" || family.endsWith("_attached") || family === "floor_required";
 }
 
 function directionForFacing(facing: unknown): PlacementDirection | undefined {
@@ -443,7 +449,11 @@ export function matchesExpectedBlockState(
   if (actualBlockName !== expectedBlockName) return false;
   if (!expectedProperties) return true;
   const props = actualProperties ?? {};
-  return Object.entries(expectedProperties).every(([key, value]) => props[key] === value);
+  // Block-state literals in a design may be textual. Mineflayer decodes the same
+  // NBT values as booleans or integers. Missing properties must still fail.
+  return Object.entries(expectedProperties).every(
+    ([key, value]) => props[key] != null && String(props[key]) === String(value),
+  );
 }
 
 export const PREFERRED_SCAFFOLD_MATERIALS: readonly string[] = [

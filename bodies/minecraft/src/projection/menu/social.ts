@@ -163,7 +163,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       swellingCount > 0
         ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) toward safe cover${terrainHint}`
         : top
-          ? `Reposition to safer footing/cover (${danger.immediateThreats.length} exposed threat(s); closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir}, ${top.access === "open_path" ? "open path" : "direct LOS"})${terrainHint}`
+          ? `Reposition to safer footing/cover (${danger.immediateThreats.length} exposed threat(s); closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir}, ${top.access})${terrainHint}`
           : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name}${terrainHint}`;
     add("survival", "evade", evadeLabel, { kind: "evade" }, undefined, swellingCount > 0 || view.incomingProjectiles.length > 0, "survival");
   }
@@ -171,6 +171,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   // Expose `defend:<id>` strictly for physically reachable (`direct_los` | `open_path`) threats
   // (up to 6) matching `state.threats` so sealed-wall mobs never emit unexecutable dead options.
   for (const threat of danger.immediateThreats.slice(0, 6)) {
+    if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
     const tags: string[] = [];
     if (threat.targeting_player) tags.push(`engaged near ${threat.targeting_player}`);
@@ -254,10 +255,14 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       }
       continue;
     }
+    const wanted = drop.item_name ? ctx.neededMaterials.get(drop.item_name) : undefined;
+    const demand = ctx.isActiveBuild || ctx.isActiveGather
+      ? `, carry ${available(drop.item_name ?? "")}, direct shortage ${wanted ?? 0}`
+      : "";
     move(
       "collect",
       "collect:" + drop.id,
-      `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())}`,
+      `Collect ${drop.count ?? "?"} ${drop.item_name ?? "unknown drop"} at ${coordinate(drop.pos.floored())} (${drop.distance_m.toFixed(1)}m${demand})`,
       { entity: drop.id, ref: drop.ref, pos: drop.pos },
     );
   }

@@ -30,11 +30,13 @@ Before deciding whether to fight, shelter, or move, check the structured facts f
 - `threats[].access`:
   - `direct_los` — unobstructed threat; engage, shield, or reposition immediately.
   - `open_path` — reachable without breaking barriers; decide whether to engage or shut a door.
+  - `unknown` — an incomplete ray or route search gives insufficient evidence. Check current observations, footing and confirmed events.
   - `blocked_by_barrier` — behind walls/closed doors; **do not** order a charge outside just because a mob is detected through a wall unless the player asks to go clear outside!
 - `nearby_doors`, `tactical_footing`, `sky_light`, `light_level`, `depth_band` — confirm whether you are indoors, underground, on a cliff rim, or in daylight before choosing `intent`.
 
 ## Clean Handoffs, Concurrency & Recovery
 
+- `activity_stalled` reports a repeated failure under the current assignment. The companion is still active. Inspect recent outcomes, inventory, `feet_cell` and `blocks_below_feet` (one to four blocks down, null for unknown). Check clearance, available materials and an exit before changing the assignment.
 - **End your turn after `set_directive`**: never poll `observe()` or run synchronous `sleep` loops waiting for arrival, gathering, or building. Automatic wakeups notify you when `until` completes, `ttl_secs` expires, an escalation/stall occurs, health drops critically, or a player speaks.
 - **Non-interrupting tools**: read-only (`query`, `server_status`, `materials`, `inspect_blueprint`) and non-physical (`chat`, `pin_waypoint`, `update_project`, `design_blueprint`) tools — whether called directly or via `om-call` in a background script — **never pause** ongoing movement and never interfere with your dialogue-interruption guard.
 - **Direct `act` batching**: multiple physical `act` calls in one turn run sequentially in arrival order, temporarily pause ongoing movement only while executing, and automatically resume the active directive once your turn finishes.

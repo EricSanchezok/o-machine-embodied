@@ -301,9 +301,6 @@ export async function harvestFarmArea(
     }
 
     const reached = await approachBlockWithinReach(bot, entry.pos, {
-      walkThreshold: 3.6,
-      standDistance: 2.2,
-      maxReach: 4.5,
       timeoutMs: 6_500,
       isCancelled,
     });
@@ -553,9 +550,6 @@ export async function plantFarmArea(
     }
 
     const reached = await approachBlockWithinReach(bot, soilPos, {
-      walkThreshold: 3.5,
-      standDistance: 2.2,
-      maxReach: 4.5,
       timeoutMs: 5_000,
       isCancelled,
     });

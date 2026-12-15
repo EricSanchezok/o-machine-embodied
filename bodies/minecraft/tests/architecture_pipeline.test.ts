@@ -244,6 +244,30 @@ describe("Architectural compiler, linter, and 4-panel 3D PNG preview", () => {
     expect(plan.voxels.some((v) => v.dx === 3 && v.dy === 0 && v.dz === 2 && v.block === "crafting_table")).toBe(true);
   });
 
+  it("prices only measured remaining work and keeps distant stock and unobserved cells separate", () => {
+    const store = new ObservationStore();
+    store.worldRecord.recordContainerContents(new Vec3(150, 64, 1), { stone: 10 });
+    const bot = createTestBot({
+      inventory: [{ name: "stone", count: 1 }],
+      world: (p) => p.x === 3 ? null : { name: p.x === 0 ? "stone" : "air" },
+    });
+    const builder = new BlueprintBuilder();
+    builder.registerBlueprint(bot, {
+      name: "repair",
+      originX: 0,
+      originY: 64,
+      originZ: 0,
+      voxels: [0, 1, 2, 3].map((dx) => ({ dx, dy: 0, dz: 0, block: "stone" })),
+    });
+    const materials = builder.lintActive(bot, store)!.materials;
+    expect(materials.total_needed).toEqual({ stone: 4 });
+    expect(materials.remaining_needed).toEqual({ stone: 2 });
+    expect(materials.unknown_cells).toBe(1);
+    expect(materials.in_inventory).toEqual({ stone: 1 });
+    expect(materials.in_known_chests).toEqual({});
+    expect(materials.raw_shortage).toEqual({ stone: 1 });
+  });
+
   it("runs deterministic linter catching floating blocks, blocked doors, dark interiors, chest collisions, and 4-way material readiness", () => {
     const store = new ObservationStore();
     store.worldRecord.recordContainerContents(new Vec3(10, 64, 10), { oak_planks: 30 });
@@ -419,6 +443,40 @@ describe("2D ASCII slices and terrain heightmap with flattest_origins", () => {
 });
 
 describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and container-safe demolition", () => {
+  it("budgets bulk ingredient crafts after reserving direct beams", () => {
+    const bot = createTestBot({
+      pos: new Vec3(0.5, 64, 0.5),
+      inventory: [{ name: "oak_log", count: 3 }],
+      world: (p) => ({ name: p.y < 64 ? "grass_block" : "air" }),
+    });
+    const builder = new BlueprintBuilder();
+    const store = new ObservationStore();
+    builder.registerBlueprint(bot, {
+      name: "beams",
+      originX: 2,
+      originY: 64,
+      originZ: 0,
+      shapes: [
+        { shape: "box", from: [0, 0, 0], to: [1, 0, 0], block: "oak_log" },
+        { shape: "box", from: [2, 0, 0], to: [13, 0, 0], block: "oak_planks" },
+      ],
+    });
+    const progress = builder.evaluateProgress(bot, store)!;
+    const params = { build_revision: 1, until: { built: true } };
+    const snapshot = readWorldSnapshot({
+      sequence: 1, bot, serverLabel: "test", store, assignmentParams: params, blueprintMissing: progress.missing,
+    });
+    if (!snapshot.connected) throw new Error("expected connected");
+    const menu = buildDecisionMenu(buildProjectedWorldView(snapshot, progress), {
+      directive_revision: 1,
+      intent: "Build with carried supplies",
+      rules: [],
+      params,
+    });
+    const craft = menu.actions.get("craft:oak_planks")?.operation;
+    expect(craft?.kind === "act" && craft.params.count).toBe(1);
+  });
+
   it("never skips standing cell, collapses active build across near/far/tall/scaffold-clear phases into build:advance, and requires 0 scaffolds for until.built", () => {
     const store = new ObservationStore();
     const bot = createTestBot({

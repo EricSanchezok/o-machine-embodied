@@ -176,6 +176,7 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
     sky_light: snapshot.connected ? snapshot.skyLight : null,
     pos: { x: position.x, y: position.y, z: position.z },
     feet_cell: snapshot.connected ? snapshot.feetCell : position.floored(),
+    blocks_below_feet: snapshot.connected ? snapshot.blocksBelowFeet : null,
     facing: snapshot.connected ? snapshot.facing : null,
     time_phase: snapshot.connected ? snapshot.timePhase : "unknown",
     time_of_day: snapshot.connected ? snapshot.timeOfDay : null,

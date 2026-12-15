@@ -18,6 +18,7 @@ import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { eyeHeight } from "../read/self.js";
 import { sampleAvatarBlockLight } from "../read/sensors.js";
+import { encodeViewerWorker } from "./viewer_worker.js";
 import { buildCustomIndexHtml } from "./viewer_client_script.js";
 
 const require = createRequire(import.meta.url);
@@ -928,6 +929,23 @@ export async function startPrismarineViewer(
     });
   });
 
+  let worker: Promise<Buffer> | undefined;
+  app.get("/worker.js", async (_req, res) => {
+    try {
+      worker ??= encodeViewerWorker();
+      const body = await worker;
+      res.writeHead(200, {
+        "Content-Type": "application/javascript",
+        "Content-Encoding": "gzip",
+        "Content-Length": body.length,
+      });
+      res.end(body);
+    } catch (error) {
+      worker = undefined;
+      res.writeHead(500, { "Content-Type": "text/plain" });
+      res.end(error instanceof Error ? error.message : "Could not prepare viewer worker.");
+    }
+  });
   setupRoutes(app, "");
 
   const server = http.createServer(app);

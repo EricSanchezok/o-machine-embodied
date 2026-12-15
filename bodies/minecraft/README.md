@@ -126,3 +126,18 @@ npm test
 npm run check
 npm run build
 ```
+
+## Reviewed construction and independent inspection
+
+Use the [architecture handbook](skills/minecraft-ops/references/building-and-architecture.md) for the survey, design and handover workflow. The [design contract](../../docs/specs/0014-minecraft-design-and-field-verification.md) links the evidence and movement checks.
+
+- `design_blueprint(dry_run=true, export_compiled=true)` returns a short sample, a SHA-256 `plan_hash` of the compiled JSON bytes, a `review_hash` covering the observed work cells and a separate application/json attachment. On save, pass `expected_review_hash` from that preview. A stale review leaves the active revision untouched. The compiled file is evidence for inspection. Submit the original recipe to save. `site_radius` adds a local surface sample to the exterior preview.
+- `inspect_blueprint` reports historical completion as `evidence=archive`. A live recheck of the last completed plan uses `recheck=true`. Exporting the compiled attachment requests a live check too. The comparison does not reactivate the project. `cleanupOnly` identifies temporary support removal, including backing in a planned opening.
+- The material report separates the whole recipe (`total_needed`) from the measured remaining bill (`remaining_needed`). Unseen cells are excluded and counted in `unknown_cells`. Direct inventory and recorded containers within 64 blocks are allocated first. `ingredients_in_known_chests` reports potential withdrawals for recipes after allocating direct stock. `recipe_outputs` includes intermediates and depends on acquiring `raw_shortage`. Verify availability and ownership in the world.
+- `query(kind=volume)` uses an exclusive end coordinate. Voxel index zero denotes missing observations. When states are enabled, `collision_rle` selects entries in `collision_palette` (null for unknown, empty list for no collision, otherwise local AABBs). Light values use block and sky nibbles with missing sky and block flags 0x100 and 0x200 respectively. A value of -1 means both channels are absent.
+- Hostile access can be `unknown` when the route search or collision ray lacks evidence. A clear straight line and a directed walkable path are separate observations. A temporary path budget cannot establish that a wall exists.
+
+
+The project key uses the login UUID so that player-list arrival cannot change which draft and temporary supports reopen. A new project replaces the active one. Keep the saved revision and the before survey until the site check is complete. [Door state and reconnection findings](../../docs/postmortems/0001-minecraft-field-completion.md) describe the regression coverage.
+
+The 3D viewer serves a worker with the exact air names from block knowledge. The bundled upstream predicate also hides stairs. Review the [worker test](tests/viewer_worker.test.ts) before changing the pinned viewer version. Use measured block entities and actual container interactions for signs and storage that the browser renderer omits.

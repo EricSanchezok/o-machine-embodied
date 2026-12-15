@@ -147,6 +147,11 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         }
       }
     }
+    if (isActiveBuild && params.allow_chest_restock !== false && view.buildingSupplies) {
+      for (const [mat, amount] of Object.entries(view.buildingSupplies.ingredients_in_known_chests)) {
+        restockItems[mat] = (restockItems[mat] ?? 0) + amount;
+      }
+    }
     if (Object.keys(restockItems).length > 0) {
       const summary = Object.entries(restockItems)
         .slice(0, 4)
@@ -746,8 +751,18 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
       continue;
     }
     if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
-    if (Object.entries(recipe.ingredients).some(([name, n]) => available(name) < n)) continue;
-    if ((isActiveBuild || isActiveGather) && neededMaterials.size > 0 && recipe.item !== item) {
+    // A planned intermediate can only spend stock left after allocating direct
+    // components. Otherwise one bulk craft can consume the beams for the walls.
+    const supplies = isActiveBuild ? view.buildingSupplies : undefined;
+    const planned = supplies?.recipe_outputs[recipe.item];
+    const spendable = (name: string) =>
+      available(name) - (planned === undefined ? 0 : supplies?.in_inventory[name] ?? 0);
+    if (Object.entries(recipe.ingredients).some(([name, n]) => spendable(name) < n)) continue;
+    const neededQty = planned ?? neededMaterials.get(recipe.item);
+    if (isActiveBuild && ctx.building?.missing[recipe.item] && !neededQty && recipe.item !== item) {
+      continue;
+    }
+    if ((isActiveBuild || isActiveGather) && recipe.item !== item) {
       const isSurvivalOrUtilityCraft =
         recipe.item === "shield" ||
         recipe.item === "arrow" ||
@@ -756,7 +771,6 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         recipe.item === "golden_apple" ||
         recipe.item === "bucket" ||
         recipe.item.endsWith("_boat") ||
-        recipe.item.endsWith("_door") ||
         recipe.item.endsWith("_sword") ||
         recipe.item.endsWith("_helmet") ||
         recipe.item.endsWith("_chestplate") ||
@@ -764,7 +778,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         recipe.item.endsWith("_boots");
       const isFocusedRelevant =
         isSurvivalOrUtilityCraft ||
-        neededMaterials.has(recipe.item) ||
+        neededQty !== undefined ||
         recipe.item === "crafting_table" ||
         recipe.item === "stick" ||
         recipe.item === "torch" ||
@@ -775,18 +789,17 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         recipe.item.endsWith("_shovel");
       if (!isFocusedRelevant) continue;
     }
-    const neededQty = neededMaterials.get(recipe.item);
     let batches = 1;
     if (neededQty !== undefined && !params.once && !params.strict_count) {
       const maxAffordable = Math.min(
-        ...Object.entries(recipe.ingredients).map(([ing, n]) => Math.floor(available(ing) / n)),
+        ...Object.entries(recipe.ingredients).map(([ing, n]) => Math.floor(spendable(ing) / n)),
       );
       const targetBatches = Math.ceil(neededQty / Math.max(1, recipe.result_count));
       batches = Math.max(1, Math.min(targetBatches, maxAffordable, 64));
     }
     act(
       "craft:" + recipe.item,
-      `Craft ${recipe.result_count * batches} ${recipe.item} (${batches}×) using ${JSON.stringify(recipe.ingredients)}`,
+      `Craft ${recipe.result_count * batches} ${recipe.item} (have ${available(recipe.item)}, ${neededQty ?? 0} more requested, ${batches} batches) using ${JSON.stringify(recipe.ingredients)}`,
       { action: "craft", target: recipe.item, count: batches, ingredients: recipe.ingredients },
     );
   }

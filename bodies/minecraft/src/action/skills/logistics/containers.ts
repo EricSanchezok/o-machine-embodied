@@ -110,7 +110,6 @@ export async function transferContainerItems(
   const reached = await approachBlockWithinReach(bot, containerBlock.position, {
     walkThreshold: 3.2,
     standDistance: 2.3,
-    maxReach: 4.5,
     timeoutMs: 8_000,
     isCancelled,
   });

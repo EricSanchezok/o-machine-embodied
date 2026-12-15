@@ -65,7 +65,7 @@ export interface HostileInfo {
   is_ranged: boolean;
   is_neutral: boolean;
   is_provoked: boolean;
-  has_los: boolean;
+  has_los: boolean | null;
   access: HostileAccessKind;
   is_swelling: boolean;
   swell_elapsed_ms: number | null;
@@ -169,12 +169,12 @@ export function findNearestHostiles(
     if (distance > maxDistance) continue;
 
     const sightTarget = entity.position.offset(0, (entity.height ?? 1.8) * 0.65, 0);
-    const hasLos = readSight(bot, sightTarget, false).collision_blocked !== true;
-    const access: HostileAccessKind = hasLos
-      ? "direct_los"
-      : distance <= 16 && hasOpenPathWithoutBarrier(bot, origin, entity.position, 18)
-        ? "open_path"
-        : "blocked_by_barrier";
+    const blocked = readSight(bot, sightTarget, false).collision_blocked;
+    const hasLos = blocked === null ? null : !blocked;
+    const path = !hasLos && distance <= 16
+      ? hasOpenPathWithoutBarrier(bot, entity.position, origin, 18) : null;
+    const access: HostileAccessKind = hasLos ? "direct_los" : path ? "open_path"
+      : blocked && path === false ? "blocked_by_barrier" : "unknown";
 
     let nearPlayer: string | null = null;
     let nearPlayerAccessible = false;
@@ -182,7 +182,7 @@ export function findNearestHostiles(
       if (entity.position.distanceTo(playerEntry.pos) <= 7.5) {
         const playerAccessible =
           hasLineOfSightBetween(bot, sightTarget, playerEntry.pos.offset(0, 1.4, 0)) ||
-          hasOpenPathWithoutBarrier(bot, playerEntry.pos, entity.position, 10);
+          hasOpenPathWithoutBarrier(bot, entity.position, playerEntry.pos, 10);
         if (playerAccessible) {
           nearPlayer = playerEntry.username;
           nearPlayerAccessible = true;
@@ -220,7 +220,7 @@ export function findNearestHostiles(
     let threatScore = (28 - Math.min(28, distance)) * profile.dangerWeight;
     if (access === "direct_los") threatScore += 16;
     else if (access === "open_path") threatScore += 8;
-    else threatScore *= 0.25;
+    else if (access === "blocked_by_barrier") threatScore *= 0.25;
     if (confirmedAttackingPlayer) threatScore += 28;
     else if (targetingPlayer) threatScore += 10;
     if (isSwelling && access !== "blocked_by_barrier") threatScore += 40;

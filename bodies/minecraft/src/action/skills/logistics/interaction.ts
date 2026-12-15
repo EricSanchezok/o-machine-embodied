@@ -216,9 +216,6 @@ export async function interactWithWorldTarget(
   }
 
   const reached = await approachBlockWithinReach(bot, targetBlock.position, {
-    walkThreshold: 3.2,
-    standDistance: 2.3,
-    maxReach: 4.5,
     timeoutMs: 8_000,
     isCancelled,
   });

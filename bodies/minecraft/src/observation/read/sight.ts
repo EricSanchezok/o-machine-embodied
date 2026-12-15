@@ -13,7 +13,7 @@ export interface LookCandidate {
 }
 
 /** Walk the voxels crossed by the segment. Treat an unknown prefix as an unknown first hit. */
-function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarget: boolean) {
+export function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarget: boolean) {
   const cell = eye.floored();
   const last = target.floored();
   const direction = target.minus(eye);
@@ -109,7 +109,7 @@ export function readLookCandidates(
     const alignment = delta.dot(forward) / dist;
     if (alignment < 0.94) continue; // ~19.9° half-cone
     const hit = firstObstruction(bot, eye, center, true);
-    if (hit.collision_blocked === true) continue;
+    if (hit.collision_blocked !== false) continue;
     candidates.push({
       score: (1 - alignment) * 10 + dist * 0.05,
       item: {

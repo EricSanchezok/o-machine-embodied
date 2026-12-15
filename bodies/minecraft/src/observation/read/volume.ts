@@ -11,6 +11,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
 import { isAirBlock, isContainerBlock, isSignBlock } from "../../knowledge/blocks.js";
+import { CollisionPalette } from "../../knowledge/collision.js";
 import { publicEvidence } from "../decode/evidence.js";
 import { readBlockSignText } from "../decode/signs.js";
 import type { ObservationStore } from "../record/store.js";
@@ -118,6 +119,8 @@ export function readVolumeSnapshot(
   ]);
   const voxelsRle: number[] = [];
   const lightRle: number[] = [];
+  const collisions = new CollisionPalette();
+  const collisionRle: number[] = [];
   const statePalette: Array<Record<string, string | boolean | number>> = [];
   const stateIndex = new Map<string, number>();
   const stateOverrides: Record<string, number> = {};
@@ -135,11 +138,13 @@ export function readVolumeSnapshot(
         const block = bot.blockAt(pos);
         if (!block) {
           unknownCells++;
+          if (includeStates) pushRle(collisionRle, 0);
           pushRle(voxelsRle, 0);
           if (includeLight) pushRle(lightRle, -1);
           continue;
         }
         const name = block.name;
+        if (includeStates) pushRle(collisionRle, collisions.index(block.shapes));
         let idx = paletteIndex.get(name);
         if (idx === undefined) {
           idx = palette.length;
@@ -172,7 +177,8 @@ export function readVolumeSnapshot(
           const packed =
             light === null && skyLight === null
               ? -1
-              : (((skyLight ?? 0) & 0x0f) << 4) | ((light ?? 0) & 0x0f);
+              : ((skyLight ?? 0) << 4) | (light ?? 0) |
+                (skyLight === null ? 0x100 : 0) | (light === null ? 0x200 : 0);
           pushRle(lightRle, packed);
         }
 
@@ -253,7 +259,8 @@ export function readVolumeSnapshot(
     unknown_cells: unknownCells,
     palette,
     voxels_rle: voxelsRle,
-    ...(includeStates ? { state_palette: statePalette, state_overrides: stateOverrides } : {}),
+    ...(includeStates ? { state_palette: statePalette, state_overrides: stateOverrides,
+      collision_palette: collisions.shapes, collision_rle: collisionRle } : {}),
     ...(includeLight ? { light_rle: lightRle } : {}),
     ...(includeBiomes ? { biome_palette: biomePalette, column_biomes: columnBiomes } : {}),
     ...(includeBlockEntities ? { block_entities: blockEntities } : {}),

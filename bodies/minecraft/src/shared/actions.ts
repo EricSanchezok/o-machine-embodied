@@ -370,6 +370,8 @@ export interface BlueprintProgress {
   nearestUnloadedCell: Vec3 | null;
   needsScaffoldAt: Vec3 | null;
   scaffoldCount: number;
+  cleanupOnly: boolean;
+  standingOnScaffold: boolean;
   nextScaffoldClearCell: Vec3 | null;
   cells: Array<{
     index: number;
@@ -382,7 +384,7 @@ export interface BlueprintProgress {
     phase?: number;
     signText?: string[];
     actual: string | null;
-    state: "empty" | "conflict" | "unknown" | "clear" | "sign_text";
+    state: "empty" | "conflict" | "unknown" | "clear" | "sign_text" | "toggle_open";
     supported: boolean;
   }>;
   pctDone: number;
