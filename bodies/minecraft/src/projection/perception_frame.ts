@@ -25,7 +25,7 @@ import {
   type DisconnectedWorldSnapshot,
   type WorldSnapshot,
 } from "../observation/read/snapshot.js";
-import type { BlueprintProgress } from "../shared/actions.js";
+import type { ActionOutcomeDisposition, BlueprintProgress } from "../shared/actions.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import {
@@ -52,6 +52,7 @@ export interface ProjectedOutcomeRecord {
   timestampMs: number;
   ok: boolean;
   detail: string;
+  disposition?: ActionOutcomeDisposition;
 }
 
 export interface ProjectionContext {
@@ -492,6 +493,7 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
     if (
       failure &&
       !failure.ok &&
+      (failure.disposition ?? "blocked") === "blocked" &&
       projectedView.nowMs - failure.timestampMs < NEW_TOPIC_WINDOW_MS
     ) {
       menu.topics.blocked = {

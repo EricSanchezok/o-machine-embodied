@@ -49,11 +49,11 @@ export async function executeAtomicAction(
   const { isCancelled } = context;
 
   // Check cancellation BEFORE waking from bed so cancelled calls never have side effects.
-  if (isCancelled()) return { ok: false, summary: "Action interrupted." };
+  if (isCancelled()) return { ok: false, summary: "Action interrupted.", disposition: "benign" };
 
   if (bot.isSleeping && params.action !== "interact" && params.action !== "look") {
     await bot.wake().catch(() => {});
-    if (isCancelled()) return { ok: false, summary: "Action interrupted." };
+    if (isCancelled()) return { ok: false, summary: "Action interrupted.", disposition: "benign" };
   }
 
   if (
@@ -374,6 +374,7 @@ async function dispatchCombatAndSurvivalAction(
         return {
           ok: false,
           summary: `No hostile target '${params.target ?? String(params.entity_id ?? "")}' visible nearby.`,
+          disposition: "benign",
         };
       }
       const mobName = targetEntity.name ?? params.target ?? "hostile";
@@ -394,6 +395,7 @@ async function dispatchCombatAndSurvivalAction(
           ? `Engaged ${mobName} (id=${targetEntity.id}). Recheck nearby threats.`
           : `Could not engage ${mobName} (id=${targetEntity.id}).`,
         data: { entity_id: targetEntity.id, target: mobName },
+        ...(engaged ? {} : { disposition: "transient" as const }),
       };
     }
 

@@ -1,6 +1,16 @@
 import type { Vec3 } from "vec3";
 
 /**
+ * Semantic severity of a System-1 action outcome:
+ * - `"ok"`: action completed its goal.
+ * - `"benign"`: already satisfied, target naturally gone (picked up / despawned), or cleanly interrupted.
+ * - `"transient"`: single-tick physical miss handled locally by System-1 (aerial mob out of reach,
+ *   single detour, momentary evade miss, unpickable drop marked unreachable); repeated hits still escalate via stall.
+ * - `"blocked"`: genuine actionable obstruction warranting `topics.blocked` escalation to the Brain.
+ */
+export type ActionOutcomeDisposition = "ok" | "benign" | "transient" | "blocked";
+
+/**
  * Declarative policy specification for one atomic Brain/Cerebellum physical action.
  * Every downstream list (`handshake.ts` enum, `tools.ts` validation/gating/damage-cancel,
  * `project.ts` non-locking set, `adapter.ts` respawn survival, `projection/menu/` survival verbs)
@@ -86,7 +96,7 @@ export const ATOMIC_ACTION_SPEC = {
     directiveAllowedRank: 110,
   },
   farm: {
-    nonLocking: false,
+    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,

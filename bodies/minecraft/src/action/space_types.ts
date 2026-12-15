@@ -8,6 +8,7 @@ import { Vec3 } from "vec3";
 
 import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
+import type { ActionOutcomeDisposition } from "../shared/actions.js";
 import type { UnreachableBlocks } from "./reachability.js";
 
 export interface AtomicActionContext {
@@ -36,6 +37,7 @@ export interface AtomicActionOutcome {
   summary: string;
   data?: Record<string, unknown>;
   deliveryStatus?: "confirmed_received" | "tossed_uncollected";
+  disposition?: ActionOutcomeDisposition;
 }
 
 export function floorPos(pos: { x: number; y: number; z: number }): Vec3 {

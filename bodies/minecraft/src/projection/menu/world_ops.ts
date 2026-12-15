@@ -107,16 +107,9 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
   const containerEntries = accessibleInteractables.filter((e) => e.category === "container");
   const isWarehouseScale = containerEntries.length >= 4 && !site;
 
-  // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam!
+  // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam.
+  // Omit single-chest `target` so walking between bays never self-interrupts the active macro.
   if (containerEntries.length > 0) {
-    const nearestContainer = containerEntries[0]!;
-    const nearestPos = point(nearestContainer.pos);
-    const nearestTarget: Target = {
-      ref: nearestContainer.ref,
-      pos: nearestPos,
-      block: nearestContainer.target,
-    };
-
     const hasDepositableInventory = Object.keys(view.inventoryCounts).some((n) => available(n) > 0);
     const wantWarehouseDeposit =
       hasDepositableInventory &&
@@ -128,7 +121,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         "warehouse:deposit_sorted",
         `Auto-sort carried loot into nearby Warehouse (${containerEntries.length} chest(s), ${view.freeSlots} free slot(s))`,
         { action: "chest", mode: "deposit_sorted" },
-        nearestTarget,
       );
     }
 
@@ -161,7 +153,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         "warehouse:restock",
         `Restock missing materials from Warehouse (${summary})`,
         { action: "chest", mode: "restock", items: restockItems },
-        nearestTarget,
       );
     }
 
@@ -173,7 +164,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         "warehouse:audit",
         `Audit uninspected Warehouse chests (${containerEntries.length} nearby)`,
         { action: "chest", mode: "audit" },
-        nearestTarget,
       );
     }
   }
@@ -183,7 +173,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     (s) => s.estimatedReadyAtMs <= view.nowMs && s.remainingSteps.length === 0,
   );
   if (readyBrewingStands.length > 0 && view.freeSlots > 0) {
-    const firstStand = readyBrewingStands[0]!;
     const standNames = readyBrewingStands
       .slice(0, 2)
       .map((s) => `${s.containerKind}(${s.targetPotion})`)
@@ -192,7 +181,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       "brew:collect_ready",
       `Collect finished potions from ${readyBrewingStands.length} ready brewing stand(s) (${standNames})`,
       { action: "station", mode: "brewing_stand:collect" },
-      { ref: null, pos: firstStand.pos, block: "brewing_stand" },
     );
   }
 
@@ -310,7 +298,6 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
             ? `Collect ${item} from nearby furnaces`
             : "Collect finished outputs from nearby furnaces",
           { action: "smelt", mode: "collect_all", ...(item ? { target: item } : {}) },
-          target,
         );
         const fuel = Object.keys(view.inventoryCounts).find(
           (name) => isValidFuel(name) && available(name) > 0,
@@ -408,7 +395,6 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   });
   const isFarmScale = matureActionable.length >= 4 && !site;
   if (matureActionable.length > 0 && !site && (!ctx.isActiveBuild || matureActionable.some((c) => ctx.neededMaterials.has(c.name)))) {
-    const firstCrop = matureActionable[0]!;
     const cropTypes = [...new Set(matureActionable.map((c) => c.name))].slice(0, 4).join(", ");
     act(
       "farm:harvest_mature",
@@ -419,7 +405,6 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
         ...(item ? { target: item } : {}),
         replant: params.replant !== false,
       },
-      { ref: firstCrop.ref, pos: firstCrop.pos, block: firstCrop.name },
     );
   }
 

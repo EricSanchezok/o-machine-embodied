@@ -28,6 +28,7 @@ import {
   selectPlacementFace,
 } from "../../../knowledge/placement.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import type { ActionOutcomeDisposition } from "../../../shared/actions.js";
 import type { ServerItemRegistries } from "../../../observation/decode/items.js";
 import { findNearbyDrops, isWildTreeLog } from "../../../observation/read/sensors.js";
 import { readSight } from "../../../observation/read/sight.js";
@@ -69,6 +70,7 @@ export interface BlockActionOutcome {
   ok: boolean;
   summary: string;
   data?: Record<string, unknown>;
+  disposition?: ActionOutcomeDisposition;
 }
 
 /**

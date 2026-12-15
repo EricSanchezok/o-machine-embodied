@@ -2,7 +2,10 @@
 import { type ActiveExecution, BodyControl, unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
-import { isNonInterruptibleOptionId } from "../shared/actions.js";
+import {
+  isNonInterruptibleOptionId,
+  type ActionOutcomeDisposition,
+} from "../shared/actions.js";
 import { getPathfinderEx } from "../shared/mineflayer_ext.js";
 
 interface Execution {
@@ -16,7 +19,7 @@ interface Execution {
 export interface CerebellumTaskContext {
   isCancelled: () => boolean;
   markProgress: () => void;
-  finish: (ok: boolean, detail: string) => void;
+  finish: (ok: boolean, detail: string, disposition?: ActionOutcomeDisposition) => void;
 }
 
 function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
@@ -338,7 +341,9 @@ export class BodyArbiter {
     bot: Bot,
     optionId: string,
     task: (context: CerebellumTaskContext) => Promise<void>,
-    options: { onFinished: (ok: boolean, detail: string) => void },
+    options: {
+      onFinished: (ok: boolean, detail: string, disposition: ActionOutcomeDisposition) => void;
+    },
   ): "executed" | "deferred" {
     if (this.control.held || this.isReflexActive() || this.isBrainActionActive()) return "deferred";
     const action = this.begin(bot, "cerebellum", optionId);
@@ -348,14 +353,18 @@ export class BodyArbiter {
         action.lastProgressAtMs = unixNowMs();
       }
     };
-    const finish = (ok: boolean, detail: string) => {
+    const finish = (
+      ok: boolean,
+      detail: string,
+      disposition: ActionOutcomeDisposition = ok ? "ok" : "blocked",
+    ) => {
       if (this.current !== action) return;
       this.current = null;
       clearActuators(bot, !ok && Boolean(bot.currentWindow) && !action.actionId.startsWith("window:"));
-      options.onFinished(ok, detail);
+      options.onFinished(ok, detail, disposition);
     };
     void task({ isCancelled, markProgress, finish }).catch((error) =>
-      finish(false, error instanceof Error ? error.message : String(error)),
+      finish(false, error instanceof Error ? error.message : String(error), "blocked"),
     );
     return "executed";
   }

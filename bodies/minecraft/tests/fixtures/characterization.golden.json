@@ -630,7 +630,6 @@
         "tags": [
           "chest"
         ],
-        "target_ref": "0:0:3,64,3:0",
         "interruptible": true,
         "preempt_hysteresis": false
       },
@@ -733,7 +732,6 @@
         "tags": [
           "farm"
         ],
-        "target_ref": "0:0:-2,64,2:0",
         "interruptible": true,
         "preempt_hysteresis": false
       },

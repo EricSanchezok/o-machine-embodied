@@ -481,14 +481,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
             menuHealth,
             nowMs: unixNowMs(),
           }),
-        onActionFinished: (optionId, ok, detail, revision) => {
-          this.log(`tactic ${ok ? "ok" : "fail"}: ${optionId} (${detail})`);
+        onActionFinished: (optionId, ok, detail, revision, disposition) => {
+          this.log(`tactic ${ok ? "ok" : disposition}: ${optionId} (${detail})`);
           if (optionId === "recover_corpse") this.project.remember(this.observationStore);
           if (ok && choice.finishAssignment && !this.control.held) {
             this.reporter.reportMilestone(detail);
-          } else if (!this.control.held && this.assignment?.directive_revision === revision &&
-              this.optionHistory.takeStallAlert(revision)) {
-            this.reporter.reportStall();
+          } else if (!this.control.held && this.assignment?.directive_revision === revision) {
+            const stallSummary = this.optionHistory.getActiveStallNotice(revision);
+            if (this.optionHistory.takeStallAlert(revision)) {
+              this.reporter.reportStall(stallSummary);
+            }
           }
           void this.emitPerceptionIfReady();
         },
@@ -815,7 +817,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
       isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),
-      stallNotice: this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs),
+      stallNotice: this.optionHistory.getUnreportedStallNotice(rev, snapshot.nowMs),
       socialEmoteCoolingDown: this.optionHistory.isSocialEmoteCoolingDown(snapshot.nowMs),
       filterOptions: (candidates, nowMs) =>
         filterTabuOptions(candidates, this.optionHistory, nowMs).filter(

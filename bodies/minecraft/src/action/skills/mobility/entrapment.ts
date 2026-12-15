@@ -51,7 +51,7 @@ export async function escapeSuffocation(
   options: { isCancelled: () => boolean; markProgress?: () => void },
 ): Promise<BlockActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
-    return { ok: false, summary: "Suffocation rescue cancelled." };
+    return { ok: false, summary: "Suffocation rescue cancelled.", disposition: "benign" };
   }
   const feet = bot.entity.position.floored();
   const head = feet.offset(0, 1, 0);
@@ -65,7 +65,11 @@ export async function escapeSuffocation(
     // If genuinely suffocating inside a full opaque solid cube at head height (aligned 1:1 with
     // `isSuffocatingHeadBlock`), first try stepping 1 block to open air; only break if sealed.
     if (!headBlk || !isSuffocatingHeadBlock(headBlk.name, headBlk.boundingBox)) {
-      return { ok: false, summary: "Avatar is not suffocating or entangled." };
+      return {
+        ok: false,
+        summary: "Avatar is not suffocating or entangled.",
+        disposition: "benign",
+      };
     }
     for (const [dx, dz] of [
       [1, 0],

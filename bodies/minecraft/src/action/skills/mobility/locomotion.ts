@@ -359,6 +359,19 @@ function applyMovementControls(
   bot.setControlState("jump", jump);
 }
 
+export type MoveOutcomeReason =
+  | "arrived"
+  | "target_gone"
+  | "route_blocked"
+  | "still_in_water"
+  | "interrupted";
+
+export interface ContinuousMoveOutcome {
+  ok: boolean;
+  detail: string;
+  reason: MoveOutcomeReason;
+}
+
 export async function moveContinuously(
   bot: Bot,
   mode: "hold" | "exit" | "follow" | "travel" | "approach" | "away" | "surface" | "collect",
@@ -373,7 +386,7 @@ export async function moveContinuously(
   controls: () => MotionControls,
   cancelled: () => boolean,
   options: ContinuousMoveOptions = {},
-) {
+): Promise<ContinuousMoveOutcome> {
   const started = Date.now();
   let activePath: Vec3[] = [];
   let pathIndex = 0;
@@ -421,7 +434,13 @@ export async function moveContinuously(
         settings.attention.clearAmbientTarget();
       }
       const destination = locate();
-      if (!destination) return { ok: false, detail: "The selected instance is no longer visible." };
+      if (!destination) {
+        return {
+          ok: false,
+          detail: "The selected instance is no longer visible.",
+          reason: cancelled() ? "interrupted" : "target_gone",
+        };
+      }
       let effectiveDestinationPos = destination.pos;
       if (options.continuousExplore && mode === "travel") {
         if (!rollingExploreGoal) {
@@ -457,9 +476,16 @@ export async function moveContinuously(
       let allowHoldStep = false;
       let ambientStepActive = false;
 
-      if (mode === "surface" && !inWater) return { ok: true, detail: "Left water." };
-      if (mode === "surface" && now - started > 3_500)
-        return { ok: false, detail: "Still in water. Check air and nearby exits." };
+      if (mode === "surface" && !inWater) {
+        return { ok: true, detail: "Left water.", reason: "arrived" };
+      }
+      if (mode === "surface" && now - started > 3_500) {
+        return {
+          ok: false,
+          detail: "Still in water. Check air and nearby exits.",
+          reason: "still_in_water",
+        };
+      }
 
       if (mode === "hold") {
         if (settings.ambient) {
@@ -639,7 +665,11 @@ export async function moveContinuously(
       const safeAwayDistance = 12;
       if (mode === "away") {
         if (horizontal >= safeAwayDistance) {
-          return { ok: true, detail: `Made safe distance (${horizontal.toFixed(1)}m).` };
+          return {
+            ok: true,
+            detail: `Made safe distance (${horizontal.toFixed(1)}m).`,
+            reason: "arrived",
+          };
         }
         effectiveGait = "run";
         delta =
@@ -650,7 +680,7 @@ export async function moveContinuously(
 
       const distance = Math.hypot(delta.x, delta.z);
       if (mode === "exit" && !inWater && here.y >= destination.pos.y - 0.15 && bot.entity.onGround)
-        return { ok: true, detail: "Standing on dry ground." };
+        return { ok: true, detail: "Standing on dry ground.", reason: "arrived" };
 
       const stop: number =
         mode === "exit"
@@ -675,6 +705,7 @@ export async function moveContinuously(
             mode === "collect"
               ? "Reached the drop. Check inventory for pickup."
               : "Reached destination.",
+          reason: "arrived",
         };
 
       let step: Vec3 | null = stepping ? delta : null;
@@ -708,7 +739,7 @@ export async function moveContinuously(
         }
       }
       if (mode !== "hold" && now - lastProgress > stallAbortMs)
-        return { ok: false, detail: "Route blocked. Try another approach." };
+        return { ok: false, detail: "Route blocked. Try another approach.", reason: "route_blocked" };
 
       const canRiseDirectly = (() => {
         const aboveHead = bot.blockAt(here.offset(0, 2, 0).floored());
@@ -828,7 +859,7 @@ export async function moveContinuously(
       );
       await delay(50);
     }
-    return { ok: false, detail: "Interrupted." };
+    return { ok: false, detail: "Interrupted.", reason: "interrupted" };
   } finally {
     const finalSettings = controls();
     finalSettings.attention.clearAmbientTarget();

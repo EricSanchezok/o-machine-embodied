@@ -14,7 +14,12 @@ import { executeAtomicAction } from "../../action/space.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
+import {
+  NON_LOCKING_ACTION_SET,
+  type ActionOutcomeDisposition,
+} from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
+import { delay } from "../../shared/timing.js";
 import { OptionHistory } from "./option_history.js";
 
 export interface CerebellumRuntime {
@@ -36,6 +41,7 @@ export interface CerebellumRuntime {
     ok: boolean,
     detail: string,
     directiveRevision: number,
+    disposition: ActionOutcomeDisposition,
   ) => void;
   onCue: (text: string) => void;
   onGiftTossed?: () => void;
@@ -257,7 +263,7 @@ export class CerebellumExecutor {
         const target = choice.target;
         let submitted = false;
         const stale = () => isCancelled() || (!submitted && !!target && !runtime.matches(target));
-        if (stale()) return finish(false, "The selected instance changed.");
+        if (stale()) return finish(false, "The selected instance changed.", "benign");
         switch (operation.kind) {
           case "move":
           case "hold":
@@ -292,10 +298,50 @@ export class CerebellumExecutor {
               isCancelled,
               { continuousExplore: id.startsWith("explore:"), clearOnCancel: false },
             );
-            if (!result.ok && mode === "collect" && target?.pos && !isCancelled()) {
-              runtime.unreachable?.mark(target.pos.floored(), 25_000);
+            if (result.reason === "interrupted" || isCancelled()) {
+              return finish(false, result.detail, "benign");
             }
-            return finish(result.ok, result.detail);
+            if (result.reason === "target_gone") {
+              return finish(
+                false,
+                mode === "collect" ? "Drop already collected or gone." : result.detail,
+                "benign",
+              );
+            }
+            if (result.ok && mode === "collect" && target?.entity !== undefined) {
+              // Give the server pickup magnet up to 180ms (exiting immediately once absorbed).
+              // If the drop still lingers within reach (full inventory or clipped behind a fence),
+              // mark its cell unreachable for 25s so System-1 does not loop on it 5 times.
+              for (
+                let attempt = 0;
+                attempt < 3 && !isCancelled() && bot.entities[target.entity]?.isValid;
+                attempt++
+              ) {
+                await delay(60);
+              }
+              if (isCancelled()) return;
+              const lingering = bot.entities[target.entity];
+              if (lingering?.isValid) {
+                runtime.unreachable?.mark(lingering.position.floored(), 25_000);
+                return finish(
+                  false,
+                  "Reached the drop but could not pick it up (inventory full or obstructed).",
+                  "transient",
+                );
+              }
+              return finish(true, "Collected the drop.", "ok");
+            }
+            if (result.reason === "route_blocked") {
+              if (mode === "collect" && target?.pos) {
+                runtime.unreachable?.mark(target.pos.floored(), 25_000);
+              }
+              return finish(false, result.detail, "transient");
+            }
+            return finish(
+              result.ok,
+              result.detail,
+              result.ok ? "ok" : "blocked",
+            );
           }
           case "nod": {
             const releaseHeadLock = this.attention.acquireActionLock();
@@ -334,7 +380,7 @@ export class CerebellumExecutor {
                 isCancelled,
                 markProgress,
               });
-              return finish(evaded.ok, evaded.summary);
+              return finish(evaded.ok, evaded.summary, evaded.ok ? "ok" : "transient");
             } finally {
               releaseHeadLock();
             }
@@ -393,6 +439,7 @@ export class CerebellumExecutor {
                     changed()
                       ? `interrupted (${completed} confirmed). Recheck surroundings.`
                       : completed + " confirmed. Recheck the next target.",
+                    "benign",
                   );
                 let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
                 let receiptSettled = false;
@@ -412,7 +459,7 @@ export class CerebellumExecutor {
                       markProgress();
                       receipt ??= runtime.submit?.(params, step.id);
                       submitted = true;
-                      if (params.action !== "give") {
+                      if (!NON_LOCKING_ACTION_SET.has(params.action) && params.action !== "give") {
                         this.history.markPending(
                           step.id,
                           step.id + " submitted. Inspect before repeating.",
@@ -452,7 +499,13 @@ export class CerebellumExecutor {
                   this.history.clearPending(step.id);
                 }
                 markProgress();
-                if (!result.ok || steps.length === 1) return finish(result.ok, result.summary);
+                if (!result.ok || steps.length === 1) {
+                  return finish(
+                    result.ok,
+                    result.summary,
+                    result.disposition ?? (result.ok ? "ok" : "blocked"),
+                  );
+                }
                 completed++;
               }
               return finish(completed === steps.length, completed + " confirmed.");
@@ -463,7 +516,7 @@ export class CerebellumExecutor {
         }
       },
       {
-        onFinished: (ok, detail) => {
+        onFinished: (ok, detail, disposition) => {
           this.history.recordOutcome(
             id,
             ok,
@@ -471,8 +524,9 @@ export class CerebellumExecutor {
             directiveRevision,
             Date.now(),
             choice.target?.ref ?? undefined,
+            disposition,
           );
-          runtime.onActionFinished(id, ok, detail, directiveRevision);
+          runtime.onActionFinished(id, ok, detail, directiveRevision, disposition);
         },
       },
     );

@@ -621,12 +621,17 @@ export async function executeBlueprintAdvance(
         .map(([mat, qty]) => `${mat} (have ${Math.max(0, available(mat))}/${qty})`)
         .join(", ")
     : "";
+  const scaffoldRemainder =
+    finalProgress && finalProgress.placed === finalProgress.total && finalProgress.scaffoldCount > 0
+      ? `All ${finalProgress.placed}/${finalProgress.total} blueprint blocks on ${active.name} are placed, but ${finalProgress.scaffoldCount} temporary scaffold(s) could not be reached for cleanup.`
+      : "";
   return {
     ok: false,
     summary:
       lastBlocker ||
       (missingList
         ? `Cannot advance ${active.name} (${progressStr}): missing ${missingList}.`
-        : `No reachable blueprint action available on ${active.name} (${progressStr}).`),
+        : scaffoldRemainder ||
+          `No reachable blueprint action available on ${active.name} (${progressStr}).`),
   };
 }

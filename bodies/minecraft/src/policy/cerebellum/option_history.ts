@@ -14,7 +14,11 @@
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
-import { isSurvivalOptionId, type BlueprintProgress } from "../../shared/actions.js";
+import {
+  isSurvivalOptionId,
+  type ActionOutcomeDisposition,
+  type BlueprintProgress,
+} from "../../shared/actions.js";
 
 export { isSurvivalOptionId };
 
@@ -24,6 +28,7 @@ export interface ActionOutcomeRecord {
   detail: string;
   directiveRevision: number;
   timestampMs: number;
+  disposition?: ActionOutcomeDisposition;
 }
 
 interface FailureTracker {
@@ -133,6 +138,20 @@ export class OptionHistory {
     return this.stallNotice.summary;
   }
 
+  /**
+   * Returns the active stall notice only if it has NOT already been pushed to the Brain via
+   * `takeStallAlert` / `activity_stalled` for the current observed state — preventing duplicate
+   * `activity_stalled` + `topics.stalled` wakeups for the exact same stall.
+   */
+  getUnreportedStallNotice(directiveRevision: number, nowMs = unixNowMs()): string | undefined {
+    const active = this.getActiveStallNotice(directiveRevision, nowMs);
+    if (!active) return undefined;
+    if (this.lastProgressDigest && this.reportedDigest === this.lastProgressDigest) {
+      return undefined;
+    }
+    return active;
+  }
+
   recordSocialEmote(nowMs = unixNowMs()): void {
     this.lastSocialEmoteAtMs = nowMs;
   }
@@ -216,15 +235,25 @@ export class OptionHistory {
     directiveRevision = 0,
     nowMs = unixNowMs(),
     targetRef?: string,
+    disposition?: ActionOutcomeDisposition,
   ): void {
-    this.recentOutcomes.push({ optionId, ok, detail, directiveRevision, timestampMs: nowMs });
+    const resolvedDisposition: ActionOutcomeDisposition = disposition ?? (ok ? "ok" : "blocked");
+    this.recentOutcomes.push({
+      optionId,
+      ok,
+      detail,
+      directiveRevision,
+      timestampMs: nowMs,
+      disposition: resolvedDisposition,
+    });
     if (this.recentOutcomes.length > MAX_RECENT_OUTCOMES) {
       this.recentOutcomes.splice(0, this.recentOutcomes.length - MAX_RECENT_OUTCOMES);
     }
 
     if (ok || isSurvivalOptionId(optionId)) {
       this.optionFailures.delete(optionId);
-      if (ok && !isSurvivalOptionId(optionId) && this.lastProgressDigest) {
+      const isSocialGesture = optionId === "wave" || optionId === "nod";
+      if (ok && !isSurvivalOptionId(optionId) && !isSocialGesture && this.lastProgressDigest) {
         this.okProgressLog.push({
           optionId,
           digest: this.lastProgressDigest,
@@ -250,7 +279,7 @@ export class OptionHistory {
             }
             const summaryIds = [...distinctIds].join(" / ");
             this.stallNotice = {
-              summary: `Autonomous actions repeated ${NO_PROGRESS_LOOP_THRESHOLD} times without measurable progress (${summaryIds}). Reassess the approach, inspect surroundings, or use a blueprint for structured excavation or building.`,
+              summary: `Autonomous actions repeated ${NO_PROGRESS_LOOP_THRESHOLD} times without measurable progress (${summaryIds}). Reassess the approach or inspect surroundings.`,
               directiveRevision,
               expiresAtMs: nowMs + NO_PROGRESS_TABU_DURATION_MS,
             };
@@ -260,8 +289,8 @@ export class OptionHistory {
       }
       return;
     }
-    // Never slap a 20s failure tabu on a build/mine run interrupted by combat damage or urgent survival.
-    if (detail.toLowerCase().includes("interrupted")) {
+    // Benign outcomes (already satisfied, target naturally gone, clean interruption) are not failures.
+    if (resolvedDisposition === "benign" || detail.toLowerCase().includes("interrupted")) {
       return;
     }
 
@@ -275,8 +304,11 @@ export class OptionHistory {
       ? EXPLORE_BLOCKED_TABU_DURATION_MS
       : FAILURE_TABU_DURATION_MS;
     if (consecutiveFailures >= 2 && directiveRevision > 0) {
+      const compactReason = detail.trim().slice(0, 140);
       this.stallNotice = {
-        summary: `Repeated failure of ${optionId}. Check recent outcomes, surroundings and available resources before retrying.`,
+        summary: compactReason
+          ? `Repeated failure of ${optionId} (${compactReason}). Check recent outcomes, surroundings and available resources before retrying.`
+          : `Repeated failure of ${optionId}. Check recent outcomes, surroundings and available resources before retrying.`,
         directiveRevision,
         expiresAtMs: nowMs + tabuDurationMs,
       };

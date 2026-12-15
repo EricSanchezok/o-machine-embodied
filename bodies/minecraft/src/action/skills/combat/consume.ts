@@ -110,7 +110,7 @@ export async function consumeSurvivalItem(
   },
 ): Promise<BlockActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
-    return { ok: false, summary: "Consume cancelled." };
+    return { ok: false, summary: "Consume cancelled.", disposition: "benign" };
   }
   const carried = readCarriedItems(bot);
   const item = carried.find((i) => i.name === itemName);
@@ -119,7 +119,11 @@ export async function consumeSurvivalItem(
   }
   const canAlwaysConsume = ALWAYS_CONSUMABLE_ITEMS.has(itemName);
   if (!canAlwaysConsume && isEdibleItem(bot, itemName) && (bot.food ?? 20) >= 20) {
-    return { ok: false, summary: `Hunger is full (20/20); cannot eat ${itemName}.` };
+    return {
+      ok: false,
+      summary: `Hunger is full (20/20); cannot eat ${itemName}.`,
+      disposition: "benign",
+    };
   }
 
   // Combat safety pre-step: if an active hostile is pressing close (<= 4.5m) OR an archer has

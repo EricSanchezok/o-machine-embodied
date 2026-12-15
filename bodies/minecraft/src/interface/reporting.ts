@@ -127,13 +127,16 @@ export class BodyReporter {
     }, delayMs);
   }
 
-  reportStall(): void {
+  reportStall(detail?: string): void {
+    const body = detail?.trim()
+      ? `${detail.trim()} The companion is still active.`
+      : "An assigned action repeatedly failed or made no measurable progress. Review recent outcomes and current conditions. The companion is still active.";
     this.emitEventSafely({
       event_kind: "alert",
       code: "activity_stalled",
       urgency: "normal",
       halt_cerebellum: false,
-      summary: "An assigned action repeatedly failed or made no measurable progress. Review recent outcomes and current conditions. The companion is still active.",
+      summary: body,
     });
   }
 
