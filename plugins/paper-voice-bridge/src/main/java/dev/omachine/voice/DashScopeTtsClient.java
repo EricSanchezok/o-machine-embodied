@@ -65,6 +65,7 @@ public final class DashScopeTtsClient {
         String model,
         String voice,
         String languageType,
+        double speechRate,
         String text,
         AtomicBoolean cancelled,
         Consumer<byte[]> pcmChunkSink
@@ -73,7 +74,7 @@ public final class DashScopeTtsClient {
             throw new TtsException("TTS API key environment variable is empty.", 0);
         }
         long startedNs = System.nanoTime();
-        String body = buildRequestJson(model, text, voice, languageType);
+        String body = buildRequestJson(model, text, voice, languageType, speechRate);
         HttpRequest request = HttpRequest.newBuilder()
             .uri(URI.create(endpoint))
             .timeout(requestTimeout)
@@ -157,13 +158,28 @@ public final class DashScopeTtsClient {
         }
     }
 
-    static String buildRequestJson(String model, String text, String voice, String languageType) {
+    static String buildRequestJson(
+        String model,
+        String text,
+        String voice,
+        String languageType,
+        double speechRate
+    ) {
         String resolvedLang = (languageType == null || languageType.isBlank()) ? "Auto" : languageType;
-        return "{\"model\":\"" + escapeJson(model)
-            + "\",\"input\":{\"text\":\"" + escapeJson(text)
-            + "\",\"voice\":\"" + escapeJson(voice)
-            + "\",\"language_type\":\"" + escapeJson(resolvedLang)
-            + "\"}}";
+        double clampedRate = VoiceConfig.clampSpeechRate(speechRate);
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("{\"model\":\"").append(escapeJson(model))
+            .append("\",\"input\":{\"text\":\"").append(escapeJson(text))
+            .append("\",\"voice\":\"").append(escapeJson(voice))
+            .append("\",\"language_type\":\"").append(escapeJson(resolvedLang))
+            .append("\"}");
+        if (Math.abs(clampedRate - VoiceConfig.DEFAULT_SPEECH_RATE) >= 0.005) {
+            sb.append(",\"parameters\":{\"speech_rate\":")
+                .append(VoiceConfig.formatSpeechRate(clampedRate))
+                .append('}');
+        }
+        sb.append('}');
+        return sb.toString();
     }
 
     /** Extracts {@code output.audio.data} string from a DashScope SSE JSON frame without external libs. */

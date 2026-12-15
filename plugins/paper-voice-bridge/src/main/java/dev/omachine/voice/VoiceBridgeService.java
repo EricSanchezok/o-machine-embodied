@@ -58,6 +58,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
     public static final String PLUGIN_ID = "om_voice_bridge";
     public static final String VOLUME_CATEGORY_ID = "omachine_ai";
     private static final short[] END_OF_STREAM = new short[0];
+    private static final short[] SILENT_FRAME = new short[Pcm24kTo48kResampler.SVC_FRAME_SAMPLES];
     private static final long FRAME_DURATION_NS = 20_000_000L; // 20 ms
 
     private record SpokenUtterance(
@@ -65,6 +66,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         UUID speakerUuid,
         String speakerName,
         String voice,
+        double speechRate,
         String text,
         UUID privateTargetUuid,
         boolean forceStaticOnly,
@@ -183,6 +185,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             speaker.getUniqueId(),
             speaker.getName(),
             spec.voice(),
+            spec.speechRate(),
             clean,
             null,
             false,
@@ -212,6 +215,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             speaker.getUniqueId(),
             speaker.getName(),
             spec.voice(),
+            spec.speechRate(),
             clean,
             recipient.getUniqueId(),
             false,
@@ -220,7 +224,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
     }
 
     /** Plays a short personal voice preview exclusively in {@code viewer}'s ears. */
-    public void enqueuePersonalPreview(Player viewer, String voiceId, String sampleText) {
+    public void enqueuePersonalPreview(Player viewer, String voiceId, double speechRate, String sampleText) {
         VoiceConfig.Snapshot snap = config.snapshot();
         if (snap.resolveApiKey().isEmpty() || !isVoicechatReady()) {
             return;
@@ -232,6 +236,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             viewer.getUniqueId(),
             viewer.getName(),
             voiceId,
+            VoiceConfig.clampSpeechRate(speechRate),
             sampleText,
             viewer.getUniqueId(),
             true,
@@ -383,6 +388,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
                     snap.model(),
                     utterance.voice(),
                     snap.languageType(),
+                    utterance.speechRate(),
                     utterance.text(),
                     playback.cancelled,
                     chunk -> {
@@ -432,38 +438,20 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             Set<UUID> flushedRadio = ConcurrentHashMap.newKeySet();
             float radioGain = utterance.forceStaticOnly() ? 1.0f : snap.radioGain();
 
+            // Prime client Opus decoder, OpenAL source, and Sound Physics raytracer with 20 ms silence.
+            encodeAndSendFrame(SILENT_FRAME, routing, nearEncoder, radioEncoder, radioGain, playback, flushedRadio);
+            nextSendNs = paceNextFrame(nextSendNs);
+
             while (frame != null && frame.length > 0 && !playback.cancelled.get() && !shuttingDown.get()) {
-                // Encode once per active tier and fan out cleanly.
-                if (routing.nearChannel() != null && nearEncoder != null) {
-                    byte[] opusNear = nearEncoder.encode(frame);
-                    routing.nearChannel().send(opusNear);
-                }
-                if (!routing.radioChannels().isEmpty() && radioEncoder != null) {
-                    short[] radioPcm = Pcm24kTo48kResampler.scaleGain(frame, radioGain);
-                    byte[] opusRadio = radioEncoder.encode(radioPcm);
-                    for (Map.Entry<UUID, StaticAudioChannel> entry : routing.radioChannels().entrySet()) {
-                        UUID listenerId = entry.getKey();
-                        StaticAudioChannel ch = entry.getValue();
-                        if (playback.skippedListeners.contains(listenerId) || config.snapshot().isMuted(listenerId)) {
-                            if (flushedRadio.add(listenerId)) {
-                                ch.flush();
-                            }
-                            continue;
-                        }
-                        ch.send(opusRadio);
-                    }
-                }
-
-                nextSendNs += FRAME_DURATION_NS;
-                long sleepNs = nextSendNs - System.nanoTime();
-                if (sleepNs > 0) {
-                    LockSupport.parkNanos(sleepNs);
-                } else if (sleepNs < -200_000_000L) {
-                    // Re-anchor monotonic clock after any transient GC/network stall.
-                    nextSendNs = System.nanoTime();
-                }
-
+                encodeAndSendFrame(frame, routing, nearEncoder, radioEncoder, radioGain, playback, flushedRadio);
+                nextSendNs = paceNextFrame(nextSendNs);
                 frame = frameQueue.poll(3, TimeUnit.SECONDS);
+            }
+
+            // Send 20 ms trailing silence before channel flush so Opus/OpenAL settles cleanly at zero.
+            if (!shuttingDown.get()) {
+                encodeAndSendFrame(SILENT_FRAME, routing, nearEncoder, radioEncoder, radioGain, playback, flushedRadio);
+                paceNextFrame(nextSendNs);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -499,6 +487,48 @@ public final class VoiceBridgeService implements VoicechatPlugin {
                 }
             }
         }
+    }
+
+    private void encodeAndSendFrame(
+        short[] frame,
+        RoutingSnapshot routing,
+        OpusEncoder nearEncoder,
+        OpusEncoder radioEncoder,
+        float radioGain,
+        ActivePlayback playback,
+        Set<UUID> flushedRadio
+    ) {
+        if (routing.nearChannel() != null && nearEncoder != null) {
+            byte[] opusNear = nearEncoder.encode(frame);
+            routing.nearChannel().send(opusNear);
+        }
+        if (!routing.radioChannels().isEmpty() && radioEncoder != null) {
+            short[] radioPcm = Pcm24kTo48kResampler.scaleGain(frame, radioGain);
+            byte[] opusRadio = radioEncoder.encode(radioPcm);
+            for (Map.Entry<UUID, StaticAudioChannel> entry : routing.radioChannels().entrySet()) {
+                UUID listenerId = entry.getKey();
+                StaticAudioChannel ch = entry.getValue();
+                if (playback.skippedListeners.contains(listenerId) || config.snapshot().isMuted(listenerId)) {
+                    if (flushedRadio.add(listenerId)) {
+                        ch.flush();
+                    }
+                    continue;
+                }
+                ch.send(opusRadio);
+            }
+        }
+    }
+
+    private static long paceNextFrame(long currentTargetNs) {
+        long nextSendNs = currentTargetNs + FRAME_DURATION_NS;
+        long sleepNs = nextSendNs - System.nanoTime();
+        if (sleepNs > 0) {
+            LockSupport.parkNanos(sleepNs);
+        } else if (sleepNs < -200_000_000L) {
+            // Re-anchor monotonic clock after any transient GC/network stall.
+            nextSendNs = System.nanoTime();
+        }
+        return nextSendNs;
     }
 
     private RoutingSnapshot buildRoutingChannels(
@@ -672,7 +702,10 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         List<String> enabledSpeakers = new ArrayList<>();
         for (VoiceConfig.SpeakerSpec sp : snap.speakersByLowerName().values()) {
             if (sp.enabled()) {
-                enabledSpeakers.add(sp.canonicalName() + "→" + VoiceCatalog.describe(sp.voice()));
+                enabledSpeakers.add(
+                    sp.canonicalName() + "→" + VoiceCatalog.describe(sp.voice())
+                        + "@" + VoiceConfig.formatSpeechRate(sp.speechRate()) + "x"
+                );
             }
         }
         return String.format(

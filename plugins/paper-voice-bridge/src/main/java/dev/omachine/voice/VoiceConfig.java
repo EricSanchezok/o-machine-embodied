@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,7 +23,12 @@ import org.bukkit.plugin.java.JavaPlugin;
  * {@code config.yml} so world backups can never leak credentials.
  */
 public final class VoiceConfig {
-    public record SpeakerSpec(String canonicalName, boolean enabled, String voice) {
+    public static final double MIN_SPEECH_RATE = 0.5;
+    public static final double MAX_SPEECH_RATE = 2.0;
+    public static final double DEFAULT_SPEECH_RATE = 1.0;
+    public static final double DEFAULT_EMILY_SPEECH_RATE = 1.15;
+
+    public record SpeakerSpec(String canonicalName, boolean enabled, String voice, double speechRate) {
     }
 
     public record Snapshot(
@@ -129,11 +135,12 @@ public final class VoiceConfig {
                 boolean enabled = sub.getBoolean("enabled", false);
                 String rawVoice = sub.getString("voice", DEFAULT_VOICE);
                 String voice = VoiceCatalog.resolveVoiceId(rawVoice).orElse(DEFAULT_VOICE);
-                speakers.put(key.toLowerCase(Locale.ROOT), new SpeakerSpec(key, enabled, voice));
+                double speechRate = clampSpeechRate(sub.getDouble("speech_rate", DEFAULT_SPEECH_RATE));
+                speakers.put(key.toLowerCase(Locale.ROOT), new SpeakerSpec(key, enabled, voice, speechRate));
             }
         }
         if (speakers.isEmpty()) {
-            speakers.put("emily", new SpeakerSpec("Emily", true, DEFAULT_VOICE));
+            speakers.put("emily", new SpeakerSpec("Emily", true, DEFAULT_VOICE, DEFAULT_EMILY_SPEECH_RATE));
         }
 
         Set<UUID> muted = parseUuidList(cfg.getStringList("listeners.muted"));
@@ -159,13 +166,31 @@ public final class VoiceConfig {
         ));
     }
 
-    public synchronized SpeakerSpec setSpeakerVoice(String playerName, String voiceId) {
+    public synchronized SpeakerSpec setSpeakerVoice(String playerName, String voiceId, Double optionalSpeechRate) {
         Snapshot cur = ref.get();
         String lower = playerName.trim().toLowerCase(Locale.ROOT);
         SpeakerSpec existing = cur.speakersByLowerName().get(lower);
         String canonical = existing != null ? existing.canonicalName() : playerName.trim();
         boolean enabled = existing != null ? existing.enabled() : true;
-        SpeakerSpec updated = new SpeakerSpec(canonical, enabled, voiceId);
+        double speechRate = optionalSpeechRate != null
+            ? clampSpeechRate(optionalSpeechRate)
+            : (existing != null ? existing.speechRate() : DEFAULT_SPEECH_RATE);
+        SpeakerSpec updated = new SpeakerSpec(canonical, enabled, voiceId, speechRate);
+
+        Map<String, SpeakerSpec> nextMap = new LinkedHashMap<>(cur.speakersByLowerName());
+        nextMap.put(lower, updated);
+        updateSnapshotAndPersist(cur, nextMap, cur.mutedListeners(), cur.radioDisabledListeners());
+        return updated;
+    }
+
+    public synchronized SpeakerSpec setSpeakerSpeechRate(String playerName, double speechRate) {
+        Snapshot cur = ref.get();
+        String lower = playerName.trim().toLowerCase(Locale.ROOT);
+        SpeakerSpec existing = cur.speakersByLowerName().get(lower);
+        String canonical = existing != null ? existing.canonicalName() : playerName.trim();
+        boolean enabled = existing != null ? existing.enabled() : true;
+        String voice = existing != null ? existing.voice() : DEFAULT_VOICE;
+        SpeakerSpec updated = new SpeakerSpec(canonical, enabled, voice, clampSpeechRate(speechRate));
 
         Map<String, SpeakerSpec> nextMap = new LinkedHashMap<>(cur.speakersByLowerName());
         nextMap.put(lower, updated);
@@ -179,7 +204,8 @@ public final class VoiceConfig {
         SpeakerSpec existing = cur.speakersByLowerName().get(lower);
         String canonical = existing != null ? existing.canonicalName() : playerName.trim();
         String voice = existing != null ? existing.voice() : DEFAULT_VOICE;
-        SpeakerSpec updated = new SpeakerSpec(canonical, enabled, voice);
+        double speechRate = existing != null ? existing.speechRate() : DEFAULT_SPEECH_RATE;
+        SpeakerSpec updated = new SpeakerSpec(canonical, enabled, voice, speechRate);
 
         Map<String, SpeakerSpec> nextMap = new LinkedHashMap<>(cur.speakersByLowerName());
         nextMap.put(lower, updated);
@@ -248,6 +274,7 @@ public final class VoiceConfig {
             String base = "speakers." + spec.canonicalName();
             cfg.set(base + ".enabled", spec.enabled());
             cfg.set(base + ".voice", spec.voice());
+            cfg.set(base + ".speech_rate", spec.speechRate());
         }
         cfg.set("listeners.muted", toSortedUuidStrings(muted));
         cfg.set("listeners.radio_disabled", toSortedUuidStrings(radioDisabled));
@@ -281,10 +308,49 @@ public final class VoiceConfig {
         return list;
     }
 
+    /** Clamps and rounds speech rate safely into DashScope's native [0.5, 2.0] range. */
+    public static double clampSpeechRate(double rate) {
+        if (!Double.isFinite(rate)) {
+            return DEFAULT_SPEECH_RATE;
+        }
+        double clamped = Math.max(MIN_SPEECH_RATE, Math.min(MAX_SPEECH_RATE, rate));
+        return Math.round(clamped * 100.0) / 100.0;
+    }
+
+    /** Strictly parses a user-supplied speech rate in [0.5, 2.0] (accepts optional trailing 'x'). */
+    public static OptionalDouble parseSpeechRate(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return OptionalDouble.empty();
+        }
+        String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        if (normalized.endsWith("x")) {
+            normalized = normalized.substring(0, normalized.length() - 1).trim();
+        }
+        try {
+            double parsed = Double.parseDouble(normalized);
+            if (!Double.isFinite(parsed) || parsed < MIN_SPEECH_RATE || parsed > MAX_SPEECH_RATE) {
+                return OptionalDouble.empty();
+            }
+            return OptionalDouble.of(Math.round(parsed * 100.0) / 100.0);
+        } catch (NumberFormatException e) {
+            return OptionalDouble.empty();
+        }
+    }
+
+    /** Formats a speech rate cleanly with at most two decimal places (e.g. {@code 1.0}, {@code 1.15}). */
+    public static String formatSpeechRate(double rate) {
+        double normalized = clampSpeechRate(rate);
+        long hundredths = Math.round(normalized * 100.0);
+        if (hundredths % 10 == 0) {
+            return String.format(Locale.ROOT, "%.1f", normalized);
+        }
+        return String.format(Locale.ROOT, "%.2f", normalized);
+    }
+
     /** Pure helper for unit tests verifying speaker lookup without Bukkit runtime. */
     static Map<String, SpeakerSpec> defaultSpeakersMap() {
         Map<String, SpeakerSpec> map = new HashMap<>();
-        map.put("emily", new SpeakerSpec("Emily", true, DEFAULT_VOICE));
+        map.put("emily", new SpeakerSpec("Emily", true, DEFAULT_VOICE, DEFAULT_EMILY_SPEECH_RATE));
         return map;
     }
 }

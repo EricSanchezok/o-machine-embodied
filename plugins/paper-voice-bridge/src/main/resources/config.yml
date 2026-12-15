@@ -27,12 +27,14 @@ audio:
   # Per-player cooldown for `/om-voice preview <voice>`.
   preview_cooldown_seconds: 5
 
-# Enabled speakers and their assigned DashScope voice parameter.
-# Manage live in-game via OP commands: `/om-voice set <name> <voice>`, `/om-voice enable|disable <name>`.
+# Enabled speakers and their assigned DashScope voice & speech_rate (0.5 - 2.0).
+# Manage live in-game via OP commands:
+#   `/om-voice set <name> <voice> [rate]`, `/om-voice rate <name> <0.5~2.0>`, `/om-voice enable|disable <name>`.
 speakers:
   Emily:
     enabled: true
     voice: "Maia"
+    speech_rate: 1.15
 
 # Per-player listener preferences managed automatically via `/om-voice mute` and `/om-voice radio`.
 listeners:

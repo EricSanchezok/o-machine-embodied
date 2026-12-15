@@ -10,7 +10,7 @@ author: O-Machine
 commands:
   om-voice:
     description: Manage personal voice settings, preview voices, or configure bot speakers
-    usage: /om-voice <voices|preview|mute|radio|stop|status|set|enable|disable|test|reload>
+    usage: /om-voice <voices|preview|mute|radio|stop|status|set|rate|enable|disable|test|reload>
     permission: om.voice.self
 
 permissions:

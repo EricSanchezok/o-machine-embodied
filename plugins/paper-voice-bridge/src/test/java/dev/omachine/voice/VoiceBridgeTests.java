@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -42,19 +43,16 @@ class VoiceBridgeTests {
     void resamplerUpsamples24kTo48kLinearlyAcrossOddByteChunks() {
         // 4 samples @ 24 kHz: [0, 1000, 2000, 0] -> expected 8 samples @ 48 kHz: [0, 500, 1000, 1500, 2000, 1000, 0, 0]
         short[] input = new short[] {0, 1000, 2000, 0};
-        byte[] leBytes = new byte[input.length * 2];
-        for (int i = 0; i < input.length; i++) {
-            leBytes[i * 2] = (byte) (input[i] & 0xFF);
-            leBytes[i * 2 + 1] = (byte) ((input[i] >> 8) & 0xFF);
-        }
+        byte[] leBytes = toLeBytes(input);
 
-        Pcm24kTo48kResampler resampler = new Pcm24kTo48kResampler();
+        Pcm24kTo48kResampler resampler = new Pcm24kTo48kResampler(0);
         List<short[]> frames = new ArrayList<>();
         // Deliberately split on an odd byte boundary (3 bytes + 5 bytes).
         resampler.feed24kPcmLe(leBytes, 0, 3, frames::add);
         resampler.feed24kPcmLe(leBytes, 3, 5, frames::add);
         resampler.finish(frames::add);
 
+        assertFalse(resampler.wasWavHeaderStripped());
         assertEquals(8L, resampler.getOutputSampleCount());
         assertEquals(1, frames.size());
         assertEquals(Pcm24kTo48kResampler.SVC_FRAME_SAMPLES, frames.get(0).length);
@@ -73,6 +71,89 @@ class VoiceBridgeTests {
     }
 
     @Test
+    void resamplerStripsWavHeaderAcrossArbitrarySplitsAndExtraSubchunks() {
+        // Reproduce DashScope streaming RIFF header (with 0x7FFF max-scale bytes) plus an extra LIST metadata subchunk.
+        ByteArrayOutputStream wav = new ByteArrayOutputStream();
+        wav.writeBytes(new byte[] {'R', 'I', 'F', 'F', (byte) 0xBF, (byte) 0xFF, (byte) 0xFF, 0x7F});
+        wav.writeBytes(new byte[] {'W', 'A', 'V', 'E'});
+        // fmt  subchunk (16 bytes)
+        wav.writeBytes(new byte[] {'f', 'm', 't', ' ', 16, 0, 0, 0});
+        wav.writeBytes(new byte[] {1, 0, 1, 0, (byte) 0xC0, 0x5D, 0, 0, (byte) 0x80, (byte) 0xBB, 0, 0, 2, 0, 16, 0});
+        // Odd-sized JUNK metadata subchunk (3 bytes + 1 byte RIFF word-alignment pad)
+        wav.writeBytes(new byte[] {'J', 'U', 'N', 'K', 3, 0, 0, 0, 0x7F, 0x7F, 0x7F, 0});
+        // data subchunk header with DashScope streaming sentinel size 0x7FFFFF9B
+        wav.writeBytes(new byte[] {'d', 'a', 't', 'a', (byte) 0x9B, (byte) 0xFF, (byte) 0xFF, 0x7F});
+
+        short[] pcm24k = new short[] {-2, -3, -3, -2, 100, 200, 300, 400};
+        wav.writeBytes(toLeBytes(pcm24k));
+        byte[] all = wav.toByteArray();
+
+        // Disable fade to assert exact PCM values after stripping the WAV header across awkward split boundaries.
+        Pcm24kTo48kResampler resampler = new Pcm24kTo48kResampler(0);
+        List<short[]> frames = new ArrayList<>();
+        int[] splits = new int[] {2, 11, 19, 17, all.length};
+        int pos = 0;
+        for (int len : splits) {
+            if (pos >= all.length) {
+                break;
+            }
+            int take = Math.min(len, all.length - pos);
+            resampler.feed24kPcmLe(all, pos, take, frames::add);
+            pos += take;
+        }
+        resampler.finish(frames::add);
+
+        assertTrue(resampler.wasWavHeaderStripped());
+        assertEquals(pcm24k.length * 2L, resampler.getOutputSampleCount());
+        assertEquals(1, frames.size());
+
+        short[] out = frames.get(0);
+        int peak = 0;
+        for (int i = 0; i < pcm24k.length * 2; i++) {
+            peak = Math.max(peak, Math.abs(out[i]));
+        }
+        assertTrue(peak <= 400, "WAV header spike leaked into PCM output, peak=" + peak);
+        assertEquals(-2, out[0]);
+        assertEquals(400, out[pcm24k.length * 2 - 1]);
+    }
+
+    @Test
+    void resamplerAppliesRaisedCosineFadeInAndFadeOutWithoutClicks() {
+        // Feed 1500 samples @ 24 kHz (= 3000 samples @ 48 kHz = 62.5 ms) of constant +10000 amplitude
+        // to simulate worst-case non-zero start and abrupt high-speed tail truncation.
+        short[] dc = new short[1500];
+        java.util.Arrays.fill(dc, (short) 10_000);
+
+        Pcm24kTo48kResampler resampler = new Pcm24kTo48kResampler();
+        List<short[]> frames = new ArrayList<>();
+        resampler.feed24kPcmLe(toLeBytes(dc), frames::add);
+        resampler.finish(frames::add);
+
+        assertEquals(3000L, resampler.getOutputSampleCount());
+        assertEquals(4, frames.size()); // 3000 samples -> 3 full frames + 120 trailing samples
+
+        short[] flat = new short[3000];
+        for (int i = 0; i < 3000; i++) {
+            flat[i] = frames.get(i / 960)[i % 960];
+        }
+
+        // Head fade-in: starts strictly at 0, rises monotonically to full amplitude by sample 720.
+        assertEquals(0, flat[0]);
+        assertTrue(flat[360] > 4800 && flat[360] < 5200, "Midpoint fade-in expected ~5000, got " + flat[360]);
+        assertEquals(10_000, flat[720]);
+        assertEquals(10_000, flat[1500]);
+
+        // Tail fade-out: stays full amplitude before 3000 - 720 = 2280, then decays smoothly to exact 0.
+        assertEquals(10_000, flat[2279]);
+        assertTrue(flat[2640] > 4800 && flat[2640] < 5200, "Midpoint fade-out expected ~5000, got " + flat[2640]);
+        assertTrue(flat[2950] > 50 && flat[2950] < 200, "Near-end sample (~1ms left) expected ~119, got " + flat[2950]);
+        assertTrue(flat[2998] >= 0 && flat[2998] < 20, "Penultimate sample should approach 0, got " + flat[2998]);
+        assertEquals(0, flat[2999]);
+        // Zero-padded tail after sample 3000 remains silent.
+        assertEquals(0, frames.get(3)[120]);
+    }
+
+    @Test
     void voiceCatalogResolvesMaiaAndChineseAliasAndDefaultEmilyConfig() {
         assertEquals("Maia", VoiceCatalog.resolveVoiceId("Maia").orElseThrow());
         assertEquals("Maia", VoiceCatalog.resolveVoiceId("maia").orElseThrow());
@@ -85,6 +166,31 @@ class VoiceBridgeTests {
         VoiceConfig.SpeakerSpec emily = VoiceConfig.defaultSpeakersMap().get("emily");
         assertTrue(emily.enabled());
         assertEquals("Maia", emily.voice());
+        assertEquals(1.15, emily.speechRate(), 0.0001);
+    }
+
+    @Test
+    void speechRateParsingClampingAndFormattingRespectDashScopeBounds() {
+        assertEquals(1.15, VoiceConfig.parseSpeechRate("1.15").orElseThrow(), 0.0001);
+        assertEquals(1.2, VoiceConfig.parseSpeechRate("1.2x").orElseThrow(), 0.0001);
+        assertEquals(0.5, VoiceConfig.parseSpeechRate("0.5").orElseThrow(), 0.0001);
+        assertEquals(2.0, VoiceConfig.parseSpeechRate("2.0").orElseThrow(), 0.0001);
+        assertTrue(VoiceConfig.parseSpeechRate("0.49").isEmpty());
+        assertTrue(VoiceConfig.parseSpeechRate("2.01").isEmpty());
+        assertTrue(VoiceConfig.parseSpeechRate("fast").isEmpty());
+
+        assertEquals(0.5, VoiceConfig.clampSpeechRate(0.1), 0.0001);
+        assertEquals(2.0, VoiceConfig.clampSpeechRate(9.9), 0.0001);
+        assertEquals(1.0, VoiceConfig.clampSpeechRate(Double.NaN), 0.0001);
+        assertEquals("1.0", VoiceConfig.formatSpeechRate(1.0));
+        assertEquals("1.15", VoiceConfig.formatSpeechRate(1.1500001));
+        assertEquals("1.2", VoiceConfig.formatSpeechRate(1.20));
+
+        String defaultJson = DashScopeTtsClient.buildRequestJson("qwen3-tts-flash", "你好", "Maia", "Auto", 1.0);
+        assertFalse(defaultJson.contains("speech_rate"), "Default 1.0 should omit redundant parameters: " + defaultJson);
+
+        String fastJson = DashScopeTtsClient.buildRequestJson("qwen3-tts-flash", "你好", "Maia", "Auto", 1.15);
+        assertTrue(fastJson.contains("\"parameters\":{\"speech_rate\":1.15}"), "Expected speech_rate in: " + fastJson);
     }
 
     @Test
@@ -137,6 +243,7 @@ class VoiceBridgeTests {
                 "qwen3-tts-flash",
                 "Maia",
                 "Auto",
+                1.15,
                 "你好四月",
                 new AtomicBoolean(false),
                 received::add
@@ -146,6 +253,7 @@ class VoiceBridgeTests {
             assertEquals("enable", seenSse.get());
             assertTrue(seenBody.get().contains("\"voice\":\"Maia\""));
             assertTrue(seenBody.get().contains("\"model\":\"qwen3-tts-flash\""));
+            assertTrue(seenBody.get().contains("\"speech_rate\":1.15"));
             assertEquals(2, stats.chunks());
             assertEquals(chunk1.length + chunk2.length, stats.pcmBytes());
             assertEquals(2, received.size());
@@ -158,6 +266,7 @@ class VoiceBridgeTests {
                     "qwen3-tts-flash",
                     "Maia",
                     "Auto",
+                    1.0,
                     "test",
                     new AtomicBoolean(false),
                     c -> {}
@@ -169,5 +278,14 @@ class VoiceBridgeTests {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static byte[] toLeBytes(short[] samples) {
+        byte[] out = new byte[samples.length * 2];
+        for (int i = 0; i < samples.length; i++) {
+            out[i * 2] = (byte) (samples[i] & 0xFF);
+            out[i * 2 + 1] = (byte) ((samples[i] >> 8) & 0xFF);
+        }
+        return out;
     }
 }

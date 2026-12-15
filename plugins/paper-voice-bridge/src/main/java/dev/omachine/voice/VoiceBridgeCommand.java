@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.kyori.adventure.text.Component;
@@ -21,7 +22,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  * <ul>
  *   <li>{@code om.voice.self} (default true): {@code voices}, {@code preview}, {@code mute},
  *       {@code radio}, {@code stop}, {@code status}.</li>
- *   <li>{@code om.voice.admin} (default op): {@code set}, {@code enable}, {@code disable},
+ *   <li>{@code om.voice.admin} (default op): {@code set}, {@code rate}, {@code enable}, {@code disable},
  *       {@code test}, {@code reload}, {@code stop all}.</li>
  * </ul>
  */
@@ -34,7 +35,8 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
     private static final TextColor ERR = TextColor.color(0xE88282);
 
     private static final List<String> SELF_SUBS = List.of("voices", "preview", "mute", "radio", "stop", "status");
-    private static final List<String> ADMIN_SUBS = List.of("set", "enable", "disable", "test", "reload");
+    private static final List<String> ADMIN_SUBS = List.of("set", "rate", "enable", "disable", "test", "reload");
+    private static final List<String> SUGGESTED_RATES = List.of("0.8", "0.9", "1.0", "1.1", "1.15", "1.2", "1.3", "1.5");
 
     private final JavaPlugin plugin;
     private final VoiceConfig config;
@@ -69,6 +71,7 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
             case "stop" -> handleStop(sender, args);
             case "status" -> handleStatus(sender);
             case "set" -> handleSet(sender, args);
+            case "rate" -> handleRate(sender, args);
             case "enable" -> handleToggleSpeaker(sender, args, true);
             case "disable" -> handleToggleSpeaker(sender, args, false);
             case "test" -> handleTest(sender, args);
@@ -95,13 +98,22 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
             return;
         }
         if (args.length < 2) {
-            sender.sendMessage(prefix().append(Component.text("用法：/om-voice preview <音色ID或中文名>（如 Maia / 四月）", WARN)));
+            sender.sendMessage(prefix().append(Component.text("用法：/om-voice preview <音色ID或中文名> [语速 0.5~2.0]（如 Maia 1.15）", WARN)));
             return;
         }
         Optional<String> voiceOpt = VoiceCatalog.resolveVoiceId(args[1]);
         if (voiceOpt.isEmpty()) {
             sender.sendMessage(prefix().append(Component.text("无效音色名：" + args[1] + "，输入 /om-voice voices 查看列表。", ERR)));
             return;
+        }
+        double speechRate = VoiceConfig.DEFAULT_SPEECH_RATE;
+        if (args.length >= 3) {
+            OptionalDouble parsedRate = VoiceConfig.parseSpeechRate(args[2]);
+            if (parsedRate.isEmpty()) {
+                sender.sendMessage(prefix().append(Component.text("语速必须在 0.5 ~ 2.0 之间（如 1.0 / 1.15 / 1.3）。", ERR)));
+                return;
+            }
+            speechRate = parsedRate.getAsDouble();
         }
         VoiceConfig.Snapshot snap = config.snapshot();
         if (snap.resolveApiKey().isEmpty()) {
@@ -126,9 +138,10 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
 
         String voiceId = voiceOpt.get();
         String label = VoiceCatalog.describe(voiceId);
+        String rateLabel = VoiceConfig.formatSpeechRate(speechRate) + "x";
         String sample = "你好，这是" + VoiceCatalog.find(voiceId).map(VoiceCatalog.VoiceEntry::chineseName).orElse(voiceId) + "的声音，一起去冒险吧！";
-        service.enqueuePersonalPreview(player, voiceId, sample);
-        sender.sendMessage(prefix().append(Component.text("正在为你试听音色 " + label + "（仅你自己可听见）。", OK)));
+        service.enqueuePersonalPreview(player, voiceId, speechRate, sample);
+        sender.sendMessage(prefix().append(Component.text("正在为你试听音色 " + label + " @" + rateLabel + "（仅你自己可听见）。", OK)));
     }
 
     private void handleMute(CommandSender sender) {
@@ -210,7 +223,7 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
             return;
         }
         if (args.length < 3) {
-            sender.sendMessage(prefix().append(Component.text("用法：/om-voice set <角色名> <音色ID或中文名>（如 /om-voice set Emily Maia）", WARN)));
+            sender.sendMessage(prefix().append(Component.text("用法：/om-voice set <角色名> <音色ID或中文名> [语速 0.5~2.0]（如 /om-voice set Emily Maia 1.15）", WARN)));
             return;
         }
         String targetName = args[1].trim();
@@ -219,10 +232,42 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(prefix().append(Component.text("无效音色：" + args[2] + "，输入 /om-voice voices 查看列表。", ERR)));
             return;
         }
-        VoiceConfig.SpeakerSpec updated = config.setSpeakerVoice(targetName, voiceOpt.get());
+        Double optionalRate = null;
+        if (args.length >= 4) {
+            OptionalDouble parsedRate = VoiceConfig.parseSpeechRate(args[3]);
+            if (parsedRate.isEmpty()) {
+                sender.sendMessage(prefix().append(Component.text("语速必须在 0.5 ~ 2.0 之间（如 1.0 / 1.15 / 1.3）。", ERR)));
+                return;
+            }
+            optionalRate = parsedRate.getAsDouble();
+        }
+        VoiceConfig.SpeakerSpec updated = config.setSpeakerVoice(targetName, voiceOpt.get(), optionalRate);
         sender.sendMessage(prefix().append(Component.text(
             "已将 " + updated.canonicalName() + " 的音色设为 " + VoiceCatalog.describe(updated.voice())
+                + " @" + VoiceConfig.formatSpeechRate(updated.speechRate()) + "x"
                 + "（状态：" + (updated.enabled() ? "已启用" : "已关闭") + "）。",
+            OK
+        )));
+    }
+
+    private void handleRate(CommandSender sender, String[] args) {
+        if (!requireAdmin(sender)) {
+            return;
+        }
+        if (args.length < 3) {
+            sender.sendMessage(prefix().append(Component.text("用法：/om-voice rate <角色名> <0.5~2.0>（如 /om-voice rate Emily 1.15）", WARN)));
+            return;
+        }
+        OptionalDouble parsedRate = VoiceConfig.parseSpeechRate(args[2]);
+        if (parsedRate.isEmpty()) {
+            sender.sendMessage(prefix().append(Component.text("语速必须在 0.5 ~ 2.0 之间（如 1.0 / 1.15 / 1.3）。", ERR)));
+            return;
+        }
+        VoiceConfig.SpeakerSpec updated = config.setSpeakerSpeechRate(args[1].trim(), parsedRate.getAsDouble());
+        sender.sendMessage(prefix().append(Component.text(
+            "已将 " + updated.canonicalName() + " 的语速设为 " + VoiceConfig.formatSpeechRate(updated.speechRate()) + "x"
+                + "（音色：" + VoiceCatalog.describe(updated.voice())
+                + "，状态：" + (updated.enabled() ? "已启用" : "已关闭") + "）。",
             OK
         )));
     }
@@ -238,7 +283,8 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
         VoiceConfig.SpeakerSpec updated = config.setSpeakerEnabled(args[1].trim(), enabled);
         sender.sendMessage(prefix().append(Component.text(
             (enabled ? "已开启 " : "已关闭 ") + updated.canonicalName() + " 的 3D 语音播报（音色："
-                + VoiceCatalog.describe(updated.voice()) + "）。",
+                + VoiceCatalog.describe(updated.voice())
+                + " @" + VoiceConfig.formatSpeechRate(updated.speechRate()) + "x）。",
             enabled ? OK : WARN
         )));
     }
@@ -255,12 +301,14 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
         }
         VoiceConfig.SpeakerSpec emily = snap.findSpeaker("Emily");
         String voice = emily != null ? emily.voice() : "Maia";
+        double speechRate = emily != null ? emily.speechRate() : VoiceConfig.DEFAULT_EMILY_SPEECH_RATE;
         String sampleText = args.length >= 2
             ? String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length))
             : "你好，我是四月，三维空间语音系统已连接正常。";
 
         sender.sendMessage(prefix().append(Component.text(
-            "正在测试百炼 " + snap.model() + "（音色 " + VoiceCatalog.describe(voice) + "）...",
+            "正在测试百炼 " + snap.model() + "（音色 " + VoiceCatalog.describe(voice)
+                + " @" + VoiceConfig.formatSpeechRate(speechRate) + "x）...",
             MUTED
         )));
 
@@ -274,25 +322,28 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
                     snap.model(),
                     voice,
                     snap.languageType(),
+                    speechRate,
                     sampleText,
                     new java.util.concurrent.atomic.AtomicBoolean(false),
                     chunk -> resampler.feed24kPcmLe(chunk, f -> frameCount[0]++)
                 );
                 resampler.finish(f -> frameCount[0]++);
+                double audioSec = resampler.getOutputSampleCount() / (double) Pcm24kTo48kResampler.OUTPUT_SAMPLE_RATE;
                 String summary = String.format(
                     Locale.ROOT,
-                    "✔ 流式 TTS 测试成功：首包 %dms，总耗时 %dms，%d 块（%.2fs / %d 帧 @ 48kHz），SVC=%s。",
+                    "✔ 流式 TTS 测试成功：首包 %dms，总耗时 %dms，%d 块（%.2fs / %d 帧 @ 48kHz，WAV头=%s），SVC=%s。",
                     stats.ttfbMs(),
                     stats.totalMs(),
                     stats.chunks(),
-                    stats.durationSeconds(),
+                    audioSec,
                     frameCount[0],
+                    resampler.wasWavHeaderStripped() ? "已剥离" : "无",
                     service.isVoicechatReady() ? "已连接" : "未连接"
                 );
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     sender.sendMessage(prefix().append(Component.text(summary, OK)));
                     if (sender instanceof Player player && service.isVoicechatReady()) {
-                        service.enqueuePersonalPreview(player, voice, sampleText);
+                        service.enqueuePersonalPreview(player, voice, speechRate, sampleText);
                     }
                 });
             } catch (DashScopeTtsClient.TtsException e) {
@@ -320,9 +371,9 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
     }
 
     private void sendUsage(CommandSender sender) {
-        sender.sendMessage(prefix().append(Component.text("个人指令：/om-voice voices | preview <音色> | mute | radio <on|off> | stop | status", TEXT)));
+        sender.sendMessage(prefix().append(Component.text("个人指令：/om-voice voices | preview <音色> [语速] | mute | radio <on|off> | stop | status", TEXT)));
         if (sender.hasPermission("om.voice.admin")) {
-            sender.sendMessage(prefix().append(Component.text("管理指令：/om-voice set <名> <音色> | enable <名> | disable <名> | test [文本] | reload", MUTED)));
+            sender.sendMessage(prefix().append(Component.text("管理指令：/om-voice set <名> <音色> [语速] | rate <名> <0.5~2.0> | enable <名> | disable <名> | test [文本] | reload", MUTED)));
         }
     }
 
@@ -345,14 +396,25 @@ public final class VoiceBridgeCommand implements CommandExecutor, TabCompleter {
                 case "preview" -> filterPrefix(voiceIds(), args[1]);
                 case "radio" -> filterPrefix(List.of("on", "off"), args[1]);
                 case "stop" -> sender.hasPermission("om.voice.admin") ? filterPrefix(List.of("all"), args[1]) : List.of();
-                case "set", "enable", "disable" -> sender.hasPermission("om.voice.admin")
+                case "set", "rate", "enable", "disable" -> sender.hasPermission("om.voice.admin")
                     ? filterPrefix(knownAndOnlineNames(), args[1])
                     : List.of();
                 default -> List.of();
             };
         }
-        if (args.length == 3 && "set".equals(sub) && sender.hasPermission("om.voice.admin")) {
-            return filterPrefix(voiceIds(), args[2]);
+        if (args.length == 3) {
+            if ("preview".equals(sub)) {
+                return filterPrefix(SUGGESTED_RATES, args[2]);
+            }
+            if ("set".equals(sub) && sender.hasPermission("om.voice.admin")) {
+                return filterPrefix(voiceIds(), args[2]);
+            }
+            if ("rate".equals(sub) && sender.hasPermission("om.voice.admin")) {
+                return filterPrefix(SUGGESTED_RATES, args[2]);
+            }
+        }
+        if (args.length == 4 && "set".equals(sub) && sender.hasPermission("om.voice.admin")) {
+            return filterPrefix(SUGGESTED_RATES, args[3]);
         }
         return List.of();
     }
