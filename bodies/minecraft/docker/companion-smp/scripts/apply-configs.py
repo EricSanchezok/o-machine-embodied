@@ -424,6 +424,27 @@ def _patch_paper_runtime(data_dir: Path) -> str:
     return "Paper: runtime smoothness tuning already applied"
 
 
+def _patch_voicechat(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "voicechat" / "voicechat-server.properties"
+    if not cfg.exists():
+        return "SimpleVoiceChat: voicechat-server.properties not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = text
+    replacements = [
+        (r"^(\s*port\s*=\s*)\d+(\s*)$", r"\g<1>24454\g<2>"),
+        (r"^(\s*max_voice_distance\s*=\s*)[0-9.]+(\s*)$", r"\g<1>48.0\g<2>"),
+        (r"^(\s*codec\s*=\s*)\S+(\s*)$", r"\g<1>VOIP\g<2>"),
+        (r"^(\s*allow_recording\s*=\s*)(?:true|false)(\s*)$", r"\g<1>true\g<2>"),
+    ]
+    for pattern, repl in replacements:
+        updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
+    if updated == text:
+        return "SimpleVoiceChat: already tuned (port=24454, max_voice_distance=48.0, codec=VOIP)"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "SimpleVoiceChat: tuned port=24454, max_voice_distance=48.0, codec=VOIP, allow_recording=true"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Apply safe, idempotent plugin configuration overrides after first boot."
@@ -471,6 +492,7 @@ def main() -> int:
         _patch_essentials_protect(plugins_dir),
         _patch_excellent_enchants(plugins_dir),
         _patch_levelled_mobs(plugins_dir),
+        _patch_voicechat(plugins_dir),
         _patch_paper_runtime(args.data_dir),
     ]
     if args.waystones_only:

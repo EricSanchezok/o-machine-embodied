@@ -1,0 +1,40 @@
+# O-Machine 3D Spatial Voice Bridge (Paper 1.21.4 + Simple Voice Chat)
+#
+# SECURITY: Never store API keys in this file (server world backups archive /data/plugins/).
+# Provide the DashScope API key strictly via the container environment variable `OM_VOICE_API_KEY`.
+
+provider:
+  endpoint: "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+  model: "qwen3-tts-flash"
+  language_type: "Auto"
+  api_key_env: "OM_VOICE_API_KEY"
+  connect_timeout_ms: 5000
+  request_timeout_ms: 25000
+
+audio:
+  # Max 3D spatial EntityAudioChannel hearing range in blocks (works with Sound Physics Remastered).
+  entity_distance: 48.0
+  # Automatically route public speech to a 2D walkie-talkie channel for players beyond entity_distance or in another dimension.
+  radio_fallback_enabled: true
+  # Gentle gain scaling for 2D radio fallback so distant speech sits naturally under nearby 3D audio.
+  radio_gain: 0.80
+  # Maximum characters spoken per message (truncated at natural punctuation; full text always stays in chat).
+  max_spoken_chars: 110
+  # Max waiting utterances queued per speaker before dropping stale oldest entries.
+  max_queue_depth: 2
+  # Drop queued utterances older than this many seconds.
+  queue_ttl_seconds: 12
+  # Per-player cooldown for `/om-voice preview <voice>`.
+  preview_cooldown_seconds: 5
+
+# Enabled speakers and their assigned DashScope voice parameter.
+# Manage live in-game via OP commands: `/om-voice set <name> <voice>`, `/om-voice enable|disable <name>`.
+speakers:
+  Emily:
+    enabled: true
+    voice: "Maia"
+
+# Per-player listener preferences managed automatically via `/om-voice mute` and `/om-voice radio`.
+listeners:
+  muted: []
+  radio_disabled: []

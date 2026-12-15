@@ -199,7 +199,9 @@ case "${cmd}" in
       "imageframe.select" \
       "imageframe.marker" \
       "om.bubble" \
-      "om.bubble.toggle"; do
+      "om.bubble.toggle" \
+      "om.chat.self" \
+      "om.voice.self"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
 

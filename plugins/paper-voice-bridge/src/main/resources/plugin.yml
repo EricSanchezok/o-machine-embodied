@@ -1,0 +1,22 @@
+name: om-voice-bridge
+version: 0.1.0
+main: dev.omachine.voice.VoiceBridgePlugin
+api-version: '1.21'
+softdepend:
+  - voicechat
+description: Real-time 3D spatial TTS bridge for Paper 1.21.4 + Simple Voice Chat (DashScope qwen3-tts-flash streaming + Sound Physics Remastered cave reverb)
+author: O-Machine
+
+commands:
+  om-voice:
+    description: Manage personal voice settings, preview voices, or configure bot speakers
+    usage: /om-voice <voices|preview|mute|radio|stop|status|set|enable|disable|test|reload>
+    permission: om.voice.self
+
+permissions:
+  om.voice.self:
+    description: Allow players to list/preview voices, toggle personal mute/radio fallback, or stop current playback for themselves
+    default: true
+  om.voice.admin:
+    description: Allow operators to assign voices, enable/disable speakers, test TTS connectivity, or reload config
+    default: op

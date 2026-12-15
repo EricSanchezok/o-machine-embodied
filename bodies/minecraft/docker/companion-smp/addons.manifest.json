@@ -767,6 +767,25 @@
       "size": 25803,
       "install_filename": "essentialsx-protect.jar",
       "category": "infrastructure"
+    },
+    {
+      "slug": "simple-voice-chat",
+      "version_id": "5OqsnSs7",
+      "version_number": "bukkit-2.6.25",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "voicechat-bukkit-2.6.25.jar",
+      "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/5OqsnSs7/voicechat-bukkit-2.6.25.jar",
+      "sha512": "2d756e38825428e5bcb00b4dd87773bff6d07ffb4c54d33b9f34de46bf517cc1951ffa0ef3732611753f9b1f9e17add3bec1cec5c113a4e903a0fbd10be2fcd6",
+      "size": 939410,
+      "install_filename": "voicechat-bukkit.jar",
+      "category": "voice"
     }
   ]
 }

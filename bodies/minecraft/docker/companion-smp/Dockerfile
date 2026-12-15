@@ -4,10 +4,11 @@
 # Build context: repository root (`o-machine-embodied/`).
 #
 # - `fetcher` stage downloads and cryptographically verifies Paper 1.21.4 + 22 ordered
-#   datapacks + 22 Paper plugins against `addons.manifest.json`.
+#   datapacks + 23 Paper plugins (incl. Simple Voice Chat) against `addons.manifest.json`.
 # - `plugin_builder` stage compiles the zero-dependency first-party Paper 1.21.4 plugins:
 #   - `plugins/paper-thought-bubble` -> `om-thought-bubble.jar`
 #   - `plugins/paper-chat-style` -> `om-chat-style.jar`
+#   - `plugins/paper-voice-bridge` -> `om-voice-bridge.jar`
 # - Runtime stage contains zero secrets and zero world data; `/data` stays mounted as
 #   an external persistent volume so worlds survive image rebuilds and host migrations.
 
@@ -22,19 +23,22 @@ FROM gradle:8.11-jdk21 AS plugin_builder
 WORKDIR /plugins
 COPY plugins/paper-thought-bubble ./paper-thought-bubble
 COPY plugins/paper-chat-style ./paper-chat-style
+COPY plugins/paper-voice-bridge ./paper-voice-bridge
 RUN cd /plugins/paper-thought-bubble && gradle --no-daemon clean jar && \
-    cd /plugins/paper-chat-style && gradle --no-daemon clean jar
+    cd /plugins/paper-chat-style && gradle --no-daemon clean jar && \
+    cd /plugins/paper-voice-bridge && gradle --no-daemon clean test jar
 
 FROM itzg/minecraft-server:java21
 
 LABEL org.opencontainers.image.title="O-Machine Minecraft Companion SMP (Paper 1.21.4)" \
-      org.opencontainers.image.description="Pre-baked, cloud-agnostic Paper 1.21.4 + 22 datapacks + 24 plugins (incl. om-thought-bubble & om-chat-style) thin image for O-Machine embodied Minecraft companion" \
+      org.opencontainers.image.description="Pre-baked, cloud-agnostic Paper 1.21.4 + 22 datapacks + 26 plugins (incl. Simple Voice Chat & om-thought-bubble/om-chat-style/om-voice-bridge) thin image for O-Machine embodied Minecraft companion" \
       org.opencontainers.image.source="https://github.com/EricSanchezok/o-machine-embodied"
 
 COPY --from=fetcher /opt/omachine-mc /opt/omachine-mc
 COPY --from=plugin_builder /plugins/paper-thought-bubble/build/libs/om-thought-bubble.jar /opt/omachine-mc/plugins/om-thought-bubble.jar
 COPY --from=plugin_builder /plugins/paper-chat-style/build/libs/om-chat-style.jar /opt/omachine-mc/plugins/om-chat-style.jar
-RUN printf '%s\n' 'om-thought-bubble.jar' 'om-chat-style.jar' >> /opt/omachine-mc/plugins.list
+COPY --from=plugin_builder /plugins/paper-voice-bridge/build/libs/om-voice-bridge.jar /opt/omachine-mc/plugins/om-voice-bridge.jar
+RUN printf '%s\n' 'om-thought-bubble.jar' 'om-chat-style.jar' 'om-voice-bridge.jar' >> /opt/omachine-mc/plugins.list
 COPY bodies/minecraft/docker/companion-smp/omachine-entrypoint.sh /usr/local/bin/omachine-entrypoint.sh
 RUN chmod +x /usr/local/bin/omachine-entrypoint.sh
 
