@@ -130,12 +130,16 @@ export const CapabilityEffectSchema = z.discriminatedUnion("type", [
 ]);
 export type CapabilityEffect = z.infer<typeof CapabilityEffectSchema>;
 
+export const InvocationSurfaceSchema = z.enum(["direct", "cli_only"]);
+export type InvocationSurface = z.infer<typeof InvocationSurfaceSchema>;
+
 export const CapabilitySpecSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1),
   params_schema: z.record(z.string(), z.unknown()),
   interrupt_policy: InterruptPolicySchema.default("cancel"),
   effect: CapabilityEffectSchema.optional(),
+  surface: InvocationSurfaceSchema.optional(),
 });
 export type CapabilitySpec = z.infer<typeof CapabilitySpecSchema>;
 
@@ -209,6 +213,7 @@ export const BodyHandshakeSchema = z.object({
   kind_label: z.string().optional(),
   description: z.string().optional(),
   domain_interface: z.string().regex(INTERFACE_CONTRACT_RE).optional(),
+  requires: z.array(InterfaceRequirementSchema).max(32).optional(),
   supported_action_modes: z.array(ActionModeSchema).min(1),
   supports_projection_context: z.boolean().default(false),
   default_activity: z.string().trim().min(1).optional(),
@@ -561,6 +566,31 @@ export function validateHandshake(raw: BodyHandshake): string[] {
     errors.push(`observation_schema exceeds ${MAX_HANDSHAKE_SCHEMA_BYTES} bytes`);
   }
 
+  const seenGroupReqs = new Set<string>();
+  let requiresWorkspaceExec = false;
+  for (const req of hs.requires ?? []) {
+    if (seenGroupReqs.has(req.interface)) {
+      errors.push(`requires lists duplicate interface requirement '${req.interface}'`);
+    }
+    seenGroupReqs.add(req.interface);
+    if (hs.domain_interface && req.interface.split("@")[0] === hs.domain_interface.split("@")[0]) {
+      errors.push(`requires cannot self-depend on domain_interface '${hs.domain_interface}'`);
+    }
+    const seenOps = new Set<string>();
+    for (const op of req.operations) {
+      if (!TOOL_NAME_RE.test(op)) {
+        errors.push(`requires '${req.interface}' has invalid operation '${op}'`);
+      }
+      if (seenOps.has(op)) {
+        errors.push(`requires '${req.interface}' lists duplicate operation '${op}'`);
+      }
+      seenOps.add(op);
+    }
+    if (req.interface.startsWith("workspace@1.") && req.operations.includes("exec")) {
+      requiresWorkspaceExec = true;
+    }
+  }
+
   const seenTools = new Set<string>();
   for (const tool of hs.domain_tools) {
     if (!TOOL_NAME_RE.test(tool.name)) {
@@ -570,6 +600,11 @@ export function validateHandshake(raw: BodyHandshake): string[] {
       errors.push(`duplicate domain_tool name '${tool.name}'`);
     }
     seenTools.add(tool.name);
+    if (tool.surface === "cli_only" && !requiresWorkspaceExec) {
+      errors.push(
+        `domain_tool '${tool.name}' with surface 'cli_only' requires body.handshake.requires to include 'workspace@1.0' with operation 'exec'`,
+      );
+    }
     if (tool.params_schema["additionalProperties"] !== false) {
       errors.push(
         `domain_tool '${tool.name}' params_schema must declare "additionalProperties": false`,

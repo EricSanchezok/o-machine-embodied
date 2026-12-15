@@ -138,12 +138,16 @@ CapabilityEffect = Annotated[
 ]
 
 
+InvocationSurface = Literal["direct", "cli_only"]
+
+
 class CapabilitySpec(BaseModel):
     name: str
     description: str
     params_schema: dict[str, Any]
     interrupt_policy: InterruptPolicy = InterruptPolicy.CANCEL
     effect: CapabilityEffect | None = None
+    surface: InvocationSurface | None = None
 
 
 class InterfaceRequirement(BaseModel):
@@ -207,6 +211,7 @@ class BodyHandshake(BaseModel):
     kind_label: str | None = None
     description: str | None = None
     domain_interface: str | None = Field(default=None, pattern=INTERFACE_CONTRACT_PATTERN)
+    requires: list[InterfaceRequirement] = Field(default_factory=list, max_length=32)
     supported_action_modes: list[ActionMode]
     supports_projection_context: bool = False
     default_activity: str | None = None

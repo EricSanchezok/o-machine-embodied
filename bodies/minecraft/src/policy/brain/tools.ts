@@ -13,6 +13,7 @@ import {
   type BodyInvokeToolCommand,
   type BodySessionHandle,
   type BodyToolResult,
+  jsonPart,
   textPart,
   type ToolCancelToken,
 } from "@omachine/body-sdk";
@@ -183,6 +184,9 @@ async function handleCommunicationTool(
   if (command.tool_name === "query") {
     const bot = requireConnectedBot(host);
     const result = executeWorldQuery(args, { bot, store: host.getObservationStore() });
+    if (result.rawJsonOnly) {
+      return { call_id: command.call_id, parts: [jsonPart(result.data)], is_error: false };
+    }
     const summary = result.ascii
       ? `${redactor.scrub(result.summary)}\n\n${redactor.scrub(result.ascii)}`
       : redactor.scrub(result.summary);

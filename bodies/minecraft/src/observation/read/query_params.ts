@@ -78,6 +78,12 @@ export const queryParams = z.strictObject({
     .describe(
       "Request block geometry, entity metadata, command paths and arguments, item slots, recipe variants, maps or full HUD fields.",
     ),
+  format: z
+    .enum(["summary", "grid"])
+    .optional()
+    .describe(
+      "For terrain only: 'summary' (default: compact ASCII heightmap + spans + flattest_origins) or 'grid' (machine-readable 2D numeric heights[dz][dx] and surface_blocks[dz][dx] JSON matrices with origin={x,z}, width, depth, and flattest_origins for scripts).",
+    ),
   axis: z
     .enum(["y", "x", "z"])
     .optional()
@@ -184,6 +190,7 @@ export function parseQuery(input: unknown): QueryParams {
     interactable_only: params.kind === "blocks",
     axis: params.kind === "slice",
     layers: params.kind === "slice",
+    format: params.kind === "terrain",
     ref: ["blocks", "containers", "entities", "changes"].includes(params.kind),
     detail: [
       "blocks",

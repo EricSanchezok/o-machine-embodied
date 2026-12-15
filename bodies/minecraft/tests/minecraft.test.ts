@@ -89,6 +89,27 @@ describe("@omachine/body-minecraft v0.5", () => {
     ]);
     expect(hs.max_rate_hz).toBe(5);
     expect(hs.skills.some((s) => s.name === "minecraft-ops")).toBe(true);
+    expect(hs.requires).toEqual([{ interface: "workspace@1.0", operations: ["exec"] }]);
+
+    const directTools = hs.domain_tools.filter((t) => (t.surface ?? "direct") === "direct");
+    const cliOnlyTools = hs.domain_tools.filter((t) => t.surface === "cli_only");
+    expect(directTools.map((t) => t.name)).toEqual(["chat", "query", "act"]);
+    expect(cliOnlyTools.map((t) => t.name)).toEqual([
+      "join_server",
+      "leave_server",
+      "server_status",
+      "command",
+      "update_project",
+      "pin_waypoint",
+      "design_blueprint",
+      "materials",
+      "inspect_blueprint",
+    ]);
+    const allSchemaBytes = Buffer.byteLength(JSON.stringify(hs.domain_tools), "utf8");
+    const directSchemaBytes = Buffer.byteLength(JSON.stringify(directTools), "utf8");
+    expect(directSchemaBytes).toBeLessThan(allSchemaBytes * 0.55);
+    const actTool = directTools.find((t) => t.name === "act");
+    expect(actTool!.description.length).toBeLessThan(650);
   });
 
   it("drives foods, hostiles, vehicles, harvestability, 803+ recipes, smelting, and 1.21.4 item/entity metadata dynamically without whitelists", () => {

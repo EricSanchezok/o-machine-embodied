@@ -338,12 +338,17 @@ export interface FlatOriginCandidate {
 }
 
 export interface TerrainSurveyResult {
+  origin: { x: number; z: number };
+  width: number;
+  depth: number;
   min_y: number;
   max_y: number;
   base_y: number;
   observed_min_y: number | null;
   observed_max_y: number | null;
   spans: TerrainSpan[];
+  heights?: Array<Array<number | null>>;
+  surface_blocks?: Array<Array<string | null>>;
   coverage_stats: {
     total_columns: number;
     observed_columns: number;
@@ -382,7 +387,7 @@ function isFoliageSurface(name: string | null): boolean {
 export function renderTerrainHeightmap(
   bot: Bot,
   _store: ObservationStore,
-  options: { center: Vec3; radius: number; height: number },
+  options: { center: Vec3; radius: number; height: number; includeGrid?: boolean },
 ): TerrainSurveyResult {
   const center = options.center.floored();
   const radius = options.radius;
@@ -542,62 +547,82 @@ export function renderTerrainHeightmap(
     if (!tooClose) flattestOrigins.push(cand);
   }
 
-  // Render compact ASCII heightmap (stride auto-scales to stay readable within ~41 columns).
-  const stride = radius <= 20 ? 1 : radius <= 40 ? 2 : 3;
-  const botCell = bot.entity?.position ? bot.entity.position.floored() : null;
-  const lines: string[] = [];
-  lines.push(
-    `Terrain heightmap around (${center.x},${center.y},${center.z}), r=${radius}, y=${minY}..${maxY}, base_y=${baseY}, stride=${stride} (W->E, N->S)`,
-  );
-  lines.push(
-    `Legend: '='=base_y(${baseY}) 1..9=+1..+9 '+'=>=+10 a..i=-1..-9 '-'=>=-10 '~'=fluid 'T'=tree '@'=${botCell ? "you" : "center"} '?'=unloaded '.'=empty`,
-  );
-  const rowIndices: number[] = [];
-  for (let zi = 0; zi < width; zi += stride) rowIndices.push(zi);
-  const maxZWidth = Math.max(
-    ...rowIndices.map((zi) => String(center.z - radius + zi).length),
-    2,
-  );
-  for (const zi of rowIndices) {
-    const worldZ = center.z - radius + zi;
-    let rowStr = "";
-    for (let xi = 0; xi < width; xi += stride) {
-      const worldX = center.x - radius + xi;
-      if (
-        botCell &&
-        Math.abs(botCell.x - worldX) < stride &&
-        Math.abs(botCell.z - worldZ) < stride
-      ) {
-        rowStr += "@";
-        continue;
-      }
-      const idx = zi * width + xi;
-      const st = gridStatus[idx];
-      const y = gridY[idx];
-      const blk = gridBlock[idx] ?? null;
-      if (st === "unknown") rowStr += "?";
-      else if (st === "empty" || y == null) rowStr += ".";
-      else if (isFluidSurface(blk)) rowStr += "~";
-      else if (isFoliageSurface(blk)) rowStr += "T";
-      else {
-        const dy = y - baseY;
-        if (dy === 0) rowStr += "=";
-        else if (dy >= 1 && dy <= 9) rowStr += String(dy);
-        else if (dy >= 10) rowStr += "+";
-        else if (dy <= -1 && dy >= -9) rowStr += String.fromCharCode(96 - dy); // -1 -> 'a', -9 -> 'i'
-        else rowStr += "-";
-      }
+  const origin = { x: center.x - radius, z: center.z - radius };
+  let heights: Array<Array<number | null>> | undefined;
+  let surfaceBlocks: Array<Array<string | null>> | undefined;
+  if (options.includeGrid) {
+    heights = [];
+    surfaceBlocks = [];
+    for (let zi = 0; zi < width; zi++) {
+      const rowOffset = zi * width;
+      heights.push(gridY.slice(rowOffset, rowOffset + width));
+      surfaceBlocks.push(gridBlock.slice(rowOffset, rowOffset + width));
     }
-    lines.push(`z=${String(worldZ).padStart(maxZWidth, " ")} ${rowStr}`);
+  }
+
+  // Render compact ASCII heightmap when summary mode is requested (stride auto-scales within ~41 cols).
+  const lines: string[] = [];
+  if (!options.includeGrid) {
+    const stride = radius <= 20 ? 1 : radius <= 40 ? 2 : 3;
+    const botCell = bot.entity?.position ? bot.entity.position.floored() : null;
+    lines.push(
+      `Terrain heightmap around (${center.x},${center.y},${center.z}), r=${radius}, y=${minY}..${maxY}, base_y=${baseY}, stride=${stride} (W->E, N->S)`,
+    );
+    lines.push(
+      `Legend: '='=base_y(${baseY}) 1..9=+1..+9 '+'=>=+10 a..i=-1..-9 '-'=>=-10 '~'=fluid 'T'=tree '@'=${botCell ? "you" : "center"} '?'=unloaded '.'=empty`,
+    );
+    const rowIndices: number[] = [];
+    for (let zi = 0; zi < width; zi += stride) rowIndices.push(zi);
+    const maxZWidth = Math.max(
+      ...rowIndices.map((zi) => String(center.z - radius + zi).length),
+      2,
+    );
+    for (const zi of rowIndices) {
+      const worldZ = center.z - radius + zi;
+      let rowStr = "";
+      for (let xi = 0; xi < width; xi += stride) {
+        const worldX = center.x - radius + xi;
+        if (
+          botCell &&
+          Math.abs(botCell.x - worldX) < stride &&
+          Math.abs(botCell.z - worldZ) < stride
+        ) {
+          rowStr += "@";
+          continue;
+        }
+        const idx = zi * width + xi;
+        const st = gridStatus[idx];
+        const y = gridY[idx];
+        const blk = gridBlock[idx] ?? null;
+        if (st === "unknown") rowStr += "?";
+        else if (st === "empty" || y == null) rowStr += ".";
+        else if (isFluidSurface(blk)) rowStr += "~";
+        else if (isFoliageSurface(blk)) rowStr += "T";
+        else {
+          const dy = y - baseY;
+          if (dy === 0) rowStr += "=";
+          else if (dy >= 1 && dy <= 9) rowStr += String(dy);
+          else if (dy >= 10) rowStr += "+";
+          else if (dy <= -1 && dy >= -9) rowStr += String.fromCharCode(96 - dy); // -1 -> 'a', -9 -> 'i'
+          else rowStr += "-";
+        }
+      }
+      lines.push(`z=${String(worldZ).padStart(maxZWidth, " ")} ${rowStr}`);
+    }
   }
 
   return {
+    origin,
+    width,
+    depth: width,
     min_y: minY,
     max_y: maxY,
     base_y: baseY,
     observed_min_y: observedMinY,
     observed_max_y: observedMaxY,
     spans,
+    ...(heights ? { heights } : {}),
+    ...(surfaceBlocks ? { surface_blocks: surfaceBlocks } : {}),
     coverage_stats: {
       total_columns: width * width,
       observed_columns: observedColumns,

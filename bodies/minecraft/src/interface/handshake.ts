@@ -68,6 +68,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
   return [
     {
       name: "join_server",
+      surface: "cli_only",
       description:
         "Connect from the lobby to a Java Edition server. Use a saved profile or the requested server details. Check the current connection before reconnecting.",
       params_schema: {
@@ -115,6 +116,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "leave_server",
+      surface: "cli_only",
       description: "Disconnect cleanly from the current Minecraft server and return to Lobby mode.",
       params_schema: {
         type: "object",
@@ -127,6 +129,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "server_status",
+      surface: "cli_only",
       effect: { type: "read_only" },
       description:
         "Read-only compact snapshot of connection status, coordinates, vitals, breathing, threats, gear, inventory totals, online_players, recently advertised commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
@@ -139,6 +142,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "command",
+      surface: "cli_only",
       description:
         "Send one authorized server command with a leading slash. Check advertised commands and permissions. Never include credentials.",
       params_schema: {
@@ -151,6 +155,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "update_project",
+      surface: "cli_only",
       description:
         "Save the current agreement, constraints, locations, evidence and next open question for this world. Review a pending effect only after checking what actually changed. Does not cause action.",
       params_schema: {
@@ -203,14 +208,14 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "query",
       effect: { type: "read_only" },
       description:
-        "Inspect the world without modifying it. Spatial queries (resources, blocks, containers, entities, players, villagers) include 8-way compass bearing (N|NE|E|SE|S|SW|W|NW) and vertical delta dy relative to you — use bearing directly instead of guessing axis signs. Use kind='terrain' for an ASCII elevation heightmap + flattest build pads, kind='slice' for 2D ASCII horizontal/vertical cross-sections, kind='resources' for loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey, kind='villagers' for nearby villagers & wandering traders with decoded professions, career levels, and cached trade offers searchable by item or enchantment (e.g. query='mending'), blocks/containers/entities/players for spatial lookup, recipes/inventory/commands/server/hud/changes for structured facts. All world coordinates use { x, y, z }. Continue paginated results with next_cursor.",
+        "Read-only world inspection (all coordinates use { x, y, z }). Spatial kinds (resources, blocks, containers, entities, players, villagers) include 8-way compass bearing and vertical delta dy. Use kind='terrain' (format='summary' for ASCII heightmap + flat pads, or format='grid' for numeric 2D heights/surface_blocks JSON in scripts), 'slice' for 2D ASCII sections, 'resources' for loaded veins/trees/fluids/prey, 'villagers' for trades, or inventory/recipes/commands/server/hud/changes. Follow pagination with next_cursor.",
       params_schema: querySchema,
       interrupt_policy: "cancel",
     },
     {
       name: "act",
       description:
-        "Execute one atomic physical action. Key parameters by action: place(target, pos, properties?, sign_text?) [also pours water/lava/powder_snow buckets; returns exact diagnostic reason if blocked], mine(target?, pos?, mode='harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_surface'|'clear'?, count?, replant?) [mode='vein' tunnels 3D staircases with auto-torches, lava bridging/detour & 100% drop sweep; mode='recover_drops' tunnels into sealed cavities to retrieve trapped drops; mode='tunnel_surface' climbs/carves 1:1 stairs to open surface], hunt(target|entity_id) [mob-drop hunting or renewable shear/milk, protecting named/tamed/fenced pets], farm(mode='harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish', target?, pos?, entity_id?, count?, replant?) [omit target/pos in mode='harvest' to harvest & replant ALL nearby mature crops safely in ONE call; omit target in mode='breed' to breed ALL nearby adult livestock pairs directly over pen fences while keeping pen gates shut], trade(mode='inspect'|'buy'|'sell'|'roll_profession', entity_id?, target?, pos?, count?, properties?{profession?,enchant?,trade_index?,max_price?,max_attempts?,lock_trade?}) [count = number of trade executions, NOT input item quantity], station(mode='enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book', target?, pos?, count?, pages?, properties?{right_item?,enchant?,new_name?,tier?,template?,addition?,input?,container?,wait?,secondary_effect?,title?}), craft(target?, count?, items?, ingredients?, recursive?, mode='compress'?) [uses instant whole-stack Shift-Click crafting; pass items={ item: desired_output_count, ... } to recursively batch-craft multiple items in ONE call], smelt(pos?, mode='start'|'check'|'collect'|'batch_smelt'|'collect_all', target?, count?, fuel?), chest(pos?, mode='inspect'|'take'|'store'|'deposit_sorted'|'restock'|'audit', target?, count?, items?) [pass items={ item: qty, ... } on store/take/restock to transfer multiple items or multiple stacks in ONE open/close call], interact(pos|entity_id, target?, mode='open'|'closed'|'toggle'?, held_item?, sign_text?), move_to(pos|player) [exact 1.5m coordinate / 2.4m player arrival tolerance with within_pickup_reach and blocked_reason diagnostics], consume(target) [auto-aims clear of nearby doors/containers/workstations], look(pos|player|entity_id|yaw,pitch?), give(player, target, count?), drop(target, count?), equip(target, slot?), use(target?, pos?, mode='scoop'?), defend(entity_id|target), window(mode, slot?), mount(entity_id|target|pos?), dismount(reclaim_boat?), pearl(pos), glide(pos), portal(pos?). For ongoing builds, travel, or gathering, use set_directive instead of repeating act.",
+        "Execute one immediate physical action without changing your long-term goal. Covers resource/farming/economy actions (mine, hunt, farm, trade, station, place, craft, smelt, chest, use, interact), combat/survival (defend, extinguish, consume, equip_gear, recover_corpse, aid_heal), and mobility/items (move_to, look, give, drop, equip, window, mount, dismount, pearl, glide, portal). Pass items={ item: qty } on craft/chest to batch multiple items in one call. For ongoing travel, gathering, or building, use set_directive instead of repeating act. See the minecraft-ops skill for full action sub-modes.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -341,6 +346,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "pin_waypoint",
+      surface: "cli_only",
       description: "Save a named world coordinate { x, y, z } for future travel. Saving it does not move you.",
       params_schema: {
         type: "object",
@@ -375,6 +381,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "design_blueprint",
+      surface: "cli_only",
       description:
         "Compile and save a 3D build or demolition blueprint at an exact world origin { x, y, z }. Returns a 4-panel 3D isometric + elevation + top-plan PNG preview, ASCII plan/elevation, structural & physics linter report (floating blocks, door clearance, fluid containment, water-before-lava phase ordering, chest lid occlusion, lighting, collisions), and 4-way material readiness (inventory + chests + craftable + raw shortage). Supports high-level architectural primitives (foundation, walls, pitched_roof, cone, dome, arch, opening, staircase, box, shell, cylinder, ellipse, line + mirror/repeat), 2D ASCII floorplans (layers), construction phases (phase 0..16), native fluid voxels ('water'/'lava'), sign text (sign_text), individual voxel overrides, or a workspace-generated JSON file via blueprint_blob. Saving makes no world changes.",
       params_schema: {
@@ -569,6 +576,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "materials",
+      surface: "cli_only",
       effect: { type: "read_only" },
       description:
         "Estimate a complete multi-stage production and acquisition route for item goals (or omit goals for the active blueprint). Deducts carried inventory and known warehouse chests, recommends specialized stations (blast_furnace/smoker/crafting_table), flags missing tool prerequisites (e.g. diamond_pickaxe for obsidian), and reports nearby loaded-chunk availability across mining veins, trees, fluid sources, and huntable mobs.",
@@ -594,6 +602,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
     },
     {
       name: "inspect_blueprint",
+      surface: "cli_only",
       effect: { type: "read_only" },
       description:
         "Check the active blueprint's build/demolition progress, temporary scaffolds, structural lint report, and cell discrepancies against the live world. Set include_preview=true to render a fresh 4-panel 3D PNG preview.",
@@ -623,6 +632,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     description:
       "Play Minecraft alongside people. Explore the world, chat, inspect surroundings and inventory, handle items, craft and build.",
     domain_interface: "minecraft@1.0",
+    requires: [{ interface: "workspace@1.0", operations: ["exec"] }],
     supported_action_modes: ["discrete_choice"],
     supports_projection_context: true,
     media_streams: [
@@ -771,7 +781,17 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     decision_axes: [],
     escalation_codes: [],
     domain_tools: buildMinecraftDomainTools(),
-    non_actuating_tools: ["chat", "pin_waypoint", "update_project", "design_blueprint"],
+    non_actuating_tools: [
+      "chat",
+      "pin_waypoint",
+      "update_project",
+      "design_blueprint",
+      "server_status",
+      "join_server",
+      "leave_server",
+      "materials",
+      "inspect_blueprint",
+    ],
     tool_blob_inputs: [
       {
         tool_name: "design_blueprint",
@@ -791,13 +811,13 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
       {
         name: "minecraft-design",
         description:
-          "Design and verify large or intricate Minecraft buildings using architectural primitives or a workspace generator script.",
+          "Design and verify terrain-fitting Minecraft structures using workspace scripts and om-call.",
         requires: [
           { interface: "minecraft@1.0", operations: ["design_blueprint", "inspect_blueprint"] },
-          { interface: "workspace@1.0", operations: ["exec", "push_blob"] },
+          { interface: "workspace@1.0", operations: ["exec"] },
         ],
         content:
-          "Use architectural primitives (foundation, walls, pitched_roof, cone, dome, arch, opening, staircase, mirror, repeat) and 2D ASCII layers in design_blueprint directly for small-to-medium buildings. For large or ornate landmarks (hundreds of blocks: castles, windmills, stone arch bridges, cathedrals), write a local generator script in the workspace to compose shapes/layers/voxels cleanly, export one JSON object (keys: shapes, layers, voxels, mode, material), upload it with push_blob, and pass its blob ID as blueprint_blob to design_blueprint. Always review the returned 4-panel 3D PNG preview and structural lint report (floating blocks, door clearance, interior lighting, collisions, material readiness) and revise before starting construction. Keep your generator source in the workspace for easy edits.",
+          "Survey the build site cleanly with `om-call minecraft query --kind terrain --format grid --radius 16` (returns pure JSON with `origin`, `width`, `depth`, `heights[dz][dx]`, `surface_blocks[dz][dx]`, and `flattest_origins`). Write a concise Python script in the workspace to fit your building's foundation, walls, roof, openings, lighting, and interior to the real heights, emitting one JSON file (`{ shapes, layers, voxels, mode, material }`). Submit and render in one command: `om-call minecraft design_blueprint --name <name> --origin '{\"x\":X,\"y\":Y,\"z\":Z}' --blob-file blueprint_blob=./plan.json --save-blobs ./previews`. Check `om-call minecraft design_blueprint --help` for full primitive options (`foundation`, `walls`, `pitched_roof`, `cone`, `dome`, `arch`, `opening`, `staircase`, `mirror`, `repeat`, 2D `layers`, `phase` 0..16, `sign_text`). Always check the structural lint report, material readiness (`om-call minecraft materials --data-only`), and 4-panel 3D PNG preview (inspect via `read_blob` on the returned `blob_id` when visual verification helps) before starting `set_directive(params={ build_revision, until: { built: true } })`. Keep your generator script in the workspace so revisions take seconds.",
       },
       {
         name: "minecraft-reference",

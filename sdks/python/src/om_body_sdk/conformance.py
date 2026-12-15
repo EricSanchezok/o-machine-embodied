@@ -74,6 +74,29 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
         if len(raw_obs) > MAX_HANDSHAKE_SCHEMA_BYTES:
             errors.append(f"observation_schema exceeds {MAX_HANDSHAKE_SCHEMA_BYTES} bytes")
 
+    seen_group_reqs: set[str] = set()
+    requires_workspace_exec = False
+    for req in handshake.requires:
+        if req.interface in seen_group_reqs:
+            errors.append(f"requires lists duplicate interface requirement '{req.interface}'")
+        seen_group_reqs.add(req.interface)
+        if (
+            handshake.domain_interface
+            and req.interface.split("@")[0] == handshake.domain_interface.split("@")[0]
+        ):
+            errors.append(
+                f"requires cannot self-depend on domain_interface '{handshake.domain_interface}'"
+            )
+        seen_ops: set[str] = set()
+        for op in req.operations:
+            if not _TOOL_NAME_RE.match(op):
+                errors.append(f"requires '{req.interface}' has invalid op '{op}'")
+            if op in seen_ops:
+                errors.append(f"requires '{req.interface}' duplicates op '{op}'")
+            seen_ops.add(op)
+        if req.interface.startswith("workspace@1.") and "exec" in req.operations:
+            requires_workspace_exec = True
+
     seen_tools: set[str] = set()
     for tool in handshake.domain_tools:
         if not _TOOL_NAME_RE.match(tool.name):
@@ -81,6 +104,11 @@ def validate_handshake(handshake: BodyHandshake) -> list[str]:
         if tool.name in seen_tools:
             errors.append(f"duplicate domain_tool name '{tool.name}'")
         seen_tools.add(tool.name)
+        if tool.surface == "cli_only" and not requires_workspace_exec:
+            errors.append(
+                f"domain_tool '{tool.name}' with surface 'cli_only' requires "
+                "body.handshake.requires to include 'workspace@1.0' with operation 'exec'"
+            )
         if tool.params_schema.get("additionalProperties") is not False:
             errors.append(
                 f"domain_tool '{tool.name}' params_schema must declare "

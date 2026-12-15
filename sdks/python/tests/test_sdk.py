@@ -691,3 +691,35 @@ async def test_stdio_inlines_tool_and_event_media_and_interlock_blocks_projectio
     assert tool_wire["parts"][0]["frame"]["data_base64"] == base64.b64encode(
         b"\x01\x02\x03"
     ).decode("ascii")
+
+
+def test_handshake_requires_and_cli_only_validation() -> None:
+    from om_body_sdk import InterfaceRequirement
+
+    cli_tool = CapabilitySpec(
+        name="design_plan",
+        description="CLI-only design tool",
+        params_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        surface="cli_only",
+    )
+    missing_req = BodyHandshake(
+        body_id="cli_body",
+        display_name="CLI Body",
+        supported_action_modes=[ActionMode.DISCRETE_CHOICE],
+        domain_tools=[cli_tool],
+    )
+    errs = validate_handshake(missing_req)
+    assert any("workspace@1.0" in e for e in errs)
+
+    valid = BodyHandshake(
+        body_id="cli_body",
+        display_name="CLI Body",
+        domain_interface="craft@1.0",
+        requires=[InterfaceRequirement(interface="workspace@1.0", operations=["exec"])],
+        supported_action_modes=[ActionMode.DISCRETE_CHOICE],
+        domain_tools=[cli_tool],
+    )
+    assert validate_handshake(valid) == []
+    wire = valid.to_wire_dict()
+    assert wire["requires"] == [{"interface": "workspace@1.0", "operations": ["exec"]}]
+    assert wire["domain_tools"][0]["surface"] == "cli_only"

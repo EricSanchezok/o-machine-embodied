@@ -474,6 +474,11 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
       "pin_waypoint",
       "update_project",
       "design_blueprint",
+      "server_status",
+      "join_server",
+      "leave_server",
+      "materials",
+      "inspect_blueprint",
     ]);
   });
 

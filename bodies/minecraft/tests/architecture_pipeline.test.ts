@@ -393,6 +393,28 @@ describe("2D ASCII slices and terrain heightmap with flattest_origins", () => {
     expect(origins[0]!.height_span).toBe(0);
     expect(origins[0]!.floor_y).toBe(64);
     expect(origins[0]!.corner.x).toBeGreaterThanOrEqual(-2);
+
+    // Machine-readable grid format omits ASCII and returns exact numeric 2D heights + surface_blocks.
+    const gridRes = executeWorldQuery(
+      { kind: "terrain", format: "grid", center: { x: 0, y: 64, z: 0 }, radius: 4, height: 6 },
+      { bot, store },
+    );
+    expect(gridRes.rawJsonOnly).toBe(true);
+    expect(gridRes.ascii).toBeUndefined();
+    expect(gridRes.data.format).toBe("grid");
+    expect(gridRes.data.origin).toEqual({ x: -4, z: -4 });
+    expect(gridRes.data.width).toBe(9);
+    expect(gridRes.data.depth).toBe(9);
+    const heights = gridRes.data.heights as Array<Array<number | null>>;
+    const surfaceBlocks = gridRes.data.surface_blocks as Array<Array<string | null>>;
+    expect(heights).toHaveLength(9);
+    expect(heights[0]).toHaveLength(9);
+    expect(heights[4]![4]).toBe(63);
+    expect(surfaceBlocks[4]![0]).toBe("water");
+    expect(surfaceBlocks[4]![4]).toBe("grass_block");
+    expect(() =>
+      executeWorldQuery({ kind: "blocks", format: "grid" }, { bot, store }),
+    ).toThrow(/Omit 'format'/);
   });
 });
 

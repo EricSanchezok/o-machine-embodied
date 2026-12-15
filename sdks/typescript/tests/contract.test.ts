@@ -115,4 +115,35 @@ describe("om-body/0-beta contracts & conformance", () => {
     });
     expect(oversizedErrs.some((e) => e.includes("exceeds"))).toBe(true);
   });
+
+  it("validates BodyHandshake.requires and enforces workspace@1.0(exec) for cli_only tools", () => {
+    const cliTool = {
+      name: "design_plan",
+      description: "CLI-only design command",
+      params_schema: { type: "object", properties: {}, additionalProperties: false },
+      surface: "cli_only" as const,
+    };
+
+    const missingWorkspace = validateHandshake({
+      protocol_version: "om-body/0-beta",
+      body_id: "cli_body",
+      display_name: "CLI Body",
+      supported_action_modes: ["discrete_choice"],
+      domain_tools: [cliTool],
+    });
+    expect(missingWorkspace.some((e) => e.includes("workspace@1.0"))).toBe(true);
+
+    const valid = {
+      protocol_version: "om-body/0-beta" as const,
+      body_id: "cli_body",
+      display_name: "CLI Body",
+      domain_interface: "craft@1.0",
+      requires: [{ interface: "workspace@1.0", operations: ["exec"] }],
+      supported_action_modes: ["discrete_choice" as const],
+      domain_tools: [cliTool],
+    };
+    expect(validateHandshake(valid)).toEqual([]);
+    const wire = toHandshakeWire(valid);
+    expect(wire["requires"]).toEqual([{ interface: "workspace@1.0", operations: ["exec"] }]);
+  });
 });

@@ -27,6 +27,7 @@ export interface QueryResult {
   summary: string;
   data: Fields;
   ascii?: string;
+  rawJsonOnly?: boolean;
 }
 
 function describeResult(data: Fields): QueryResult {
@@ -111,12 +112,46 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       ).floored();
       const radius = params.radius ?? 16;
       const height = params.height ?? 8;
-      const survey = renderTerrainHeightmap(bot, store, { center, radius, height });
+      const isGrid = params.format === "grid";
+      const survey = renderTerrainHeightmap(bot, store, {
+        center,
+        radius,
+        height,
+        includeGrid: isGrid,
+      });
       const topSurfaceBlocks = Object.fromEntries(
         Object.entries(survey.coverage_stats.surface_block_counts)
           .sort((a, b) => b[1] - a[1])
           .slice(0, 12),
       );
+      if (isGrid) {
+        const gridData = publicEvidence(
+          {
+            ...version,
+            kind,
+            source: "terrain",
+            format: "grid",
+            origin: survey.origin,
+            width: survey.width,
+            depth: survey.depth,
+            min_y: survey.min_y,
+            max_y: survey.max_y,
+            base_y: survey.base_y,
+            observed_min_y: survey.observed_min_y,
+            observed_max_y: survey.observed_max_y,
+            heights: survey.heights ?? [],
+            surface_blocks: survey.surface_blocks ?? [],
+            coverage_stats: {
+              ...survey.coverage_stats,
+              surface_block_counts: topSurfaceBlocks,
+            },
+            flattest_origins: survey.flattest_origins,
+            axis: "heights[dz][dx] and surface_blocks[dz][dx] run north->south (dz=0..depth-1) and west->east (dx=0..width-1) from origin={x,z}. Null means empty or unknown.",
+          },
+          store.redactor,
+        ) as Fields;
+        return { ...describeResult(gridData), rawJsonOnly: true };
+      }
       const res = page("spans", survey.spans, {
         min_y: survey.min_y,
         max_y: survey.max_y,
