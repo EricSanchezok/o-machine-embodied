@@ -51,7 +51,6 @@ const HELD_USABLE_ITEMS = new Set([
   "writable_book",
   "written_book",
   "map",
-  "filled_map",
   "shears",
 ]);
 

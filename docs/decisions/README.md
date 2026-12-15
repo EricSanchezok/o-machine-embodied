@@ -100,3 +100,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0030 — Use one resolved Minecraft plan for design, construction and inspection](0030-compiled-minecraft-design-and-site-evidence.md)
 - [0031 — Overhead 3D Thought Bubbles and Ambient Status Capsules for Minecraft Companions](0031-minecraft-overhead-thought-bubble-and-ambient-status.md)
 - [0032 — Orthogonal Minecraft Combat Primitives, Strict Survival Boundaries, and Shield-vs-Magic Physics](0032-orthogonal-minecraft-combat-primitives-and-survival-boundaries.md)
+- [0033 — System-1 Door Navigation, Farmland 0.9375 Physics, 3D Indoor Routing, and Cerebellum Menu Denoising](0033-minecraft-s1-door-navigation-farmland-physics-and-menu-denoising.md)

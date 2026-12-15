@@ -59,33 +59,63 @@ export function buildDecisionMenu(
   const { params, actions, options, topics, gaze, optionTiers, danger, hasDanger, item, count } =
     ctx;
 
-  const allowSocialEmote =
-    (!hasDanger && !view.socialEmoteCoolingDown) ||
-    Boolean(ctx.allowed?.has("wave")) ||
-    Boolean(ctx.allowed?.has("nod"));
-  if (view.players.length && allowSocialEmote) {
-    ctx.add("social", "nod", "Give a friendly double-crouch greeting", { kind: "nod" });
-    ctx.add("social", "wave", "Give a brief friendly arm wave", { kind: "wave" });
-  }
+  const calmSleeping = Boolean(view.isSleeping) && !hasDanger;
+  const passiveCalmSleep =
+    calmSleeping &&
+    (!ctx.allowed || (ctx.allowed.size === 1 && ctx.allowed.has("hold"))) &&
+    !params.partner &&
+    !params.target_pos &&
+    !params.destination &&
+    !params.site &&
+    !params.item;
 
   offerSurvivalAndWindow(ctx);
-  offerCompanionship(ctx);
-  offerResponsesToEntities(ctx);
-  offerRoutesAndViews(ctx);
-  offerInteractions(ctx);
-  offerHarvest(ctx);
-  offerInventoryActions(ctx);
-  offerConstruction(ctx);
-  if (
-    !params.once &&
-    !params.strict_count &&
-    !(params.until as { inventory?: unknown } | undefined)?.inventory
-  ) {
-    offerRuns(ctx);
+  if (!passiveCalmSleep) {
+    const allowSocialEmote =
+      (!hasDanger && !view.socialEmoteCoolingDown) ||
+      Boolean(ctx.allowed?.has("wave")) ||
+      Boolean(ctx.allowed?.has("nod"));
+    if (view.players.length && allowSocialEmote) {
+      ctx.add("social", "nod", "Give a friendly double-crouch greeting", { kind: "nod" });
+      ctx.add("social", "wave", "Give a brief friendly arm wave", { kind: "wave" });
+    }
+
+    offerCompanionship(ctx);
+    offerResponsesToEntities(ctx);
+    offerRoutesAndViews(ctx);
+    offerInteractions(ctx);
+    offerHarvest(ctx);
+    offerInventoryActions(ctx);
+    offerConstruction(ctx);
+    if (
+      !params.once &&
+      !params.strict_count &&
+      !(params.until as { inventory?: unknown } | undefined)?.inventory
+    ) {
+      offerRuns(ctx);
+    }
   }
 
-  const axes: DecisionAxisSpec[] = [
-    {
+  const STATIONARY_ONLY_OPTION_PREFIXES = [
+    "hold_position",
+    "nod",
+    "wave",
+    "equip_gear",
+    "equip:",
+    "eat:",
+    "consume:",
+    "extinguish_self",
+    "window:",
+    "use:",
+    "drop:",
+  ];
+  const hasMovableOption = options.some(
+    (opt) => !STATIONARY_ONLY_OPTION_PREFIXES.some((prefix) => opt.id === prefix || opt.id.startsWith(prefix)),
+  );
+
+  const axes: DecisionAxisSpec[] = [];
+  if (!calmSleeping && hasMovableOption) {
+    axes.push({
       name: "gait",
       instructions: "How to move if travelling? Respect the company and the terrain.",
       choices: {
@@ -95,16 +125,18 @@ export function buildDecisionMenu(
       },
       min_hold_ms: 1_500,
       switch_margin: 0.2,
-    },
-    {
+    });
+  }
+  if (!calmSleeping) {
+    axes.push({
       name: "gaze",
       instructions: `${orientation} Prefer 'natural' for smooth movement, terrain lookahead, and automatic brief glances at sounds or speakers. Choose a specific target only when intentionally focusing on a person, vista, threat, or object of interest.`,
       choices: gazeChoices,
       min_hold_ms: 2_500,
       switch_margin: 0.22,
-    },
-  ];
-  if (view.players.length) {
+    });
+  }
+  if (!calmSleeping && hasMovableOption && view.players.length) {
     axes.push({
       name: "spacing",
       instructions: "Where to walk relative to a companion?",
@@ -172,7 +204,7 @@ export function buildDecisionMenu(
       hasDanger ? "high" : "normal",
     );
   }
-  if (params.quiet) {
+  if (params.quiet || calmSleeping) {
     for (const key of ["share", "unknown"]) delete topics[key];
     if (!hasDanger) delete topics.consult;
   }

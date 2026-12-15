@@ -138,6 +138,7 @@ export async function travelToTarget(
     return bot.entity.position.distanceTo(destination) <= arrivalRange;
   };
 
+  let consecutiveNoProgressHops = 0;
   for (
     let hop = 0;
     hop < 8 && Date.now() < deadline && !options.isCancelled() && bot.entity;
@@ -146,14 +147,18 @@ export async function travelToTarget(
     const here = bot.entity.position;
     if (hasReachedTarget()) break;
 
-    const macro = planMacroTerrainRoute(bot, here, destination, {
-      hasBoat: Boolean(carriedBoat && options.allowAutoBoat !== false),
-      hasWaterBucket,
-      allowBridge: options.allowTerrainBlocks !== false,
-    });
+    const horizToDest = Math.hypot(destination.x - here.x, destination.z - here.z);
+    const direct3dLoaded = horizToDest <= 36 && bot.blockAt(targetCell) !== null;
+    const macro = direct3dLoaded
+      ? null
+      : planMacroTerrainRoute(bot, here, destination, {
+          hasBoat: Boolean(carriedBoat && options.allowAutoBoat !== false),
+          hasWaterBucket,
+          allowBridge: options.allowTerrainBlocks !== false,
+        });
 
     // Auto-Boat when crossing a >=20m water span with a carried boat!
-    const boatSeg = macro.segments.find((s) => s.mode === "boat" && s.spanBlocks >= 20);
+    const boatSeg = macro?.segments.find((s) => s.mode === "boat" && s.spanBlocks >= 20);
     if (
       boatSeg &&
       carriedBoat &&
@@ -211,11 +216,12 @@ export async function travelToTarget(
       }
     }
 
-    // Walk/navigate to the Macro nextRelay (or exact destination cell on final hop).
-    const hopTarget = macro.isFinal ? destination : macro.nextRelay;
+    // Walk/navigate to the Macro nextRelay (or exact destination cell directly on <=36m loaded 3D routes).
+    const isFinalHop = direct3dLoaded || Boolean(macro?.isFinal);
+    const hopTarget = isFinalHop ? destination : (macro?.nextRelay ?? destination);
     const beforeHopPos = bot.entity.position.clone();
     const goal =
-      macro.isFinal && options.standExactCell
+      isFinalHop && options.standExactCell
         ? new goals.GoalBlock(
             Math.floor(hopTarget.x),
             Math.floor(hopTarget.y),
@@ -225,7 +231,7 @@ export async function travelToTarget(
             hopTarget.x,
             hopTarget.y,
             hopTarget.z,
-            macro.isFinal ? arrivalRange : 3.2,
+            isFinalHop ? arrivalRange : 3.2,
           );
     const hopPace = here.y - hopTarget.y > 2.5 ? "cautious" : "normal";
     const navOk = await navigateToGoal(bot, goal, {
@@ -235,18 +241,31 @@ export async function travelToTarget(
     });
     if (options.isCancelled() || !bot.entity) break;
     if (navOk || bot.entity.position.distanceTo(beforeHopPos) >= 2.0) {
+      consecutiveNoProgressHops = 0;
       options.markProgress?.();
       if (hasReachedTarget()) break;
       continue;
     }
 
     // --- Self-Healing 3D Recovery Ladder (only when local A* stalled / returned noPath!) ---
+    const recordRecoveryProgress = (): boolean => {
+      if (!bot.entity) return false;
+      if (bot.entity.position.distanceTo(beforeHopPos) >= 0.6) {
+        consecutiveNoProgressHops = 0;
+        return true;
+      }
+      return false;
+    };
+
     // R1: L2 Suffocation/Leaf/Cobweb clearance
     const suff = await escapeSuffocation(bot, {
       isCancelled: options.isCancelled,
       markProgress: options.markProgress,
     });
-    if (suff.ok) continue;
+    if (suff.ok) {
+      consecutiveNoProgressHops = 0;
+      continue;
+    }
 
     // R2: Safe zero-damage cliff descent if destination is >3 blocks lower!
     if (bot.entity.position.y - destination.y > 3.2) {
@@ -257,7 +276,7 @@ export async function travelToTarget(
         isCancelled: options.isCancelled,
         markProgress: options.markProgress,
       });
-      if (descended) continue;
+      if (descended && recordRecoveryProgress()) continue;
     }
 
     // R3: Self-cleaning temporary bridge or climb pillar (when allowed and material available).
@@ -290,7 +309,7 @@ export async function travelToTarget(
                 store: options.store,
               });
             }
-            continue;
+            if (recordRecoveryProgress()) continue;
           }
         }
         const bridged = await bridgeGap(bot, {
@@ -303,7 +322,7 @@ export async function travelToTarget(
           onBlockPlaced: (p) =>
             options.store?.mobility.temporaryTraversalCells.add(formatBlockKey(p)),
         });
-        if (bridged > 0) continue;
+        if (bridged > 0 && recordRecoveryProgress()) continue;
       }
     }
 
@@ -315,10 +334,13 @@ export async function travelToTarget(
       markProgress: options.markProgress,
     });
     if (cav.blockedByStructural) return cav;
-    if (cav.ok) continue;
+    if (cav.ok && recordRecoveryProgress()) continue;
 
-    // No recovery step made progress; exit honestly so Brain/Cerebellum can choose an alternate plan.
-    break;
+    // Fast-fail after 2 consecutive zero-progress hops so unreachable targets never stall 50-59s.
+    consecutiveNoProgressHops++;
+    if (consecutiveNoProgressHops >= 2 || bot.entity.position.distanceTo(beforeHopPos) < 0.6) {
+      break;
+    }
   }
 
   const finalPos = bot.entity.position;

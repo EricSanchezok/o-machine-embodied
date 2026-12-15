@@ -16,7 +16,11 @@ import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import {
+  HAZARD_BLOCK_NAMES,
+  isHandOpenableDoorLike,
+  isWalkableStandingFootBlock,
+} from "../../../knowledge/blocks.js";
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
 import { planMacroTerrainRoute } from "../../../observation/read/terrain_graph.js";
 import { getPathfinderEx, getWeatherState } from "../../../shared/mineflayer_ext.js";
@@ -34,6 +38,7 @@ import { normalizeAngle } from "../../kinematics.js";
 import {
   buildDoorAwareMovements,
   normalizeDoorWaypoints,
+  openClosedDoorAlongPath,
 } from "../primitives/navigation.js";
 import { escapeSuffocation } from "./entrapment.js";
 
@@ -46,9 +51,11 @@ export interface MotionControls {
   hasDanger?: boolean;
 }
 
-const MOVEMENT_HAZARDS = new Set<string>([...HAZARD_BLOCK_NAMES, "farmland"]);
+const MOVEMENT_HAZARDS = new Set<string>(HAZARD_BLOCK_NAMES);
 const SPRINT_JUMP_INTERVAL_MS = 850;
-const PATH_REPLAN_BUDGET_MS = 20;
+const PATH_REPLAN_BUDGET_MS = 65;
+const PATH_RECOVERY_BUDGET_MS = 140;
+const MACRO_RELAY_MIN_HORIZ_M = 36;
 const PATH_DEVIATION_REPLAN_M = 1.8;
 const PATH_GOAL_SHIFT_REPLAN_M = 1.5;
 const PATH_GOAL_REPLAN_MIN_INTERVAL_MS = 320;
@@ -110,6 +117,13 @@ function findNearestPartnerState(bot: Bot): PartnerSpatialState | null {
   return best?.state ?? null;
 }
 
+function isFarmlandNearFoot(bot: Bot, pos: Vec3): boolean {
+  const standY = Math.floor(pos.y + 0.15);
+  const atFeet = bot.blockAt(new Vec3(Math.floor(pos.x), standY, Math.floor(pos.z)));
+  const below = bot.blockAt(new Vec3(Math.floor(pos.x), standY - 1, Math.floor(pos.z)));
+  return atFeet?.name === "farmland" || below?.name === "farmland";
+}
+
 /** Checks whether the bot can safely perform a natural sprint-jump on long open straightaways (>12m). */
 function canSprintJump(
   bot: Bot,
@@ -123,10 +137,20 @@ function canSprintJump(
   if (now - lastJumpMs < SPRINT_JUMP_INTERVAL_MS) return false;
   if (!bot.entity?.onGround || (bot.food ?? 20) <= 8) return false;
   if (Math.hypot(step.x, step.z) < 2.4 || Math.abs(step.y) > 0.25) return false;
-  const above = bot.blockAt(bot.entity.position.offset(0, 2, 0).floored());
+  const here = bot.entity.position;
+  if (isFarmlandNearFoot(bot, here)) return false;
+  const above = bot.blockAt(
+    new Vec3(Math.floor(here.x), Math.floor(here.y + 0.15) + 2, Math.floor(here.z)),
+  );
   if (!above || above.boundingBox !== "empty") return false;
   const forwardMid = new Vec3(-Math.sin(heading) * 2.5, 0, -Math.cos(heading) * 2.5);
   const forwardFar = new Vec3(-Math.sin(heading) * 4.5, 0, -Math.cos(heading) * 4.5);
+  if (
+    isFarmlandNearFoot(bot, here.plus(forwardMid)) ||
+    isFarmlandNearFoot(bot, here.plus(forwardFar))
+  ) {
+    return false;
+  }
   return clearStep(bot, forwardMid) && clearStep(bot, forwardFar);
 }
 
@@ -170,11 +194,18 @@ function canSwimToward(bot: Bot, delta: Vec3): boolean {
 
 function clearStep(bot: Bot, delta: Vec3): boolean {
   const feet = bot.entity.position;
+  // Offset by +0.15 so standing on 0.9375-tall blocks (`farmland`, `dirt_path`, `soul_sand`)
+  // resolves `cell` to the open air/crop space above the block rather than inside the floor block.
+  const standY = Math.floor(feet.y + 0.15);
   const length = Math.hypot(delta.x, delta.z);
   if (length < 0.05) return false;
   for (const distance of [0.45, 1, 1.7]) {
     const scale = Math.min(length, distance) / length;
-    const cell = feet.offset(delta.x * scale, 0, delta.z * scale).floored();
+    const cell = new Vec3(
+      Math.floor(feet.x + delta.x * scale),
+      standY,
+      Math.floor(feet.z + delta.z * scale),
+    );
     const floor = bot.blockAt(cell.offset(0, -1, 0));
     const body = bot.blockAt(cell);
     const head = bot.blockAt(cell.offset(0, 1, 0));
@@ -187,12 +218,11 @@ function clearStep(bot: Bot, delta: Vec3): boolean {
       MOVEMENT_HAZARDS.has(head.name)
     )
       return false;
-    if (
-      floor.boundingBox !== "block" ||
-      body.boundingBox !== "empty" ||
-      head.boundingBox !== "empty"
-    )
+    const bodyWalkable =
+      body.boundingBox === "empty" || isWalkableStandingFootBlock(body.name);
+    if (floor.boundingBox !== "block" || !bodyWalkable || head.boundingBox !== "empty") {
       return false;
+    }
   }
   return true;
 }
@@ -265,7 +295,10 @@ export function advancePathCarrot(
 function isPathAheadBlocked(bot: Bot, activePath: readonly Vec3[], pathIndex: number): boolean {
   const end = Math.min(activePath.length, pathIndex + 2);
   for (let i = pathIndex; i < end; i++) {
-    const cell = activePath[i]!.floored();
+    const node = activePath[i]!;
+    // Offset Y by +0.15 so post-processed waypoints on 0.9375-tall blocks (`farmland`, `dirt_path`,
+    // `soul_sand`) inspect the air cell above rather than treating the floor block as an obstacle.
+    const cell = new Vec3(Math.floor(node.x), Math.floor(node.y + 0.15), Math.floor(node.z));
     const body = bot.blockAt(cell);
     const head = bot.blockAt(cell.offset(0, 1, 0));
     const floor = bot.blockAt(cell.offset(0, -1, 0));
@@ -278,11 +311,12 @@ function isPathAheadBlocked(bot: Bot, activePath: readonly Vec3[], pathIndex: nu
     ) {
       return true;
     }
-    // Solid obstruction newly placed in path (doors are handled by door-aware movements).
-    if (
-      (body.boundingBox !== "empty" && !body.name.includes("door") && !body.name.includes("gate")) ||
-      (head.boundingBox !== "empty" && !head.name.includes("door"))
-    ) {
+    const bodyPassable =
+      body.boundingBox === "empty" ||
+      isHandOpenableDoorLike(body.name) ||
+      isWalkableStandingFootBlock(body.name);
+    const headPassable = head.boundingBox === "empty" || isHandOpenableDoorLike(head.name);
+    if (!bodyPassable || !headPassable) {
       return true;
     }
   }
@@ -412,6 +446,8 @@ export async function moveContinuously(
   let holdAnchor = bot.entity.position.clone();
   let movements: ReturnType<typeof buildDoorAwareMovements> | undefined;
   const lastSprintJumpMs = { value: 0 };
+  const doorCooldownByKey = new Map<string, number>();
+  const doorOpenState = { openingInFlight: false, lastPruneMs: 0 };
 
   try {
     while (!cancelled()) {
@@ -764,7 +800,12 @@ export async function moveContinuously(
             ? null
             : (() => {
                 const end = here.plus(step).floored();
-                return mode === "travel"
+                // Keep <=36m loaded destinations on true 3D voxel A* so multi-story interiors,
+                // staircases, and doorways are never hijacked by 4-block 2.5D macro heightmap relays.
+                const horizToEnd = Math.hypot(end.x - here.x, end.z - here.z);
+                const useMacroRelay =
+                  mode === "travel" && (horizToEnd > MACRO_RELAY_MIN_HORIZ_M || !bot.blockAt(end));
+                return useMacroRelay
                   ? planMacroTerrainRoute(bot, here, end, {
                       hasBoat: false,
                       allowBridge: false,
@@ -802,10 +843,14 @@ export async function moveContinuously(
               })[0]?.pos ?? null;
           }
           if (plannedGoal) {
+            const replanBudgetMs =
+              exhausted && now - lastProgress > 1_200
+                ? PATH_RECOVERY_BUDGET_MS
+                : PATH_REPLAN_BUDGET_MS;
             const route = getPathfinderEx(bot)?.getPathTo?.(
               movements,
               new pathfinder.goals.GoalNear(plannedGoal.x, plannedGoal.y, plannedGoal.z, 1),
-              PATH_REPLAN_BUDGET_MS,
+              replanBudgetMs,
             );
             const rawPath = route?.path ?? [];
             if (rawPath.length > 0) {
@@ -822,6 +867,9 @@ export async function moveContinuously(
           }
           // Retain previous valid `activePath`/`carrot` on single-frame A* timeout instead of braking!
           pathComputedAtMs = now;
+        }
+        if (activePath.length > 0 && mode !== "away") {
+          openClosedDoorAlongPath(bot, activePath, pathIndex, doorCooldownByKey, doorOpenState, now);
         }
         step = carrot?.minus(here) ?? (mode === "away" && clearStep(bot, step) ? step : null);
       } else if (step) {

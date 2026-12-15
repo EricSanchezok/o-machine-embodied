@@ -192,8 +192,12 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
     !destinationConflictsWithCorpse
   ) {
     const deathCoord = coordinate(view.lastDeath.pos);
-    const etaLabel =
-      view.lastDeath.despawn_eta_s !== null ? `, despawn ~${view.lastDeath.despawn_eta_s}s` : "";
+    // Quantize despawn ETA to 30s buckets so per-second countdown churn never busts steady-state continuation.
+    const bucketedEta =
+      view.lastDeath.despawn_eta_s !== null
+        ? Math.max(30, Math.ceil(view.lastDeath.despawn_eta_s / 30) * 30)
+        : null;
+    const etaLabel = bucketedEta !== null ? `, despawn ~${bucketedEta}s` : "";
     act(
       "recover_corpse",
       `Recover dropped corpse gear (${view.lastDeath.missing_items_count} missing items @ ${deathCoord}, ${view.lastDeath.distance_m}m${etaLabel})`,

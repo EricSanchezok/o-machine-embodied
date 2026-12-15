@@ -197,7 +197,11 @@ function formatWorldSnapshotToFrame(
   const formatHostileElevation = (dy: number): string =>
     dy >= 2 ? `, +${dy}m upstairs` : dy <= -2 ? `, ${dy}m below` : "";
   const exposedHostiles = view.hostiles.filter((h) => h.access === "open_path" || h.access === "direct_los");
-  const uncertain = view.hostiles.filter((h) => h.access === "unknown");
+  // Exclude far vertically-separated underground mobs (`|dy| >= 6 && dist > 12`) with unknown access
+  // from churning `summary_text` every 0.5s (they remain available in `state.threats`).
+  const uncertain = view.hostiles.filter(
+    (h) => h.access === "unknown" && !(Math.abs(h.height_diff) >= 6 && h.distance > 12),
+  );
   const barrierHostiles = view.hostiles.filter((h) => h.access === "blocked_by_barrier");
   const confirmedBrief =
     exposedHostiles.length > 0
@@ -213,14 +217,14 @@ function formatWorldSnapshotToFrame(
             .slice(0, 3)
             .map(
               (hostile) =>
-                `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m${formatHostileElevation(hostile.height_diff)}`,
+                `${hostile.display_name ?? hostile.name}@${Math.round(hostile.distance)}m${formatHostileElevation(hostile.height_diff)}`,
             )
             .join(", ")} (no exposed hostiles)`
         : "no hostiles";
 
   const hostileBrief = uncertain.length
     ? [confirmedBrief === "no hostiles" ? "" : confirmedBrief,
-        "access unknown: " + uncertain.slice(0, 3).map(h => h.name + "@" + h.distance.toFixed(1) + "m" + formatHostileElevation(h.height_diff)).join(", ")]
+        "access unknown: " + uncertain.slice(0, 3).map(h => h.name + "@" + Math.round(h.distance) + "m" + formatHostileElevation(h.height_diff)).join(", ")]
         .filter(Boolean).join(" · ")
     : confirmedBrief;
   const topInventory = Object.entries(view.inventoryCounts)
@@ -621,31 +625,40 @@ export function projectThreats(
   hostiles: ConnectedWorldSnapshot["hostiles"],
   limit = 6,
 ) {
-  return hostiles.slice(0, limit).map((hostile) => ({
-    ref: hostile.ref,
-    id: hostile.id,
-    name: hostile.name,
-    ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
-    pos: {
-      x: Number(hostile.pos.x.toFixed(1)),
-      y: Number(hostile.pos.y.toFixed(1)),
-      z: Number(hostile.pos.z.toFixed(1)),
-    },
-    distance_m: Number(hostile.distance.toFixed(1)),
-    dy: hostile.height_diff,
-    relative_dir: hostile.relative_dir,
-    has_los: hostile.has_los,
-    access: hostile.access,
-    is_ranged: hostile.is_ranged,
-    ...(hostile.magic_splash ? { magic_splash: true } : {}),
-    is_neutral: hostile.is_neutral,
-    ...(hostile.is_provoked ? { is_provoked: true } : {}),
-    ...(hostile.is_swelling ? { is_swelling: true, swell_elapsed_ms: hostile.swell_elapsed_ms } : {}),
-    ...(hostile.is_charging_ranged ? { is_charging_ranged: true } : {}),
-    ...(hostile.has_axe ? { has_axe: true } : {}),
-    near_player: hostile.near_player,
-    ...(hostile.targeting_player ? { targeting_player: hostile.targeting_player } : {}),
-  }));
+  return hostiles.slice(0, limit).map((hostile) => {
+    const isExposed = hostile.access === "direct_los" || hostile.access === "open_path";
+    return {
+      ref: hostile.ref,
+      id: hostile.id,
+      name: hostile.name,
+      ...(hostile.display_name ? { display_name: hostile.display_name } : {}),
+      pos: isExposed
+        ? {
+            x: Number(hostile.pos.x.toFixed(1)),
+            y: Number(hostile.pos.y.toFixed(1)),
+            z: Number(hostile.pos.z.toFixed(1)),
+          }
+        : {
+            x: Math.round(hostile.pos.x),
+            y: Math.round(hostile.pos.y),
+            z: Math.round(hostile.pos.z),
+          },
+      distance_m: isExposed ? Number(hostile.distance.toFixed(1)) : Math.round(hostile.distance),
+      dy: hostile.height_diff,
+      relative_dir: hostile.relative_dir,
+      has_los: hostile.has_los,
+      access: hostile.access,
+      is_ranged: hostile.is_ranged,
+      ...(hostile.magic_splash ? { magic_splash: true } : {}),
+      is_neutral: hostile.is_neutral,
+      ...(hostile.is_provoked ? { is_provoked: true } : {}),
+      ...(hostile.is_swelling ? { is_swelling: true, swell_elapsed_ms: hostile.swell_elapsed_ms } : {}),
+      ...(hostile.is_charging_ranged ? { is_charging_ranged: true } : {}),
+      ...(hostile.has_axe ? { has_axe: true } : {}),
+      near_player: hostile.near_player,
+      ...(hostile.targeting_player ? { targeting_player: hostile.targeting_player } : {}),
+    };
+  });
 }
 
 export function projectLastDeathSummary(

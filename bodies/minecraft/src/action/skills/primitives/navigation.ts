@@ -94,17 +94,26 @@ export function buildDoorAwareMovements(
   movements.allowParkour = pace === "urgent";
   movements.maxDropDown = options.maxDropDown ?? (pace === "cautious" ? 2 : 3);
 
-  // Single-source physical hazard avoidance (+ farmland to avoid trampling crops).
+  // Single-source lethal/damage physical hazard avoidance (farmland uses a soft step preference below
+  // rather than a hard wall so navigating across or out of farms never returns `noPath`).
   const registry = getMinecraftRegistry(bot);
-  for (const hazardBlockName of [...HAZARD_BLOCK_NAMES, "farmland"]) {
+  for (const hazardBlockName of HAZARD_BLOCK_NAMES) {
     const blockDefinition = registry.blocksByName[hazardBlockName];
     if (blockDefinition) movements.blocksToAvoid.add(blockDefinition.id);
   }
 
   movements.exclusionAreasStep.push((block: PathfinderBlockLike) => {
-    if (!block?.name || !isHandOpenableDoorLike(block.name)) return 0;
-    const isOpen = Boolean(block.getProperties?.()?.["open"]);
-    return isOpen ? 0 : 1.5;
+    if (!block?.name) return 0;
+    if (isHandOpenableDoorLike(block.name)) {
+      const isOpen = Boolean(block.getProperties?.()?.["open"]);
+      return isOpen ? 0 : 1.5;
+    }
+    if (block.name === "farmland") return 2.5;
+    if (block.position) {
+      const below = bot.blockAt(block.position.offset(0, -1, 0));
+      if (below?.name === "farmland") return 2.5;
+    }
+    return 0;
   });
 
   const originalGetBlock = movements.getBlock.bind(movements);
@@ -194,14 +203,78 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
 }
 
 /**
+ * Shared intentional-movement door opener: inspects the next 3 path nodes starting at `startIndex`
+ * within 2.6m of the bot and opens any closed hand-openable wooden door, fence gate, or ladder-shaft
+ * trapdoor with per-door 1.1s debouncing. Used identically by both `pathfinder.goto`
+ * (`attachDoorNavigationHelper`) and System-1 pure-pursuit locomotion (`moveContinuously`).
+ */
+export function openClosedDoorAlongPath(
+  bot: Bot,
+  pathNodes: readonly PathNodeLike[],
+  startIndex: number,
+  lastClickedDoorMsByKey: Map<string, number>,
+  state: { openingInFlight: boolean; lastPruneMs: number },
+  nowMs = Date.now(),
+): boolean {
+  if (!bot.entity || state.openingInFlight || pathNodes.length === 0) return false;
+
+  if (nowMs - state.lastPruneMs > 15_000 && lastClickedDoorMsByKey.size > 0) {
+    state.lastPruneMs = nowMs;
+    for (const [key, clickedAt] of lastClickedDoorMsByKey.entries()) {
+      if (nowMs - clickedAt > 15_000) lastClickedDoorMsByKey.delete(key);
+    }
+  }
+
+  const botPosition = bot.entity.position;
+  const start = Math.max(0, startIndex);
+  const end = Math.min(pathNodes.length, start + 3);
+  for (let index = start; index < end; index++) {
+    const node = pathNodes[index]!;
+    const cell = new Vec3(Math.floor(node.x), Math.floor(node.y), Math.floor(node.z));
+    if (botPosition.distanceTo(cell.offset(0.5, 0.5, 0.5)) > 2.6) continue;
+
+    const block = bot.blockAt(cell);
+    if (!block || !isHandOpenableDoorLike(block.name)) {
+      continue;
+    }
+    if (block.name.endsWith("_trapdoor")) {
+      const below = bot.blockAt(cell.offset(0, -1, 0));
+      const above = bot.blockAt(cell.offset(0, 1, 0));
+      if (
+        !CLIMBABLE_BLOCK_NAMES.has(below?.name ?? "") &&
+        !CLIMBABLE_BLOCK_NAMES.has(above?.name ?? "")
+      ) {
+        continue;
+      }
+    }
+    const properties = getBlockProperties(block);
+    if (properties["open"]) continue;
+
+    const doorKey = `${cell.x},${cell.y},${cell.z}`;
+    const lastClickedMs = lastClickedDoorMsByKey.get(doorKey) ?? Number.NEGATIVE_INFINITY;
+    if (nowMs - lastClickedMs < 1_100) continue;
+
+    lastClickedDoorMsByKey.set(doorKey, nowMs);
+    state.openingInFlight = true;
+    void bot
+      .activateBlock(block)
+      .catch(() => {})
+      .finally(() => {
+        state.openingInFlight = false;
+      });
+    return true;
+  }
+  return false;
+}
+
+/**
  * Attaches live doorway waypoint normalization and intentional-movement door opening to a bot.
  * Prunes stale cooldown entries so memory stays bounded over multi-hour sessions.
  */
 export function attachDoorNavigationHelper(bot: Bot): () => void {
   let latestPath: PathNodeLike[] = [];
   const lastClickedDoorMsByKey = new Map<string, number>();
-  let openingInFlight = false;
-  let lastPruneMs = 0;
+  const doorState = { openingInFlight: false, lastPruneMs: 0 };
 
   const onPathUpdate = (results: { path?: PathNodeLike[] } | undefined) => {
     if (!results?.path || !Array.isArray(results.path)) return;
@@ -214,57 +287,11 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
   };
 
   const onPhysicsTick = () => {
-    if (!bot.entity || openingInFlight || latestPath.length === 0) return;
+    if (!bot.entity || doorState.openingInFlight || latestPath.length === 0) return;
     const pathfinder = getPathfinderEx(bot);
     if (!pathfinder?.isMoving?.()) return;
     if (!pathfinder.movements?.allowOpenClosedDoors) return;
-
-    const botPosition = bot.entity.position;
-    const nowMs = Date.now();
-    if (nowMs - lastPruneMs > 15_000 && lastClickedDoorMsByKey.size > 0) {
-      lastPruneMs = nowMs;
-      for (const [key, clickedAt] of lastClickedDoorMsByKey.entries()) {
-        if (nowMs - clickedAt > 15_000) lastClickedDoorMsByKey.delete(key);
-      }
-    }
-
-    const inspectCount = Math.min(3, latestPath.length);
-    for (let index = 0; index < inspectCount; index++) {
-      const node = latestPath[index]!;
-      const cell = new Vec3(Math.floor(node.x), Math.floor(node.y), Math.floor(node.z));
-      if (botPosition.distanceTo(cell.offset(0.5, 0.5, 0.5)) > 2.6) continue;
-
-      const block = bot.blockAt(cell);
-      if (!block || !isHandOpenableDoorLike(block.name)) {
-        continue;
-      }
-      if (block.name.endsWith("_trapdoor")) {
-        const below = bot.blockAt(cell.offset(0, -1, 0));
-        const above = bot.blockAt(cell.offset(0, 1, 0));
-        if (
-          !CLIMBABLE_BLOCK_NAMES.has(below?.name ?? "") &&
-          !CLIMBABLE_BLOCK_NAMES.has(above?.name ?? "")
-        ) {
-          continue;
-        }
-      }
-      const properties = getBlockProperties(block);
-      if (properties["open"]) continue;
-
-      const doorKey = `${cell.x},${cell.y},${cell.z}`;
-      const lastClickedMs = lastClickedDoorMsByKey.get(doorKey) ?? 0;
-      if (nowMs - lastClickedMs < 1_100) continue;
-
-      lastClickedDoorMsByKey.set(doorKey, nowMs);
-      openingInFlight = true;
-      void bot
-        .activateBlock(block)
-        .catch(() => {})
-        .finally(() => {
-          openingInFlight = false;
-        });
-      return;
-    }
+    openClosedDoorAlongPath(bot, latestPath, 0, lastClickedDoorMsByKey, doorState);
   };
 
   bot.on("path_update", onPathUpdate as (...args: unknown[]) => void);

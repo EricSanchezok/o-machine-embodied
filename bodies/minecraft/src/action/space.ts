@@ -275,7 +275,14 @@ async function executeMoveToAction(
   const cellBlock = bot.blockAt(cell);
   const headBlock = bot.blockAt(cell.offset(0, 1, 0));
   const supportBlock = bot.blockAt(cell.offset(0, -1, 0));
+  const twoBelowBlock = bot.blockAt(cell.offset(0, -2, 0));
   const isFluidCell = cellBlock?.name === "water" || cellBlock?.name === "lava";
+  const isClimbableTarget =
+    cellBlock?.name === "ladder" ||
+    cellBlock?.name === "vine" ||
+    cellBlock?.name === "scaffolding" ||
+    cellBlock?.name === "twisting_vines" ||
+    cellBlock?.name === "weeping_vines";
   const isWalkableFoot = Boolean(
     (cellBlock && isWalkableStandingFootBlock(cellBlock.name)) ||
       (supportBlock && isWalkableStandingFootBlock(supportBlock.name)),
@@ -287,6 +294,52 @@ async function executeMoveToAction(
     cellBlock?.boundingBox === "empty" &&
     headBlock?.boundingBox === "empty" &&
     supportBlock?.boundingBox === "block";
+
+  // Fast-fail (<5ms) when a loaded non-fluid, non-climbable target floats >=2 blocks in mid-air
+  // so `move_to` never burns 40-59s pillaring into empty sky above a ground surface.
+  if (
+    !params.player &&
+    !isFluidCell &&
+    !isClimbableTarget &&
+    cellBlock?.boundingBox === "empty" &&
+    supportBlock?.boundingBox === "empty" &&
+    twoBelowBlock?.boundingBox === "empty"
+  ) {
+    let nearestGroundY: number | null = null;
+    for (let dy = 3; dy <= 14; dy++) {
+      const probe = bot.blockAt(cell.offset(0, -dy, 0));
+      if (!probe) break;
+      if (probe.boundingBox === "block") {
+        nearestGroundY = cell.y - dy + 1;
+        break;
+      }
+    }
+    const herePos = bot.entity.position;
+    const hereFeet = herePos.floored();
+    const distMeters = Number(herePos.distanceTo(destination).toFixed(1));
+    const groundHint =
+      nearestGroundY !== null
+        ? ` (nearest solid standing surface at (${cell.x},${nearestGroundY},${cell.z}))`
+        : "";
+    const blockedReason = `no solid floor under (${cell.x},${cell.y},${cell.z})${groundHint}`;
+    return {
+      ok: false,
+      summary: `Could not reach ${targetLabel} (${blockedReason}; now at (${hereFeet.x}, ${hereFeet.y}, ${hereFeet.z}), dist=${distMeters}m${distMeters <= 1.5 ? "" : ", outside 1.5m pickup reach"}).`,
+      data: {
+        pos: { x: herePos.x, y: herePos.y, z: herePos.z },
+        feet_cell: hereFeet,
+        distance_m: distMeters,
+        arrival_range_m: arrivalRange,
+        within_pickup_reach: distMeters <= 1.5,
+        target_cell_reached: false,
+        arrived: false,
+        blocked_reason: blockedReason,
+        ...(nearestGroundY !== null
+          ? { suggested_pos: { x: cell.x, y: nearestGroundY, z: cell.z } }
+          : {}),
+      },
+    };
+  }
 
   const initialDist = bot.entity.position.distanceTo(destination);
   const travelTimeoutMs = Math.min(90_000, Math.max(35_000, Math.round(initialDist * 650)));
@@ -313,7 +366,12 @@ async function executeMoveToAction(
     }
     destination = player.position;
   }
-  const distance = currentPosition.distanceTo(destination);
+  const blockCenter = cell.offset(0.5, 0.5, 0.5);
+  const rawDistance = currentPosition.distanceTo(destination);
+  const distance =
+    !params.player && !standHere
+      ? Math.min(rawDistance, currentPosition.distanceTo(blockCenter))
+      : rawDistance;
   const distanceMeters = Number(distance.toFixed(1));
   const feetCell = currentPosition.floored();
   const targetCellReached =
