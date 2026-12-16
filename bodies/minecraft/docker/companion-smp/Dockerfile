@@ -13,7 +13,7 @@
 #   22 ordered datapacks + 34 Paper plugins into `/data/.omachine-cache` (subsequent restarts hit
 #   cache in <0.2 s with zero network traffic) and auto-applies conflict-free configs & permissions.
 
-FROM gradle:8.11-jdk21 AS plugin_builder
+FROM --platform=$BUILDPLATFORM gradle:8.11-jdk21 AS plugin_builder
 
 WORKDIR /plugins
 COPY plugins/paper-thought-bubble ./paper-thought-bubble
