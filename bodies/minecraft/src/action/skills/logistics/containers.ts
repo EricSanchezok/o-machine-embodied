@@ -12,12 +12,12 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
 import { isContainerBlock } from "../../../knowledge/blocks.js";
-import { inferCategoryFromItems } from "../../../knowledge/categories.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { extractItemRichInfo } from "../../../observation/decode/items.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
 import { summarizeOpenWindow } from "../../../observation/read/scans.js";
 import {
+  extractCustomContainerTitle,
   findAttachedContainerLabels,
   isChestLidBlocked,
   resolveDoubleChestPair,
@@ -408,15 +408,15 @@ export async function transferContainerItems(
       const richInfo = extractItemRichInfo(containerItem, registry, 4, serverRegistries);
       if (richInfo) richItems.push(richInfo);
     }
+    const customName = extractCustomContainerTitle((openContainer as { title?: unknown }).title);
     // Never write private per-player ender_chest contents into shared spatial WorldRecord.
     if (containerBlock.name !== "ender_chest") {
       const labels = findAttachedContainerLabels(bot, pair.canonicalPos, pair.otherHalfPos);
-      const effectiveCategory = labels.explicitCategory ?? inferCategoryFromItems(snapshotTotals);
       worldRecord.recordContainerContents(pair.canonicalPos, snapshotTotals, {
         otherHalfPos: pair.otherHalfPos,
         signLines: labels.signLines.length > 0 ? labels.signLines : undefined,
-        label: labels.label || undefined,
-        category: effectiveCategory ?? undefined,
+        label: labels.label || customName || undefined,
+        customName,
       });
     }
     const totalSlots = openContainer.inventoryStart ?? 27;
@@ -455,6 +455,7 @@ export async function transferContainerItems(
         mode,
         block: containerBlock.name,
         pos: positionPayload,
+        ...(customName ? { custom_name: customName } : {}),
         moved: movedCount,
         ...(isBatchMode ? { transferred, shortages } : {}),
         empty_slots: emptySlots,

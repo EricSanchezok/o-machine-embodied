@@ -323,6 +323,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
         matches: rows,
         counts,
         coverage,
+        nearbySigns,
       } = scanRegion(bot, store, params, kind === "containers");
       const { unavailable_sections, ...area } = coverage;
       const exact = coverage.exact_in_requested_area;
@@ -340,20 +341,29 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       };
       if (kind === "containers") {
         headers.inspected = rows.filter((row) => row.inspected).length;
-        const byCategory: Record<string, number> = {};
         let lidBlockedCount = 0;
         let doubleChests = 0;
+        let withSignsCount = 0;
+        let withCustomNameCount = 0;
         for (const row of rows) {
-          const cat = typeof row.warehouse_category === "string" ? row.warehouse_category : "unlabeled";
-          byCategory[cat] = (byCategory[cat] ?? 0) + 1;
           if (row.lid_blocked === true) lidBlockedCount++;
           if (row.is_double === true) doubleChests++;
+          if (Array.isArray(row.signs) && row.signs.length > 0) withSignsCount++;
+          if (typeof row.custom_name === "string" && row.custom_name.length > 0) withCustomNameCount++;
         }
         headers.warehouse_summary = {
-          by_category: byCategory,
+          total_containers: rows.length,
           double_chests: doubleChests,
           lid_blocked: lidBlockedCount,
+          with_signs: withSignsCount,
+          with_custom_name: withCustomNameCount,
         };
+        if (nearbySigns.length > 0) {
+          headers.nearby_signs = nearbySigns.slice(0, 64);
+          if (nearbySigns.length > 64) {
+            headers.nearby_signs_total = nearbySigns.length;
+          }
+        }
         const activeFurnaces = store.worldRecord.listActiveFurnaces();
         if (activeFurnaces.length > 0) {
           headers.active_furnaces = activeFurnaces.map((f) => ({

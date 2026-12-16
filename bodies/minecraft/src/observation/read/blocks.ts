@@ -7,7 +7,6 @@ import {
   isFurnaceBlock,
   isSignBlock,
 } from "../../knowledge/blocks.js";
-import { inferCategoryFromItems } from "../../knowledge/categories.js";
 import { scanMatchingBlockNamesFast } from "./chunk_scanner.js";
 import { detectBiomeName, readLight } from "./sensors.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
@@ -43,6 +42,15 @@ const directions = [
 const maxScanCells = 65_536;
 const maxMatchBytes = 20 * 1024 * 1024;
 
+export interface NearbySignSummary {
+  pos: { x: number; y: number; z: number };
+  block: string;
+  facing?: string;
+  lines: string[];
+  back_lines?: string[];
+  distance_m: number;
+}
+
 function containerDetails(bot: Bot, block: Block, position: Vec3, store: ObservationStore) {
   const pair = resolveDoubleChestPair(bot, position);
   const last =
@@ -50,9 +58,8 @@ function containerDetails(bot: Bot, block: Block, position: Vec3, store: Observa
     (pair.otherHalfPos ? store.worldRecord.getContainerAt(pair.otherHalfPos) : undefined);
   const lidBlocked = isChestLidBlocked(bot, pair.canonicalPos, pair.otherHalfPos);
   const labels = findAttachedContainerLabels(bot, pair.canonicalPos, pair.otherHalfPos);
-  const inferredCategory =
-    !labels.explicitCategory && last ? inferCategoryFromItems(last.items) : null;
-  const effectiveCategory = labels.explicitCategory ?? inferredCategory;
+  const customName = last?.customName;
+  const label = labels.label || customName || "";
   return {
     inspected: Boolean(last),
     known_items: last ? { ...last.items } : null,
@@ -62,11 +69,11 @@ function containerDetails(bot: Bot, block: Block, position: Vec3, store: Observa
     other_half: pair.otherHalfPos,
     is_double: pair.isDouble,
     lid_blocked: lidBlocked,
+    ...(customName ? { custom_name: customName } : {}),
+    ...(labels.signs.length > 0 ? { signs: labels.signs } : {}),
     ...(labels.signLines.length > 0 ? { sign_lines: labels.signLines } : {}),
     ...(labels.framedItems.length > 0 ? { framed_items: labels.framedItems } : {}),
-    ...(labels.label ? { label: labels.label } : {}),
-    ...(effectiveCategory ? { warehouse_category: effectiveCategory } : {}),
-    ...(inferredCategory ? { inferred_category: inferredCategory } : {}),
+    ...(label ? { label } : {}),
     scope: block.name === "ender_chest" ? "player" : "block",
   };
 }
@@ -235,6 +242,7 @@ export function scanRegion(
       stop[axis] = Math.min(stop[axis], max[axis]);
     }
   const seenCanonicalContainers = containers ? new Set<string>() : undefined;
+  const nearbySigns: NearbySignSummary[] = [];
   const visitCell = (x: number, y: number, z: number): boolean => {
     cursor.set(x, y, z);
     if (examined++ >= maxScanCells) {
@@ -300,6 +308,26 @@ export function scanRegion(
         }
       }
     }
+    if (containers && isSignBlock(block.name)) {
+      const decoded = readBlockSignText(block);
+      if (decoded.hasText) {
+        const props = block.getProperties?.();
+        const front = decoded.front.map((l) => l.trim()).filter((l) => l.length > 0);
+        const back = decoded.back.map((l) => l.trim()).filter((l) => l.length > 0);
+        const lines = front.length > 0 ? front : back;
+        if (lines.length > 0) {
+          nearbySigns.push({
+            pos: { x, y, z },
+            block: block.name,
+            ...(typeof props?.facing === "string" ? { facing: props.facing } : {}),
+            lines,
+            ...(front.length > 0 && back.length > 0 ? { back_lines: back } : {}),
+            distance_m: Number(cursor.distanceTo(origin).toFixed(1)),
+          });
+        }
+      }
+      return true;
+    }
     if (containers && !isContainerBlock(block.name) && !isFurnaceBlock(block.name)) return true;
     if (query && !containers && !block.name.includes(query)) return true;
     const category = classifyInteractableBlock(block.name);
@@ -316,8 +344,10 @@ export function scanRegion(
       query &&
       ![
         block.name,
+        container?.custom_name ?? "",
         container?.label ?? "",
-        container?.warehouse_category ?? "",
+        ...(container?.sign_lines ?? []),
+        ...(container?.framed_items ?? []),
         ...Object.keys(container?.known_items ?? {}),
       ]
         .join(" ")
@@ -368,6 +398,7 @@ export function scanRegion(
         }
   }
   matches.sort((a, b) => a.distance_m - b.distance_m);
+  nearbySigns.sort((a, b) => a.distance_m - b.distance_m);
   const exact = !clip && !next && !omitted && requested === scanned;
   const firstCollision =
     next || firstUnknown <= (firstHit?.entry ?? 1) ? "unknown" : (firstHit?.ref ?? null);
@@ -395,7 +426,7 @@ export function scanRegion(
     requested_area_lower_bound: matches.length,
     ...(shape === "ray" ? { first_collision: firstCollision } : {}),
   };
-  return { matches, counts, coverage };
+  return { matches, counts, coverage, nearbySigns };
 }
 
 /**

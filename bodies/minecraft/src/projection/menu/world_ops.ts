@@ -107,22 +107,8 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
   const isWarehouseScale = containerEntries.length >= 4 && !site;
 
   // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam.
-  // Omit single-chest `target` so walking between bays never self-interrupts the active macro.
+  // Sorting/depositing into specific labeled chests is Brain-owned (never guessed by S1).
   if (containerEntries.length > 0) {
-    const hasDepositableInventory = Object.keys(view.inventoryCounts).some((n) => available(n) > 0);
-    const wantWarehouseDeposit =
-      hasDepositableInventory &&
-      (isActiveBuild
-        ? view.freeSlots <= 2
-        : view.freeSlots <= 6 || Boolean(allowed?.has("chest")) || Boolean(site) || !item);
-    if (wantWarehouseDeposit) {
-      act(
-        "warehouse:deposit_sorted",
-        `Auto-sort carried loot into nearby Warehouse (${containerEntries.length} chest(s), ${view.freeSlots} free slot(s))`,
-        { action: "chest", mode: "deposit_sorted" },
-      );
-    }
-
     const restockItems: Record<string, number> = {};
     if (neededMaterials.size > 0 && params.allow_chest_restock !== false) {
       const aggregateKnown: Record<string, number> = {};
@@ -158,7 +144,12 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     const hasUninspectedContainer = containerEntries.some(
       (e) => !view.containers.some((c) => point(e.pos).equals(c.pos)),
     );
-    if (isWarehouseScale && hasUninspectedContainer && !isActiveBuild) {
+    if (
+      isWarehouseScale &&
+      hasUninspectedContainer &&
+      !isActiveBuild &&
+      (Boolean(allowed?.has("chest")) || neededMaterials.size > 0)
+    ) {
       act(
         "warehouse:audit",
         `Audit uninspected Warehouse chests (${containerEntries.length} nearby)`,

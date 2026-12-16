@@ -446,7 +446,7 @@ export class CerebellumExecutor {
                       markProgress();
                       receipt ??= runtime.submit?.(params, step.id);
                       submitted = true;
-                      if (!NON_LOCKING_ACTION_SET.has(params.action) && params.action !== "give") {
+                      if (!NON_LOCKING_ACTION_SET.has(params.action)) {
                         this.history.markPending(
                           step.id,
                           step.id + " submitted. Inspect before repeating.",

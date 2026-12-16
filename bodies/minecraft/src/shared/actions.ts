@@ -124,14 +124,14 @@ export const ATOMIC_ACTION_SPEC = {
     directiveAllowedRank: 120,
   },
   give: {
-    nonLocking: false,
+    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 130,
   },
   drop: {
-    nonLocking: false,
+    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,

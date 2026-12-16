@@ -48,7 +48,6 @@ import {
 } from "./skills/logistics/inventory_ops.js";
 import {
   auditWarehouseContainers,
-  depositSortedToWarehouse,
   restockGoalsFromWarehouse,
 } from "./skills/logistics/warehouse.js";
 import {
@@ -94,18 +93,6 @@ export async function dispatchWorldAndInventoryAction(
 
     case "chest": {
       const chestMode = (params.mode ?? "inspect").toLowerCase();
-      if (chestMode === "deposit_sorted") {
-        return depositSortedToWarehouse(bot, {
-          store,
-          worldRecord,
-          unreachable,
-          reserve: context.reserve,
-          onlyItem: params.target?.trim() || undefined,
-          isCancelled,
-          onSubmitted: context.onSubmitted,
-          markProgress,
-        });
-      }
       if (chestMode === "restock") {
         const goals: Record<string, number> = params.items
           ? { ...params.items }

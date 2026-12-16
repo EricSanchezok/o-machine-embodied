@@ -38,12 +38,12 @@ Always prefer **single-call batches** over opening chests or crafting one item a
 2. **Batch container transfers** (`act(action="chest", ...)`):
    - Always verify no hostile mob is in melee range before opening a container.
    - `mode="take"` or `mode="store"` with `items: { oak_log: 128, cobblestone: 256 }` transfers multiple items and stacks (up to `count: 2304`) in **one** open/close cycle!
-   - `mode="restock"` (with optional `items` map, or omitted to pull active blueprint shortages) gathers required items across known warehouse chests automatically.
-   - `mode="deposit_sorted"` sorts non-essential carried items into labeled/categorized warehouse chests automatically.
-   - `mode="inspect"` or `mode="audit"` updates the warehouse index (`query(kind="containers")` also reports `is_double`, `lid_blocked`, `sign_lines`, `framed_items`, and `warehouse_category`).
+   - `mode="restock"` (with optional `items` map, or omitted to pull active blueprint shortages) gathers required items across known containers and matching item frames automatically.
+   - `mode="inspect"` or `mode="audit"` updates the container index.
+   - `query(kind="containers")` returns every container's `pos`, `is_double`, `lid_blocked`, `custom_name` (when anvil-renamed and opened), all attached `signs` (`pos`, `placement`, `facing`, `lines`), `framed_items`, `known_items`, **plus** top-level `nearby_signs` (every non-empty sign in the scanned region with coordinates and facing, including 4th-row header signs above stacked chests, beam signs, hanging signs, and aisle directory boards). Read those signs and container contents directly to decide exact `mode="store"` destinations!
 3. **Batch smelting** (`act(action="smelt", ...)`):
    - Use `mode="batch_smelt"` to distribute large ore/food/sand stacks across available furnaces, blast furnaces (ores/metals 2× faster), and smokers (food 2× faster).
    - Use `mode="check"` / `mode="collect"` / `mode="collect_all"` to retrieve finished stacks. For long smelt jobs, attach a background watcher polling `query(kind="containers")` (`active_furnaces[].eta_s`) and notify yourself when ready!
-4. **Building a categorized warehouse**:
+4. **Building a readable warehouse**:
    - Design double-chest bays with 1-block clear air (or stairs/slabs/glass) above every chest lid so `lid_blocked` stays false.
-   - Label bays directly in the blueprint via `sign_text: ["ORES & INGOTS", "iron / gold / coal"]` on wall signs (or place item frames with representative items) so `deposit_sorted` and `query(kind="containers")` recognize categories automatically.
+   - Label bays directly in the blueprint via wall signs, overhead column signs, hanging signs, or item frames with representative items — `query(kind="containers")` reports all attached `signs`, `framed_items`, and room-wide `nearby_signs` verbatim.

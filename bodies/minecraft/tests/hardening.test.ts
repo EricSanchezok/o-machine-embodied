@@ -457,10 +457,16 @@ describe("hardening regressions", () => {
     expect(consumeCalls).toBe(2);
     expect(eatBot.food).toBe(20);
 
-    // Mutating `give` gets unique attempt_id and auto-expires after 15s (never permanent lockout!).
-    const giveOp = { action: "give" as const, player: "Eric", target: "torch", count: 1 };
-    const finishGive = project.submit(bot, giveOp);
-    finishGive(false, "tossed");
+    // Locking mutating `chest` store gets unique attempt_id and auto-expires after 15s (never permanent lockout!).
+    const chestOp = {
+      action: "chest" as const,
+      mode: "store",
+      pos: { x: 1, y: 64, z: 0 },
+      target: "torch",
+      count: 1,
+    };
+    const finishChest = project.submit(bot, chestOp);
+    finishChest(false, "transfer unconfirmed");
     expect(project.summary().pending).toHaveLength(1);
     expect(project.summary().pending[0]?.attempt_id).toBeTruthy();
     project.reconcileAndExpire(Date.now() + 16_000);

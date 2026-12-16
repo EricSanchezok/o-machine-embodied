@@ -71,7 +71,13 @@ it("reopens authored geometry and evidence for that identity only", () => {
 it("interrupted effects require review and old callbacks cannot clear current work", () => {
   const { bot, open } = setup();
   const { work } = open();
-  const effect = { action: "give" as const, player: "Alice", target: "apple", count: 1 };
+  const effect = {
+    action: "chest" as const,
+    mode: "store",
+    pos: { x: 2, y: 64, z: 0 },
+    target: "apple",
+    count: 1,
+  };
   const finish = work.submit(bot, effect);
   const next = open();
   expect(() => next.work.submit(bot, effect)).toThrow(/uncertain/);

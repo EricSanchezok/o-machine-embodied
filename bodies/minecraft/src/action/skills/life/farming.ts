@@ -122,36 +122,236 @@ async function selectSafeEmptyHand(bot: Bot): Promise<void> {
   }
 }
 
+const PLAYER_FOOTPRINT_HALF_WIDTH = 0.35;
+const FARM_DROP_HAZARD_BLOCKS = new Set([
+  "cactus",
+  "sweet_berry_bush",
+  "campfire",
+  "soul_campfire",
+  "lava",
+  "fire",
+  "soul_fire",
+]);
+
+/**
+ * Physics-true overlap check between an entity standing on any full-height OR sub-full-height
+ * soil block (`farmland` 0.9375, `soul_sand` 0.875, `mud` 0.875, `grass_block`/`dirt` 1.0, etc.)
+ * and the target planting cell `(cropPos)`.
+ */
+export function isEntityOverlappingPlantCell(
+  entityPos: Vec3,
+  soilPos: Vec3,
+  cropPos: Vec3,
+): boolean {
+  const overlapsX =
+    entityPos.x + PLAYER_FOOTPRINT_HALF_WIDTH > cropPos.x &&
+    entityPos.x - PLAYER_FOOTPRINT_HALF_WIDTH < cropPos.x + 1;
+  const overlapsZ =
+    entityPos.z + PLAYER_FOOTPRINT_HALF_WIDTH > cropPos.z &&
+    entityPos.z - PLAYER_FOOTPRINT_HALF_WIDTH < cropPos.z + 1;
+  const overlapsY = entityPos.y >= soilPos.y + 0.5 && entityPos.y <= cropPos.y + 1.0;
+  return overlapsX && overlapsZ && overlapsY;
+}
+
+/** Reads the true top collision surface height (`0..1`) of a supporting soil block. */
+export function getBlockTopSurfaceY(
+  block: { shapes?: number[][] } | null | undefined,
+): number {
+  const shapes = block?.shapes;
+  if (Array.isArray(shapes) && shapes.length > 0) {
+    let maxY = 0;
+    for (const s of shapes) {
+      if (Array.isArray(s) && typeof s[4] === "number" && s[4] > maxY) {
+        maxY = s[4];
+      }
+    }
+    if (maxY > 0 && maxY <= 1) return maxY;
+  }
+  return 1.0;
+}
+
+function orderCropPositionsNearestNeighbor<T extends { pos: Vec3 }>(
+  start: Vec3,
+  items: readonly T[],
+): T[] {
+  const remaining = [...items];
+  const ordered: T[] = [];
+  let cursor = start;
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestScore = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const p = remaining[i]!.pos;
+      const score =
+        Math.hypot(p.x + 0.5 - cursor.x, p.z + 0.5 - cursor.z) + Math.abs(p.y - cursor.y) * 0.6;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    // Preserve top-down order within the same (x, z) stalk column (e.g. cactus/chorus_flower).
+    const pickedPos = remaining[bestIdx]!.pos;
+    for (let i = 0; i < remaining.length; i++) {
+      const p = remaining[i]!.pos;
+      if (p.x === pickedPos.x && p.z === pickedPos.z && p.y > remaining[bestIdx]!.pos.y) {
+        bestIdx = i;
+      }
+    }
+    const chosen = remaining.splice(bestIdx, 1)[0]!;
+    ordered.push(chosen);
+    cursor = chosen.pos.offset(0.5, 0, 0.5);
+  }
+  return ordered;
+}
+
+async function stepAsideFromPlantCell(
+  bot: Bot,
+  cropPos: Vec3,
+  isCancelled: () => boolean,
+): Promise<void> {
+  try {
+    bot.setControlState?.("jump", false);
+  } catch {
+    // ignore mock bots without control states
+  }
+  for (const [ox, oz] of [
+    [0, 1],
+    [0, -1],
+    [1, 0],
+    [-1, 0],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ] as const) {
+    if (isCancelled()) return;
+    const adj = cropPos.offset(ox, 0, oz);
+    const adjFeet = bot.blockAt(adj);
+    const adjHead = bot.blockAt(adj.offset(0, 1, 0));
+    const adjBelow = bot.blockAt(adj.offset(0, -1, 0));
+    if (
+      adjFeet &&
+      adjFeet.boundingBox !== "block" &&
+      !FARM_DROP_HAZARD_BLOCKS.has(adjFeet.name) &&
+      (!adjHead || adjHead.boundingBox !== "block") &&
+      adjBelow &&
+      adjBelow.boundingBox === "block"
+    ) {
+      await navigateToGoal(bot, new goals.GoalBlock(adj.x, adj.y, adj.z), {
+        timeoutMs: 1_800,
+        isCancelled,
+      });
+      return;
+    }
+  }
+}
+
+async function plantSeedAtCell(
+  bot: Bot,
+  seedName: string,
+  soilPos: Vec3,
+  cropPos: Vec3,
+  validSoils: readonly string[],
+  options: {
+    sideFace?: Vec3;
+    isCancelled: () => boolean;
+    onSubmitted?: () => void;
+  },
+): Promise<boolean> {
+  const { isCancelled, sideFace } = options;
+  for (let attempt = 0; attempt < 2 && !isCancelled(); attempt++) {
+    const soilBlk = bot.blockAt(soilPos);
+    const cellNow = bot.blockAt(cropPos);
+    if (!soilBlk || !validSoils.includes(soilBlk.name) || !cellNow || !isAirBlock(cellNow.name)) {
+      return false;
+    }
+    if (!sideFace && bot.entity && isEntityOverlappingPlantCell(bot.entity.position, soilPos, cropPos)) {
+      await stepAsideFromPlantCell(bot, cropPos, isCancelled);
+      if (isCancelled() || !bot.entity) return false;
+    }
+    const curSeed = bot.inventory.items().find((i) => i.name === seedName);
+    if (!curSeed) return false;
+    await bot.equip(curSeed, "hand").catch(() => {});
+    const faceVec = sideFace ?? new Vec3(0, 1, 0);
+    const aimPoint = sideFace
+      ? soilPos.offset(0.5 + sideFace.x * 0.5, 0.5 + sideFace.y * 0.5, 0.5 + sideFace.z * 0.5)
+      : soilPos.offset(0.5, getBlockTopSurfaceY(soilBlk), 0.5);
+    await aimImmediate(bot, aimPoint);
+    await waitOnePhysicsTick(bot);
+    options.onSubmitted?.();
+    await bot.placeBlock(soilBlk, faceVec).catch(async () => {
+      await bot.activateBlock(soilBlk, faceVec).catch(() => {});
+    });
+    await delay(130);
+    const afterPlant = bot.blockAt(cropPos);
+    if (afterPlant && !isAirBlock(afterPlant.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasInventoryRoomForDrops(bot: Bot): boolean {
+  const slots = bot.inventory?.slots;
+  if (!Array.isArray(slots)) return true;
+  for (let i = 9; i < 45; i++) {
+    const slot = slots[i];
+    if (!slot) return true;
+    const maxStack = typeof slot.stackSize === "number" && slot.stackSize > 0 ? slot.stackSize : 64;
+    if (slot.count < maxStack) return true;
+  }
+  return false;
+}
+
 async function sweepNearbyCropDrops(
   bot: Bot,
   center: Vec3,
   radius: number,
   isCancelled: () => boolean,
+  budgetMs = 12_000,
 ): Promise<void> {
-  const drops = Object.values(bot.entities ?? {})
-    .filter(
-      (e) =>
-        Boolean(e) &&
-        e.isValid &&
-        e.name === "item" &&
-        e.position.distanceTo(center) <= radius,
-    )
-    .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
-    .slice(0, 10);
+  const deadline = Date.now() + budgetMs;
+  const attempted = new Set<number>();
 
-  for (const drop of drops) {
-    if (isCancelled() || !bot.entity || !drop.isValid) break;
+  while (!isCancelled() && bot.entity && Date.now() < deadline) {
+    if (!hasInventoryRoomForDrops(bot)) break;
+    const liveDrops = Object.values(bot.entities ?? {})
+      .filter(
+        (e) =>
+          Boolean(e) &&
+          e.isValid !== false &&
+          e.name === "item" &&
+          !attempted.has(e.id) &&
+          e.position.distanceTo(center) <= radius,
+      )
+      .sort(
+        (a, b) =>
+          a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position),
+      );
+    if (liveDrops.length === 0) break;
+
+    const drop = liveDrops[0]!;
+    attempted.add(drop.id);
     const cell = drop.position.floored();
     const cellBlk = bot.blockAt(cell);
-    if (cellBlk && (cellBlk.name === "cactus" || cellBlk.name === "sweet_berry_bush" || cellBlk.name.includes("campfire"))) {
+    const aboveBlk = bot.blockAt(cell.offset(0, 1, 0));
+    if (
+      (cellBlk && FARM_DROP_HAZARD_BLOCKS.has(cellBlk.name)) ||
+      (aboveBlk && FARM_DROP_HAZARD_BLOCKS.has(aboveBlk.name))
+    ) {
       continue;
     }
     const dist = bot.entity.position.distanceTo(drop.position);
-    if (dist <= 0.75) continue;
+    if (dist <= 0.85) {
+      await delay(90);
+      continue;
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 200) break;
     await navigateToGoal(
       bot,
       new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 0.45),
-      { timeoutMs: 2_800, isCancelled },
+      { timeoutMs: Math.min(2_600, remainingMs), isCancelled },
     );
   }
 }
@@ -184,7 +384,7 @@ export async function harvestFarmArea(
     ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
     : bot.entity.position.floored();
   const radius = Math.max(4, Math.min(32, options.radius ?? 18));
-  const maxHarvests = Math.max(1, Math.min(64, options.count ?? 48));
+  const maxHarvests = Math.max(1, Math.min(128, options.count ?? 48));
   const shouldReplant = options.replant !== false;
   const filterTarget = options.target?.trim().toLowerCase() || null;
 
@@ -258,6 +458,11 @@ export async function harvestFarmArea(
     }
 
     if (!isCropStateMature(blk.name, props, registry)) continue;
+    // Never uproot decorative `torchflower` planted on non-farmland grass/dirt/pots.
+    if (blk.name === "torchflower") {
+      const below = bot.blockAt(pos.offset(0, -1, 0));
+      if (!below || !spec.validSoils.includes(below.name)) continue;
+    }
     candidates.push({
       pos,
       spec,
@@ -273,21 +478,15 @@ export async function harvestFarmArea(
     };
   }
 
-  // Strictly transitive sort: nearest column first, top-down within same (x, z) column.
-  const sortOrigin = bot.entity.position.clone();
-  candidates.sort((a, b) => {
-    const da = Math.hypot(a.pos.x - sortOrigin.x, a.pos.z - sortOrigin.z);
-    const db = Math.hypot(b.pos.x - sortOrigin.x, b.pos.z - sortOrigin.z);
-    if (Math.abs(da - db) > 0.01) return da - db;
-    return b.pos.y - a.pos.y;
-  });
+  // Greedy nearest-neighbor traversal reduces back-and-forth zigzagging and maximizes passive pickup.
+  const orderedCandidates = orderCropPositionsNearestNeighbor(bot.entity.position, candidates);
 
   const harvestedByCrop: Record<string, number> = {};
   const skippedReasons: string[] = [];
   let harvestedTotal = 0;
   let replantedTotal = 0;
 
-  for (const entry of candidates) {
+  for (const entry of orderedCandidates) {
     if (isCancelled() || !bot.entity || harvestedTotal >= maxHarvests) break;
     const live = bot.blockAt(entry.pos);
     if (!live || live.name !== entry.name) continue;
@@ -345,10 +544,12 @@ export async function harvestFarmArea(
 
     // Immediate replant for single_replant crops (including cocoa on jungle_log side!).
     if (shouldReplant && entry.spec.replantItem && !isCancelled()) {
-      await delay(180);
+      await delay(140);
       let seedItem = bot.inventory.items().find((i) => i.name === entry.spec.replantItem);
       if (!seedItem) {
-        await syncInventoryWithServer(bot, 180);
+        // If bag started without carried seeds, step over freshly dropped nearby seeds first.
+        await sweepNearbyCropDrops(bot, entry.pos.offset(0.5, 0.5, 0.5), 2.6, isCancelled, 1_400);
+        await syncInventoryWithServer(bot, 160);
         seedItem = bot.inventory.items().find((i) => i.name === entry.spec.replantItem);
       }
       if (seedItem && !isCancelled()) {
@@ -356,74 +557,39 @@ export async function harvestFarmArea(
           const off = FACING_OFFSETS[entry.facing];
           if (off) {
             const logPos = entry.pos.offset(off[0], off[1], off[2]);
-            const logBlk = bot.blockAt(logPos);
-            if (logBlk && entry.spec.validSoils.includes(logBlk.name)) {
-              await bot.equip(seedItem, "hand").catch(() => {});
-              await aimImmediate(bot, logPos.offset(0.5 - off[0] * 0.5, 0.5, 0.5 - off[2] * 0.5));
-              await waitOnePhysicsTick(bot);
-              await bot
-                .placeBlock(logBlk, new Vec3(-off[0], -off[1], -off[2]))
-                .then(() => {
-                  replantedTotal++;
-                })
-                .catch(() => {});
-            }
+            const plantedOk = await plantSeedAtCell(
+              bot,
+              entry.spec.replantItem,
+              logPos,
+              entry.pos,
+              entry.spec.validSoils,
+              { sideFace: new Vec3(-off[0], -off[1], -off[2]), isCancelled },
+            );
+            if (plantedOk) replantedTotal++;
           }
         } else {
           const soilPos = entry.pos.offset(0, -1, 0);
-          for (let rpTry = 0; rpTry < 2 && !isCancelled(); rpTry++) {
-            const soilBlk = bot.blockAt(soilPos);
-            const cellNow = bot.blockAt(entry.pos);
-            if (
-              !soilBlk ||
-              !entry.spec.validSoils.includes(soilBlk.name) ||
-              !cellNow ||
-              !isAirBlock(cellNow.name)
-            ) {
-              break;
-            }
-            // If standing directly on top of the crop cell on retry, step 1 block aside so placement isn't blocked.
-            if (rpTry === 1 && bot.entity && bot.entity.position.floored().equals(entry.pos)) {
-              for (const [ox, oz] of [
-                [0, 1],
-                [0, -1],
-                [1, 0],
-                [-1, 0],
-              ] as const) {
-                const adj = entry.pos.offset(ox, 0, oz);
-                const adjBlk = bot.blockAt(adj);
-                const adjBelow = bot.blockAt(adj.offset(0, -1, 0));
-                if (adjBlk && isAirBlock(adjBlk.name) && adjBelow && adjBelow.boundingBox === "block") {
-                  await navigateToGoal(bot, new goals.GoalNear(adj.x + 0.5, adj.y, adj.z + 0.5, 0.4), {
-                    timeoutMs: 2_000,
-                    isCancelled,
-                  });
-                  break;
-                }
-              }
-            }
-            const curSeed = bot.inventory.items().find((i) => i.name === entry.spec.replantItem);
-            if (!curSeed) break;
-            await bot.equip(curSeed, "hand").catch(() => {});
-            await aimImmediate(bot, soilPos.offset(0.5, 0.94, 0.5));
-            await waitOnePhysicsTick(bot);
-            await bot.placeBlock(soilBlk, new Vec3(0, 1, 0)).catch(async () => {
-              await bot.activateBlock(soilBlk, new Vec3(0, 1, 0)).catch(() => {});
-            });
-            await delay(160);
-            const afterPlant = bot.blockAt(entry.pos);
-            if (afterPlant && !isAirBlock(afterPlant.name)) {
-              replantedTotal++;
-              break;
-            }
-          }
+          const plantedOk = await plantSeedAtCell(
+            bot,
+            entry.spec.replantItem,
+            soilPos,
+            entry.pos,
+            entry.spec.validSoils,
+            { isCancelled },
+          );
+          if (plantedOk) replantedTotal++;
         }
       }
+    }
+
+    // Periodic local sweep every 8 harvests vacuums drops in passing across all 4 crop families.
+    if (harvestedTotal > 0 && harvestedTotal % 8 === 0 && !isCancelled() && bot.entity) {
+      await sweepNearbyCropDrops(bot, bot.entity.position.clone(), 5.5, isCancelled, 3_500);
     }
   }
 
   if (harvestedTotal > 0 && !isCancelled()) {
-    await sweepNearbyCropDrops(bot, center, radius + 3, isCancelled);
+    await sweepNearbyCropDrops(bot, center, radius + 3, isCancelled, 12_000);
     await syncInventoryWithServer(bot, 220);
   }
 
@@ -431,6 +597,7 @@ export async function harvestFarmArea(
   for (const c of candidates) {
     candidateByCrop[c.name] = (candidateByCrop[c.name] ?? 0) + 1;
   }
+  const remainingMature = Math.max(0, candidates.length - harvestedTotal);
   const breakdown = Object.entries(harvestedByCrop)
     .map(([k, v]) => `${k}×${v}`)
     .join(", ");
@@ -438,11 +605,12 @@ export async function harvestFarmArea(
     ok: harvestedTotal > 0,
     summary:
       harvestedTotal > 0
-        ? `Harvested ${harvestedTotal} mature crop(s) (${breakdown})${replantedTotal > 0 ? ` and replanted ${replantedTotal}` : ""}.`
+        ? `Harvested ${harvestedTotal} mature crop(s) (${breakdown})${replantedTotal > 0 ? ` and replanted ${replantedTotal}` : ""}${remainingMature > 0 ? ` (${remainingMature} mature remaining nearby)` : ""}.`
         : "Could not harvest any mature crops.",
     data: {
       harvested_total: harvestedTotal,
       replanted_total: replantedTotal,
+      remaining_mature: remainingMature,
       harvested_by_crop: harvestedByCrop,
       candidates_by_crop: candidateByCrop,
       ...(skippedReasons.length > 0 ? { skipped: skippedReasons } : {}),
@@ -450,7 +618,7 @@ export async function harvestFarmArea(
   };
 }
 
-/** Plants carried seeds/crops onto matching empty farmland, soul_sand, or jungle_log faces. */
+/** Plants carried seeds/crops onto matching empty farmland, soul_sand, sand, dirt, or jungle_log faces. */
 export async function plantFarmArea(
   bot: Bot,
   options: {
@@ -465,12 +633,11 @@ export async function plantFarmArea(
 ): Promise<BlockActionOutcome> {
   if (!bot.entity) return { ok: false, summary: "Not connected." };
   const { isCancelled } = options;
-  const registry = getMinecraftRegistry(bot);
   const center = options.pos
     ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
     : bot.entity.position.floored();
-  const radius = Math.max(4, Math.min(24, options.radius ?? 14));
-  const maxPlant = Math.max(1, Math.min(64, options.count ?? 32));
+  const radius = Math.max(4, Math.min(28, options.radius ?? 16));
+  const maxPlant = Math.max(1, Math.min(128, options.count ?? 48));
 
   const requestedSeed = options.target?.trim() || null;
   const seedKey = requestedSeed
@@ -491,94 +658,80 @@ export async function plantFarmArea(
     return { ok: false, summary: `No '${seedKey}' in inventory to plant.` };
   }
 
-  const soilIds = spec.validSoils
-    .map((s) => registry.blocksByName[s]?.id)
-    .filter((id): id is number => typeof id === "number");
-  const soilPositions = bot.findBlocks({
-    point: center,
-    matching: soilIds,
-    maxDistance: radius,
-    count: 160,
-  });
+  const validSoilSet = new Set(spec.validSoils);
+  // Direct 3D farm-band scan (`dy in [-4..+6]`) filters inline for empty planting spots so large
+  // farms with hundreds of already-planted soil blocks never starve `count`.
+  const openSpots: Array<{ pos: Vec3; soilPos: Vec3; sideFace?: Vec3 }> = [];
+  for (let dy = -4; dy <= 6; dy++) {
+    const y = center.y + dy;
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        if (dx * dx + dz * dz > radius * radius) continue;
+        const soilPos = new Vec3(center.x + dx, y, center.z + dz);
+        const soilBlk = bot.blockAt(soilPos);
+        if (!soilBlk || !validSoilSet.has(soilBlk.name)) continue;
+
+        if (spec.sideAttached) {
+          for (const [, off] of Object.entries(FACING_OFFSETS)) {
+            const cropPos = soilPos.offset(off[0], off[1], off[2]);
+            const sideAir = bot.blockAt(cropPos);
+            if (sideAir && isAirBlock(sideAir.name)) {
+              openSpots.push({ pos: cropPos, soilPos, sideFace: new Vec3(off[0], off[1], off[2]) });
+            }
+          }
+          continue;
+        }
+
+        const cropPos = soilPos.offset(0, 1, 0);
+        const above = bot.blockAt(cropPos);
+        if (!above || !isAirBlock(above.name)) continue;
+        if (seedKey === "sugar_cane") {
+          const hasWaterAdj = Object.values(FACING_OFFSETS).some(([ox, oy, oz]) => {
+            const b = bot.blockAt(soilPos.offset(ox, oy, oz));
+            return b?.name === "water" || getBlockProperties(b)["waterlogged"] === true;
+          });
+          if (!hasWaterAdj) continue;
+        }
+        openSpots.push({ pos: cropPos, soilPos });
+      }
+    }
+  }
+
+  const orderedSpots = orderCropPositionsNearestNeighbor(bot.entity.position, openSpots);
 
   let planted = 0;
-  for (const soilPos of soilPositions) {
+  for (const spot of orderedSpots) {
     if (isCancelled() || !bot.entity || planted >= maxPlant) break;
-    const seedItem = bot.inventory.items().find((i) => i.name === seedKey);
-    if (!seedItem) break;
+    if (countInventoryItem(bot, seedKey) === 0) break;
 
-    if (spec.sideAttached) {
-      for (const [, off] of Object.entries(FACING_OFFSETS)) {
-        if (planted >= maxPlant || isCancelled()) break;
-        const sideAir = bot.blockAt(soilPos.offset(off[0], off[1], off[2]));
-        if (!sideAir || !isAirBlock(sideAir.name)) continue;
-        const reached = await approachBlockWithinReach(bot, soilPos, {
-          walkThreshold: 3.4,
-          standDistance: 2.2,
-          maxReach: 4.4,
-          timeoutMs: 5_000,
-          isCancelled,
-        });
-        if (!reached || isCancelled()) break;
-        const soilBlk = bot.blockAt(soilPos);
-        if (!soilBlk) break;
-        await bot.equip(seedItem, "hand").catch(() => {});
-        options.onSubmitted?.();
-        const ok = await bot
-          .placeBlock(soilBlk, new Vec3(off[0], off[1], off[2]))
-          .then(() => true)
-          .catch(() => false);
-        if (ok) {
-          planted++;
-          options.markProgress?.();
-        }
-        break;
-      }
-      continue;
-    }
-
-    const abovePos = soilPos.offset(0, 1, 0);
-    const above = bot.blockAt(abovePos);
-    if (!above || !isAirBlock(above.name)) continue;
-    // Sugar cane requires adjacent water at soilPos level.
-    if (seedKey === "sugar_cane") {
-      const hasWaterAdj = Object.values(FACING_OFFSETS).some(([ox, oy, oz]) => {
-        const b = bot.blockAt(soilPos.offset(ox, oy, oz));
-        return b?.name === "water" || getBlockProperties(b)["waterlogged"] === true;
-      });
-      if (!hasWaterAdj) continue;
-    }
-
-    const reached = await approachBlockWithinReach(bot, soilPos, {
+    const reached = await approachBlockWithinReach(bot, spot.soilPos, {
+      walkThreshold: 3.4,
+      standDistance: 2.2,
+      maxReach: 4.4,
       timeoutMs: 5_000,
       isCancelled,
     });
     if (!reached || isCancelled()) continue;
-    const soilBlk = bot.blockAt(soilPos);
-    const aboveNow = bot.blockAt(abovePos);
-    if (!soilBlk || !aboveNow || !isAirBlock(aboveNow.name)) continue;
 
-    await bot.equip(seedItem, "hand").catch(() => {});
-    await aimImmediate(bot, soilPos.offset(0.5, 1.0, 0.5));
-    await waitOnePhysicsTick(bot);
-    options.onSubmitted?.();
-    const ok = await bot
-      .placeBlock(soilBlk, new Vec3(0, 1, 0))
-      .then(() => true)
-      .catch(() => false);
+    const ok = await plantSeedAtCell(bot, seedKey, spot.soilPos, spot.pos, spec.validSoils, {
+      sideFace: spot.sideFace,
+      isCancelled,
+      onSubmitted: options.onSubmitted,
+    });
     if (ok) {
       planted++;
       options.markProgress?.();
     }
   }
 
+  const remainingEmpty = Math.max(0, orderedSpots.length - planted);
   return {
     ok: planted > 0,
     summary:
       planted > 0
-        ? `Planted ${planted} '${seedKey}' onto nearby ${spec.validSoils[0]}.`
+        ? `Planted ${planted} '${seedKey}' onto nearby ${spec.validSoils[0]}${remainingEmpty > 0 ? ` (${remainingEmpty} empty spot(s) remaining)` : ""}.`
         : `No clear ${spec.validSoils.join("/")} spots found within ${radius}m for '${seedKey}'.`,
-    data: { seed: seedKey, planted },
+    data: { seed: seedKey, planted, remaining_empty_spots: remainingEmpty },
   };
 }
 
@@ -603,27 +756,44 @@ export async function tillFarmland(
   const center = options.pos
     ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
     : bot.entity.position.floored();
-  const radius = Math.max(2, Math.min(16, options.radius ?? 8));
-  const maxTill = Math.max(1, Math.min(64, options.count ?? 16));
+  const radius = Math.max(2, Math.min(18, options.radius ?? 8));
+  const maxTill = Math.max(1, Math.min(128, options.count ?? 16));
   const requireHydrated = options.requireHydrated !== false;
-  const registry = getMinecraftRegistry(bot);
-  const soilIds = [...TILLABLE_SOIL_BLOCKS]
-    .map((n) => registry.blocksByName[n]?.id)
-    .filter((id): id is number => typeof id === "number");
 
-  const spots = options.pos && options.count === 1
-    ? [center]
-    : bot.findBlocks({ point: center, matching: soilIds, maxDistance: radius, count: 96 });
-
-  let tilled = 0;
   let skippedDry = 0;
-  const botFootCell = bot.entity.position.floored();
+  const candidateSpots: Array<{ pos: Vec3 }> = [];
+  if (options.pos && options.count === 1) {
+    candidateSpots.push({ pos: center });
+  } else {
+    for (let dy = -4; dy <= 6; dy++) {
+      const y = center.y + dy;
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (dx * dx + dz * dz > radius * radius) continue;
+          const spot = new Vec3(center.x + dx, y, center.z + dz);
+          const blk = bot.blockAt(spot);
+          const above = bot.blockAt(spot.offset(0, 1, 0));
+          if (!blk || !TILLABLE_SOIL_BLOCKS.has(blk.name) || !above || !isAirBlock(above.name)) {
+            continue;
+          }
+          if (requireHydrated && !isSoilHydrated(bot, spot)) {
+            skippedDry++;
+            continue;
+          }
+          candidateSpots.push({ pos: spot });
+        }
+      }
+    }
+  }
 
-  for (const spot of spots) {
+  const orderedSpots = orderCropPositionsNearestNeighbor(bot.entity.position, candidateSpots);
+  let tilled = 0;
+
+  for (const { pos: spot } of orderedSpots) {
     if (isCancelled() || !bot.entity || tilled >= maxTill) break;
-    if (spot.equals(botFootCell.offset(0, -1, 0))) continue;
+    const abovePos = spot.offset(0, 1, 0);
     const blk = bot.blockAt(spot);
-    const above = bot.blockAt(spot.offset(0, 1, 0));
+    const above = bot.blockAt(abovePos);
     if (!blk || !TILLABLE_SOIL_BLOCKS.has(blk.name) || !above || !isAirBlock(above.name)) continue;
     if (requireHydrated && !isSoilHydrated(bot, spot)) {
       skippedDry++;
@@ -637,13 +807,17 @@ export async function tillFarmland(
       timeoutMs: 5_000,
       isCancelled,
     });
-    if (!reached || isCancelled()) continue;
+    if (!reached || isCancelled() || !bot.entity) continue;
+    if (isEntityOverlappingPlantCell(bot.entity.position, spot, abovePos)) {
+      await stepAsideFromPlantCell(bot, abovePos, isCancelled);
+      if (isCancelled() || !bot.entity) break;
+    }
     const live = bot.blockAt(spot);
     if (!live || !TILLABLE_SOIL_BLOCKS.has(live.name)) continue;
     const curHoe = bot.inventory.items().find((i) => i.name.endsWith("_hoe"));
     if (!curHoe) break;
     await bot.equip(curHoe, "hand").catch(() => {});
-    await aimImmediate(bot, spot.offset(0.5, 1.0, 0.5));
+    await aimImmediate(bot, spot.offset(0.5, getBlockTopSurfaceY(live), 0.5));
     await waitOnePhysicsTick(bot);
     options.onSubmitted?.();
     await bot.activateBlock(live, new Vec3(0, 1, 0)).catch(() => {});

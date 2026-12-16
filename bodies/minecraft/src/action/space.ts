@@ -85,7 +85,7 @@ export async function executeAtomicAction(
         "Mine one block at a time (or use mode='vein'|'tree'|'farm_cell' for multi-block harvest).",
     };
   }
-  const bulkChestModes = new Set(["inspect", "deposit_sorted", "restock", "audit"]);
+  const bulkChestModes = new Set(["inspect", "restock", "audit"]);
   const hasBatchItems = Boolean(params.items && Object.keys(params.items).length > 0);
   if (
     params.action === "chest" &&

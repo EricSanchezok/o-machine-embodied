@@ -501,7 +501,8 @@ describe("@omachine/body-minecraft v0.5", () => {
     });
 
     const optionIds = frame.options.map((o) => o.id);
-    expect(frame.options.length).toBeGreaterThanOrEqual(40);
+    expect(frame.options.length).toBeGreaterThanOrEqual(39);
+    expect(optionIds).not.toContain("warehouse:deposit_sorted");
     expect(optionIds).toContain("follow:Eric");
     expect(
       frame.projection?.decision_axes.find((axis) => axis.name === "gaze")?.choices,

@@ -673,18 +673,41 @@ export async function excavateAndCollectDrops(
   const floored = targetPos.floored();
   const invBefore = Object.values(readInventory(bot).totals).reduce((a, b) => a + b, 0);
 
-  const tun = await excavateToTarget(
+  // Attempt a fast non-destructive walk first so open-air terraced/surface drops never get dug through.
+  let tun: SubterraneanExcavationResult;
+  const walkedCleanly = await navigateToGoal(
     bot,
-    { kind: "reach_cell", targetPos: floored, maxDist: 0.45 },
-    {
-      store: options.store,
-      protectedCells: options.protectedCells,
-      maxSteps: 48,
-      isCancelled: options.isCancelled,
-      markProgress: options.markProgress,
-      onSubmitted: options.onSubmitted,
-    },
+    new goals.GoalNear(floored.x + 0.5, floored.y, floored.z + 0.5, 1.2),
+    { timeoutMs: 3_500, isCancelled: options.isCancelled },
   );
+  if (
+    walkedCleanly &&
+    !options.isCancelled() &&
+    bot.entity &&
+    bot.entity.position.distanceTo(floored.offset(0.5, 0.5, 0.5)) <= 2.2
+  ) {
+    tun = {
+      reached: true,
+      stepsExecuted: 0,
+      blocksDug: 0,
+      torchesPlaced: 0,
+      bridgesPlaced: 0,
+      replans: 0,
+    };
+  } else {
+    tun = await excavateToTarget(
+      bot,
+      { kind: "reach_cell", targetPos: floored, maxDist: 0.45 },
+      {
+        store: options.store,
+        protectedCells: options.protectedCells,
+        maxSteps: 48,
+        isCancelled: options.isCancelled,
+        markProgress: options.markProgress,
+        onSubmitted: options.onSubmitted,
+      },
+    );
+  }
 
   if (!options.isCancelled() && bot.entity) {
     await collectNearbyDrops(bot, floored, {

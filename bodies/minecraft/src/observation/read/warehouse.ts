@@ -1,11 +1,10 @@
 /**
- * Observation Read (`observation/read/warehouse.ts`) — Physical self-describing warehouse scanner,
- * double-chest canonical pair resolver, chest-lid occlusion pre-checker, and Decision 1A
- * sign/item-frame/content-majority category resolver.
+ * Observation Read (`observation/read/warehouse.ts`) — Pure objective container scanner,
+ * double-chest canonical pair resolver, chest-lid occlusion pre-checker, multi-sign & item-frame
+ * attachment reader, and anvil custom-title extractor.
  *
- * Solves Mineflayer Bug #6 (split double-chest keys + 10s `openContainer` hang on blocked lids)
- * and turns any physical chest layout (labeled with signs/item frames OR unlabeled player chests)
- * into a unified categorized warehouse ledger.
+ * Boundary: 100% objective physical perception — zero hardcoded warehouse categories or
+ * natural-language sign keyword guessing.
  */
 
 import type { Bot } from "mineflayer";
@@ -17,15 +16,10 @@ import {
   isContainerBlock,
   isSignBlock,
 } from "../../knowledge/blocks.js";
-import {
-  classifyItemCategory,
-  inferCategoryFromItems,
-  parseSignWarehouseCategory,
-  type WarehouseCategoryId,
-} from "../../knowledge/categories.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { formatBlockKey } from "../../shared/coords.js";
 import { readBlockSignText } from "../decode/signs.js";
+import { extractComponentPlainText } from "../decode/text.js";
 import type { ObservationStore } from "../record/store.js";
 
 export interface DoubleChestPair {
@@ -34,12 +28,18 @@ export interface DoubleChestPair {
   isDouble: boolean;
 }
 
+export interface AttachedContainerSign {
+  pos: { x: number; y: number; z: number };
+  placement: "direct" | "above";
+  facing?: string;
+  lines: string[];
+}
+
 export interface AttachedContainerLabels {
+  signs: AttachedContainerSign[];
   signLines: string[];
   framedItems: string[];
   label: string;
-  explicitCategory: WarehouseCategoryId | null;
-  explicitItems: string[];
 }
 
 export interface WarehouseContainerEntry {
@@ -50,18 +50,47 @@ export interface WarehouseContainerEntry {
   isDouble: boolean;
   lidBlocked: boolean;
   distance_m: number;
+  signs: AttachedContainerSign[];
   signLines: string[];
   framedItems: string[];
+  customName?: string;
   label: string;
-  explicitCategory: WarehouseCategoryId | null;
-  explicitItems: string[];
-  inferredCategory: WarehouseCategoryId | null;
-  effectiveCategory: WarehouseCategoryId | null;
   inspected: boolean;
   knownItems: Record<string, number>;
   totalItems: number;
   occupiedStacksEst: number;
   capacitySlots: number;
+}
+
+const DEFAULT_CONTAINER_TITLES = new Set([
+  "chest",
+  "large chest",
+  "barrel",
+  "shulker box",
+  "hopper",
+  "item hopper",
+  "dispenser",
+  "dropper",
+  "ender chest",
+  "trapped chest",
+  "furnace",
+  "blast furnace",
+  "smoker",
+]);
+
+/**
+ * Extracts a player-assigned anvil custom name from an opened container window title, returning
+ * `undefined` for default vanilla titles (`container.*` keys or generic block names).
+ */
+export function extractCustomContainerTitle(rawTitle: unknown): string | undefined {
+  if (rawTitle === null || rawTitle === undefined) return undefined;
+  const plain = extractComponentPlainText(rawTitle).trim();
+  if (!plain) return undefined;
+  const lower = plain.toLowerCase();
+  if (lower.startsWith("container.") || DEFAULT_CONTAINER_TITLES.has(lower)) {
+    return undefined;
+  }
+  return plain;
 }
 
 function compareVec3Lex(a: Vec3, b: Vec3): number {
@@ -153,9 +182,10 @@ function extractItemFrameItemName(bot: Bot, entity: Record<string, unknown>): st
 }
 
 /**
- * Discovers physical signs (directly mounted on the container's front/sides or standing/mounted
- * directly above it) and adjacent item frames attached to a single or double container.
- * Verifies wall-sign attachment backing so neighboring warehouse bays never bleed labels.
+ * Discovers ALL physical signs (directly mounted on the container's front/sides AND standing or
+ * wall-mounted directly above it) plus adjacent item frames attached to a single or double
+ * container. Preserves every sign's position, placement, facing, and raw lines verbatim without
+ * overwriting overhead signs or guessing warehouse categories.
  */
 export function findAttachedContainerLabels(
   bot: Bot,
@@ -165,18 +195,18 @@ export function findAttachedContainerLabels(
   const halves = otherHalfPos ? [canonicalPos.floored(), otherHalfPos.floored()] : [canonicalPos.floored()];
   const halfKeys = new Set(halves.map((h) => formatBlockKey(h)));
 
-  const directFrontSigns: string[][] = [];
-  const aboveSigns: string[][] = [];
+  const directSigns: AttachedContainerSign[] = [];
+  const aboveSigns: AttachedContainerSign[] = [];
   const seenSignKeys = new Set<string>();
 
-  const inspectSignAt = (pos: Vec3, priority: "direct" | "above", expectedBackingRequired: boolean) => {
+  const inspectSignAt = (pos: Vec3, placement: "direct" | "above", expectedBackingRequired: boolean) => {
     const k = formatBlockKey(pos);
     if (seenSignKeys.has(k)) return;
     const blk = bot.blockAt(pos);
     if (!blk || !isSignBlock(blk.name)) return;
+    const props = blk.getProperties?.();
+    const facing = typeof props?.facing === "string" ? props.facing : undefined;
     if (expectedBackingRequired && blk.name.includes("_wall_")) {
-      const props = blk.getProperties?.();
-      const facing = typeof props?.facing === "string" ? props.facing : undefined;
       const backDelta = facing ? CARDINAL_SIGN_BACKING[facing] : undefined;
       if (backDelta) {
         const backingKey = formatBlockKey(pos.offset(backDelta[0], 0, backDelta[1]));
@@ -186,9 +216,18 @@ export function findAttachedContainerLabels(
     const decoded = readBlockSignText(blk);
     if (!decoded.hasText) return;
     seenSignKeys.add(k);
-    const lines = decoded.front.length > 0 ? decoded.front : decoded.back;
-    if (priority === "direct") directFrontSigns.push(lines);
-    else aboveSigns.push(lines);
+    const lines = (decoded.front.length > 0 ? decoded.front : decoded.back)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (lines.length === 0) return;
+    const entry: AttachedContainerSign = {
+      pos: { x: pos.x, y: pos.y, z: pos.z },
+      placement,
+      ...(facing ? { facing } : {}),
+      lines,
+    };
+    if (placement === "direct") directSigns.push(entry);
+    else aboveSigns.push(entry);
   };
 
   for (const half of halves) {
@@ -201,12 +240,12 @@ export function findAttachedContainerLabels(
     ] as const) {
       inspectSignAt(half.offset(dx, 0, dz), "direct", true);
     }
-    // 2. Standing sign on top of chest, or wall sign mounted on the back wall directly above it.
+    // 2. Standing sign on top of chest, or wall sign mounted directly above it.
     inspectSignAt(half.offset(0, 1, 0), "above", false);
   }
 
-  const chosenSigns = directFrontSigns.length > 0 ? directFrontSigns : aboveSigns;
-  const signLines = chosenSigns.flat();
+  const signs = [...directSigns, ...aboveSigns];
+  const signLines = signs.flatMap((s) => s.lines);
 
   // 3. Item frames / glow item frames mounted on either half (or at y+1 above it).
   const framedItems: string[] = [];
@@ -227,26 +266,16 @@ export function findAttachedContainerLabels(
     }
   }
 
-  const registry = getMinecraftRegistry(bot);
-  const knownItems = new Set<string>(Object.keys(registry.itemsByName ?? {}));
-  const parsed = parseSignWarehouseCategory(signLines, knownItems);
-
-  const explicitItems = [...new Set([...parsed.explicitItems, ...framedItems])];
-  let explicitCategory = parsed.category;
-  if (!explicitCategory && framedItems.length > 0) {
-    explicitCategory = classifyItemCategory(framedItems[0]!);
-  }
-
+  const rawSignLabel = signLines.join(" / ");
   const label =
-    parsed.label ||
+    rawSignLabel ||
     (framedItems.length > 0 ? `[FRAME: ${framedItems.join(", ")}]` : "");
 
   return {
+    signs,
     signLines,
     framedItems,
     label,
-    explicitCategory,
-    explicitItems,
   };
 }
 
@@ -262,9 +291,9 @@ function isWarehouseStorageBlock(name: string): boolean {
 }
 
 /**
- * Scans all physical warehouse storage containers within `radius` (default 32m), merges double
- * chests into canonical pairs, attaches physical sign & item-frame labels, computes lid-blocked
- * status, and applies Decision 1A content-majority category inference for unlabeled chests.
+ * Scans all physical storage containers within `radius` (default 32m), merges double chests into
+ * canonical pairs, attaches physical signs, item frames, and recorded anvil custom names, and
+ * computes lid-blocked status with zero hardcoded category classification.
  */
 export function scanWarehouseContainers(
   bot: Bot,
@@ -315,17 +344,16 @@ export function scanWarehouseContainers(
       (sum, n) => sum + (n > 0 ? Math.ceil(n / 64) : 0),
       0,
     );
-    const inferredCategory =
-      !labels.explicitCategory && rec ? inferCategoryFromItems(knownItems) : null;
-    const effectiveCategory = labels.explicitCategory ?? inferredCategory;
+    const customName = rec?.customName;
+    const effectiveLabel = labels.label || customName || "";
 
     // Keep WorldRecord metadata synced with observed physical labels & canonical pair.
-    if (rec && (labels.signLines.length > 0 || labels.label || effectiveCategory || pair.otherHalfPos)) {
+    if (rec && (labels.signLines.length > 0 || effectiveLabel || pair.otherHalfPos)) {
       store.worldRecord.recordContainerContents(pair.canonicalPos, rec.items, {
         otherHalfPos: pair.otherHalfPos,
         signLines: labels.signLines.length > 0 ? labels.signLines : rec.signLines,
-        label: labels.label || rec.label,
-        category: effectiveCategory ?? rec.category,
+        label: effectiveLabel || rec.label,
+        customName,
       });
     }
 
@@ -337,13 +365,11 @@ export function scanWarehouseContainers(
       isDouble: pair.isDouble,
       lidBlocked,
       distance_m: Number(pair.canonicalPos.distanceTo(bot.entity.position).toFixed(1)),
+      signs: labels.signs,
       signLines: labels.signLines,
       framedItems: labels.framedItems,
-      label: labels.label,
-      explicitCategory: labels.explicitCategory,
-      explicitItems: labels.explicitItems,
-      inferredCategory,
-      effectiveCategory,
+      ...(customName ? { customName } : {}),
+      label: effectiveLabel,
       inspected: Boolean(rec),
       knownItems,
       totalItems,

@@ -39,7 +39,7 @@ export interface ContainerRecord {
   items: Record<string, number>;
   signLines?: string[];
   label?: string;
-  category?: string;
+  customName?: string;
   updatedAtMs: number;
 }
 
@@ -191,7 +191,7 @@ export class WorldRecord {
 
   /**
    * Records observed item counts inside a container (chest, barrel, shulker box) at `position`.
-   * Preserves previously discovered physical sign/category metadata unless explicitly overridden.
+   * Preserves previously discovered physical sign and custom-name metadata unless overridden.
    */
   recordContainerContents(
     position: Vec3,
@@ -200,7 +200,7 @@ export class WorldRecord {
       otherHalfPos?: Vec3;
       signLines?: string[];
       label?: string;
-      category?: string;
+      customName?: string;
     },
   ): void {
     const floored = position.floored();
@@ -217,7 +217,7 @@ export class WorldRecord {
       items: { ...items },
       signLines: meta?.signLines ?? prev?.signLines,
       label: meta?.label ?? prev?.label,
-      category: meta?.category ?? prev?.category,
+      customName: meta?.customName ?? prev?.customName,
       updatedAtMs: unixNowMs(),
     });
   }

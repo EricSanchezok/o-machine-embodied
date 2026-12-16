@@ -1,8 +1,7 @@
 /**
- * Substrate C2 Unit Tests — Java 1.21.4 sign decoding/sanitization, mod-friendly 10-category
- * warehouse classification & Decision 1A inference, double-chest canonicalization + lid occlusion,
- * warehouse scoring & gear protection, phased fluid/sign blueprint compilation/linting/progress,
- * and S1 warehouse menu anti-Cartesian compactness.
+ * Substrate C2 Unit Tests — Java 1.21.4 sign decoding/sanitization, double-chest canonicalization
+ * + lid occlusion + objective multi-sign/custom-name perception, phased fluid/sign blueprint
+ * compilation/linting/progress, and S1 warehouse menu anti-Cartesian compactness.
  */
 
 import minecraftData from "minecraft-data";
@@ -11,25 +10,16 @@ import { describe, expect, it } from "vitest";
 
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import {
-  computeProtectedKeepCounts,
-  scoreWarehouseBayForItem,
-} from "../src/action/skills/logistics/warehouse.js";
-import {
-  classifyItemCategory,
-  inferCategoryFromItems,
-  parseSignWarehouseCategory,
-} from "../src/knowledge/categories.js";
-import {
   decodeSignBlockEntity,
   readBlockSignText,
   sanitizeSignLines,
   signLinesMatch,
 } from "../src/observation/decode/signs.js";
 import {
+  extractCustomContainerTitle,
   findAttachedContainerLabels,
   isChestLidBlocked,
   resolveDoubleChestPair,
-  type WarehouseContainerEntry,
 } from "../src/observation/read/warehouse.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
@@ -167,38 +157,8 @@ describe("Substrate C2: Java 1.21.4 sign NBT decoding & sanitization", () => {
   });
 });
 
-describe("Substrate C2: Mod-friendly 10-category classifier & Decision 1A inference", () => {
-  it("classifies vanilla + modded items and parses bilingual EN/ZH sign labels", () => {
-    expect(classifyItemCategory("raw_iron")).toBe("ores");
-    expect(classifyItemCategory("create:brass_ingot")).toBe("ores");
-    expect(classifyItemCategory("cobblestone")).toBe("stone");
-    expect(classifyItemCategory("botania:livingrock_bricks")).toBe("stone");
-    expect(classifyItemCategory("oak_log")).toBe("wood");
-    expect(classifyItemCategory("bone")).toBe("mobs");
-    expect(classifyItemCategory("cooked_beef")).toBe("food");
-    expect(classifyItemCategory("diamond_pickaxe")).toBe("gear");
-    expect(classifyItemCategory("piston")).toBe("redstone");
-    expect(classifyItemCategory("obsidian")).toBe("nether_end");
-    expect(classifyItemCategory("lava_bucket")).toBe("fluids");
-
-    const known = new Set(Object.keys(registry.itemsByName));
-    expect(parseSignWarehouseCategory(["[ORES]", "矿物金属"], known).category).toBe("ores");
-    expect(parseSignWarehouseCategory(["木头 原木"], known).category).toBe("wood");
-    const explicit = parseSignWarehouseCategory(["diamond iron_ingot"], known);
-    expect(explicit.explicitItems).toEqual(["diamond", "iron_ingot"]);
-    expect(explicit.category).toBe("ores");
-  });
-
-  it("infers category for unlabeled legacy player chests from content majority (Decision 1A)", () => {
-    expect(inferCategoryFromItems({ raw_iron: 32, coal: 24, cobblestone: 4 })).toBe("ores");
-    expect(inferCategoryFromItems({ oak_log: 40, spruce_planks: 20 })).toBe("wood");
-    expect(inferCategoryFromItems({ bone: 18, string: 14, gunpowder: 12 })).toBe("mobs");
-    expect(inferCategoryFromItems({})).toBeNull();
-  });
-});
-
-describe("Substrate C2: Double-chest canonicalization, lid occlusion & warehouse routing", () => {
-  it("canonicalizes left/right double chest halves identically and detects opaque vs transparent lid blocks", () => {
+describe("Substrate C2: Double-chest canonicalization, lid occlusion & objective container labels", () => {
+  it("canonicalizes left/right double chest halves identically, preserves raw sign labels, and filters default container titles", () => {
     const signNbt = {
       type: "compound",
       value: {
@@ -244,69 +204,13 @@ describe("Substrate C2: Double-chest canonicalization, lid occlusion & warehouse
 
     const labels = findAttachedContainerLabels(bot, pFromRight.canonicalPos, pFromRight.otherHalfPos);
     expect(labels.signLines).toEqual(["[ORES]", "矿物"]);
-    expect(labels.explicitCategory).toBe("ores");
-  });
+    expect(labels.signs).toHaveLength(1);
+    expect(labels.signs[0]?.placement).toBe("direct");
+    expect(labels.label).toBe("[ORES] / 矿物");
 
-  it("protects primary gear + reserve and ranks warehouse bays by Decision 1A precedence", () => {
-    const keep = computeProtectedKeepCounts(
-      {
-        diamond_sword: 1,
-        diamond_pickaxe: 2,
-        iron_pickaxe: 1,
-        cooked_beef: 32,
-        torch: 40,
-        water_bucket: 2,
-        cobblestone: 128,
-        emerald: 5,
-      },
-      { emerald: 5 },
-    );
-    expect(keep.diamond_sword).toBe(1);
-    expect(keep.diamond_pickaxe).toBe(1);
-    expect(keep.cooked_beef).toBe(16);
-    expect(keep.torch).toBe(16);
-    expect(keep.water_bucket).toBe(1);
-    expect(keep.emerald).toBe(5);
-    expect(keep.cobblestone).toBeUndefined();
-
-    const makeBay = (overrides: Partial<WarehouseContainerEntry>): WarehouseContainerEntry => ({
-      key: "0,64,0",
-      pos: new Vec3(0, 64, 0),
-      blockName: "chest",
-      isDouble: true,
-      lidBlocked: false,
-      distance_m: 3,
-      signLines: [],
-      framedItems: [],
-      label: "",
-      explicitCategory: null,
-      explicitItems: [],
-      inferredCategory: null,
-      effectiveCategory: null,
-      inspected: true,
-      knownItems: {},
-      totalItems: 0,
-      occupiedStacksEst: 0,
-      capacitySlots: 54,
-      ...overrides,
-    });
-
-    const explicitItemBay = makeBay({ explicitItems: ["diamond"], explicitCategory: "ores" });
-    const explicitCatBay = makeBay({ explicitCategory: "ores" });
-    const inferredBay = makeBay({ inferredCategory: "ores", knownItems: { raw_iron: 20 }, totalItems: 20 });
-    const miscBay = makeBay({ explicitCategory: "misc" });
-    const blockedBay = makeBay({ explicitCategory: "ores", lidBlocked: true });
-
-    expect(scoreWarehouseBayForItem(blockedBay, "diamond", "ores")).toBe(-Infinity);
-    expect(scoreWarehouseBayForItem(explicitItemBay, "diamond", "ores")).toBeGreaterThan(
-      scoreWarehouseBayForItem(explicitCatBay, "diamond", "ores"),
-    );
-    expect(scoreWarehouseBayForItem(explicitCatBay, "diamond", "ores")).toBeGreaterThan(
-      scoreWarehouseBayForItem(inferredBay, "diamond", "ores"),
-    );
-    expect(scoreWarehouseBayForItem(inferredBay, "diamond", "ores")).toBeGreaterThan(
-      scoreWarehouseBayForItem(miscBay, "diamond", "ores"),
-    );
+    expect(extractCustomContainerTitle({ translate: "container.chestDouble" })).toBeUndefined();
+    expect(extractCustomContainerTitle("Large Chest")).toBeUndefined();
+    expect(extractCustomContainerTitle({ text: "小麦种子箱" })).toBe("小麦种子箱");
   });
 });
 
@@ -667,7 +571,7 @@ describe("Substrate C2: S1 Warehouse Menu Anti-Cartesian Compactness", () => {
     const ids = [...menu.actions.keys()];
     const storeOptions = ids.filter((id) => id.startsWith("store:"));
     expect(storeOptions).toHaveLength(0);
-    expect(ids).toContain("warehouse:deposit_sorted");
+    expect(ids).not.toContain("warehouse:deposit_sorted");
     expect(ids).toContain("warehouse:restock");
     expect(ids).toContain("warehouse:audit");
   });

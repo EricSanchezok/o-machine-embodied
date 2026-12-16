@@ -239,6 +239,16 @@ function findMatureCrops(bot: Bot, store: ObservationStore, maxDistance = 18) {
   }
 }
 
+/** Lifts drops resting on sub-full-height blocks (`farmland`, `soul_sand`, `mud`, slabs) into their air cell. */
+export function resolveDropAirCell(bot: Bot, entityPos: Vec3): Vec3 {
+  const floored = entityPos.floored();
+  const atFloored = bot.blockAt(floored);
+  if (atFloored?.boundingBox === "block" && entityPos.y - floored.y >= 0.5) {
+    return floored.offset(0, 1, 0);
+  }
+  return floored;
+}
+
 export function findNearbyDrops(
   bot: Bot,
   store?: Pick<ObservationStore, "entityRef" | "getServerItemRegistries"> | null,
@@ -274,8 +284,7 @@ export function findNearbyDrops(
     if (distance > 2.5) {
       const sight = readSight(bot, entity.position.offset(0, 0.25, 0), false);
       if (sight.collision_blocked === true) {
-        const dropCell = entity.position.floored();
-        const dyAbs = Math.abs(entity.position.y - origin.y);
+        const dropCell = resolveDropAirCell(bot, entity.position);
         let openSides = 0;
         for (const [dx, dz] of [
           [1, 0],
@@ -295,7 +304,7 @@ export function findNearbyDrops(
         const ceil1 = bot.blockAt(dropCell.offset(0, 1, 0));
         const ceil2 = bot.blockAt(dropCell.offset(0, 2, 0));
         const ceilingBlocked = ceil1?.boundingBox === "block" || ceil2?.boundingBox === "block";
-        if (dyAbs >= 2.5 || (ceilingBlocked && openSides <= 1) || openSides === 0) {
+        if (openSides === 0 || (ceilingBlocked && openSides <= 1)) {
           behindSolidWall = true;
         }
       }

@@ -78,7 +78,6 @@ describe("Area macro continuity & farm non-locking contract", () => {
 
     for (const macroId of [
       "farm:harvest_mature",
-      "warehouse:deposit_sorted",
       "collect_all_furnaces",
       "brew:collect_ready",
     ]) {
