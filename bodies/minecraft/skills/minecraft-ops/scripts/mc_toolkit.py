@@ -400,7 +400,10 @@ class VolumeGrid:
         stand_h = wy - 1 + support_top
         for ky, name in ((wy, feet), (wy + 1, head)):
             if name.endswith(("_door", "_fence_gate")):
-                if name == "iron_door" and str(self.state(wx, ky, wz).get("open")).lower() != "true":
+                if (
+                    name == "iron_door"
+                    and str(self.state(wx, ky, wz).get("open")).lower() != "true"
+                ):
                     return False
                 continue
             for b in self.collision(wx, ky, wz) or []:

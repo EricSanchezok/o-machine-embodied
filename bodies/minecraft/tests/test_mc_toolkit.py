@@ -458,7 +458,13 @@ class FieldChecks(unittest.TestCase):
                 mc_toolkit.is_solid_footing(non_footing),
                 f"expected is_solid_footing({non_footing!r}) to be False",
             )
-        for flower in ("oxeye_daisy", "cornflower", "allium", "lily_of_the_valley", "pink_petals"):
+        for flower in (
+            "oxeye_daisy",
+            "cornflower",
+            "allium",
+            "lily_of_the_valley",
+            "pink_petals",
+        ):
             self.assertTrue(
                 mc_toolkit.is_walkthrough(flower),
                 f"expected is_walkthrough({flower!r}) to be True",
