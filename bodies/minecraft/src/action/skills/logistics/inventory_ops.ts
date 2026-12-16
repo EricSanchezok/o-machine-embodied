@@ -113,11 +113,28 @@ function countDroppableItem(bot: Bot, itemName: string): number {
  * `drop`. Avoids Mineflayer's legacy cursor-based `bot.toss()` race where `selectedItem` leftovers
  * desync Paper 1.21.4 `stateId` and distort reported drop counts.
  */
+function reconcileStoreInventoryAfterDrop(bot: Bot, store?: ObservationStore): void {
+  if (!store) return;
+  const liveSlots = bot.inventory?.slots;
+  if (!Array.isArray(liveSlots)) return;
+  for (let s = 9; s <= 45; s++) {
+    const cached = store.inventory.player.get(s);
+    if (cached === undefined) continue;
+    const live = liveSlots[s];
+    if (!live) {
+      store.inventory.player.set(s, null);
+    } else if (!cached || live.name !== cached.name || live.count !== cached.count) {
+      store.inventory.player.delete(s);
+    }
+  }
+}
+
 export async function tossItemStacksSafe(
   bot: Bot,
   itemName: string,
   requestedCount: number,
   isCancelled: () => boolean,
+  store?: ObservationStore,
 ): Promise<{ dropped: number; remaining: number }> {
   if (bot.currentWindow) {
     try {
@@ -224,6 +241,7 @@ export async function tossItemStacksSafe(
 
   const finalRemaining = countInDropSlots();
   const dropped = Math.max(0, beforeTotal - finalRemaining);
+  reconcileStoreInventoryAfterDrop(bot, store);
   return { dropped, remaining: finalRemaining };
 }
 
@@ -321,13 +339,18 @@ export async function giveItemToPlayer(
     itemName.endsWith("_chestplate") ||
     itemName.endsWith("_leggings") ||
     itemName.endsWith("_boots") ||
-    itemName === "shield";
+    itemName === "shield" ||
+    itemName === "bow" ||
+    itemName === "crossbow" ||
+    itemName === "trident" ||
+    itemName === "fishing_rod" ||
+    itemName === "elytra";
   const requestedCount =
     options.count !== undefined
       ? Math.round(options.count)
       : isSingleGear
         ? 1
-        : Math.max(1, Math.min(8, Math.ceil(totalAvailable / 2)));
+        : totalAvailable;
   if (totalAvailable < requestedCount || requestedCount < 1) {
     return { ok: false, summary: `Only ${totalAvailable} ${itemName} available. Nothing tossed.` };
   }
@@ -341,6 +364,7 @@ export async function giveItemToPlayer(
     itemName,
     amountToGive,
     options.isCancelled,
+    options.store,
   );
   if (tossedDelta > 0) {
     options.onGiftTossed?.();
@@ -403,6 +427,7 @@ export async function dropInventoryItem(
   options: {
     target?: string;
     count?: number;
+    store?: ObservationStore;
     isCancelled: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
@@ -438,6 +463,7 @@ export async function dropInventoryItem(
     itemName,
     amountToDrop,
     options.isCancelled,
+    options.store,
   );
   if (dropped > 0) {
     options.markProgress?.();

@@ -17,7 +17,6 @@ import { Vec3 } from "vec3";
 
 import {
   HAZARD_BLOCK_NAMES,
-  isBuiltBlockName,
   isHandOpenableDoorLike,
   isProtectedClearBlock,
   isWalkableStandingFootBlock,
@@ -140,23 +139,36 @@ function findStandableInColumn(
   x: number,
   refY: number,
   z: number,
-  maxDeltaY: number,
+  maxDown: number,
+  maxUp: number,
   preferDownward: boolean,
   allowFluidOrClimbable: boolean,
 ): number | null {
-  const minY = Math.max(-62, refY - maxDeltaY);
-  const maxY = Math.min(316, refY + maxDeltaY);
+  const minY = Math.max(-62, refY - maxDown);
+  const maxY = Math.min(316, refY + maxUp);
   const offsets: number[] = [];
   if (preferDownward) {
-    for (let d = 1; d <= maxDeltaY; d++) offsets.push(-d);
-    for (let d = 1; d <= maxDeltaY; d++) offsets.push(d);
+    for (let d = 1; d <= maxDown; d++) offsets.push(-d);
+    for (let d = 1; d <= maxUp; d++) offsets.push(d);
   } else {
-    for (let d = 1; d <= maxDeltaY; d++) offsets.push(d);
-    for (let d = 1; d <= maxDeltaY; d++) offsets.push(-d);
+    for (let d = 1; d <= maxUp; d++) offsets.push(d);
+    for (let d = 1; d <= maxDown; d++) offsets.push(-d);
   }
   for (const dy of offsets) {
     const y = refY + dy;
     if (y < minY || y > maxY) continue;
+    // Never snap upward across an empty interior room onto an upper story or roof.
+    if (dy > 1) {
+      let crossedAirLayer = false;
+      for (let midY = refY + 1; midY < y; midY++) {
+        const mid = bot.blockAt(new Vec3(x, midY, z));
+        if (!mid || mid.boundingBox === "empty") {
+          crossedAirLayer = true;
+          break;
+        }
+      }
+      if (crossedAirLayer) continue;
+    }
     if (isStandableCell(bot, new Vec3(x, y, z), { allowFluidOrClimbable })) {
       return y;
     }
@@ -212,6 +224,7 @@ function projectLoadedChunkFrontier(
           sx,
           refY,
           sz,
+          16,
           16,
           probe.boundingBox === "empty",
           allowFluidOrClimbable,
@@ -327,28 +340,112 @@ export function resolveStandableTarget(
     };
   }
 
-  const preferDownward = feetBlock.boundingBox === "empty";
-  const snappedY = findStandableInColumn(
-    bot,
-    cell.x,
-    cell.y,
-    cell.z,
-    maxVerticalSnap,
-    preferDownward,
-    allowFluidOrClimbable,
-  );
-  if (snappedY !== null) {
-    return {
-      pos: new Vec3(cell.x + 0.5, snappedY, cell.z + 0.5),
-      snapped: true,
-      snapDeltaY: snappedY - cell.y,
-      isFrontier: false,
-      originalStandable: false,
-      targetLoaded: true,
-    };
+  const isFloatingAir = feetBlock.boundingBox === "empty";
+  if (isFloatingAir) {
+    // Floating mid-air target: project strictly downward to the floor directly underneath (never up through ceilings).
+    const snappedY = findStandableInColumn(
+      bot,
+      cell.x,
+      cell.y,
+      cell.z,
+      maxVerticalSnap,
+      0,
+      true,
+      allowFluidOrClimbable,
+    );
+    if (snappedY !== null) {
+      return {
+        pos: new Vec3(cell.x + 0.5, snappedY, cell.z + 0.5),
+        snapped: true,
+        snapDeltaY: snappedY - cell.y,
+        isFrontier: false,
+        originalStandable: false,
+        targetLoaded: true,
+      };
+    }
+  } else {
+    // Solid block target (floor block, chest, wall, workbench, or underground rock):
+    // Prefer same-floor adjacent standable cells over climbing onto furniture or jumping onto a roof.
+    let bestSameFloorAdj: { pos: Vec3; deltaY: number; score: number } | null = null;
+    if (allowAdjacentSnap) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx === 0 && dz === 0) continue;
+          const ax = cell.x + dx;
+          const az = cell.z + dz;
+          for (const dy of [0, -1]) {
+            const ay = cell.y + dy;
+            if (!isStandableCell(bot, new Vec3(ax, ay, az), { allowFluidOrClimbable })) continue;
+            const cand = new Vec3(ax + 0.5, ay, az + 0.5);
+            const score =
+              Math.abs(dy) * 1.5 +
+              Math.hypot(dx, dz) +
+              cand.distanceTo(origin) * 0.02;
+            if (!bestSameFloorAdj || score < bestSameFloorAdj.score) {
+              bestSameFloorAdj = { pos: cand, deltaY: dy, score };
+            }
+          }
+        }
+      }
+    }
+    const cardinalSameLevelExists = Boolean(
+      bestSameFloorAdj &&
+        bestSameFloorAdj.deltaY === 0 &&
+        Math.abs(Math.floor(bestSameFloorAdj.pos.x) - cell.x) +
+          Math.abs(Math.floor(bestSameFloorAdj.pos.z) - cell.z) ===
+          1,
+    );
+    // If targeting a solid floor slab with open air directly on top and NO adjacent floor cell at `dy=0`,
+    // snap cleanly to `y+1` (standing on top of that floor block).
+    if (
+      !cardinalSameLevelExists &&
+      isStandableCell(bot, new Vec3(cell.x, cell.y + 1, cell.z), { allowFluidOrClimbable })
+    ) {
+      return {
+        pos: new Vec3(cell.x + 0.5, cell.y + 1, cell.z + 0.5),
+        snapped: true,
+        snapDeltaY: 1,
+        isFrontier: false,
+        originalStandable: false,
+        targetLoaded: true,
+      };
+    }
+    if (bestSameFloorAdj) {
+      return {
+        pos: bestSameFloorAdj.pos,
+        snapped: true,
+        snapDeltaY: bestSameFloorAdj.deltaY,
+        isFrontier: false,
+        originalStandable: false,
+        targetLoaded: true,
+      };
+    }
+    // Shallow solid surface snap (at most +2 blocks through continuous solid, never across ceilings/stories
+    // and never snapping buried underground coordinates +12 blocks up to a cave roof).
+    const shallowUp = Math.min(2, maxVerticalSnap);
+    const snappedY = findStandableInColumn(
+      bot,
+      cell.x,
+      cell.y,
+      cell.z,
+      Math.min(2, maxVerticalSnap),
+      shallowUp,
+      false,
+      allowFluidOrClimbable,
+    );
+    if (snappedY !== null) {
+      return {
+        pos: new Vec3(cell.x + 0.5, snappedY, cell.z + 0.5),
+        snapped: true,
+        snapDeltaY: snappedY - cell.y,
+        isFrontier: false,
+        originalStandable: false,
+        targetLoaded: true,
+      };
+    }
   }
 
-  if (allowAdjacentSnap) {
+  if (allowAdjacentSnap && isFloatingAir) {
     let bestAdj: { pos: Vec3; deltaY: number; score: number } | null = null;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
@@ -365,7 +462,8 @@ export function resolveStandableTarget(
             cell.y,
             az,
             Math.min(4, maxVerticalSnap),
-            preferDownward,
+            0,
+            true,
             allowFluidOrClimbable,
           );
         }
@@ -570,7 +668,7 @@ const CARDINAL_DIRS: ReadonlyArray<{ dx: number; dz: number }> = [
  * pocket or locked room) versus standing in an open room/corridor with an exit.
  *
  * Strictly distinguishes raw natural cave/nether terrain (`isRawNaturalTerrainBlock`) from
- * structural/functional blocks (`isBuiltBlockName` / `isProtectedClearBlock`) with zero heuristics.
+ * protected/unbreakable blocks (`isProtectedClearBlock` / `bedrock`) vs natural geological terrain.
  */
 export function detectSealedCavity(
   bot: Bot,
@@ -677,7 +775,6 @@ export function detectSealedCavity(
           const wallKey = key(wallPos);
           if (
             options.protectedCells?.has(wallKey) ||
-            isBuiltBlockName(wallBlk.name) ||
             isProtectedClearBlock(wallBlk.name) ||
             wallBlk.name === "iron_door" ||
             wallBlk.name === "iron_trapdoor" ||

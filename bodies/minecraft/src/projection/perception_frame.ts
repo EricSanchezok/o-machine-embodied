@@ -82,6 +82,8 @@ export interface ProjectionContext {
   stallNotice?: string;
   /** True while friendly greeting emotes (`wave`/`nod`) are in natural cooldown. */
   socialEmoteCoolingDown?: boolean;
+  /** True right after a combat `reposition` so S1 commits to `shoot`/`melee` instead of hopping endlessly. */
+  repositionCoolingDown?: boolean;
 }
 
 export function buildProjectedWorldView(
@@ -90,6 +92,7 @@ export function buildProjectedWorldView(
   lastGiftTossAtMs?: number,
   isUnreachableBlock?: (pos: Vec3) => boolean,
   socialEmoteCoolingDown?: boolean,
+  repositionCoolingDown?: boolean,
 ): ProjectedWorldView {
   const recentKeywords = extractRecentKeywords(snapshot.events, snapshot.nowMs);
   const players = enrichPlayersWithGaze(snapshot.players, snapshot.position, snapshot.timePhase);
@@ -137,6 +140,7 @@ export function buildProjectedWorldView(
     lastGiftTossAtMs,
     isUnreachableBlock,
     socialEmoteCoolingDown,
+    repositionCoolingDown,
   };
 }
 
@@ -415,7 +419,6 @@ function formatWorldSnapshotToFrame(
         .map((resource) => ({
           name: resource.name,
           pos: resource.pos,
-          near_build: resource.near_build,
           distance_m: resource.distance_m,
         })),
       ...(view.deepOreVeins && view.deepOreVeins.length > 0
@@ -433,7 +436,6 @@ function formatWorldSnapshotToFrame(
           }
         : {}),
       mature_crops_nearby: view.matureCropsCount,
-      nearby_structures: view.structures,
       known_containers: knownContainers,
       stations: {
         crafting_table_m:
@@ -506,6 +508,7 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
     context.lastGiftTossAtMs,
     context.isUnreachableBlock,
     context.socialEmoteCoolingDown,
+    context.repositionCoolingDown,
   );
   const menu = buildDecisionMenu(projectedView, context.assignment);
   if (context.filterOptions)

@@ -39,7 +39,7 @@ import {
 import { ChatIngest } from "../src/observation/ingest/chat.js";
 import { readBreathing } from "../src/observation/read/self.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
-import { computeEffectiveLightLevel, isWildTreeLog } from "../src/observation/read/sensors.js";
+import { computeEffectiveLightLevel } from "../src/observation/read/sensors.js";
 import { DynamicRecipeRegistry } from "../src/observation/record/server_recipes.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldRecord } from "../src/observation/record/world_record.js";
@@ -624,25 +624,16 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(isDigSafe(fakeBot, new Vec3(5, 62, 5))).toBe(false);
   });
 
-  it("distinguishes wild tree logs from cabin log pillars touching planks and picks clear build sites", () => {
+  it("finds reachable log candidates with custom postFilter and decodes deeply nested 1.21.4 NBT chat components", () => {
     const fakeBot = createFakeBot() as Bot & {
       __setBlock: (x: number, y: number, z: number, name: string, light?: number) => void;
     };
 
-    for (let dx = 4; dx <= 8; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        fakeBot.__setBlock(dx, 64, dz, "oak_planks");
-      }
-    }
     fakeBot.__setBlock(4, 64, 2, "oak_log");
     fakeBot.__setBlock(-6, 64, -6, "birch_log");
 
-    expect(isWildTreeLog(fakeBot, new Vec3(4, 64, 2))).toBe(false);
-    expect(isWildTreeLog(fakeBot, new Vec3(-6, 64, -6))).toBe(true);
-    expect(isWildTreeLog(fakeBot, null)).toBe(true);
-
     // Regression: findReachableBlocks must handle Mineflayer's `b.position === null` pre-filter
-    // and still reject cabin pillars via postFilter!
+    // and honor caller-supplied postFilter predicates cleanly!
     const unreachable = new UnreachableBlocks();
     const logCandidates = findReachableBlocks(
       fakeBot,
@@ -650,7 +641,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       (b) => b.name === "oak_log" || b.name === "birch_log",
       24,
       6,
-      (p) => isWildTreeLog(fakeBot, p),
+      (p) => p.x < 0,
     );
     expect(logCandidates).toHaveLength(1);
     expect(logCandidates[0]).toEqual(new Vec3(-6, 64, -6));

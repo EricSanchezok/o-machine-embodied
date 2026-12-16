@@ -234,6 +234,30 @@ export function attachPacketIngest(
         recordPluginMessage(store, packet);
         return;
       }
+      if (kind === "abilities" && typeof packet.flags === "number") {
+        const wasFlying = store.serverFlying;
+        const nowFlying = (packet.flags & 0x02) !== 0;
+        store.serverFlying = nowFlying;
+        store.serverAllowFlying = (packet.flags & 0x04) !== 0;
+        if (nowFlying) {
+          try {
+            bot.creative?.startFlying?.();
+            if (bot.physics) (bot.physics as { gravity?: number }).gravity = 0;
+            if (bot.entity?.velocity) bot.entity.velocity.y = 0;
+          } catch {
+            // Ignore mock bots without creative/physics plugins.
+          }
+        } else if (wasFlying) {
+          try {
+            bot.creative?.stopFlying?.();
+          } catch {
+            // Ignore mock bots without creative/physics plugins.
+          }
+        }
+      }
+      if (kind === "position" && store.serverFlying && bot.entity?.velocity) {
+        bot.entity.velocity.y = 0;
+      }
       if (kind === "spawn_entity" || kind === "spawn_entity_experience_orb" || kind === "login") {
         store.trackedEntities.set(Number(packet.entityId), store.revision + 1);
       }
@@ -330,32 +354,39 @@ export function attachPacketIngest(
     }
   };
 
+  let attachedInventory:
+    | (typeof bot.inventory & {
+        on?: (event: string, listener: typeof onInventorySlotUpdate) => void;
+        off?: (event: string, listener: typeof onInventorySlotUpdate) => void;
+      })
+    | undefined;
+  const attachInventoryListener = () => {
+    const inv = bot.inventory as typeof attachedInventory;
+    if (!inv || inv === attachedInventory || typeof inv.on !== "function") return;
+    attachedInventory?.off?.("updateSlot", onInventorySlotUpdate);
+    inv.on("updateSlot", onInventorySlotUpdate);
+    attachedInventory = inv;
+  };
+
   const detach = () => {
     detachRequests();
     client.off("packet", onPacket);
     client.off("declare_commands", onCommands);
     client.off("action_bar", onBar);
     bot.off("windowClose", onClose);
-    (
-      bot.inventory as
-        | (typeof bot.inventory & {
-            off?: (event: string, listener: typeof onInventorySlotUpdate) => void;
-          })
-        | undefined
-    )?.off?.("updateSlot", onInventorySlotUpdate);
+    bot.off("login", attachInventoryListener);
+    bot.off("spawn", attachInventoryListener);
+    attachedInventory?.off?.("updateSlot", onInventorySlotUpdate);
+    attachedInventory = undefined;
     bot.off("end", detach);
   };
   client.on("packet", onPacket);
   client.on("declare_commands", onCommands);
   client.on("action_bar", onBar);
   bot.on("windowClose", onClose);
-  (
-    bot.inventory as
-      | (typeof bot.inventory & {
-          on?: (event: string, listener: typeof onInventorySlotUpdate) => void;
-        })
-      | undefined
-  )?.on?.("updateSlot", onInventorySlotUpdate);
+  attachInventoryListener();
+  bot.on("login", attachInventoryListener);
+  bot.on("spawn", attachInventoryListener);
   bot.once("end", detach);
   return detach;
 }

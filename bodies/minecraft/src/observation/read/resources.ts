@@ -28,7 +28,6 @@ import { describeRelativeOffset, formatBlockKey } from "../../shared/coords.js";
 import { inspectAnimalProtectionMeta } from "../decode/entities.js";
 import type { ObservationStore } from "../record/store.js";
 import { scanMatchingBlockNamesFast } from "./chunk_scanner.js";
-import { isWildTreeLog } from "./sensors.js";
 
 const PASSIVE_PROTECTABLE_MOBS = new Set([
   "cow",
@@ -422,13 +421,9 @@ export function scanWildTrees(
     const queue = [seed];
     visited.add(seedKey);
     const logs: Vec3[] = [];
-    let touchesBuilt = false;
 
     while (queue.length > 0 && logs.length < 96) {
       const cur = queue.shift()!;
-      if (!isWildTreeLog(bot, cur)) {
-        touchesBuilt = true;
-      }
       logs.push(cur);
 
       for (let dx = -1; dx <= 1; dx++) {
@@ -448,7 +443,7 @@ export function scanWildTrees(
       }
     }
 
-    if (touchesBuilt || logs.length === 0) continue;
+    if (logs.length === 0) continue;
 
     let minY = Infinity;
     let maxY = -Infinity;

@@ -14,6 +14,7 @@ import { Vec3 } from "vec3";
 
 import { isOverheadShelterBlock, isPartnerWorkingTool } from "../knowledge/affordances.js";
 import { HAZARD_BLOCK_NAMES, isDoorLikeBlock } from "../knowledge/blocks.js";
+import { getBlockProperties } from "../shared/mineflayer_ext.js";
 
 const EQS_HAZARDS = new Set<string>([...HAZARD_BLOCK_NAMES, "farmland"]);
 
@@ -112,6 +113,78 @@ export function isSafeStandCell(bot: Bot, cell: Vec3): boolean {
     body.boundingBox === "empty" &&
     head.boundingBox === "empty"
   );
+}
+
+/**
+ * Bounded (<0.15ms) barrier-free local BFS returning all standable cells reachable from `origin`
+ * WITHOUT crossing any closed door, closed fence gate, fence, or solid wall. Keeps companion
+ * flanking and ambient stand spots strictly on the same side of closed enclosures.
+ */
+export function collectSameSideCells(
+  bot: Bot,
+  origin: Vec3,
+  maxRadius = 7,
+  maxNodes = 160,
+): Set<string> {
+  const reachable = new Set<string>();
+  if (typeof bot.blockAt !== "function") return reachable;
+  const base = origin.floored();
+  const startY = findWalkableSurfaceY(bot, base.x, base.y, base.z, 2);
+  if (startY === null) return reachable;
+  const start = new Vec3(base.x, startY, base.z);
+  const startKey = `${start.x},${start.y},${start.z}`;
+  reachable.add(startKey);
+  const queue: Vec3[] = [start];
+  const r2 = maxRadius * maxRadius;
+  const dirs: readonly [number, number][] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const isClosedBarrier = (blk: ReturnType<Bot["blockAt"]>): boolean => {
+    if (!blk) return true;
+    if (isDoorLikeBlock(blk.name)) {
+      return !Boolean(getBlockProperties(blk)["open"]);
+    }
+    return blk.boundingBox !== "empty";
+  };
+
+  let head = 0;
+  while (head < queue.length && reachable.size < maxNodes) {
+    const cur = queue[head++]!;
+    for (const [dx, dz] of dirs) {
+      const nx = cur.x + dx;
+      const nz = cur.z + dz;
+      const dist2 = (nx - start.x) * (nx - start.x) + (nz - start.z) * (nz - start.z);
+      if (dist2 > r2) continue;
+      for (const dy of [0, 1, -1]) {
+        const ny = cur.y + dy;
+        const key = `${nx},${ny},${nz}`;
+        if (reachable.has(key)) break;
+        const feet = bot.blockAt(new Vec3(nx, ny, nz));
+        const headBlk = bot.blockAt(new Vec3(nx, ny + 1, nz));
+        const floor = bot.blockAt(new Vec3(nx, ny - 1, nz));
+        if (!floor || floor.boundingBox !== "block" || EQS_HAZARDS.has(floor.name)) continue;
+        if (
+          floor.name.endsWith("_fence") ||
+          floor.name.endsWith("_wall") ||
+          floor.name.endsWith("_fence_gate")
+        ) {
+          continue;
+        }
+        if (isClosedBarrier(feet) || isClosedBarrier(headBlk)) continue;
+        if (dy === 1) {
+          const curHeadAbove = bot.blockAt(new Vec3(cur.x, cur.y + 2, cur.z));
+          if (isClosedBarrier(curHeadAbove)) continue;
+        }
+        reachable.add(key);
+        queue.push(new Vec3(nx, ny, nz));
+        break;
+      }
+    }
+  }
+  return reachable;
 }
 
 /** Resolves the nearest safe walkable standing Y near `baseY` for horizontal block column `(x, z)`. */
@@ -294,6 +367,7 @@ export function evaluateCompanionEqs(bot: Bot, input: CompanionEqsInput): Compan
         { radius: 6.0, anglesDeg: [-60, 60, -110, 110, 160, -160] },
       ];
 
+  const sameSideCells = collectSameSideCells(bot, partner.pos, 7, 160);
   const candidateMap = new Map<string, { pos: Vec3; thetaDeg: number | null; isCommitted: boolean }>();
   const addCandidate = (worldX: number, baseY: number, worldZ: number, thetaDeg: number | null, isCommitted = false) => {
     const cx = Math.floor(worldX);
@@ -302,6 +376,7 @@ export function evaluateCompanionEqs(bot: Bot, input: CompanionEqsInput): Compan
     if (y === null) return;
     if (Math.abs(y - partner.pos.y) > 2.5) return;
     const key = `${cx},${y},${cz}`;
+    if (!isCommitted && sameSideCells.size > 0 && !sameSideCells.has(key)) return;
     const existing = candidateMap.get(key);
     if (!existing || isCommitted) {
       candidateMap.set(key, { pos: new Vec3(cx + 0.5, y, cz + 0.5), thetaDeg, isCommitted });
@@ -563,6 +638,7 @@ export function evaluateAffordanceStandSpot(
   const midDist = (options.idealMinDist + options.idealMaxDist) * 0.5;
   const distCandidates = [midDist, options.idealMaxDist];
 
+  const sameSideCells = collectSameSideCells(bot, here, Math.ceil(maxRoam) + 1, 160);
   let bestPos: Vec3 | null = null;
   let bestScore = -Infinity;
 
@@ -585,6 +661,7 @@ export function evaluateAffordanceStandSpot(
       const cz = Math.floor(targetPos.z + Math.sin(ang) * radius);
       const y = findWalkableSurfaceY(bot, cx, Math.floor(targetPos.y), cz, 2);
       if (y === null) continue;
+      if (sameSideCells.size > 0 && !sameSideCells.has(`${cx},${y},${cz}`)) continue;
       const pos = new Vec3(cx + 0.5, y, cz + 0.5);
       if (pos.distanceTo(options.anchorPos) > maxRoam) continue;
       if (options.partner && pos.distanceTo(options.partner.pos) > maxPartner) continue;

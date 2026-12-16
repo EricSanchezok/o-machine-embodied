@@ -6,7 +6,7 @@
  * Boundary: Static game knowledge only. NEVER calls live world queries (`bot.blockAt`, etc.).
  */
 
-import { isBuiltBlockName, isProtectedClearBlock } from "./blocks.js";
+import { isProtectedClearBlock } from "./blocks.js";
 
 export type VehicleControlKind =
   | "boat"
@@ -374,14 +374,12 @@ const RAW_NATURAL_TERRAIN_EXACT = new Set([
 ]);
 
 /**
- * L3 Sealed-Cavity natural cave/nether terrain classifier: strictly disjoint from `isBuiltBlockName`
- * and `isProtectedClearBlock` so topological zero-exit cave escape can safely dig a 1x2 staircase
- * out of natural caves/Nether pockets while NEVER auto-breaking planks, bricks, glass, doors,
- * containers, beds, or redstone.
+ * L3 Sealed-Cavity natural cave/nether terrain classifier: identifies raw geological terrain blocks
+ * (rock, soil, leaves, terracotta) strictly excluding protected stateful blocks.
  */
 export function isRawNaturalTerrainBlock(blockName: string | null | undefined): boolean {
   if (!blockName) return false;
-  if (isBuiltBlockName(blockName) || isProtectedClearBlock(blockName)) return false;
+  if (isProtectedClearBlock(blockName)) return false;
   if (RAW_NATURAL_TERRAIN_EXACT.has(blockName)) return true;
   if (blockName.endsWith("_leaves") || blockName.endsWith("_terracotta")) return true;
   return false;
@@ -401,24 +399,14 @@ const NEVER_TUNNEL_SPECIAL_BLOCKS = new Set([
 ]);
 
 /**
- * Blocks a 3D subterranean mining tunnel may safely excavate: natural rock/soil/terracotta strata
- * plus minable ores/geode shells — strictly excluding player-built blocks, protected containers/
- * stations, spawners, budding amethyst, and undiggable bedrock.
+ * Blocks a 3D subterranean excavation tunnel may dig through when not explicitly targeted:
+ * excludes only unbreakable/irreplaceable special blocks and protected stateful containers/beds.
+ * Actual diggability and tool-tier requirements are enforced objectively via `minecraft-data`.
  */
 export function isMineTunnelDiggableBlock(blockName: string | null | undefined): boolean {
   if (!blockName || NEVER_TUNNEL_SPECIAL_BLOCKS.has(blockName)) return false;
-  if (isBuiltBlockName(blockName) || isProtectedClearBlock(blockName)) return false;
-  if (isRawNaturalTerrainBlock(blockName)) return true;
-  return (
-    blockName.endsWith("_ore") ||
-    blockName === "ancient_debris" ||
-    blockName === "amethyst_block" ||
-    blockName === "calcite" ||
-    blockName === "smooth_basalt" ||
-    blockName === "raw_iron_block" ||
-    blockName === "raw_copper_block" ||
-    blockName === "raw_gold_block"
-  );
+  if (isProtectedClearBlock(blockName)) return false;
+  return true;
 }
 
 /** Gravity-affected ceiling blocks that can collapse on top of a staircase digger. */

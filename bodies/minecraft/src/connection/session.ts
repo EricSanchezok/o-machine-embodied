@@ -52,6 +52,29 @@ export interface MinecraftSessionHooks {
   log?: (message: string) => void;
 }
 
+function forceCloseBotSocket(bot: Bot, reason: string): void {
+  try {
+    if (typeof bot.quit === "function") bot.quit(reason);
+  } catch {
+    // `bot.quit` is unmounted before login completes; fall through to raw socket teardown.
+  }
+  const rawClient = (
+    bot as unknown as {
+      _client?: { end?: (msg?: string) => void; socket?: { destroy?: () => void } };
+    }
+  )._client;
+  try {
+    rawClient?.end?.(reason);
+  } catch {
+    // Ignore close errors on partially closed streams.
+  }
+  try {
+    rawClient?.socket?.destroy?.();
+  } catch {
+    // Ignore socket destruction errors.
+  }
+}
+
 export class MinecraftSession {
   private bot: Bot | null = null;
   private serverLabel: string | null = null;
@@ -198,11 +221,7 @@ export class MinecraftSession {
       await new Promise<void>((resolve, reject) => {
         const spawnTimeout = setTimeout(() => {
           detachSpawnListeners();
-          try {
-            bot.quit("spawn timeout");
-          } catch {
-            // Ignore quit errors on timeout.
-          }
+          forceCloseBotSocket(bot, "spawn timeout");
           reject(new Error(`Timed out waiting to spawn on ${host}:${port}`));
         }, 25_000);
 
@@ -243,11 +262,7 @@ export class MinecraftSession {
       bot.off("messagestr", onEarlyMessage);
       const detail = error instanceof Error ? this.redactor.scrub(error.message) : String(error);
       this.hooks.onWillDisconnect?.(bot, detail);
-      try {
-        bot.quit("spawn failed");
-      } catch {
-        // Ignore quit errors on already-closed sockets.
-      }
+      forceCloseBotSocket(bot, "spawn failed");
       throw error;
     }
 

@@ -2,9 +2,11 @@ package dev.omachine.bubble;
 
 import org.bukkit.command.PluginCommand;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -16,6 +18,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 public final class ThoughtBubblePlugin extends JavaPlugin implements Listener {
     private BubbleManager manager;
+    private BubbleCommand bubbleCommand;
 
     @Override
     public void onEnable() {
@@ -25,9 +28,9 @@ public final class ThoughtBubblePlugin extends JavaPlugin implements Listener {
 
         PluginCommand cmd = getCommand("om-bubble");
         if (cmd != null) {
-            BubbleCommand executor = new BubbleCommand(this, manager);
-            cmd.setExecutor(executor);
-            cmd.setTabCompleter(executor);
+            this.bubbleCommand = new BubbleCommand(this, manager);
+            cmd.setExecutor(this.bubbleCommand);
+            cmd.setTabCompleter(this.bubbleCommand);
         }
         getServer().getPluginManager().registerEvents(this, this);
     }
@@ -38,6 +41,22 @@ public final class ThoughtBubblePlugin extends JavaPlugin implements Listener {
             this.manager.shutdown();
             this.manager = null;
         }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onPreprocessBubbleCommand(PlayerCommandPreprocessEvent event) {
+        if (this.bubbleCommand == null) return;
+        String msg = event.getMessage();
+        if (msg == null) return;
+        String trimmed = msg.trim();
+        if (!trimmed.regionMatches(true, 0, "/om-bubble", 0, 10)) return;
+        if (trimmed.length() > 10 && !Character.isWhitespace(trimmed.charAt(10))) return;
+        PluginCommand cmd = getCommand("om-bubble");
+        if (cmd == null) return;
+        String tail = trimmed.length() > 10 ? trimmed.substring(10).trim() : "";
+        String[] args = tail.isEmpty() ? new String[0] : tail.split("\\s+");
+        this.bubbleCommand.onCommand(event.getPlayer(), cmd, "om-bubble", args);
+        event.setCancelled(true);
     }
 
     @EventHandler

@@ -332,8 +332,12 @@ export class CerebellumExecutor {
               return finish(true, "Collected the drop.", "ok");
             }
             if (result.reason === "route_blocked") {
-              if (mode === "collect" && target?.pos) {
-                runtime.unreachable?.mark(target.pos.floored(), 25_000);
+              if (mode === "collect") {
+                if (target?.pos) runtime.unreachable?.mark(target.pos.floored(), 30_000);
+                const liveDrop = target?.entity !== undefined ? bot.entities[target.entity] : undefined;
+                if (liveDrop?.position) {
+                  runtime.unreachable?.mark(liveDrop.position.floored(), 30_000);
+                }
               }
               return finish(false, result.detail, "transient");
             }
@@ -481,6 +485,12 @@ export class CerebellumExecutor {
                 }
                 if (confirmed) {
                   this.history.resolve(step.id, !!step.once, step.finishAssignment);
+                  if (step.id === "reposition") {
+                    this.history.recordReposition(
+                      typeof bot.health === "number" ? bot.health : null,
+                      Date.now(),
+                    );
+                  }
                 } else {
                   // Never permanently lock out a future retry once execution completes.
                   this.history.clearPending(step.id);

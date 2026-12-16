@@ -216,52 +216,6 @@ export function isLogBlock(blockName: string): boolean {
   return blockName.endsWith("_log") || blockName.endsWith("_stem") || blockName === "bamboo_block";
 }
 
-export function isBuiltBlockName(blockName: string): boolean {
-  return (
-    blockName.endsWith("_planks") ||
-    blockName.endsWith("_door") ||
-    blockName.endsWith("_glass") ||
-    blockName.endsWith("_glass_pane") ||
-    blockName.endsWith("_stairs") ||
-    blockName.endsWith("_slab") ||
-    blockName.endsWith("_fence") ||
-    blockName.endsWith("_bed") ||
-    blockName === "glass" ||
-    isContainerBlock(blockName) ||
-    isFurnaceBlock(blockName) ||
-    blockName === "crafting_table" ||
-    blockName === "torch" ||
-    blockName === "wall_torch" ||
-    blockName === "lantern" ||
-    blockName.includes("bricks")
-  );
-}
-
-/**
- * Pure static classifier for blocks indicating a log is adjacent to a player-built structure
- * rather than a standalone wild tree.
- */
-export function isBuiltNeighborBlockName(blockName: string): boolean {
-  return (
-    blockName.endsWith("_planks") ||
-    blockName.endsWith("_door") ||
-    blockName.endsWith("_glass") ||
-    blockName.endsWith("_glass_pane") ||
-    blockName.endsWith("_stairs") ||
-    blockName.endsWith("_slab") ||
-    blockName.endsWith("_sign") ||
-    blockName.endsWith("_fence") ||
-    blockName === "glass" ||
-    blockName === "chest" ||
-    blockName === "trapped_chest" ||
-    blockName === "barrel" ||
-    blockName === "lantern" ||
-    blockName === "torch" ||
-    blockName === "wall_torch" ||
-    blockName.endsWith("_bed")
-  );
-}
-
 export function isFluidBlock(blockName: string): boolean {
   return blockName === "water" || blockName === "lava";
 }

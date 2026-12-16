@@ -30,7 +30,7 @@ import {
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import type { ActionOutcomeDisposition } from "../../../shared/actions.js";
 import type { ServerItemRegistries } from "../../../observation/decode/items.js";
-import { findNearbyDrops, isWildTreeLog } from "../../../observation/read/sensors.js";
+import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { readSight } from "../../../observation/read/sight.js";
 import { getBlockInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
@@ -746,7 +746,6 @@ export async function mineTargetBlock(
       (block) => block.name === targetName,
       searchDistance,
       6,
-      (position, block) => !isLogBlock(block.name) || isWildTreeLog(bot, position),
     );
     targetPosition = candidates[0] ?? null;
   } else {
@@ -828,7 +827,7 @@ export async function mineTargetBlock(
       if (!isCancelled()) unreachable.mark(targetPosition);
       return {
         ok: false,
-        summary: `${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}) is behind solid rock (${sight.first_collision?.name ?? "wall"}); tunnel to it with mine(mode='vein') or clear an opening first so drops are not trapped.`,
+        summary: `${initialBlock.name} at (${targetPosition.x},${targetPosition.y},${targetPosition.z}) is behind solid rock (${sight.first_collision?.name ?? "wall"}); use mine(mode='tunnel_to', pos={x:${targetPosition.x},y:${targetPosition.y},z:${targetPosition.z}}) to dig a walkable tunnel there or mine(mode='vein', target=...) for exposed/buried ore veins.`,
         data: { blocked_by_wall: sight.first_collision?.name ?? "wall" },
       };
     }

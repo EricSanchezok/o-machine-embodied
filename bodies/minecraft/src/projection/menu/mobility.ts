@@ -112,6 +112,14 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
         { action: "mine", mode: "tunnel_surface", pos: destPos },
         { ref: null, pos: destPos },
       );
+    } else if (view.destinationBuried && view.bestPickaxe !== null && !isActiveBuild) {
+      const destPos = point(destination);
+      act(
+        "tunnel_to:" + coordinate(destPos.floored()),
+        `Dig a walkable 3D stepped tunnel to buried target ${coordinate(destPos.floored())}`,
+        { action: "mine", mode: "tunnel_to", pos: destPos },
+        { ref: null, pos: destPos },
+      );
     } else {
       const destPoint = point(destination);
       const destCell = destPoint.floored();

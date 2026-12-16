@@ -68,7 +68,7 @@ export interface SubterraneanExcavationResult {
     | "combat_or_damage"
     | "low_oxygen"
     | "blocked_by_lava"
-    | "blocked_by_structure"
+    | "blocked_by_protected_block"
     | "missing_tool_tier"
     | "no_path"
     | "dig_failed";
@@ -282,16 +282,18 @@ async function stepOntoCell(
   const dy = standPos.y - here.y;
   if (manhattanXZ === 1 && dy >= -2 && dy <= 1) {
     const needJump = dy === 1;
-    const deadline = Date.now() + 1_750;
+    const deadline = Date.now() + 1_100;
     try {
       while (!isCancelled() && bot.entity && Date.now() < deadline && !atTarget(true)) {
-        await aimImmediate(bot, standPos.offset(0.5, 0.6, 0.5));
-        const reachedHoriz =
-          Math.hypot(bot.entity.position.x - targetCenter.x, bot.entity.position.z - targetCenter.z) <=
-          0.38;
-        bot.setControlState("forward", !reachedHoriz);
+        await aimImmediate(bot, standPos.offset(0.5, needJump ? 0.85 : 0.6, 0.5));
+        const horizDist = Math.hypot(
+          bot.entity.position.x - targetCenter.x,
+          bot.entity.position.z - targetCenter.z,
+        );
+        const reachedHoriz = horizDist <= 0.4;
+        bot.setControlState("forward", !reachedHoriz || (needJump && bot.entity.position.y < standPos.y - 0.1));
         bot.setControlState("jump", needJump && bot.entity.position.y < standPos.y - 0.05);
-        await delay(55);
+        await delay(45);
       }
     } finally {
       try {
@@ -302,9 +304,9 @@ async function stepOntoCell(
       }
     }
     // Brief settle wait so the bot never begins digging while airborne on a stair edge.
-    const settleUntil = Date.now() + 260;
+    const settleUntil = Date.now() + 160;
     while (!isCancelled() && bot.entity && !bot.entity.onGround && Date.now() < settleUntil) {
-      await delay(40);
+      await delay(35);
     }
     if (atTarget(true) || atTarget(false)) return true;
   }
@@ -399,8 +401,8 @@ export async function excavateToTarget(
         abortedReason:
           plan.blockedReason === "blocked_by_lava"
             ? "blocked_by_lava"
-            : plan.blockedReason === "blocked_by_structure"
-              ? "blocked_by_structure"
+            : plan.blockedReason === "blocked_by_protected_block"
+              ? "blocked_by_protected_block"
               : plan.blockedReason === "missing_tool_tier"
                 ? "missing_tool_tier"
                 : "no_path",
@@ -746,9 +748,61 @@ export async function excavateAndCollectDrops(
 }
 
 /**
+ * Carves a clean, walkable 3D 1:1 stepped tunnel (avoiding lava, bridging gaps, and lighting dark
+ * shafts) directly to an arbitrary underground 3D coordinate `targetPos`.
+ */
+export async function excavateToPosition(
+  bot: Bot,
+  targetPos: Vec3,
+  options: {
+    maxSteps?: number;
+    store?: ObservationStore;
+    protectedCells?: ReadonlySet<string>;
+    isCancelled: () => boolean;
+    markProgress?: () => void;
+    onSubmitted?: () => void;
+  },
+): Promise<BlockActionOutcome> {
+  if (!bot.entity) return { ok: false, summary: "Not connected." };
+  const floored = targetPos.floored();
+  const maxSteps = Math.min(96, Math.max(8, options.maxSteps ?? 64));
+  const tun = await excavateToTarget(
+    bot,
+    { kind: "reach_cell", targetPos: floored, maxDist: 1.5 },
+    {
+      store: options.store,
+      protectedCells: options.protectedCells,
+      maxSteps,
+      isCancelled: options.isCancelled,
+      markProgress: options.markProgress,
+      onSubmitted: options.onSubmitted,
+    },
+  );
+  const endPos = bot.entity.position.floored();
+  const distM = Number(endPos.distanceTo(floored).toFixed(1));
+  return {
+    ok: tun.reached,
+    summary: tun.reached
+      ? `Tunneled to (${endPos.x},${endPos.y},${endPos.z}) near target (${floored.x},${floored.y},${floored.z}) in ${tun.stepsExecuted} step(s) (${tun.blocksDug} block(s) dug, ${tun.torchesPlaced} torch(es)).`
+      : `Halted tunnel toward (${floored.x},${floored.y},${floored.z}) at (${endPos.x},${endPos.y},${endPos.z}) (dist=${distM}m) after ${tun.stepsExecuted} step(s): ${tun.abortedReason ?? "blocked"}.`,
+    data: {
+      reached: tun.reached,
+      pos: { x: endPos.x, y: endPos.y, z: endPos.z },
+      target: { x: floored.x, y: floored.y, z: floored.z },
+      distance_m: distM,
+      steps_executed: tun.stepsExecuted,
+      blocks_dug: tun.blocksDug,
+      torches_placed: tun.torchesPlaced,
+      bridges_placed: tun.bridgesPlaced,
+      ...(tun.abortedReason ? { aborted_reason: tun.abortedReason } : {}),
+      ...(tun.missingToolSampleBlock ? { missing_tool_block: tun.missingToolSampleBlock } : {}),
+    },
+  };
+}
+
+/**
  * Climbs existing mine staircases or carves a safe 1:1 three-block-headroom upward staircase out
- * of underground caves/mines to sunlit surface (or a preferred surface waypoint) while strictly
- * protecting player-built structures and avoiding lava.
+ * of underground caves/mines to sunlit surface (or a preferred surface waypoint) while avoiding lava.
  */
 export async function excavateToSurface(
   bot: Bot,

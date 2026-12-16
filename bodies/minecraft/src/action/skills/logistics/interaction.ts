@@ -132,7 +132,10 @@ export async function interactWithWorldTarget(
     if (handErr) return handErr;
 
     await smoothLookAt(bot, aimVec, { speed: "purposeful", isCancelled });
+    // Flush orientation across two server ticks so Bukkit/Paper `PlayerMoveEvent` updates
+    // plugin raycast caches (e.g. elevated board-game cameras) before the click arrives.
     await waitOnePhysicsTick(bot);
+    await delay(65);
     if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
 
     const startedAtMs = Date.now();

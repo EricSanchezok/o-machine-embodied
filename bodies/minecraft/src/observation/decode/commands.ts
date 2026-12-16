@@ -54,7 +54,7 @@ const PLAYER_CHAT_LINE_PATTERN = /^(?:\[Not Secure\]\s*)?<[^>\n]{1,32}>\s+/i;
 
 const RESPAWN_SET_PATTERN = /respawn point set|重生点已设置|已设置重生点/i;
 const AUTH_OR_BLOCKED_PATTERN =
-  /must be authenticated|in order to chat|please,?\s*(?:register|login)|\/register\s*<|\/login\s*<|you do not have permission|don't have permission|no permission|not allowed to|unknown or incomplete command|没有权限|无权(?:使用|执行)|请先(?:登录|注册)/i;
+  /must be authenticated|in order to chat|please,?\s*(?:register|login)|\/register\s*<|\/login\s*<|you do not have permission|don't have permission|no permission|not allowed to|can'?t use that command|cannot use that command|unknown or incomplete command|没有权限|无权(?:使用|执行)|请先(?:登录|注册)/i;
 const ACTION_REQUEST_PATTERN =
   /has requested (?:to |that you )|requested to teleport|invited you to|wants to trade|type\s+\/[a-z0-9_]+.*to accept|click.*to accept|请求传送|邀请你|输入\s*\/\S+.*(?:接受|同意)/i;
 

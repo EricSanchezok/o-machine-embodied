@@ -106,6 +106,8 @@ export interface LastDeathRecord {
 export class ObservationStore {
   lastDeath: LastDeathRecord | null = null;
   lastDeathCause: string | null = null;
+  serverFlying = false;
+  serverAllowFlying = false;
 
   /** Cohesive real-time combat telemetry sub-record. */
   readonly combat = new CombatTelemetryRecord();
@@ -147,6 +149,8 @@ export class ObservationStore {
     this.previousAir = null;
     this.lastMotion = null;
     this.viewAnchor = null;
+    this.serverFlying = false;
+    this.serverAllowFlying = false;
     this.positionCorrection++;
     this.combat.resetForBody();
     this.mobility.resetForBody();
@@ -568,6 +572,8 @@ export class ObservationStore {
       this.lastDeathCause = null;
     }
     this.lastDimension = null;
+    this.serverFlying = false;
+    this.serverAllowFlying = false;
     this.resetWorld({ preservePortalLinks: false });
     this.combat.clearConnection();
     this.mobility.clearConnection();

@@ -64,7 +64,9 @@ const THINKING_VERBS: readonly string[] = [
   "蓄势构想",
 ];
 
-const DEFAULT_MIN_EMIT_INTERVAL_MS = 400;
+// Stay strictly under Paper/vanilla's 1.0 cmd/s `chatSpamTickCount` drain rate (20 ticks/cmd)
+// so non-OP bots running rapid tool loops never trigger `disconnect.spam`.
+const DEFAULT_MIN_EMIT_INTERVAL_MS = 1_150;
 const DEFAULT_KEEPALIVE_MS = 10_000;
 const DEFAULT_THINKING_ROTATE_MS = 5_500;
 const DEFAULT_POST_AUTH_GRACE_MS = 3_500;
@@ -403,6 +405,7 @@ export class ThoughtBubbleController {
   private activeTurnId: number | undefined;
   private hushUntilMs = 0;
   private readyAtMs = 0;
+  private suspendedUntilMs = 0;
 
   private lastSentCommand: string | null = null;
   private lastSentAtMs = 0;
@@ -491,6 +494,28 @@ export class ThoughtBubbleController {
     this.emitClearImmediate();
   }
 
+  /**
+   * Detects server/minigame rejection of a recently emitted `/om-bubble` command and automatically
+   * pauses sideband bubble traffic so plugins with strict command whitelists never spam chat.
+   * Returns `true` when the message was attributable to our sideband bubble rejection.
+   */
+  onServerSystemMessage(text: string): boolean {
+    if (!this.enabled || this.lastSentAtMs <= 0) return false;
+    const now = this.nowMs();
+    if (now - this.lastSentAtMs > 2_000) return false;
+    if (
+      !/can't use that command|cannot use that command|command.{0,24}(blocked|disabled|not allowed)|while playing/i.test(
+        text,
+      )
+    ) {
+      return false;
+    }
+    this.suspendedUntilMs = now + 45_000;
+    this.lastSentCommand = null;
+    this.clearTimers();
+    return true;
+  }
+
   /** Resets all state and timers on server disconnect, world swap, or transport reset. */
   reset(): void {
     this.brainEvent = null;
@@ -498,6 +523,7 @@ export class ThoughtBubbleController {
     this.activeTurnId = undefined;
     this.hushUntilMs = 0;
     this.readyAtMs = 0;
+    this.suspendedUntilMs = 0;
     this.lastSentCommand = null;
     this.lastSentAtMs = 0;
     this.clearTimers();
@@ -519,6 +545,7 @@ export class ThoughtBubbleController {
   }
 
   private sync(immediateClear: boolean): void {
+    if (this.nowMs() < this.suspendedUntilMs) return;
     const desired = this.resolveDesiredPayload();
     if (!desired) {
       this.stopKeepalive();
@@ -606,6 +633,7 @@ export class ThoughtBubbleController {
 
   private transmit(command: string): void {
     const now = this.nowMs();
+    if (now < this.suspendedUntilMs) return;
     if (this.isAuthInProgress()) {
       const authReady = now + this.postAuthGraceMs;
       if (authReady > this.readyAtMs) this.readyAtMs = authReady;

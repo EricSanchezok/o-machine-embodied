@@ -17,11 +17,10 @@ import {
   classifyInteractableBlock,
   FLOWER_BLOCK_NAMES,
   isAirBlock,
-  isBuiltBlockName,
-  isBuiltNeighborBlockName,
   isContainerBlock,
   isDoorLikeBlock,
   isLogBlock,
+  isProtectedClearBlock,
   type InteractableCategory,
 } from "../../knowledge/blocks.js";
 import {
@@ -77,23 +76,15 @@ export interface NearbyWorldLabel {
   pos: { x: number; y: number; z: number };
 }
 
-export interface NearbyStructuresSummary {
-  built_block_count: number;
-  center: { x: number; y: number; z: number } | null;
-  highlights: string[];
-}
-
 export interface HarvestableBlockFact {
   name: string;
   ref: string | null;
   distance_m: number;
   pos: Vec3;
-  near_build: boolean;
 }
 
 export interface CachedNeighborhoodScan {
   blockInteractables: NearbyInteractable[];
-  structures: NearbyStructuresSummary;
   matureCrops: Array<{ pos: Vec3; ref: string | null; name: string }>;
   harvestableBlocks: HarvestableBlockFact[];
   nearbyPortals: NearbyPortalInfo[];
@@ -104,7 +95,6 @@ export interface CachedNeighborhoodScan {
 
 interface RegistryBlockIdTables {
   interactableIds: number[];
-  builtIds: number[];
   cropIds: number[];
   flowerIds: number[];
   waterIds: number[];
@@ -120,7 +110,6 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
   if (cached) return cached;
 
   const interactableIds: number[] = [];
-  const builtIds: number[] = [];
   const cropIds: number[] = [];
   const flowerIds: number[] = [];
   const waterIds: number[] = [];
@@ -137,7 +126,6 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
     if (!def || typeof def.id !== "number" || !def.name) continue;
     const { id, name } = def;
     if (classifyInteractableBlock(name) !== null) interactableIds.push(id);
-    if (isBuiltBlockName(name)) builtIds.push(id);
     if (Object.prototype.hasOwnProperty.call(CROP_SPECS, name)) cropIds.push(id);
     if (FLOWER_BLOCK_NAMES.has(name)) flowerIds.push(id);
     if (name === "water") waterIds.push(id);
@@ -162,7 +150,7 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
         name !== "fern" &&
         !Object.prototype.hasOwnProperty.call(CROP_SPECS, name) &&
         classifyInteractableBlock(name) === null &&
-        !isBuiltBlockName(name)
+        !isProtectedClearBlock(name)
       ) {
         allGeneralHarvestMeta.push({ id, name });
       }
@@ -171,7 +159,6 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
 
   cached = {
     interactableIds,
-    builtIds,
     cropIds,
     flowerIds,
     waterIds,
@@ -181,26 +168,6 @@ function getRegistryBlockIdTables(registry: MinecraftRegistry): RegistryBlockIdT
   };
   registryBlockTablesCache.set(registry, cached);
   return cached;
-}
-
-/**
- * Checks whether a natural tree log is standalone (not directly adjacent to constructed planks,
- * doors, glass, beds, or chests) when autonomously selecting a tree candidate by block name.
- */
-export function isWildTreeLog(bot: Bot, position: Vec3 | null | undefined): boolean {
-  if (!position) return true;
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        if (dx === 0 && dy === 0 && dz === 0) continue;
-        const neighbor = bot.blockAt(position.offset(dx, dy, dz));
-        if (neighbor && isBuiltNeighborBlockName(neighbor.name)) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
 }
 
 export function detectBiomeName(bot: Bot, position: Vec3, store?: ObservationStore): string {
@@ -419,17 +386,6 @@ export function scanNearbyWorldLabels(
   return labels.slice(0, 8);
 }
 
-function scanNearbyStructuresSummary(bot: Bot): NearbyStructuresSummary {
-  if (!bot.entity) return { built_block_count: 0, center: null, highlights: [] };
-  const tables = getRegistryBlockIdTables(getMinecraftRegistry(bot));
-  const positions = bot.findBlocks({
-    matching: tables.builtIds,
-    maxDistance: 22,
-    count: 64,
-  });
-  return summarizeBuiltPositions(bot, positions);
-}
-
 function readHarvestableBlocks(
   bot: Bot,
   store: ObservationStore,
@@ -503,37 +459,6 @@ function decodeInteractablePositions(
   return instances;
 }
 
-function summarizeBuiltPositions(bot: Bot, positions: readonly Vec3[]): NearbyStructuresSummary {
-  if (positions.length === 0) {
-    return { built_block_count: 0, center: null, highlights: [] };
-  }
-  const countsByName = new Map<string, number>();
-  let sumX = 0;
-  let sumY = 0;
-  let sumZ = 0;
-  for (const position of positions) {
-    sumX += position.x;
-    sumY += position.y;
-    sumZ += position.z;
-    const block = bot.blockAt(position);
-    if (block) countsByName.set(block.name, (countsByName.get(block.name) ?? 0) + 1);
-  }
-  const highlights = [...countsByName.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([blockName, count]) => `${blockName}x${count}`);
-
-  return {
-    built_block_count: positions.length,
-    center: {
-      x: Math.round(sumX / positions.length),
-      y: Math.round(sumY / positions.length),
-      z: Math.round(sumZ / positions.length),
-    },
-    highlights,
-  };
-}
-
 function decodeMatureCropPositions(
   bot: Bot,
   store: ObservationStore,
@@ -580,7 +505,6 @@ function decodeHarvestablePositions(
       ref: store.blockRef(position),
       distance_m: Number(position.offset(0.5, 0.5, 0.5).distanceTo(origin).toFixed(1)),
       pos: position.clone(),
-      near_build: isLogBlock(block.name) && !isWildTreeLog(bot, position),
     });
   }
   return resources;
@@ -704,7 +628,6 @@ export function scanNeighborhoodCached(
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
     data = {
       blockInteractables: decodeInteractablePositions(bot, store, fastHits.interactablePositions),
-      structures: summarizeBuiltPositions(bot, fastHits.builtPositions),
       matureCrops: decodeMatureCropPositions(bot, store, fastHits.cropPositions),
       harvestableBlocks: decodeHarvestablePositions(
         bot,
@@ -727,7 +650,6 @@ export function scanNeighborhoodCached(
     const registry = getMinecraftRegistry(bot);
     const tables = getRegistryBlockIdTables(registry);
     const blockInteractables = scanInteractableBlocks(bot, store, tables, 18);
-    const structures = scanNearbyStructuresSummary(bot);
     const matureCrops = findMatureCrops(bot, store, 18);
     const harvestableBlocks = readHarvestableBlocks(bot, store, carriedItems);
     const waterNearby =
@@ -759,7 +681,6 @@ export function scanNeighborhoodCached(
     const nearbyPortals = extractNearbyPortalsFromHits(bot, portalActiveHits, obsidianRaw, here);
     data = {
       blockInteractables,
-      structures,
       matureCrops,
       harvestableBlocks,
       nearbyPortals,

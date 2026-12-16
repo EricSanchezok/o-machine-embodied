@@ -11,7 +11,8 @@ import { unixNowMs } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock, isBuiltBlockName } from "../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
+import { isRawNaturalTerrainBlock } from "../../knowledge/mobility.js";
 import { ALWAYS_CONSUMABLE_ITEMS, NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
@@ -56,7 +57,6 @@ import {
   type HarvestableBlockFact,
   type NearbyDropInfo,
   type NearbyInteractable,
-  type NearbyStructuresSummary,
   type NearbyWorldLabel,
 } from "./sensors.js";
 import { scanOreVeinsCached, type OreVeinCluster } from "./resources.js";
@@ -109,8 +109,14 @@ export interface ConnectedWorldSnapshot {
   blockedCompassDirs?: string[];
   deepOreVeins?: OreVeinCluster[];
   tacticalFooting?: TacticalFootingAssessment | null;
-  /** Present ONLY when `assignmentParams.destination` is loaded and ground-snapped from a mid-air/buried Y. */
+  /** Present ONLY when `assignmentParams.destination` is loaded and ground-snapped from a mid-air/solid target. */
   resolvedDestination?: { pos: Vec3; snappedFromY: number; snapDeltaY: number };
+  /** True when `assignmentParams.destination` is loaded but buried inside solid terrain with no adjacent standable cell. */
+  destinationBuried?: boolean;
+  /** True when a torch/lantern already sits within 6 blocks so S1 avoids spamming redundant torches. */
+  nearbyLightFixture?: boolean;
+  /** True while the server has placed the avatar in flight (`abilities` flags & 0x02). */
+  isFlying?: boolean;
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
   posture: AvatarPosture;
   serverCrouching: boolean;
@@ -197,7 +203,6 @@ export interface ConnectedWorldSnapshot {
   /** Unranked factual nearby interactables; salience ranking happens in `projection/salience.ts`. */
   interactables: NearbyInteractable[];
   worldLabels: NearbyWorldLabel[];
-  structures: NearbyStructuresSummary;
   biome: string;
   matureCropsCount: number;
   hud: HudSnapshot;
@@ -240,17 +245,41 @@ function countNaturalTerrainOverhead(bot: Bot, feetCell: Vec3): number {
     const blk = bot.blockAt(feetCell.offset(0, dy, 0));
     if (!blk) break;
     if (blk.boundingBox !== "block" || isAirBlock(blk.name)) continue;
-    if (
-      isBuiltBlockName(blk.name) ||
-      blk.name.endsWith("_leaves") ||
-      blk.name.includes("glass")
-    ) {
+    if (!isRawNaturalTerrainBlock(blk.name) || blk.name.endsWith("_leaves")) {
       continue;
     }
     naturalSolidCount++;
     if (naturalSolidCount >= 4) return naturalSolidCount;
   }
   return naturalSolidCount;
+}
+
+function hasNearbyLightFixture(bot: Bot, origin: Vec3, radius = 6): boolean {
+  if (typeof bot.blockAt !== "function") return false;
+  const base = origin.floored();
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dz = -radius; dz <= radius; dz++) {
+      if (dx * dx + dz * dz > radius * radius) continue;
+      for (let dy = -2; dy <= 3; dy++) {
+        const blk = bot.blockAt(base.offset(dx, dy, dz));
+        if (!blk) continue;
+        if (
+          blk.name === "torch" ||
+          blk.name === "wall_torch" ||
+          blk.name === "soul_torch" ||
+          blk.name === "soul_wall_torch" ||
+          blk.name === "lantern" ||
+          blk.name === "soul_lantern" ||
+          blk.name === "glowstone" ||
+          blk.name === "sea_lantern" ||
+          blk.name === "shroomlight"
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function closestInteractableDistance(
@@ -538,6 +567,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     | { x?: number; y?: number; z?: number }
     | undefined;
   let resolvedDestination: ConnectedWorldSnapshot["resolvedDestination"];
+  let destinationBuried = false;
   if (
     rawDest &&
     typeof rawDest.x === "number" &&
@@ -550,7 +580,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     const destVec = new Vec3(rawDest.x, rawDest.y, rawDest.z);
     const resolved = resolveStandableTarget(bot, position, destVec, {
       maxVerticalSnap: 12,
-      allowAdjacentSnap: false,
+      allowAdjacentSnap: true,
     });
     if (resolved.targetLoaded && resolved.snapped && !resolved.isFrontier) {
       resolvedDestination = {
@@ -558,6 +588,16 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
         snappedFromY: rawDest.y,
         snapDeltaY: resolved.snapDeltaY,
       };
+    } else if (
+      resolved.targetLoaded &&
+      !resolved.originalStandable &&
+      !resolved.snapped &&
+      !resolved.isFrontier
+    ) {
+      const destBlk = bot.blockAt(destVec.floored());
+      if (destBlk && destBlk.boundingBox === "block") {
+        destinationBuried = true;
+      }
     }
   }
   return {
@@ -585,6 +625,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     deepOreVeins,
     tacticalFooting,
     ...(resolvedDestination ? { resolvedDestination } : {}),
+    ...(destinationBuried ? { destinationBuried } : {}),
+    nearbyLightFixture: hasNearbyLightFixture(bot, position, 6),
+    isFlying: input.store.serverFlying,
     controls: {
       walk: !!bot.controlState?.forward,
       sprint: !!bot.controlState?.sprint,
@@ -684,7 +727,6 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     drops,
     interactables,
     worldLabels,
-    structures: neighborhood.structures,
     biome,
     matureCropsCount: neighborhood.matureCrops.length,
     hud,

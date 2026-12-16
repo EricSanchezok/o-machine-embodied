@@ -36,6 +36,7 @@ import {
 } from "./skills/logistics/harvest.js";
 import {
   excavateAndCollectDrops,
+  excavateToPosition,
   excavateToSurface,
 } from "./skills/logistics/subterranean_miner.js";
 import { huntForResource } from "./skills/logistics/hunting.js";
@@ -169,6 +170,18 @@ export async function dispatchWorldAndInventoryAction(
           unreachable.mark(dropCell, 30_000);
         }
         return outcome;
+      }
+      if (params.mode === "tunnel_to") {
+        if (!params.pos) {
+          return { ok: false, summary: "mine(mode='tunnel_to') requires target 'pos'." };
+        }
+        return excavateToPosition(bot, floorPos(params.pos), {
+          maxSteps: params.count,
+          store,
+          isCancelled,
+          onSubmitted: context.onSubmitted,
+          markProgress,
+        });
       }
       if (params.mode === "tunnel_surface") {
         return excavateToSurface(bot, {
@@ -464,6 +477,7 @@ export async function dispatchWorldAndInventoryAction(
         isCancelled,
         target: params.target,
         count: params.count,
+        store,
       });
 
     case "equip":

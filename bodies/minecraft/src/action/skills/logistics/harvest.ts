@@ -452,9 +452,26 @@ export async function mineOreVein(
     torchesPlaced++;
   }
 
+  let consecutiveTunnelFailures = 0;
   let earlyReturn: BlockActionOutcome | null = null;
+  const isOreVein = targetBlocks.some(
+    (name) => name.endsWith("_ore") || name === "ancient_debris" || name.startsWith("raw_"),
+  );
+  const effectiveMaxBlocks =
+    !isOreVein && options.pos && options.maxBlocks === undefined
+      ? Math.min(6, maxBlocks)
+      : maxBlocks;
+  const anchorForSort = options.pos
+    ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
+    : null;
+  const orderedPositions = anchorForSort
+    ? [...selectedVein.positions].sort(
+        (a, b) => a.distanceTo(anchorForSort) - b.distanceTo(anchorForSort),
+      )
+    : selectedVein.positions;
+
   try {
-    for (const pos of selectedVein.positions.slice(0, maxBlocks)) {
+    for (const pos of orderedPositions.slice(0, effectiveMaxBlocks)) {
       if (options.isCancelled() || !bot.entity) break;
       const live = bot.blockAt(pos);
       if (!live || !targetBlocks.includes(live.name)) continue;
@@ -507,12 +524,20 @@ export async function mineOreVein(
         if (!tun.reached) {
           tunnelAbortReason = tun.abortedReason;
           missingToolSample = tun.missingToolSampleBlock;
-          if (tun.abortedReason === "combat_or_damage" || tun.abortedReason === "missing_tool_tier") {
+          if (
+            tun.abortedReason === "combat_or_damage" ||
+            tun.abortedReason === "missing_tool_tier" ||
+            tun.abortedReason === "blocked_by_protected_block"
+          ) {
             break;
           }
           if (tun.abortedReason === "blocked_by_lava") skippedHazardous++;
+          consecutiveTunnelFailures++;
+          // Prevent 12x repeated 3D A* event-loop stalls on an unreachable/sealed vein.
+          if (consecutiveTunnelFailures >= 2) break;
           continue;
         }
+        consecutiveTunnelFailures = 0;
       }
 
       // Light a dark chamber only BEFORE swinging at the first ore block of a vein (never swap
@@ -577,18 +602,17 @@ export async function mineOreVein(
         sinceLastSweep++;
         lastCenter = pos;
         options.markProgress?.();
-        // Keep the pickaxe equipped briefly so server-side multi-tick Veinminer chain-breaks
-        // complete with the harvest tool in hand and block updates settle before the next iteration.
-        await delay(220);
-        // Incremental loot sweep every 4 mined ore blocks so drops never stay behind out of reach.
+        // Keep the pickaxe briefly equipped for server-side Veinminer ore chains; avoid wasted waits on plain strata.
+        await delay(isOreVein ? 100 : 30);
+        // Incremental loot sweep every 6 mined blocks so drops stay collected without frequent pauses.
         if (
-          sinceLastSweep >= 4 ||
-          findNearbyDrops(bot, options.store, 7).length >= 4
+          sinceLastSweep >= 6 ||
+          findNearbyDrops(bot, options.store, 7).length >= 5
         ) {
           await collectNearbyDrops(bot, pos, {
             store: options.store,
             maxRadius: 7,
-            timeoutMs: 4_500,
+            timeoutMs: 2_400,
             isCancelled: options.isCancelled,
             markProgress: options.markProgress,
           });
@@ -604,7 +628,7 @@ export async function mineOreVein(
       await collectNearbyDrops(bot, lastCenter, {
         store: options.store,
         maxRadius: 11,
-        timeoutMs: 12_000,
+        timeoutMs: 5_500,
         isCancelled: options.isCancelled,
         markProgress: options.markProgress,
       });
@@ -620,13 +644,13 @@ export async function mineOreVein(
         await collectNearbyDrops(bot, veinCentroid, {
           store: options.store,
           maxRadius: 10,
-          timeoutMs: 5_000,
+          timeoutMs: 3_000,
           isCancelled: options.isCancelled,
           markProgress: options.markProgress,
         });
       }
       // If drops still remain trapped in a 1-block-tall pocket or behind rock, clear headroom
-      // and tunnel directly to any remaining trapped ore drop so loot recovery reaches 100%.
+      // and tunnel directly to any remaining trapped ore drop so loot recovery stays thorough.
       if (!options.isCancelled()) {
         const opened = await clearHeadroomForTrappedVeinDrops(bot, selectedVein.positions, {
           store: options.store,
@@ -638,12 +662,12 @@ export async function mineOreVein(
           await collectNearbyDrops(bot, lastCenter, {
             store: options.store,
             maxRadius: 11,
-            timeoutMs: 6_000,
+            timeoutMs: 3_500,
             isCancelled: options.isCancelled,
             markProgress: options.markProgress,
           });
         }
-        for (let recoverPass = 0; recoverPass < 3 && !options.isCancelled(); recoverPass++) {
+        for (let recoverPass = 0; recoverPass < 2 && !options.isCancelled(); recoverPass++) {
           const stillTrapped = findNearbyDrops(bot, options.store, 11).find((d) =>
             selectedVein.positions.some((vp) => d.pos.distanceTo(vp.offset(0.5, 0.5, 0.5)) <= 3.0),
           );
@@ -659,7 +683,7 @@ export async function mineOreVein(
           }
         }
       }
-      if (!options.isCancelled()) await syncInventoryWithServer(bot, 220);
+      if (!options.isCancelled()) await syncInventoryWithServer(bot, 180);
     }
   }
 

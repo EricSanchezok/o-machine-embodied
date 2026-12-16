@@ -16,12 +16,7 @@ import {
   canHarvestBlockDynamic,
   HAZARD_BLOCK_NAMES,
   isAirBlock,
-  isBedBlock,
-  isBuiltBlockName,
-  isContainerBlock,
-  isDoorLikeBlock,
-  isFurnaceBlock,
-  isSignBlock,
+  isProtectedClearBlock,
 } from "../../knowledge/blocks.js";
 import {
   CLIMBABLE_BLOCK_NAMES,
@@ -70,7 +65,7 @@ export interface SubterraneanPlan {
   blockedReason?:
     | "unloaded_or_oob"
     | "blocked_by_lava"
-    | "blocked_by_structure"
+    | "blocked_by_protected_block"
     | "missing_tool_tier"
     | "no_path_within_budget";
   missingToolSampleBlock?: string;
@@ -178,58 +173,6 @@ class MinHeap {
   }
 }
 
-const PLAYER_WORKSTATION_BLOCKS = new Set([
-  "crafting_table",
-  "enchanting_table",
-  "anvil",
-  "chipped_anvil",
-  "damaged_anvil",
-  "brewing_stand",
-  "beacon",
-  "bell",
-  "lectern",
-  "smithing_table",
-  "grindstone",
-  "stonecutter",
-  "loom",
-  "cartography_table",
-]);
-
-function isPlayerStructureBlock(name: string): boolean {
-  return (
-    isBuiltBlockName(name) ||
-    isContainerBlock(name) ||
-    isDoorLikeBlock(name) ||
-    isBedBlock(name) ||
-    isFurnaceBlock(name) ||
-    isSignBlock(name) ||
-    PLAYER_WORKSTATION_BLOCKS.has(name)
-  );
-}
-
-/**
- * Checks whether breaking `pos` would disturb a nearby player-built structure (any built block,
- * container, door, bed, furnace, or sign directly touching `pos` OR sitting overhead within
- * `dy = 1..8` — e.g. digging down through a natural dirt/terracotta floor inside a roofed house).
- */
-function touchesPlayerStructure(bot: Bot, pos: Vec3): boolean {
-  for (let dy = 1; dy <= 8; dy++) {
-    const above = bot.blockAt(pos.offset(0, dy, 0));
-    if (above && isPlayerStructureBlock(above.name)) return true;
-  }
-  for (const [dx, dy, dz] of [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-    [0, -1, 0],
-  ] as const) {
-    const adj = bot.blockAt(pos.offset(dx, dy, dz));
-    if (adj && isPlayerStructureBlock(adj.name)) return true;
-  }
-  return false;
-}
-
 function hasSkyExposure(bot: Bot, pos: Vec3, minSkyLight: number): boolean {
   const feet = bot.blockAt(pos);
   const head = bot.blockAt(pos.offset(0, 1, 0));
@@ -273,11 +216,10 @@ function probeNearestSurfaceTarget(bot: Bot, origin: Vec3): Vec3 | null {
         if (!floor || !feet || !head) break;
         if (
           isSolidNonHazard(floor) &&
-          !isPlayerStructureBlock(floor.name) &&
+          !isProtectedClearBlock(floor.name) &&
           isPassableAir(feet) &&
           isPassableAir(head) &&
-          hasSkyExposure(bot, new Vec3(cx, y, cz), 12) &&
-          !touchesPlayerStructure(bot, new Vec3(cx, y - 1, cz))
+          hasSkyExposure(bot, new Vec3(cx, y, cz), 12)
         ) {
           const dy = Math.max(0, y - origin.y);
           const horiz = Math.abs(cx - origin.x) + Math.abs(cz - origin.z);
@@ -427,7 +369,7 @@ export function planSubterraneanPath(
       cellCache.set(key, res);
       return res;
     }
-    if (!isExactGoalBlock && (!isMineTunnelDiggableBlock(blk.name) || touchesPlayerStructure(bot, pos))) {
+    if (!isExactGoalBlock && !isMineTunnelDiggableBlock(blk.name)) {
       sawStructureBlock = true;
       const res: CellEval = { ok: false, reason: "structure", blockName: blk.name };
       cellCache.set(key, res);
@@ -676,8 +618,7 @@ export function planSubterraneanPath(
           !allowAirDropOnly &&
           nextBridges < maxBridges &&
           (isAirBlock(floorBlk.name) || floorBlk.name === "water" || floorBlk.name === "lava") &&
-          !protectedCells?.has(formatBlockKey(floorPos)) &&
-          !touchesPlayerStructure(bot, floorPos)
+          !protectedCells?.has(formatBlockKey(floorPos))
         ) {
           // Allow solid-block bridging across air/water/lava gaps (preferring dry routes via cost).
           placeBridgeAt = floorPos;
@@ -821,7 +762,7 @@ export function planSubterraneanPath(
     : sawLavaBlock
       ? "blocked_by_lava"
       : sawStructureBlock
-        ? "blocked_by_structure"
+        ? "blocked_by_protected_block"
         : "no_path_within_budget";
 
   return {

@@ -35,7 +35,9 @@ import {
 import { normalizeAngle } from "../../kinematics.js";
 import {
   buildDoorAwareMovements,
+  closePassedFenceGates,
   openClosedDoorAlongPath,
+  type OpenedFenceGateRecord,
 } from "../primitives/navigation.js";
 import { escapeSuffocation } from "./entrapment.js";
 import {
@@ -235,15 +237,38 @@ function applyMovementControls(
   bot.setControlState("left", canStep && Math.sin(relative) > strafeThreshold);
   bot.setControlState("right", canStep && Math.sin(relative) < -strafeThreshold);
 
+  const feetCell = bot.entity.position.floored();
+  const feetBlock = bot.blockAt(feetCell);
+  const belowBlock = bot.blockAt(feetCell.offset(0, -1, 0));
+  const aheadCell = step
+    ? bot.entity.position.offset(Math.sign(step.x), 0, Math.sign(step.z)).floored()
+    : null;
+  const aheadBlock = aheadCell ? bot.blockAt(aheadCell) : null;
+  const isStairOrSlab = (name?: string | null) =>
+    Boolean(name && (name.endsWith("_stairs") || name.endsWith("_slab")));
+  const onOrEnteringStairs =
+    isStairOrSlab(feetBlock?.name) ||
+    isStairOrSlab(belowBlock?.name) ||
+    isStairOrSlab(aheadBlock?.name);
+
   const shouldSprint =
     canStep &&
+    !onOrEnteringStairs &&
     ((!swim && controls.gait === "run") || (swim && mode !== "surface" && mode !== "exit")) &&
     Math.abs(relative) < 0.55 &&
     (bot.food ?? 20) > 6;
   bot.setControlState("sprint", shouldSprint);
   bot.setControlState("sneak", (controls.gait === "sneak" || ambientCrouchHold) && !swim);
 
-  let jump = swim || (canStep && step!.y > 0.55);
+  // Disable sprinting on stairs/slabs so the bot never head-bonks 3-block ceilings or launches
+  // off unguarded staircases; only suppress `jump` while smoothly stepping up stair treads (still
+  // allow jumping onto a full 1.0-block stair side/back face or whenever horizontal speed stalls).
+  const horizSpeed = bot.entity.velocity
+    ? Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z)
+    : 0;
+  const smoothStairAscent =
+    onOrEnteringStairs && (step?.y ?? 0) <= 0.75 && horizSpeed >= 0.04;
+  let jump = swim || (canStep && step!.y > 0.55 && !smoothStairAscent);
   if (
     !jump &&
     shouldSprint &&
@@ -316,8 +341,10 @@ export async function moveContinuously(
   let previous = bot.entity.position.clone();
   let holdAnchor = bot.entity.position.clone();
   let movements: ReturnType<typeof buildDoorAwareMovements> | undefined;
+  let allowClosedFenceGates = false;
   const lastSprintJumpMs = { value: 0 };
   const doorCooldownByKey = new Map<string, number>();
+  const openedFenceGates = new Map<string, OpenedFenceGateRecord>();
   const doorOpenState = { openingInFlight: false, lastPruneMs: 0 };
 
   try {
@@ -784,6 +811,7 @@ export async function moveContinuously(
         if (shouldStepPlanner) {
           movements ??= buildDoorAwareMovements(bot, mode === "away" ? "urgent" : "cautious", {
             allowOpenClosedDoors: mode !== "away",
+            allowOpenClosedFenceGates: allowClosedFenceGates,
             allowDig: false,
           });
           let plannedGoal = desiredGoal;
@@ -818,20 +846,40 @@ export async function moveContinuously(
               carrot = advanced.carrot;
               pathComputedAtMs = now;
             } else if (planStep.state === "blocked") {
-              lastBlockedPlanAtMs = now;
-              pathComputedAtMs = now;
-              if (ambientStepActive || courtesyStepActive) {
-                cancelSoftYieldStep();
-              } else if (mode === "away" && !carrot) {
-                carrot = plannedGoal;
-              } else if (goalDirectedMode) {
-                const blockedCheck = progressGuard.checkBlocked(now);
-                if (blockedCheck.blocked) {
-                  return {
-                    ok: false,
-                    detail: formatBlockedDetail(effectiveDestinationPos, "no walkable 3D path"),
-                    reason: "route_blocked",
-                  };
+              // If the explicit destination or partner is genuinely behind a closed fence gate
+              // (unreachable without opening one), escalate once to allow closed-gate traversal
+              // (and automatically close the gate behind us after passing through).
+              if (
+                !allowClosedFenceGates &&
+                !ambientStepActive &&
+                !courtesyStepActive &&
+                (mode === "travel" || mode === "approach" || mode === "follow")
+              ) {
+                allowClosedFenceGates = true;
+                movements = buildDoorAwareMovements(bot, "cautious", {
+                  allowOpenClosedDoors: true,
+                  allowOpenClosedFenceGates: true,
+                  allowDig: false,
+                });
+                planner.reset();
+                lastBlockedPlanAtMs = 0;
+                pathComputedAtMs = 0;
+              } else {
+                lastBlockedPlanAtMs = now;
+                pathComputedAtMs = now;
+                if (ambientStepActive || courtesyStepActive) {
+                  cancelSoftYieldStep();
+                } else if (mode === "away" && !carrot) {
+                  carrot = plannedGoal;
+                } else if (goalDirectedMode) {
+                  const blockedCheck = progressGuard.checkBlocked(now);
+                  if (blockedCheck.blocked) {
+                    return {
+                      ok: false,
+                      detail: formatBlockedDetail(effectiveDestinationPos, "no walkable 3D path"),
+                      reason: "route_blocked",
+                    };
+                  }
                 }
               }
             }
@@ -839,8 +887,20 @@ export async function moveContinuously(
             pathComputedAtMs = now;
           }
         }
-        if (step && activePath.length > 0 && mode !== "away") {
-          openClosedDoorAlongPath(bot, activePath, pathIndex, doorCooldownByKey, doorOpenState, now);
+        if (openedFenceGates.size > 0) {
+          closePassedFenceGates(bot, openedFenceGates, doorCooldownByKey, doorOpenState, now);
+        }
+        if (
+          step &&
+          activePath.length > 0 &&
+          mode !== "away" &&
+          !ambientStepActive &&
+          !courtesyStepActive
+        ) {
+          openClosedDoorAlongPath(bot, activePath, pathIndex, doorCooldownByKey, doorOpenState, now, {
+            allowFenceGates: allowClosedFenceGates,
+            openedFenceGates,
+          });
         }
         if (step) {
           step = carrot?.minus(here) ?? (mode === "away" && clearStep(bot, step) ? step : null);

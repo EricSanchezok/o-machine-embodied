@@ -18,10 +18,11 @@ Gathering in Minecraft spans **underground veins, forests, fluid sources (water/
   - Use `params: { until: { inventory: { raw_iron: 24 } } }` and leave `params.allowed` omitted.
   - The live controller automatically plans 3D walkable staircases/tunnels, places torches in dark shafts, detours around lava, swaps to the best pickaxe/axe/shovel, and sweeps dropped items before moving on.
 - **Targeted `act` gathering sub-modes**:
-  - `act(action="mine", mode="vein"|"tree"|"harvest"|"farm_cell"|"recover_drops"|"tunnel_surface"|"clear", target?, pos?, count?)`
+  - `act(action="mine", mode="vein"|"tree"|"harvest"|"farm_cell"|"recover_drops"|"tunnel_to"|"tunnel_surface"|"clear", target?, pos?, count?)`
     - `vein`: mines a contiguous ore vein cleanly and sweeps drops.
     - `tree`: fells a full tree trunk/canopy and sweeps saplings/logs.
     - `recover_drops`: sweeps nearby loose ground drops cleanly.
+    - `tunnel_to`: carves a safe walkable 3D 1:1 stepped tunnel directly to an underground target `pos` (avoiding lava, bridging gaps, and lighting dark shafts).
     - `tunnel_surface`: digs a safe walkable stepped tunnel back up toward daylight.
     - `farm_cell`: harvests a cobblestone/stone/basalt generator cell cleanly without breaking containment.
   - `act(action="use", mode="scoop", target="water"|"lava", pos?)` — fills an empty bucket from a stationary level-0 fluid source.

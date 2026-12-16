@@ -149,7 +149,6 @@ describe("Single-pass chunk scanner & spatial hysteresis cache", () => {
 
     expect(dt).toBeLessThan(25);
     expect(scan.blockInteractables.some((b) => b.target === "chest")).toBe(true);
-    expect(scan.structures.built_block_count).toBeGreaterThanOrEqual(9);
     expect(scan.harvestableBlocks.some((b) => b.name === "acacia_log")).toBe(true);
     expect(scan.waterNearby).toBe(true);
     expect(scan.flowersNearby).toBe(true);

@@ -11,7 +11,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { isWalkableStandingFootBlock } from "../knowledge/blocks.js";
+import { isDoorLikeBlock, isWalkableStandingFootBlock } from "../knowledge/blocks.js";
 import { isBoatItemName } from "../knowledge/mobility.js";
 import { readCarriedItems } from "../observation/read/inventory.js";
 import {
@@ -21,6 +21,7 @@ import {
 } from "../observation/read/scans.js";
 import { isUnstandableSupportBlock } from "../observation/read/terrain_graph.js";
 import type { AtomicActionParams } from "../shared/actions.js";
+import { getBlockProperties } from "../shared/mineflayer_ext.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
 import { smoothLookAngles, smoothLookAt } from "./kinematics.js";
@@ -99,7 +100,8 @@ export async function executeAtomicAction(
     params.mode !== "tree" &&
     params.mode !== "farm_cell" &&
     params.mode !== "recover_drops" &&
-    params.mode !== "tunnel_surface"
+    params.mode !== "tunnel_surface" &&
+    params.mode !== "tunnel_to"
   ) {
     return {
       ok: false,
@@ -329,14 +331,18 @@ async function executeMoveToAction(
     (cellBlock && isWalkableStandingFootBlock(cellBlock.name)) ||
       (supportBlock && isWalkableStandingFootBlock(supportBlock.name)),
   );
+  const isOpenDoorBlock = (blk: ReturnType<Bot["blockAt"]>) =>
+    Boolean(blk && isDoorLikeBlock(blk.name) && Boolean(getBlockProperties(blk)["open"]));
+  const headClear = headBlock?.boundingBox === "empty" || isOpenDoorBlock(headBlock);
   const standHere =
     !params.player &&
     !isFluidCell &&
-    !isWalkableFoot &&
-    cellBlock?.boundingBox === "empty" &&
-    headBlock?.boundingBox === "empty" &&
-    supportBlock?.boundingBox === "block" &&
-    !(supportBlock && isUnstandableSupportBlock(supportBlock.name));
+    !isClimbableTarget &&
+    headClear &&
+    (((cellBlock?.boundingBox === "empty" || isOpenDoorBlock(cellBlock)) &&
+      supportBlock?.boundingBox === "block" &&
+      !(supportBlock && isUnstandableSupportBlock(supportBlock.name))) ||
+      isWalkableFoot);
 
   // Fast-fail (<5ms) when a loaded non-fluid, non-climbable target floats >=1 block in mid-air
   // (including 1 block above flowers/grass) so `move_to` never burns 4-59s chasing unstandable air.
@@ -431,16 +437,19 @@ async function executeMoveToAction(
     const cellOccupiedBySolidObstacle = Boolean(
       cellBlock &&
         cellBlock.boundingBox !== "empty" &&
-        !isWalkableStandingFootBlock(cellBlock.name),
+        !isWalkableStandingFootBlock(cellBlock.name) &&
+        !isOpenDoorBlock(cellBlock),
     );
     if (!params.player && cellOccupiedBySolidObstacle && cellBlock) {
       blockedReason = `target cell (${cell.x},${cell.y},${cell.z}) is occupied by ${cellBlock.name}`;
-    } else if (!params.player && headBlock && headBlock.boundingBox !== "empty") {
+    } else if (!params.player && headBlock && !headClear) {
       blockedReason = `low ceiling at (${cell.x},${cell.y + 1},${cell.z}) blocked by ${headBlock.name}`;
-    } else if (!params.player && supportBlock && supportBlock.boundingBox === "empty" && !isFluidCell) {
+    } else if (!params.player && supportBlock && supportBlock.boundingBox === "empty" && !isFluidCell && !isWalkableFoot) {
       blockedReason = `no solid floor under (${cell.x},${cell.y},${cell.z})`;
     } else if (!params.player && supportBlock && isUnstandableSupportBlock(supportBlock.name)) {
       blockedReason = `support block ${supportBlock.name} at (${cell.x},${cell.y - 1},${cell.z}) is too tall or narrow to step onto directly`;
+    } else if (standHere && distanceMeters <= arrivalRange && !targetCellReached) {
+      blockedReason = `stopped at (${feetCell.x},${feetCell.y},${feetCell.z}) instead of exact target cell (${cell.x},${cell.y},${cell.z}) (dist=${distanceMeters}m)`;
     } else {
       blockedReason = `stopped ${distanceMeters}m away (outside ${arrivalRange}m arrival tolerance)`;
     }

@@ -42,6 +42,7 @@ export interface ProjectedWorldView
   lastGiftTossAtMs?: number;
   isUnreachableBlock?: (pos: Vec3) => boolean;
   socialEmoteCoolingDown?: boolean;
+  repositionCoolingDown?: boolean;
 }
 
 export type Target = {

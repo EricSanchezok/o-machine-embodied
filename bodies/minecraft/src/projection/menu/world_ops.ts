@@ -318,8 +318,14 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
         !allowed?.has("interact") &&
         !keepDoorOrNightBed &&
         !(entry.category === "npc" && allowed?.has("trade"));
+      const suppressUnsolicitedGateOpen =
+        entry.target.endsWith("_fence_gate") &&
+        mode === "open" &&
+        !(site && atSite(pos)) &&
+        !allowed?.has("interact");
       if (
         !suppressFocusedInteract &&
+        !suppressUnsolicitedGateOpen &&
         !((isActiveBuild || isActiveGather) && entry.target === "crafting_table" && !site) &&
         !(isWarehouseScale && entry.category === "furnace" && !site)
       ) {
@@ -475,7 +481,6 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
           !view.isUnreachableBlock?.(r.pos) &&
           mutable(r.pos) &&
           !building?.footprint?.has(coordinate(r.pos)) &&
-          !("near_build" in r && r.near_build) &&
           (r.name === item || ctx.targetSourceBlocks.has(r.name)),
       ));
   const lacksWoodForTools =
@@ -501,7 +506,6 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     if (
       !mutable(pos) ||
       building?.footprint?.has(coordinate(pos)) ||
-      ("near_build" in resource && resource.near_build) ||
       (isUnderfoot && !matchesTargetMaterial && !site)
     ) {
       continue;
@@ -685,6 +689,18 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     // stations, lighting, and beds (capped to the closest clear cells).
     const explicitFreePlace = Boolean(item) || Boolean(site);
     if (!explicitFreePlace && !isUtilityPlaceable(name)) {
+      continue;
+    }
+    const isLightingItem =
+      name === "torch" ||
+      name === "soul_torch" ||
+      name === "lantern" ||
+      name === "soul_lantern";
+    if (
+      !explicitFreePlace &&
+      isLightingItem &&
+      ((view.lightLevel ?? 15) >= 6 || view.nearbyLightFixture)
+    ) {
       continue;
     }
     let offeredFreePlaces = 0;

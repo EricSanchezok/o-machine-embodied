@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isBuiltBlockName, isProtectedClearBlock } from "../src/knowledge/blocks.js";
+import { isProtectedClearBlock } from "../src/knowledge/blocks.js";
 import { isVehicleOrMount } from "../src/knowledge/entities.js";
 import {
   computeElytraGuidance,
@@ -237,7 +237,6 @@ describe("Substrate B static Java 1.21.4 mobility physics & taxonomy", () => {
     const rawNatural = ["stone", "deepslate", "dirt", "gravel", "sand", "netherrack", "basalt", "tuff", "granite"];
     for (const blk of rawNatural) {
       expect(isRawNaturalTerrainBlock(blk), blk).toBe(true);
-      expect(isBuiltBlockName(blk), blk).toBe(false);
       expect(isProtectedClearBlock(blk), blk).toBe(false);
     }
 

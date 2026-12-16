@@ -84,12 +84,14 @@ export function advancePathCarrot(
     const node = activePath[idx]!;
     const horiz = Math.hypot(node.x - here.x, node.z - here.z);
     const dy = node.y - here.y;
-    if (horiz < 0.72 && Math.abs(dy) <= 1.1) {
+    // Never skip an upward step/stair node (dy > 0.35) while still on the lower elevation.
+    const reachedVertical = dy <= 0.35 && dy >= -1.1;
+    if (horiz < 0.72 && reachedVertical) {
       idx++;
       continue;
     }
     // If we already passed `node` along the horizontal segment toward `next`, skip monotonically.
-    if (idx + 1 < activePath.length && horiz < 1.45 && Math.abs(dy) <= 1.1) {
+    if (idx + 1 < activePath.length && horiz < 1.45 && reachedVertical) {
       const next = activePath[idx + 1]!;
       const segX = next.x - node.x;
       const segZ = next.z - node.z;

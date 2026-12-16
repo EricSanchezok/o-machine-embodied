@@ -261,12 +261,12 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             minimum: 1,
             maximum: 2304,
             description:
-              "Item quantity (1..2304, supporting multi-stack chest transfers), craft batch count, trade execution count, or multi-block mine/farm count. Smelt collect takes a full output stack.",
+              "Item quantity (1..2304, supporting multi-stack chest transfers), craft batch count, trade execution count, or multi-block mine/farm/tunnel step limit. For give: omit to give all carried copies of stackable items (or 1 for single unstackable gear), or pass count for an exact amount. Smelt collect takes a full output stack.",
           },
           mode: {
             type: "string",
             description:
-              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_surface'|'clear'. For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'|'raycast_right'|'raycast_left' (raycast aims at pos/entity without walking and sends a right- or left-click). For window: inspect|click|right_click|quick_move|close.",
+              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_to'|'tunnel_surface'|'clear' (use 'tunnel_to' with pos to carve a walkable 3D stepped tunnel to any underground coordinate). For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'|'raycast_right'|'raycast_left' (raycast aims at pos/entity without walking and sends a right- or left-click). For window: inspect|click|right_click|quick_move|close.",
           },
           slot: {
             type: ["string", "integer"],

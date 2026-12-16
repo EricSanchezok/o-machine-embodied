@@ -10,7 +10,7 @@
  */
 
 import type { Vec3 } from "vec3";
-import { isAirBlock, isBuiltBlockName, isLogBlock } from "../knowledge/blocks.js";
+import { classifyInteractableBlock, isAirBlock, isLogBlock } from "../knowledge/blocks.js";
 import { getSmeltOutput, RAW_MEAT_TO_COOKED } from "../knowledge/items.js";
 import type { RecipeSearchEntry } from "../knowledge/recipes.js";
 import type { NearbyInteractable } from "../observation/read/sensors.js";
@@ -196,8 +196,8 @@ export function describePlayerGaze(
   let sawTrees = false;
   for (const { distance: stepDistance, name } of samples) {
     if (!name) continue;
-    if (isBuiltBlockName(name))
-      return `facing ${compass}, looking at ${name} structure (${stepDistance}m)`;
+    if (classifyInteractableBlock(name) !== null)
+      return `facing ${compass}, looking at ${name} (${stepDistance}m)`;
     if (name === "water") sawWater = true;
     else if (isLogBlock(name) || name.endsWith("_leaves")) sawTrees = true;
   }
@@ -393,7 +393,6 @@ export function describeCompassHeadings(
     let sawWater = false;
     let sawTrees = false;
     let sawStone = false;
-    let sawBuilt = false;
 
     const blocks = samples[direction.name] ?? [];
     for (const name of blocks) {
@@ -401,13 +400,11 @@ export function describeCompassHeadings(
       if (name === "water") sawWater = true;
       else if (isLogBlock(name) || name.endsWith("_leaves")) sawTrees = true;
       else if (name === "stone" || name === "deepslate" || name.endsWith("_ore")) sawStone = true;
-      else if (isBuiltBlockName(name)) sawBuilt = true;
     }
 
     for (const player of players) {
       if (player.compass === direction.name) tags.add(`player:${player.username}`);
     }
-    if (sawBuilt) tags.add("built_structure");
     if (sawTrees) tags.add("trees");
     if (sawStone) tags.add("stone_or_cave");
     if (sawWater) tags.add("water");

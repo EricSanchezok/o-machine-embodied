@@ -119,7 +119,11 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         target,
       );
     }
-    if (player.distance_m > 2.6 || Math.abs(player.height_diff) > 1.5) {
+    const horizDist = Math.hypot(
+      player.pos.x - view.position.x,
+      player.pos.z - view.position.z,
+    );
+    if (horizDist > 2.6 || Math.abs(player.height_diff) > 1.7) {
       move("approach", "approach:" + name, "Get within talking distance of " + name, target);
     }
     if (player.distance_m < 10.5) {
@@ -156,7 +160,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   // Two distinct 3D survival movement primitives whenever active danger is present:
   // - `reposition`: short in-fight micro-positioning (3-8m cover, bow angle, potion sidestep, pit climb)
   // - `retreat`: full tactical disengagement (12-24m exit out of enclosed rooms / surrounds to open safety)
-  if (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0) {
+  // Skip unsolicited ground-combat movement while server-controlled flight is active (e.g. elevated
+  // minigame camera or creative flight) unless directly taking close-range danger.
+  if (
+    !view.isFlying &&
+    (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0)
+  ) {
     const top = danger.immediateThreats[0];
     const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
     const footing = view.tacticalFooting;
@@ -167,20 +176,23 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         : footing && footing.rangedLosThreatCount > 0
           ? " — break ranged/potion line of sight or take cover"
           : "";
-    const repositionLabel =
-      swellingCount > 0
-        ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) (3-8m)${terrainHint}`
-        : top
-          ? `Reposition in fight (3-8m; ${danger.immediateThreats.length} exposed threat(s), closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})${terrainHint}`
-          : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name} (3-8m)${terrainHint}`;
-    act(
-      "reposition",
-      repositionLabel,
-      { action: "reposition" },
-      undefined,
-      swellingCount > 0 || view.incomingProjectiles.length > 0,
-      "survival",
-    );
+    const urgentReposition = swellingCount > 0 || view.incomingProjectiles.length > 0;
+    if (urgentReposition || !view.repositionCoolingDown) {
+      const repositionLabel =
+        swellingCount > 0
+          ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) (3-8m)${terrainHint}`
+          : top
+            ? `Reposition in fight (3-8m; ${danger.immediateThreats.length} exposed threat(s), closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})${terrainHint}`
+            : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name} (3-8m)${terrainHint}`;
+      act(
+        "reposition",
+        repositionLabel,
+        { action: "reposition" },
+        undefined,
+        urgentReposition,
+        "survival",
+      );
+    }
 
     const urgentRetreat =
       (view.health ?? 20) <= 10 ||

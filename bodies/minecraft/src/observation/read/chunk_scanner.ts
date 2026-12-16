@@ -19,14 +19,13 @@ import {
   classifyInteractableBlock,
   FLOWER_BLOCK_NAMES,
   isAirBlock,
-  isBuiltBlockName,
   isLogBlock,
+  isProtectedClearBlock,
 } from "../../knowledge/blocks.js";
 import { PORTAL_BLOCK_NAMES } from "../../knowledge/mobility.js";
 import { getMinecraftRegistry, type MinecraftRegistry } from "../../knowledge/registry.js";
 
 export const BIT_INTERACTABLE = 1 << 0;
-export const BIT_BUILT = 1 << 1;
 export const BIT_CROP = 1 << 2;
 export const BIT_SPECIAL_HARVEST = 1 << 3;
 export const BIT_GENERAL_HARVEST = 1 << 4;
@@ -118,7 +117,6 @@ function getBaseStateMaskCache(registry: MinecraftRegistry): BaseStateMaskCache 
 
     let bits = 0;
     if (classifyInteractableBlock(name) !== null) bits |= BIT_INTERACTABLE;
-    if (isBuiltBlockName(name)) bits |= BIT_BUILT;
     if (Object.prototype.hasOwnProperty.call(CROP_SPECS, name)) bits |= BIT_CROP;
     if (name === "water") bits |= BIT_WATER;
     if (FLOWER_BLOCK_NAMES.has(name)) bits |= BIT_FLOWER;
@@ -151,7 +149,7 @@ function getBaseStateMaskCache(registry: MinecraftRegistry): BaseStateMaskCache 
         name !== "fern" &&
         !Object.prototype.hasOwnProperty.call(CROP_SPECS, name) &&
         classifyInteractableBlock(name) === null &&
-        !isBuiltBlockName(name)
+        !isProtectedClearBlock(name)
       ) {
         generalHarvestDefs.push({ name, minState, maxState });
       }
@@ -206,7 +204,6 @@ function getFullStateMaskForTools(
 
 export interface FastNeighborhoodHits {
   interactablePositions: Vec3[];
-  builtPositions: Vec3[];
   cropPositions: Vec3[];
   specialHarvestPositions: Vec3[];
   generalHarvestPositions: Vec3[];
@@ -321,7 +318,6 @@ export function scanNeighborhoodSectionsFast(
   const maskLen = stateMask.length;
 
   const interactBucket: RawHitBucket = { coords: [], cap: 384, r2: 18 * 18, bit: BIT_INTERACTABLE };
-  const builtBucket: RawHitBucket = { coords: [], cap: 64, r2: 22 * 22, bit: BIT_BUILT };
   const cropBucket: RawHitBucket = { coords: [], cap: 64, r2: 18 * 18, bit: BIT_CROP };
   const specialBucket: RawHitBucket = { coords: [], cap: 96, r2: 24 * 24, bit: BIT_SPECIAL_HARVEST };
   const generalBucket: RawHitBucket = { coords: [], cap: 140, r2: 24 * 24, bit: BIT_GENERAL_HARVEST };
@@ -334,7 +330,6 @@ export function scanNeighborhoodSectionsFast(
 
   let needed =
     BIT_INTERACTABLE |
-    BIT_BUILT |
     BIT_CROP |
     BIT_SPECIAL_HARVEST |
     BIT_GENERAL_HARVEST |
@@ -416,9 +411,6 @@ export function scanNeighborhoodSectionsFast(
           if ((m & BIT_INTERACTABLE) !== 0 && d2 <= interactBucket.r2) {
             if (pushBucketHit(interactBucket, wx, wy, wz, d2)) needed &= ~BIT_INTERACTABLE;
           }
-          if ((m & BIT_BUILT) !== 0 && d2 <= builtBucket.r2) {
-            if (pushBucketHit(builtBucket, wx, wy, wz, d2)) needed &= ~BIT_BUILT;
-          }
           if ((m & BIT_CROP) !== 0 && d2 <= cropBucket.r2) {
             if (pushBucketHit(cropBucket, wx, wy, wz, d2)) needed &= ~BIT_CROP;
           }
@@ -453,7 +445,6 @@ export function scanNeighborhoodSectionsFast(
 
   return {
     interactablePositions: finalizeBucket(interactBucket),
-    builtPositions: finalizeBucket(builtBucket),
     cropPositions: finalizeBucket(cropBucket),
     specialHarvestPositions: finalizeBucket(specialBucket),
     generalHarvestPositions: finalizeBucket(generalBucket),

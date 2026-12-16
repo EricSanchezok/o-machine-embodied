@@ -151,6 +151,17 @@ export class ChatIngest {
           : "";
       if (rawLine && isAnyWhisperLine(rawLine, bot.username)) return;
       if (isSelfWhisperToken(username, bot.username)) return;
+      // Mineflayer's legacy `[Prefix] message` chat regex also matches plugin system broadcasts
+      // such as `[MineChess] You can't use that command while playing.` as if `MineChess` were a
+      // player. When the live tab-list (`bot.players`) is populated, only accept real online players
+      // here so plugin system notices never interrupt Brain turns or spoof player dialogue.
+      const onlinePlayers = Object.keys(bot.players ?? {});
+      if (
+        onlinePlayers.length > 0 &&
+        !onlinePlayers.some((name) => name.toLowerCase() === username.toLowerCase())
+      ) {
+        return;
+      }
       this.handleIncomingPlayerChat(bot, username, message, "chat");
     };
     const onWhisper = (

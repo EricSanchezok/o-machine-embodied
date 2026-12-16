@@ -57,6 +57,7 @@ const NO_PROGRESS_LOOP_THRESHOLD = 5;
 const NO_PROGRESS_LOOP_WINDOW_MS = 45_000;
 const NO_PROGRESS_TABU_DURATION_MS = 30_000;
 const SOCIAL_EMOTE_COOLDOWN_MS = 30_000;
+const REPOSITION_COOLDOWN_MS = 3_500;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
 /**
@@ -93,6 +94,8 @@ export class OptionHistory {
   private reportedDigest: string | undefined;
   private lastReportAtMs = -Infinity;
   private lastSocialEmoteAtMs = 0;
+  private lastRepositionAtMs = 0;
+  private lastRepositionHealth: number | null = null;
 
   reset(): void {
     this.recentOutcomes.length = 0;
@@ -103,6 +106,8 @@ export class OptionHistory {
     this.reportedDigest = undefined;
     this.lastReportAtMs = -Infinity;
     this.lastSocialEmoteAtMs = 0;
+    this.lastRepositionAtMs = 0;
+    this.lastRepositionHealth = null;
     this.finished = false;
     this.completed.clear();
     this.pending.clear();
@@ -162,6 +167,24 @@ export class OptionHistory {
 
   isSocialEmoteCoolingDown(nowMs = unixNowMs()): boolean {
     return this.lastSocialEmoteAtMs > 0 && nowMs - this.lastSocialEmoteAtMs < SOCIAL_EMOTE_COOLDOWN_MS;
+  }
+
+  recordReposition(health: number | null, nowMs = unixNowMs()): void {
+    this.lastRepositionAtMs = nowMs;
+    this.lastRepositionHealth = health;
+  }
+
+  isRepositionCoolingDown(currentHealth: number | null, nowMs = unixNowMs()): boolean {
+    if (this.lastRepositionAtMs <= 0) return false;
+    if (nowMs - this.lastRepositionAtMs >= REPOSITION_COOLDOWN_MS) return false;
+    if (
+      currentHealth !== null &&
+      this.lastRepositionHealth !== null &&
+      currentHealth < this.lastRepositionHealth - 0.5
+    ) {
+      return false;
+    }
+    return true;
   }
 
   markPending(key: string, detail: string, nowMs = unixNowMs()): void {
@@ -303,10 +326,11 @@ export class OptionHistory {
     const previous = this.optionFailures.get(optionId);
     const consecutiveFailures =
       (previous?.targetRef === targetRef ? (previous?.consecutiveFailures ?? 0) : 0) + 1;
-    const isBlockedExplore =
-      optionId.startsWith("explore:") && detail.toLowerCase().includes("route blocked");
-    const tabuThreshold = isBlockedExplore ? 1 : 2;
-    const tabuDurationMs = isBlockedExplore
+    const isBlockedTransientMove =
+      (optionId.startsWith("explore:") || optionId.startsWith("collect:")) &&
+      detail.toLowerCase().includes("route blocked");
+    const tabuThreshold = isBlockedTransientMove ? 1 : 2;
+    const tabuDurationMs = isBlockedTransientMove
       ? EXPLORE_BLOCKED_TABU_DURATION_MS
       : FAILURE_TABU_DURATION_MS;
     if (consecutiveFailures >= 2 && directiveRevision > 0) {

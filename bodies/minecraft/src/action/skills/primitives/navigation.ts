@@ -35,8 +35,10 @@ import { aimImmediate } from "../../kinematics.js";
 const { Movements, goals } = pathfinderPkg;
 
 export interface MovementBuildOptions {
-  /** Allow opening closed hand-openable doors/gates during intentional movement (default true). */
+  /** Allow opening closed hand-openable doors during intentional movement (default true). */
   allowOpenClosedDoors?: boolean;
+  /** Allow routing through closed `*_fence_gate` blocks (default follows `allowOpenClosedDoors`; set false for pass-by/companion routing). */
+  allowOpenClosedFenceGates?: boolean;
   /** Only true for explicit excavation tasks; movement/approach defaults strictly to false. */
   allowDig?: boolean;
   /** Optional vertical drop ceiling (blocks); defaults to 2 (cautious) or 3 (normal/urgent). */
@@ -63,6 +65,7 @@ export interface DoorAwareMovementInstance {
   canDig: boolean;
   canOpenDoors: boolean;
   allowOpenClosedDoors: boolean;
+  allowOpenClosedFenceGates: boolean;
   allowSprinting: boolean;
   allowParkour: boolean;
   maxDropDown: number;
@@ -81,6 +84,7 @@ export function buildDoorAwareMovements(
   options: MovementBuildOptions = {},
 ): DoorAwareMovementInstance {
   const allowOpenClosedDoors = options.allowOpenClosedDoors ?? true;
+  const allowOpenClosedFenceGates = options.allowOpenClosedFenceGates ?? allowOpenClosedDoors;
   const allowDig = options.allowDig ?? false;
 
   const movements = new Movements(bot) as unknown as DoorAwareMovementInstance & {
@@ -89,6 +93,7 @@ export function buildDoorAwareMovements(
   movements.canDig = allowDig;
   movements.canOpenDoors = false;
   movements.allowOpenClosedDoors = allowOpenClosedDoors;
+  movements.allowOpenClosedFenceGates = allowOpenClosedFenceGates;
   movements.scafoldingBlocks = [];
   movements.allowSprinting = pace !== "cautious" && (bot.food ?? 20) > 6;
   movements.allowParkour = pace === "urgent";
@@ -106,7 +111,10 @@ export function buildDoorAwareMovements(
     if (!block?.name) return 0;
     if (isHandOpenableDoorLike(block.name)) {
       const isOpen = Boolean(block.getProperties?.()?.["open"]);
-      return isOpen ? 0 : 1.5;
+      if (isOpen) return 0;
+      if (block.name.endsWith("_fence_gate")) return 14;
+      if (block.name.endsWith("_door")) return 5;
+      return 4;
     }
     if (block.name === "farmland") return 2.5;
     if (block.position) {
@@ -133,6 +141,9 @@ export function buildDoorAwareMovements(
       movements.allowOpenClosedDoors &&
       isHandOpenableDoorLike(block.name)
     ) {
+      if (block.name.endsWith("_fence_gate") && !movements.allowOpenClosedFenceGates) {
+        return block;
+      }
       // Allow wooden doors/gates AND wooden trapdoors capping ladder/vine/scaffolding shafts!
       const isShaftTrapdoor =
         isHandOpenableTrapdoor(block.name) &&
@@ -202,11 +213,22 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
   }
 }
 
+export interface OpenedFenceGateRecord {
+  cell: Vec3;
+  openedAtMs: number;
+  entered: boolean;
+}
+
+export interface DoorOpenAlongPathOptions {
+  allowFenceGates?: boolean;
+  openedFenceGates?: Map<string, OpenedFenceGateRecord>;
+}
+
 /**
- * Shared intentional-movement door opener: inspects the next 3 path nodes starting at `startIndex`
- * within 2.6m of the bot and opens any closed hand-openable wooden door, fence gate, or ladder-shaft
- * trapdoor with per-door 1.1s debouncing. Used identically by both `pathfinder.goto`
- * (`attachDoorNavigationHelper`) and System-1 pure-pursuit locomotion (`moveContinuously`).
+ * Shared intentional-movement door opener: inspects only the immediate next 2 path nodes within
+ * 1.75m of the bot and opens any closed hand-openable wooden door, permitted fence gate, or
+ * ladder-shaft trapdoor with per-door 1.1s debouncing. Never opens terminal bounce fence gates or
+ * closed fence gates when `allowFenceGates` is false.
  */
 export function openClosedDoorAlongPath(
   bot: Bot,
@@ -215,6 +237,7 @@ export function openClosedDoorAlongPath(
   lastClickedDoorMsByKey: Map<string, number>,
   state: { openingInFlight: boolean; lastPruneMs: number },
   nowMs = Date.now(),
+  options: DoorOpenAlongPathOptions = {},
 ): boolean {
   if (!bot.entity || state.openingInFlight || pathNodes.length === 0) return false;
 
@@ -225,18 +248,23 @@ export function openClosedDoorAlongPath(
     }
   }
 
+  const allowFenceGates = options.allowFenceGates ?? true;
   const botPosition = bot.entity.position;
   const start = Math.max(0, startIndex);
   const end = Math.min(pathNodes.length, start + 3);
   for (let index = start; index < end; index++) {
     const node = pathNodes[index]!;
     const cell = new Vec3(Math.floor(node.x), Math.floor(node.y), Math.floor(node.z));
-    if (botPosition.distanceTo(cell.offset(0.5, 0.5, 0.5)) > 2.6) continue;
-
     const block = bot.blockAt(cell);
     if (!block || !isHandOpenableDoorLike(block.name)) {
       continue;
     }
+    const isFenceGate = block.name.endsWith("_fence_gate");
+    if (isFenceGate && !allowFenceGates) {
+      continue;
+    }
+    const maxDist = isFenceGate ? 1.75 : 2.2;
+    if (botPosition.distanceTo(cell.offset(0.5, 0.5, 0.5)) > maxDist) continue;
     if (block.name.endsWith("_trapdoor")) {
       const below = bot.blockAt(cell.offset(0, -1, 0));
       const above = bot.blockAt(cell.offset(0, 1, 0));
@@ -254,6 +282,59 @@ export function openClosedDoorAlongPath(
     const lastClickedMs = lastClickedDoorMsByKey.get(doorKey) ?? Number.NEGATIVE_INFINITY;
     if (nowMs - lastClickedMs < 1_100) continue;
 
+    lastClickedDoorMsByKey.set(doorKey, nowMs);
+    if (isFenceGate && options.openedFenceGates) {
+      options.openedFenceGates.set(doorKey, {
+        cell: cell.clone(),
+        openedAtMs: nowMs,
+        entered: false,
+      });
+    }
+    state.openingInFlight = true;
+    void bot
+      .activateBlock(block)
+      .catch(() => {})
+      .finally(() => {
+        state.openingInFlight = false;
+      });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Automatically closes any fence gate intentionally opened during transit once the bot has stepped
+ * cleanly past it (`>= 1.15m`) or moved away without crossing.
+ */
+export function closePassedFenceGates(
+  bot: Bot,
+  openedFenceGates: Map<string, OpenedFenceGateRecord>,
+  lastClickedDoorMsByKey: Map<string, number>,
+  state: { openingInFlight: boolean },
+  nowMs = Date.now(),
+): boolean {
+  if (!bot.entity || state.openingInFlight || openedFenceGates.size === 0) return false;
+  const botPosition = bot.entity.position;
+  for (const [doorKey, rec] of openedFenceGates.entries()) {
+    const dist = botPosition.distanceTo(rec.cell.offset(0.5, 0.5, 0.5));
+    if (dist > 4.5 || nowMs - rec.openedAtMs > 12_000) {
+      openedFenceGates.delete(doorKey);
+      continue;
+    }
+    if (dist < 0.85) {
+      rec.entered = true;
+      continue;
+    }
+    const readyToClose =
+      (rec.entered && dist >= 1.15) ||
+      (!rec.entered && nowMs - rec.openedAtMs >= 2_500 && dist >= 1.35);
+    if (!readyToClose) continue;
+    const block = bot.blockAt(rec.cell);
+    if (!block || !block.name.endsWith("_fence_gate") || !getBlockProperties(block)["open"]) {
+      openedFenceGates.delete(doorKey);
+      continue;
+    }
+    openedFenceGates.delete(doorKey);
     lastClickedDoorMsByKey.set(doorKey, nowMs);
     state.openingInFlight = true;
     void bot
@@ -274,6 +355,7 @@ export function openClosedDoorAlongPath(
 export function attachDoorNavigationHelper(bot: Bot): () => void {
   let latestPath: PathNodeLike[] = [];
   const lastClickedDoorMsByKey = new Map<string, number>();
+  const openedFenceGates = new Map<string, OpenedFenceGateRecord>();
   const doorState = { openingInFlight: false, lastPruneMs: 0 };
 
   const onPathUpdate = (results: { path?: PathNodeLike[] } | undefined) => {
@@ -287,11 +369,22 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
   };
 
   const onPhysicsTick = () => {
-    if (!bot.entity || doorState.openingInFlight || latestPath.length === 0) return;
+    if (!bot.entity || doorState.openingInFlight) return;
+    if (openedFenceGates.size > 0) {
+      closePassedFenceGates(bot, openedFenceGates, lastClickedDoorMsByKey, doorState);
+      if (doorState.openingInFlight) return;
+    }
+    if (latestPath.length === 0) return;
     const pathfinder = getPathfinderEx(bot);
     if (!pathfinder?.isMoving?.()) return;
     if (!pathfinder.movements?.allowOpenClosedDoors) return;
-    openClosedDoorAlongPath(bot, latestPath, 0, lastClickedDoorMsByKey, doorState);
+    const allowFenceGates =
+      (pathfinder.movements as { allowOpenClosedFenceGates?: boolean }).allowOpenClosedFenceGates !==
+      false;
+    openClosedDoorAlongPath(bot, latestPath, 0, lastClickedDoorMsByKey, doorState, Date.now(), {
+      allowFenceGates,
+      openedFenceGates,
+    });
   };
 
   bot.on("path_update", onPathUpdate as (...args: unknown[]) => void);

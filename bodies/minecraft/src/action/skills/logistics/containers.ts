@@ -356,7 +356,14 @@ export async function transferContainerItems(
     const rawWindowTitle = (openContainer as { title?: unknown }).title;
     const instancedLoot = isStyledDefaultContainerTitle(rawWindowTitle);
 
+    const hasHopperDrain =
+      containerBlock.name === "hopper" ||
+      bot.blockAt(pair.canonicalPos.offset(0, -1, 0))?.name === "hopper" ||
+      Boolean(
+        pair.otherHalfPos && bot.blockAt(pair.otherHalfPos.offset(0, -1, 0))?.name === "hopper",
+      );
     let movedCount = 0;
+    let drainedByHopperTotal = 0;
     const transferred: Record<string, number> = {};
     const shortages: Record<string, number> = {};
     const transferOneItem = async (
@@ -409,24 +416,31 @@ export async function transferContainerItems(
             .reduce((sum, it) => sum + it.count, 0) - containerBefore,
       });
       // Wait for BOTH chest and player-slot `set_slot` updates to arrive (especially over WAN latency).
+      // For hopper-fed containers (auto-sorters), items deposited into the chest may drain out immediately
+      // into the hopper below (`inventoryChange === -amount`, `0 <= containerChange <= amount`).
+      const isTransferSettled = (invDelta: number, contDelta: number) =>
+        invDelta === -expected &&
+        (contDelta === expected ||
+          (depositing && hasHopperDrain && contDelta >= 0 && contDelta <= amount));
       const syncDeadline = Date.now() + 750;
       let { inventoryChange, containerChange } = readDeltas();
+      if (depositing && hasHopperDrain && inventoryChange === -expected && containerChange < expected) {
+        // Brief settle tick so any server refusal or partial hopper drain resolves cleanly.
+        await waitForWindowSlotSync(bot, openContainer.id, 160);
+        ({ inventoryChange, containerChange } = readDeltas());
+      }
       while (
         !isCancelled() &&
         bot.currentWindow === openContainer &&
-        (inventoryChange !== -expected || containerChange !== expected) &&
+        !isTransferSettled(inventoryChange, containerChange) &&
         Date.now() < syncDeadline
       ) {
         await waitForWindowSlotSync(bot, openContainer.id, Math.min(200, syncDeadline - Date.now()));
         ({ inventoryChange, containerChange } = readDeltas());
       }
       options.markProgress?.();
-      if (
-        isCancelled() ||
-        bot.currentWindow !== openContainer ||
-        inventoryChange !== -expected ||
-        containerChange !== expected
-      ) {
+      const settled = isTransferSettled(inventoryChange, containerChange);
+      if (isCancelled() || bot.currentWindow !== openContainer || !settled) {
         const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
         const lootRefused =
           depositing &&
@@ -467,6 +481,9 @@ export async function transferContainerItems(
           prevActionBar,
           { includeActionBar: true },
         );
+      }
+      if (depositing && hasHopperDrain && containerChange < expected) {
+        drainedByHopperTotal += expected - Math.max(0, containerChange);
       }
       movedCount += amount;
       transferred[targetItem] = (transferred[targetItem] ?? 0) + amount;
@@ -538,9 +555,13 @@ export async function transferContainerItems(
             .join(", ")})`
         : "";
 
+    const hopperNote =
+      drainedByHopperTotal > 0
+        ? ` (${drainedByHopperTotal} immediately drained by hopper below)`
+        : "";
     const summary =
       mode === "store"
-        ? `Deposited ${isBatchMode ? batchSummary : `${movedCount}x ${itemName ?? "items"}`} into ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
+        ? `Deposited ${isBatchMode ? batchSummary : `${movedCount}x ${itemName ?? "items"}`} into ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${hopperNote}${shortageNote}. Container now holds: ${contentsSummary}.`
         : mode === "take"
           ? `Withdrew ${isBatchMode ? batchSummary : `${movedCount}x ${itemName}`} from ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
           : `Inspected ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z}) (${emptySlots} empty slot(s)): ${contentsSummary}.`;

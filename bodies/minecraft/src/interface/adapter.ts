@@ -182,6 +182,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         void this.emitPerceptionIfReady();
       },
       onSystemNotice: ({ kind, text }) => {
+        if (this.thoughtBubble.onServerSystemMessage(text)) return;
         this.reporter.queueSystemNotice(kind, text);
       },
       onObservedChange: () => {
@@ -821,6 +822,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),
       stallNotice: this.optionHistory.getUnreportedStallNotice(rev, snapshot.nowMs),
       socialEmoteCoolingDown: this.optionHistory.isSocialEmoteCoolingDown(snapshot.nowMs),
+      repositionCoolingDown: this.optionHistory.isRepositionCoolingDown(
+        snapshot.connected ? snapshot.health : null,
+        snapshot.nowMs,
+      ),
       filterOptions: (candidates, nowMs) =>
         filterTabuOptions(candidates, this.optionHistory, nowMs).filter(
           (option) => !this.optionHistory.blocks(option.id) || option.id === this.arbiter.getActiveOptionId(),
@@ -918,9 +923,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       invalidateControl: () => this.control.invalidate(),
       getActiveOptionId: () => this.arbiter.getActiveOptionId(),
       stopCerebellum: () => this.cerebellum.stop(bot),
-      clearLastInterruption: () => {
-        this.arbiter.lastInterruption = null;
-      },
+      clearLastInterruption: () => { this.arbiter.lastInterruption = null; },
       onWorldTransition: () => this.handleWorldTransition(bot),
       store: this.observationStore,
       project: this.project,
@@ -929,21 +932,13 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.detachBotHooks = [
       attachDoorNavigationHelper(bot),
       detachRespawn,
-      () => {
-        clearInterval(timer);
-        bot.off("physicsTick", onPhysicsTick);
-        this.checkBreathing = undefined;
-      },
+      () => { clearInterval(timer); bot.off("physicsTick", onPhysicsTick); this.checkBreathing = undefined; },
       this.chatIngest.attach(bot),
       attachWorldEventIngest(bot, this.observationStore, {
         onBodyUpdate: schedule,
         onSalientStimulus: (stimulus) => this.handleSalientStimulus(stimulus),
-        onObservedChange: () => {
-          void this.emitPerceptionIfReady();
-        },
-        onLowHealth: ({ health, maxHealth, threatNote }) => {
-          this.reporter.reportLowHealth(health, maxHealth, threatNote);
-        },
+        onObservedChange: () => { void this.emitPerceptionIfReady(); },
+        onLowHealth: ({ health, maxHealth, threatNote }) => this.reporter.reportLowHealth(health, maxHealth, threatNote),
         onDeath: () => {
           this.cerebellum.stop(bot);
           this.control.invalidate();
