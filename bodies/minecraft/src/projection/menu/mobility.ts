@@ -12,8 +12,10 @@ function isAlreadyAtPoint(
   radiusXZ = 2.2,
   maxDy = 1.5,
 ): boolean {
+  const tx = Number.isInteger(target.x) ? target.x + 0.5 : target.x;
+  const tz = Number.isInteger(target.z) ? target.z + 0.5 : target.z;
   return (
-    Math.hypot(target.x + 0.5 - here.x, target.z + 0.5 - here.z) < radiusXZ &&
+    Math.hypot(tx - here.x, tz - here.z) < radiusXZ &&
     Math.abs(target.y - here.y) <= maxDy
   );
 }
@@ -111,11 +113,16 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
         { ref: null, pos: destPos },
       );
     } else {
+      const destPoint = point(destination);
+      const destCell = destPoint.floored();
+      const snappedNote = view.resolvedDestination
+        ? ` (ground below y=${view.resolvedDestination.snappedFromY})`
+        : "";
       move(
         "travel",
-        "visit:" + coordinate(point(destination)),
-        "Go to " + coordinate(point(destination)),
-        { pos: point(destination), ref: null },
+        "visit:" + coordinate(destCell),
+        "Go to " + coordinate(destCell) + snappedNote,
+        { pos: destPoint, ref: null },
       );
     }
   }

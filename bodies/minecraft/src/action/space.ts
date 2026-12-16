@@ -19,6 +19,7 @@ import {
   collectRecentServerFeedback,
   formatServerFeedbackSuffix,
 } from "../observation/read/scans.js";
+import { isUnstandableSupportBlock } from "../observation/read/terrain_graph.js";
 import type { AtomicActionParams } from "../shared/actions.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
@@ -310,14 +311,20 @@ async function executeMoveToAction(
   const cellBlock = bot.blockAt(cell);
   const headBlock = bot.blockAt(cell.offset(0, 1, 0));
   const supportBlock = bot.blockAt(cell.offset(0, -1, 0));
-  const twoBelowBlock = bot.blockAt(cell.offset(0, -2, 0));
-  const isFluidCell = cellBlock?.name === "water" || cellBlock?.name === "lava";
+  const isFluidCell =
+    cellBlock?.name === "water" ||
+    cellBlock?.name === "lava" ||
+    supportBlock?.name === "water" ||
+    supportBlock?.name === "lava";
   const isClimbableTarget =
     cellBlock?.name === "ladder" ||
     cellBlock?.name === "vine" ||
     cellBlock?.name === "scaffolding" ||
     cellBlock?.name === "twisting_vines" ||
-    cellBlock?.name === "weeping_vines";
+    cellBlock?.name === "weeping_vines" ||
+    supportBlock?.name === "ladder" ||
+    supportBlock?.name === "vine" ||
+    supportBlock?.name === "scaffolding";
   const isWalkableFoot = Boolean(
     (cellBlock && isWalkableStandingFootBlock(cellBlock.name)) ||
       (supportBlock && isWalkableStandingFootBlock(supportBlock.name)),
@@ -328,23 +335,24 @@ async function executeMoveToAction(
     !isWalkableFoot &&
     cellBlock?.boundingBox === "empty" &&
     headBlock?.boundingBox === "empty" &&
-    supportBlock?.boundingBox === "block";
+    supportBlock?.boundingBox === "block" &&
+    !(supportBlock && isUnstandableSupportBlock(supportBlock.name));
 
-  // Fast-fail (<5ms) when a loaded non-fluid, non-climbable target floats >=2 blocks in mid-air
-  // so `move_to` never burns 40-59s pillaring into empty sky above a ground surface.
+  // Fast-fail (<5ms) when a loaded non-fluid, non-climbable target floats >=1 block in mid-air
+  // (including 1 block above flowers/grass) so `move_to` never burns 4-59s chasing unstandable air.
   if (
     !params.player &&
     !isFluidCell &&
     !isClimbableTarget &&
+    !isWalkableFoot &&
     cellBlock?.boundingBox === "empty" &&
-    supportBlock?.boundingBox === "empty" &&
-    twoBelowBlock?.boundingBox === "empty"
+    supportBlock?.boundingBox === "empty"
   ) {
     let nearestGroundY: number | null = null;
-    for (let dy = 3; dy <= 14; dy++) {
+    for (let dy = 2; dy <= 14; dy++) {
       const probe = bot.blockAt(cell.offset(0, -dy, 0));
       if (!probe) break;
-      if (probe.boundingBox === "block") {
+      if (probe.boundingBox === "block" && !isUnstandableSupportBlock(probe.name)) {
         nearestGroundY = cell.y - dy + 1;
         break;
       }
@@ -431,6 +439,8 @@ async function executeMoveToAction(
       blockedReason = `low ceiling at (${cell.x},${cell.y + 1},${cell.z}) blocked by ${headBlock.name}`;
     } else if (!params.player && supportBlock && supportBlock.boundingBox === "empty" && !isFluidCell) {
       blockedReason = `no solid floor under (${cell.x},${cell.y},${cell.z})`;
+    } else if (!params.player && supportBlock && isUnstandableSupportBlock(supportBlock.name)) {
+      blockedReason = `support block ${supportBlock.name} at (${cell.x},${cell.y - 1},${cell.z}) is too tall or narrow to step onto directly`;
     } else {
       blockedReason = `stopped ${distanceMeters}m away (outside ${arrivalRange}m arrival tolerance)`;
     }

@@ -1,9 +1,13 @@
 /**
- * Observation Read (`observation/read/terrain_graph.ts`) — Client-side loaded-chunk omniscience:
- * 1. Fast (<5ms) 2.5D Macro Terrain Graph A* planner replacing blind straight-line chunk relays.
- * 2. Exact topological 3D sealed-cavity detector (`detectSealedCavity`) distinguishing genuine
+ * Observation Read (`observation/read/terrain_graph.ts`) — Pure-3D loaded-chunk navigation queries:
+ * 1. Exact 3D standable-cell resolver (`isStandableCell`, `resolveStandableTarget`): preserves valid
+ *    multi-story floors, snaps loaded floating/buried coordinates to real standable surfaces, and
+ *    projects loaded chunk-boundary frontiers ONLY when the destination chunk is genuinely unloaded.
+ * 2. Direct forward open-water corridor detector (`detectForwardWaterCrossing`) for auto-boat
+ *    deployment across wide water spans (>= 20m) without any 2.5D macro routing grid.
+ * 3. Exact topological 3D sealed-cavity detector (`detectSealedCavity`) distinguishing genuine
  *    0-exit caves (natural terrain vs structural rooms) with zero house-guessing heuristics.
- * 3. Loaded-chunk portal & unlit obsidian frame finder (`findNearbyPortals`).
+ * 4. Loaded-chunk portal & unlit obsidian frame finder (`findNearbyPortals`).
  *
  * Non-responsibility: Read-only observation; NEVER mutates blocks, sends packets, or holds locks.
  */
@@ -13,10 +17,10 @@ import { Vec3 } from "vec3";
 
 import {
   HAZARD_BLOCK_NAMES,
-  isAirBlock,
   isBuiltBlockName,
   isHandOpenableDoorLike,
   isProtectedClearBlock,
+  isWalkableStandingFootBlock,
 } from "../../knowledge/blocks.js";
 import {
   CLIMBABLE_BLOCK_NAMES,
@@ -29,365 +33,515 @@ import { extractNearbyPortalsFromHits, type NearbyPortalInfo } from "./chunk_sca
 
 export type { NearbyPortalInfo };
 
-export type MacroTerrainCellKind =
-  | "dry_land"
-  | "ice"
-  | "water"
-  | "climbable"
-  | "lava"
-  | "unloaded"
-  | "blocked";
+export interface StandableCellOptions {
+  /** Allow standing in water or on climbable shafts (default true). */
+  allowFluidOrClimbable?: boolean;
+  /** Reject 1.5-block-tall fences/walls/gates/thin fixtures as floor support (default true). */
+  rejectTallFenceSupport?: boolean;
+}
 
-export type MacroSegmentMode =
-  | "walk"
-  | "boat"
-  | "swim"
-  | "descend"
-  | "bridge"
-  | "climb"
-  | "frontier";
+export interface ResolveStandableTargetOptions {
+  /** Maximum vertical snap radius (blocks) for loaded non-standable targets (default 12; 0 disables snapping). */
+  maxVerticalSnap?: number;
+  /** Scan the immediate 8-neighbor ring when the exact (x,z) column has no standable cell (default false). */
+  allowAdjacentSnap?: boolean;
+  /** Maximum horizontal distance (blocks) for an unloaded-chunk frontier relay (default 56). */
+  maxFrontierBlocks?: number;
+  /** Allow water/climbable targets to count as standable without snapping (default true). */
+  allowFluidOrClimbable?: boolean;
+}
 
-export interface MacroRouteSegment {
-  mode: MacroSegmentMode;
+export interface ResolvedStandableTarget {
+  pos: Vec3;
+  snapped: boolean;
+  snapDeltaY: number;
+  isFrontier: boolean;
+  originalStandable: boolean;
+  targetLoaded: boolean;
+}
+
+export interface ForwardWaterCrossing {
   start: Vec3;
   end: Vec3;
   spanBlocks: number;
 }
 
-export interface MacroTerrainRoute {
-  waypoints: Vec3[];
-  segments: MacroRouteSegment[];
-  nextRelay: Vec3;
-  isFinal: boolean;
-  reachableInLoadedChunks: boolean;
-  waterCrossingSpan: number;
-  hasLavaBarrier: boolean;
-}
-
-interface ColumnSample {
-  kind: MacroTerrainCellKind;
-  standY: number;
-}
-
-function sampleLoadedColumn(bot: Bot, x: number, z: number, refY: number): ColumnSample {
-  const probeMid = bot.blockAt(new Vec3(x, Math.round(refY), z));
-  if (!probeMid) return { kind: "unloaded", standY: Math.round(refY) };
-
-  const minY = Math.max(-62, Math.round(refY) - 24);
-  const maxY = Math.min(316, Math.round(refY) + 24);
-
-  // Search outward from refY so cave floors, bridges, and surface hills are all captured accurately.
-  for (let delta = 0; delta <= 24; delta++) {
-    const candidates = delta === 0 ? [Math.round(refY)] : [Math.round(refY) + delta, Math.round(refY) - delta];
-    for (const y of candidates) {
-      if (y < minY || y > maxY) continue;
-      const feet = bot.blockAt(new Vec3(x, y, z));
-      const head = bot.blockAt(new Vec3(x, y + 1, z));
-      const below = bot.blockAt(new Vec3(x, y - 1, z));
-      if (!feet || !head || !below) continue;
-
-      if (feet.name === "lava" || below.name === "lava") {
-        if (head.boundingBox === "empty") return { kind: "lava", standY: y };
-        continue;
-      }
-      if (feet.name === "water" || below.name === "water") {
-        // Walk up to top water surface if submerged (distinguish `feet=water` vs `below=water`!).
-        let topWaterY = feet.name === "water" ? y : y - 1;
-        while (topWaterY < maxY && bot.blockAt(new Vec3(x, topWaterY + 1, z))?.name === "water") {
-          topWaterY++;
-        }
-        const aboveWater = bot.blockAt(new Vec3(x, topWaterY + 1, z));
-        if (aboveWater && (aboveWater.boundingBox === "empty" || aboveWater.name === "water")) {
-          return { kind: "water", standY: topWaterY + 1 };
-        }
-        continue;
-      }
-      if (CLIMBABLE_BLOCK_NAMES.has(feet.name)) {
-        return { kind: "climbable", standY: y };
-      }
-      if (
-        below.boundingBox === "block" &&
-        !HAZARD_BLOCK_NAMES.has(below.name) &&
-        (feet.boundingBox === "empty" || isHandOpenableDoorLike(feet.name)) &&
-        !HAZARD_BLOCK_NAMES.has(feet.name) &&
-        (head.boundingBox === "empty" || isHandOpenableDoorLike(head.name)) &&
-        !HAZARD_BLOCK_NAMES.has(head.name)
-      ) {
-        if (ICE_SLIPPERY_BLOCK_NAMES.has(below.name)) {
-          return { kind: "ice", standY: y };
-        }
-        return { kind: "dry_land", standY: y };
-      }
-    }
-  }
-  return { kind: "blocked", standY: Math.round(refY) };
+/** Blocks that cannot serve as a normal walkable standing floor (1.5-tall fences/walls or thin door/pane frames). */
+export function isUnstandableSupportBlock(blockName: string): boolean {
+  return (
+    blockName.endsWith("_fence") ||
+    blockName.endsWith("_wall") ||
+    blockName.endsWith("_fence_gate") ||
+    blockName.endsWith("_door") ||
+    blockName.endsWith("_pane") ||
+    blockName === "iron_bars" ||
+    blockName === "glass_pane"
+  );
 }
 
 /**
- * Plans a fast (<5ms) coarse 2.5D macro route over client-loaded chunks from `origin` toward
- * `destination`, automatically routing around cliffs, lava lakes, and walls while identifying
- * wide water crossings suitable for automatic boat deployment.
+ * Pure-3D exact check whether a player can legally stand inside integer cell `cell`:
+ * - Non-hazard solid floor (or water/climbable when permitted)
+ * - Passable feet cell (air, walkable thin floor like carpet/slab/stairs, hand-openable door, climbable, or water)
+ * - Passable head cell (air, hand-openable door, climbable, or water)
  */
-export function planMacroTerrainRoute(
+export function isStandableCell(
+  bot: Bot,
+  cell: Vec3,
+  options: StandableCellOptions = {},
+): boolean {
+  if (typeof bot.blockAt !== "function") return false;
+  const allowFluidOrClimbable = options.allowFluidOrClimbable ?? true;
+  const rejectTallFenceSupport = options.rejectTallFenceSupport ?? true;
+
+  const feet = bot.blockAt(cell);
+  const head = bot.blockAt(cell.offset(0, 1, 0));
+  const below = bot.blockAt(cell.offset(0, -1, 0));
+  if (!feet || !head || !below) return false;
+
+  if (
+    HAZARD_BLOCK_NAMES.has(feet.name) ||
+    HAZARD_BLOCK_NAMES.has(head.name) ||
+    HAZARD_BLOCK_NAMES.has(below.name)
+  ) {
+    return false;
+  }
+
+  const feetClimbOrWater =
+    allowFluidOrClimbable &&
+    (feet.name === "water" || CLIMBABLE_BLOCK_NAMES.has(feet.name));
+  const headPassable =
+    head.boundingBox === "empty" ||
+    isHandOpenableDoorLike(head.name) ||
+    (allowFluidOrClimbable && (head.name === "water" || CLIMBABLE_BLOCK_NAMES.has(head.name)));
+  if (!headPassable) return false;
+
+  if (feetClimbOrWater) {
+    return true;
+  }
+
+  const feetPassable =
+    feet.boundingBox === "empty" ||
+    isWalkableStandingFootBlock(feet.name) ||
+    isHandOpenableDoorLike(feet.name);
+  if (!feetPassable) return false;
+
+  if (rejectTallFenceSupport && isUnstandableSupportBlock(below.name)) {
+    return false;
+  }
+  const belowSolid =
+    below.boundingBox === "block" ||
+    (allowFluidOrClimbable && CLIMBABLE_BLOCK_NAMES.has(below.name));
+  return belowSolid;
+}
+
+function findStandableInColumn(
+  bot: Bot,
+  x: number,
+  refY: number,
+  z: number,
+  maxDeltaY: number,
+  preferDownward: boolean,
+  allowFluidOrClimbable: boolean,
+): number | null {
+  const minY = Math.max(-62, refY - maxDeltaY);
+  const maxY = Math.min(316, refY + maxDeltaY);
+  const offsets: number[] = [];
+  if (preferDownward) {
+    for (let d = 1; d <= maxDeltaY; d++) offsets.push(-d);
+    for (let d = 1; d <= maxDeltaY; d++) offsets.push(d);
+  } else {
+    for (let d = 1; d <= maxDeltaY; d++) offsets.push(d);
+    for (let d = 1; d <= maxDeltaY; d++) offsets.push(-d);
+  }
+  for (const dy of offsets) {
+    const y = refY + dy;
+    if (y < minY || y > maxY) continue;
+    if (isStandableCell(bot, new Vec3(x, y, z), { allowFluidOrClimbable })) {
+      return y;
+    }
+  }
+  return null;
+}
+
+function projectLoadedChunkFrontier(
   bot: Bot,
   origin: Vec3,
-  destination: Vec3,
-  options: {
-    hasBoat?: boolean;
-    hasWaterBucket?: boolean;
-    hasStrider?: boolean;
-    allowBridge?: boolean;
-    step?: number;
-    maxNodes?: number;
-  } = {},
-): MacroTerrainRoute {
-  const step = Math.max(2, Math.min(6, options.step ?? 4));
-  const maxNodes = options.maxNodes ?? 900;
-  const totalHoriz = Math.hypot(destination.x - origin.x, destination.z - origin.z);
-
-  const sx = Math.round(origin.x / step);
-  const sz = Math.round(origin.z / step);
-  const gx = Math.round(destination.x / step);
-  const gz = Math.round(destination.z / step);
-
-  if (totalHoriz <= 6) {
-    const end = destination.floored();
+  rawTarget: Vec3,
+  maxFrontierBlocks: number,
+  allowFluidOrClimbable: boolean,
+): ResolvedStandableTarget {
+  const dx = rawTarget.x - origin.x;
+  const dz = rawTarget.z - origin.z;
+  const totalHoriz = Math.hypot(dx, dz);
+  const clampedDist = Math.min(maxFrontierBlocks, Math.max(8, totalHoriz));
+  if (totalHoriz < 0.5) {
     return {
-      waypoints: [end],
-      segments: [{ mode: "walk", start: origin.floored(), end, spanBlocks: Math.round(totalHoriz) }],
-      nextRelay: end,
-      isFinal: true,
-      reachableInLoadedChunks: true,
-      waterCrossingSpan: 0,
-      hasLavaBarrier: false,
+      pos: rawTarget.clone(),
+      snapped: false,
+      snapDeltaY: 0,
+      isFrontier: true,
+      originalStandable: false,
+      targetLoaded: false,
     };
   }
 
-  const colCache = new Map<string, ColumnSample>();
-  const getCol = (cx: number, cz: number, refY: number): ColumnSample => {
-    const k = `${cx},${cz}`;
-    let hit = colCache.get(k);
-    if (!hit) {
-      hit = sampleLoadedColumn(bot, cx * step, cz * step, refY);
-      colCache.set(k, hit);
-    }
-    return hit;
-  };
+  const baseAngle = Math.atan2(dz, dx);
+  const fanAnglesDeg = [0, 15, -15, 30, -30];
+  let bestFrontier: { pos: Vec3; score: number } | null = null;
 
-  interface Node {
-    cx: number;
-    cz: number;
-    y: number;
-    kind: MacroTerrainCellKind;
-    g: number;
-    f: number;
-    parent: Node | null;
-  }
+  for (const deg of fanAnglesDeg) {
+    const rad = baseAngle + (deg * Math.PI) / 180;
+    const ux = Math.cos(rad);
+    const uz = Math.sin(rad);
+    let refY = Math.round(origin.y);
+    let rayBest: { pos: Vec3; dist: number } | null = null;
 
-  const startKey = `${sx},${sz}`;
-  const startNode: Node = {
-    cx: sx,
-    cz: sz,
-    y: Math.round(origin.y),
-    kind: getCol(sx, sz, origin.y).kind,
-    g: 0,
-    f: Math.hypot(gx - sx, gz - sz),
-    parent: null,
-  };
+    for (let d = 6; d <= clampedDist; d += 2) {
+      const sx = Math.floor(origin.x + ux * d);
+      const sz = Math.floor(origin.z + uz * d);
+      const probe = bot.blockAt(new Vec3(sx, refY, sz));
+      if (!probe) break; // Reached unloaded chunk boundary along this ray.
 
-  const open: Node[] = [startNode];
-  const bestG = new Map<string, number>([[startKey, 0]]);
-  const closed = new Set<string>();
-  let closestToGoal: Node = startNode;
-  let closestGoalDist = Math.hypot(gx - sx, gz - sz);
-  let reachedGoal: Node | null = null;
-  let hasLavaBarrier = false;
-
-  const dirs: ReadonlyArray<[number, number, number]> = [
-    [1, 0, 1],
-    [-1, 0, 1],
-    [0, 1, 1],
-    [0, -1, 1],
-    [1, 1, 1.414],
-    [1, -1, 1.414],
-    [-1, 1, 1.414],
-    [-1, -1, 1.414],
-  ];
-
-  let expanded = 0;
-  while (open.length > 0 && expanded < maxNodes) {
-    // Pop lowest-f node.
-    let bestIdx = 0;
-    for (let i = 1; i < open.length; i++) {
-      if (open[i]!.f < open[bestIdx]!.f) bestIdx = i;
-    }
-    const cur = open.splice(bestIdx, 1)[0]!;
-    const curKey = `${cur.cx},${cur.cz}`;
-    if (closed.has(curKey)) continue;
-    closed.add(curKey);
-    expanded++;
-
-    const distToGoal = Math.hypot(gx - cur.cx, gz - cur.cz);
-    if (distToGoal < closestGoalDist) {
-      closestGoalDist = distToGoal;
-      closestToGoal = cur;
-    }
-    if (distToGoal <= 1.5) {
-      reachedGoal = cur;
-      break;
-    }
-
-    for (const [dx, dz, distMult] of dirs) {
-      const nx = cur.cx + dx;
-      const nz = cur.cz + dz;
-      const nKey = `${nx},${nz}`;
-      if (closed.has(nKey)) continue;
-
-      const sample = getCol(nx, nz, cur.y);
-      if (sample.kind === "blocked") continue;
-      if (sample.kind === "unloaded") {
-        // Unloaded frontier stops expansion past loaded chunks while still allowing closest frontier progress.
-        continue;
+      let standY: number | null = null;
+      if (isStandableCell(bot, new Vec3(sx, refY, sz), { allowFluidOrClimbable })) {
+        standY = refY;
+      } else {
+        standY = findStandableInColumn(
+          bot,
+          sx,
+          refY,
+          sz,
+          16,
+          probe.boundingBox === "empty",
+          allowFluidOrClimbable,
+        );
       }
-
-      const dy = sample.standY - cur.y;
-      let cellCost = 1.0;
-      if (sample.kind === "lava") {
-        hasLavaBarrier = true;
-        if (options.hasStrider) cellCost = 1.6;
-        else if (options.allowBridge) cellCost = 6.5;
-        else continue;
-      } else if (sample.kind === "water") {
-        cellCost = options.hasBoat ? 0.45 : 2.6;
-      } else if (sample.kind === "ice") {
-        cellCost = options.hasBoat ? 0.35 : 0.9;
-      } else if (sample.kind === "climbable") {
-        cellCost = 1.25;
+      if (standY !== null) {
+        refY = standY;
+        rayBest = { pos: new Vec3(sx + 0.5, standY, sz + 0.5), dist: d };
       }
-
-      // Vertical climb/drop penalty over a `step`-block stride.
-      if (dy > step + 1) {
-        if (!options.allowBridge) cellCost += dy * 3.5;
-        else cellCost += dy * 1.4;
-      } else if (dy > 1) {
-        cellCost += dy * 0.6;
-      } else if (dy < -3) {
-        const drop = Math.abs(dy);
-        if (drop > 14 && !options.hasWaterBucket) continue;
-        cellCost += options.hasWaterBucket ? drop * 0.45 : drop * 1.8;
-      }
-
-      const ng = cur.g + distMult * cellCost;
-      if (ng >= (bestG.get(nKey) ?? Number.POSITIVE_INFINITY)) continue;
-      bestG.set(nKey, ng);
-      const h = Math.hypot(gx - nx, gz - nz);
-      open.push({
-        cx: nx,
-        cz: nz,
-        y: sample.standY,
-        kind: sample.kind,
-        g: ng,
-        f: ng + h * 0.95,
-        parent: cur,
-      });
-    }
-  }
-
-  const endNode = reachedGoal ?? closestToGoal;
-  const rawNodes: Node[] = [];
-  let cursor: Node | null = endNode;
-  while (cursor) {
-    rawNodes.push(cursor);
-    cursor = cursor.parent;
-  }
-  rawNodes.reverse();
-
-  // Build waypoints & merged terrain segments.
-  const segments: MacroRouteSegment[] = [];
-  let waterCrossingSpan = 0;
-  let currentRunWater = 0;
-
-  for (let i = 1; i < rawNodes.length; i++) {
-    const prev = rawNodes[i - 1]!;
-    const curr = rawNodes[i]!;
-    const pPos = new Vec3(prev.cx * step, prev.y, prev.cz * step);
-    const cPos = new Vec3(curr.cx * step, curr.y, curr.cz * step);
-    const span = Math.round(pPos.distanceTo(cPos));
-    const dy = curr.y - prev.y;
-
-    let mode: MacroSegmentMode = "walk";
-    if (curr.kind === "water") {
-      mode = options.hasBoat ? "boat" : "swim";
-      currentRunWater += span;
-      if (currentRunWater > waterCrossingSpan) waterCrossingSpan = currentRunWater;
-    } else {
-      currentRunWater = 0;
-      if (curr.kind === "lava") mode = "bridge";
-      else if (curr.kind === "climbable") mode = "climb";
-      else if (dy < -3) mode = "descend";
     }
 
-    const lastSeg = segments.at(-1);
-    if (lastSeg && lastSeg.mode === mode) {
-      lastSeg.end = cPos;
-      lastSeg.spanBlocks += span;
-    } else {
-      // When transitioning from boat/swim onto dry land, extend the boat segment's target to the
-      // actual dry shore node (`cPos`) so the boat beaches right against the shoreline instead of
-      // dismounting 4-7 blocks out in open water!
-      if (lastSeg && (lastSeg.mode === "boat" || lastSeg.mode === "swim") && mode === "walk") {
-        lastSeg.end = cPos;
+    if (rayBest) {
+      const anglePenalty = Math.abs(deg) * 0.15;
+      const score = rayBest.dist - anglePenalty;
+      if (!bestFrontier || score > bestFrontier.score) {
+        bestFrontier = { pos: rayBest.pos, score };
       }
-      segments.push({ mode, start: pPos, end: cPos, spanBlocks: span });
-    }
-  }
-
-  const waypoints = rawNodes.slice(1).map((n) => new Vec3(n.cx * step, n.y, n.cz * step));
-  if (reachedGoal) {
-    waypoints.push(destination.floored());
-  }
-
-  // Pick a relay ~28-36 blocks along the macro path (or final destination if close).
-  let nextRelay = reachedGoal ? destination.floored() : waypoints.at(-1) ?? destination.floored();
-  if (waypoints.length > 0) {
-    for (const wp of waypoints) {
-      if (wp.distanceTo(origin) >= 24) {
-        nextRelay = wp;
+      if (deg === 0 && rayBest.dist >= Math.min(20, clampedDist * 0.6)) {
         break;
       }
     }
   }
 
-  // If no loaded cells could be expanded at all (e.g. completely unloaded), project one step along vector.
-  if (waypoints.length === 0) {
-    const unitX = (destination.x - origin.x) / Math.max(1, totalHoriz);
-    const unitZ = (destination.z - origin.z) / Math.max(1, totalHoriz);
-    const hop = Math.min(32, totalHoriz);
-    const fallback = new Vec3(
-      Math.round(origin.x + unitX * hop),
-      Math.round(origin.y),
-      Math.round(origin.z + unitZ * hop),
-    );
+  if (bestFrontier) {
     return {
-      waypoints: [fallback],
-      segments: [{ mode: "frontier", start: origin.floored(), end: fallback, spanBlocks: Math.round(hop) }],
-      nextRelay: fallback,
-      isFinal: totalHoriz <= 36,
-      reachableInLoadedChunks: false,
-      waterCrossingSpan: 0,
-      hasLavaBarrier,
+      pos: bestFrontier.pos,
+      snapped: false,
+      snapDeltaY: 0,
+      isFrontier: true,
+      originalStandable: false,
+      targetLoaded: false,
     };
   }
 
+  // Fallback when surrounding chunks are completely absent (e.g. minimal mock or teleport load race).
+  const unitX = dx / totalHoriz;
+  const unitZ = dz / totalHoriz;
+  const fallback = new Vec3(
+    Math.round(origin.x + unitX * clampedDist),
+    Math.round(origin.y),
+    Math.round(origin.z + unitZ * clampedDist),
+  );
   return {
-    waypoints,
-    segments,
-    nextRelay,
-    isFinal: Boolean(reachedGoal && nextRelay.distanceTo(destination) <= 6),
-    reachableInLoadedChunks: Boolean(reachedGoal),
-    waterCrossingSpan,
-    hasLavaBarrier,
+    pos: fallback,
+    snapped: false,
+    snapDeltaY: 0,
+    isFrontier: true,
+    originalStandable: false,
+    targetLoaded: false,
   };
+}
+
+/**
+ * Single-source pure-3D target resolver:
+ * - Unloaded destination chunk (`!bot.blockAt(cell)`): projects a loaded 3D frontier hop toward `rawTarget`.
+ * - Loaded & already standable (including multi-story upper floors, ladders, water): preserves exact `y`.
+ * - Loaded & floating/buried (e.g. approximate surface coord floating above grass or flowers): snaps
+ *   vertically within `±maxVerticalSnap` to the nearest standable surface (and optional 1-block adjacent ring).
+ */
+export function resolveStandableTarget(
+  bot: Bot,
+  origin: Vec3,
+  rawTarget: Vec3,
+  options: ResolveStandableTargetOptions = {},
+): ResolvedStandableTarget {
+  const maxVerticalSnap = options.maxVerticalSnap ?? 12;
+  const allowAdjacentSnap = options.allowAdjacentSnap ?? false;
+  const maxFrontierBlocks = options.maxFrontierBlocks ?? 56;
+  const allowFluidOrClimbable = options.allowFluidOrClimbable ?? true;
+  const cell = rawTarget.floored();
+
+  if (typeof bot.blockAt !== "function") {
+    return {
+      pos: rawTarget.clone(),
+      snapped: false,
+      snapDeltaY: 0,
+      isFrontier: false,
+      originalStandable: false,
+      targetLoaded: false,
+    };
+  }
+
+  const feetBlock = bot.blockAt(cell);
+  if (!feetBlock) {
+    return projectLoadedChunkFrontier(
+      bot,
+      origin,
+      rawTarget,
+      maxFrontierBlocks,
+      allowFluidOrClimbable,
+    );
+  }
+
+  if (isStandableCell(bot, cell, { allowFluidOrClimbable })) {
+    return {
+      pos: rawTarget.clone(),
+      snapped: false,
+      snapDeltaY: 0,
+      isFrontier: false,
+      originalStandable: true,
+      targetLoaded: true,
+    };
+  }
+
+  if (maxVerticalSnap <= 0) {
+    return {
+      pos: rawTarget.clone(),
+      snapped: false,
+      snapDeltaY: 0,
+      isFrontier: false,
+      originalStandable: false,
+      targetLoaded: true,
+    };
+  }
+
+  const preferDownward = feetBlock.boundingBox === "empty";
+  const snappedY = findStandableInColumn(
+    bot,
+    cell.x,
+    cell.y,
+    cell.z,
+    maxVerticalSnap,
+    preferDownward,
+    allowFluidOrClimbable,
+  );
+  if (snappedY !== null) {
+    return {
+      pos: new Vec3(cell.x + 0.5, snappedY, cell.z + 0.5),
+      snapped: true,
+      snapDeltaY: snappedY - cell.y,
+      isFrontier: false,
+      originalStandable: false,
+      targetLoaded: true,
+    };
+  }
+
+  if (allowAdjacentSnap) {
+    let bestAdj: { pos: Vec3; deltaY: number; score: number } | null = null;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        if (dx === 0 && dz === 0) continue;
+        const ax = cell.x + dx;
+        const az = cell.z + dz;
+        let ay: number | null = null;
+        if (isStandableCell(bot, new Vec3(ax, cell.y, az), { allowFluidOrClimbable })) {
+          ay = cell.y;
+        } else {
+          ay = findStandableInColumn(
+            bot,
+            ax,
+            cell.y,
+            az,
+            Math.min(4, maxVerticalSnap),
+            preferDownward,
+            allowFluidOrClimbable,
+          );
+        }
+        if (ay === null) continue;
+        const cand = new Vec3(ax + 0.5, ay, az + 0.5);
+        const score =
+          Math.abs(ay - cell.y) * 1.5 +
+          Math.hypot(dx, dz) +
+          cand.distanceTo(origin) * 0.02;
+        if (!bestAdj || score < bestAdj.score) {
+          bestAdj = { pos: cand, deltaY: ay - cell.y, score };
+        }
+      }
+    }
+    if (bestAdj) {
+      return {
+        pos: bestAdj.pos,
+        snapped: true,
+        snapDeltaY: bestAdj.deltaY,
+        isFrontier: false,
+        originalStandable: false,
+        targetLoaded: true,
+      };
+    }
+  }
+
+  return {
+    pos: rawTarget.clone(),
+    snapped: false,
+    snapDeltaY: 0,
+    isFrontier: false,
+    originalStandable: false,
+    targetLoaded: true,
+  };
+}
+
+function probeColumnSurfaceKind(
+  bot: Bot,
+  x: number,
+  z: number,
+  refY: number,
+): { kind: "water" | "dry" | "other"; standY: number } {
+  const probe = bot.blockAt(new Vec3(x, refY, z));
+  if (!probe) return { kind: "other", standY: refY };
+  const minY = Math.max(-62, refY - 20);
+  const maxY = Math.min(316, refY + 20);
+  for (let delta = 0; delta <= 20; delta++) {
+    const ys = delta === 0 ? [refY] : [refY + delta, refY - delta];
+    for (const y of ys) {
+      if (y < minY || y > maxY) continue;
+      const feet = bot.blockAt(new Vec3(x, y, z));
+      const head = bot.blockAt(new Vec3(x, y + 1, z));
+      const below = bot.blockAt(new Vec3(x, y - 1, z));
+      if (!feet || !head || !below) continue;
+      if (
+        HAZARD_BLOCK_NAMES.has(feet.name) ||
+        HAZARD_BLOCK_NAMES.has(head.name) ||
+        HAZARD_BLOCK_NAMES.has(below.name)
+      ) {
+        continue;
+      }
+      if (feet.name === "water" || below.name === "water") {
+        let topWaterY = feet.name === "water" ? y : y - 1;
+        while (topWaterY < maxY && bot.blockAt(new Vec3(x, topWaterY + 1, z))?.name === "water") {
+          topWaterY++;
+        }
+        const above = bot.blockAt(new Vec3(x, topWaterY + 1, z));
+        if (above && (above.boundingBox === "empty" || above.name === "water")) {
+          return { kind: "water", standY: topWaterY + 1 };
+        }
+        continue;
+      }
+      if (
+        below.boundingBox === "block" &&
+        !isUnstandableSupportBlock(below.name) &&
+        (feet.boundingBox === "empty" || isWalkableStandingFootBlock(feet.name)) &&
+        head.boundingBox === "empty"
+      ) {
+        if (ICE_SLIPPERY_BLOCK_NAMES.has(below.name)) {
+          return { kind: "water", standY: y };
+        }
+        return { kind: "dry", standY: y };
+      }
+    }
+  }
+  return { kind: "other", standY: refY };
+}
+
+/**
+ * Lightweight (<0.2ms) forward corridor probe for auto-boat deployment in `travelToTarget`.
+ * Detects a contiguous open-water/ice crossing (`>= minSpanBlocks`, default 20m) along the
+ * loaded path toward `destination` and returns entry shore, exit shore, and span length.
+ */
+export function detectForwardWaterCrossing(
+  bot: Bot,
+  origin: Vec3,
+  destination: Vec3,
+  options: { minSpanBlocks?: number; maxRange?: number } = {},
+): ForwardWaterCrossing | null {
+  if (typeof bot.blockAt !== "function") return null;
+  const minSpanBlocks = options.minSpanBlocks ?? 20;
+  const maxRange = options.maxRange ?? 96;
+  const dx = destination.x - origin.x;
+  const dz = destination.z - origin.z;
+  const totalHoriz = Math.hypot(dx, dz);
+  if (totalHoriz < minSpanBlocks) return null;
+
+  const ux = dx / totalHoriz;
+  const uz = dz / totalHoriz;
+  const limit = Math.min(maxRange, totalHoriz);
+  const step = 2;
+
+  let refY = Math.round(origin.y);
+  let lastDryPos: Vec3 | null = origin.floored();
+  let waterEntryShore: Vec3 | null = null;
+  let lastWaterPos: Vec3 | null = null;
+  let waterRunBlocks = 0;
+
+  for (let d = 0; d <= limit; d += step) {
+    const sx = Math.round(origin.x + ux * d);
+    const sz = Math.round(origin.z + uz * d);
+    let sample = probeColumnSurfaceKind(bot, sx, sz, refY);
+    // Tolerate a 1-block rock/pillar inside a wide water span by probing ±2 blocks laterally.
+    if (sample.kind !== "water" && waterRunBlocks > 0) {
+      const px = Math.round(-uz * 2);
+      const pz = Math.round(ux * 2);
+      const sideA = probeColumnSurfaceKind(bot, sx + px, sz + pz, refY);
+      const sideB = probeColumnSurfaceKind(bot, sx - px, sz - pz, refY);
+      if (sideA.kind === "water") sample = sideA;
+      else if (sideB.kind === "water") sample = sideB;
+    }
+
+    if (sample.kind === "water") {
+      refY = sample.standY;
+      const wPos = new Vec3(sx, sample.standY, sz);
+      if (waterRunBlocks === 0) {
+        waterEntryShore = lastDryPos ?? wPos;
+      }
+      waterRunBlocks += step;
+      lastWaterPos = wPos;
+    } else if (sample.kind === "dry") {
+      refY = sample.standY;
+      const dryPos = new Vec3(sx, sample.standY, sz);
+      if (waterRunBlocks >= minSpanBlocks && waterEntryShore) {
+        return {
+          start: waterEntryShore,
+          end: dryPos,
+          spanBlocks: waterRunBlocks,
+        };
+      }
+      waterRunBlocks = 0;
+      waterEntryShore = null;
+      lastWaterPos = null;
+      lastDryPos = dryPos;
+    } else {
+      if (waterRunBlocks >= minSpanBlocks && waterEntryShore && lastWaterPos) {
+        return {
+          start: waterEntryShore,
+          end: lastWaterPos,
+          spanBlocks: waterRunBlocks,
+        };
+      }
+      waterRunBlocks = 0;
+      waterEntryShore = null;
+      lastWaterPos = null;
+    }
+  }
+
+  if (waterRunBlocks >= minSpanBlocks && waterEntryShore && lastWaterPos) {
+    return {
+      start: waterEntryShore,
+      end: lastWaterPos,
+      spanBlocks: waterRunBlocks,
+    };
+  }
+  return null;
 }
 
 // =============================================================================

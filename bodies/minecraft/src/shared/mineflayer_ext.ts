@@ -42,14 +42,34 @@ export interface MineflayerToolPlugin {
   equipForBlock: (block: unknown) => Promise<void>;
 }
 
+export interface PathfinderResultLike {
+  status: string;
+  path: Array<{ x: number; y: number; z: number }>;
+  cost?: number;
+  time?: number;
+  visitedNodes?: number;
+  generatedNodes?: number;
+}
+
+export interface PathfinderGeneratorOptions {
+  timeout?: number;
+  tickTimeout?: number;
+  searchRadius?: number;
+  optimizePath?: boolean;
+  resetEntityIntersects?: boolean;
+}
+
 export interface MineflayerPathfinderEx {
   setGoal?: (goal: unknown, dynamic?: boolean) => void;
   setMovements?: (movements: unknown) => void;
   goto?: (goal: unknown) => Promise<void>;
-  getPathTo?: (movements: unknown, goal: unknown, timeoutMs?: number) => {
-    status: string;
-    path: Array<{ x: number; y: number; z: number }>;
-  };
+  getPathTo?: (movements: unknown, goal: unknown, timeoutMs?: number) => PathfinderResultLike;
+  getPathFromTo?: (
+    movements: unknown,
+    startPos: Vec3,
+    goal: unknown,
+    options?: PathfinderGeneratorOptions,
+  ) => Generator<{ result: PathfinderResultLike; astarContext?: unknown }, void, unknown>;
   bestHarvestTool?: (block: unknown) => unknown;
   isMoving?: () => boolean;
   movements?: { allowOpenClosedDoors?: boolean } & Record<string, unknown>;

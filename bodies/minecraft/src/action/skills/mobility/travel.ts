@@ -1,7 +1,8 @@
 /**
- * Mobility Orchestrator (`action/skills/mobility/travel.ts`) — Unified single-track Substrate B
- * smart expedition router (`travelToTarget`) combining macro terrain A*, vehicles/boats,
- * auto-Elytra aviation, vertical shafts, self-cleaning bridges/pillars, and L2/L3 entrapment recovery.
+ * Mobility Orchestrator (`action/skills/mobility/travel.ts`) — Unified single-track pure-3D
+ * smart expedition router (`travelToTarget`) combining pure-3D voxel A*, unloaded-chunk frontier
+ * projection, forward open-water boat crossings, auto-Elytra aviation, vertical shafts,
+ * self-cleaning bridges/pillars, and L2/L3 entrapment recovery.
  */
 
 import type { Bot } from "mineflayer";
@@ -16,7 +17,10 @@ import {
 } from "../../../knowledge/mobility.js";
 import { readCarriedItems, readInventory } from "../../../observation/read/inventory.js";
 import { readSelfMobilityState } from "../../../observation/read/self.js";
-import { planMacroTerrainRoute } from "../../../observation/read/terrain_graph.js";
+import {
+  detectForwardWaterCrossing,
+  resolveStandableTarget,
+} from "../../../observation/read/terrain_graph.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { formatBlockKey } from "../../../shared/coords.js";
 import { getMountedVehicle } from "../../../shared/mineflayer_ext.js";
@@ -35,14 +39,14 @@ import { deployBoatOnWater, driveBoatToTarget, rideMountToTarget } from "./vehic
 const { goals } = pathfinderPkg;
 
 /**
- * Unified single-track Substrate B smart expedition router (`travelToTarget`):
+ * Unified single-track pure-3D smart expedition router (`travelToTarget`):
  * 1. L2 suffocation self-rescue if trapped in gravel/cobweb/leaves.
  * 2. If already mounted -> delegates directly to 1.21.4 vehicle/mount controller.
- * 3. Plans 5ms loaded-chunk Macro Terrain Route (`planMacroTerrainRoute`).
- * 4. Auto-Elytra (>60m outdoors with durability>=20 & safe fireworks) and auto-Boat
- *    (water crossings >=20m with carried boat -> deploy, cross, dismount & reclaim!).
- * 5. Stepwise 3D execution (climbable shafts, zero-damage `safeDescend`, self-cleaning temporary
- *    bridge/pillar when allowed, and L3 topological sealed-cavity escape).
+ * 3. Auto-Elytra (>60m outdoors with durability>=20 & safe fireworks) and auto-Boat
+ *    (forward open-water crossings >=20m via `detectForwardWaterCrossing` -> deploy, cross, reclaim).
+ * 4. Pure-3D voxel A* execution at ALL loaded distances (projecting a loaded chunk frontier ONLY
+ *    when the destination chunk is genuinely unloaded or >64m away), plus climbable shafts,
+ *    zero-damage `safeDescend`, self-cleaning temporary bridge/pillar, and L3 sealed-cavity escape.
  */
 export async function travelToTarget(
   bot: Bot,
@@ -122,12 +126,9 @@ export async function travelToTarget(
     if (options.isCancelled() || !bot.entity) return { ok: false, summary: "Travel cancelled." };
   }
 
-  // 3. Macro-guided 3D iterative travel loop (handles multi-chunk expeditions, boats, cliffs, climbs & caves).
+  // 3. Pure-3D iterative travel loop (handles multi-chunk expeditions, boats, cliffs, climbs & caves).
   const carried = readCarriedItems(bot);
   const carriedBoat = carried.find((i) => isBoatItemName(i.name))?.name ?? null;
-  const hasWaterBucket =
-    !String(bot.game?.dimension ?? "").includes("nether") &&
-    carried.some((i) => i.name === "water_bucket");
 
   const targetCell = destination.floored();
   const hasReachedTarget = (): boolean => {
@@ -148,46 +149,39 @@ export async function travelToTarget(
     if (hasReachedTarget()) break;
 
     const horizToDest = Math.hypot(destination.x - here.x, destination.z - here.z);
-    const direct3dLoaded = horizToDest <= 36 && bot.blockAt(targetCell) !== null;
-    const macro = direct3dLoaded
-      ? null
-      : planMacroTerrainRoute(bot, here, destination, {
-          hasBoat: Boolean(carriedBoat && options.allowAutoBoat !== false),
-          hasWaterBucket,
-          allowBridge: options.allowTerrainBlocks !== false,
-        });
+    const targetLoaded = bot.blockAt(targetCell) !== null;
 
-    // Auto-Boat when crossing a >=20m water span with a carried boat!
-    const boatSeg = macro?.segments.find((s) => s.mode === "boat" && s.spanBlocks >= 20);
-    if (
-      boatSeg &&
-      carriedBoat &&
-      options.allowAutoBoat !== false &&
-      here.distanceTo(boatSeg.start) <= 22
-    ) {
-      if (here.distanceTo(boatSeg.start) > 4.5) {
-        await navigateToGoal(
-          bot,
-          new goals.GoalNear(boatSeg.start.x, boatSeg.start.y, boatSeg.start.z, 3.0),
-          { pace: "urgent", timeoutMs: 8_000, isCancelled: options.isCancelled },
-        );
-      }
-      if (options.isCancelled() || !bot.entity) break;
-      const deployed = await deployBoatOnWater(bot, {
-        boatItem: carriedBoat,
-        isCancelled: options.isCancelled,
-        markProgress: options.markProgress,
+    // Auto-Boat when crossing a >=20m forward open-water span with a carried boat.
+    if (carriedBoat && options.allowAutoBoat !== false && horizToDest >= 20) {
+      const crossing = detectForwardWaterCrossing(bot, here, destination, {
+        minSpanBlocks: 20,
+        maxRange: 96,
       });
-      if (deployed.ok) {
-        await driveBoatToTarget(bot, boatSeg.end, {
-          reclaimBoatOnArrival: true,
-          timeoutMs: Math.min(35_000, Math.max(8_000, deadline - Date.now())),
-          store: options.store,
+      if (crossing && here.distanceTo(crossing.start) <= 22) {
+        if (here.distanceTo(crossing.start) > 4.5) {
+          await navigateToGoal(
+            bot,
+            new goals.GoalNear(crossing.start.x, crossing.start.y, crossing.start.z, 3.0),
+            { pace: "urgent", timeoutMs: 8_000, isCancelled: options.isCancelled },
+          );
+        }
+        if (options.isCancelled() || !bot.entity) break;
+        const deployed = await deployBoatOnWater(bot, {
+          boatItem: carriedBoat,
           isCancelled: options.isCancelled,
           markProgress: options.markProgress,
         });
-        options.markProgress?.();
-        continue;
+        if (deployed.ok) {
+          await driveBoatToTarget(bot, crossing.end, {
+            reclaimBoatOnArrival: true,
+            timeoutMs: Math.min(35_000, Math.max(8_000, deadline - Date.now())),
+            store: options.store,
+            isCancelled: options.isCancelled,
+            markProgress: options.markProgress,
+          });
+          options.markProgress?.();
+          continue;
+        }
       }
     }
 
@@ -216,9 +210,14 @@ export async function travelToTarget(
       }
     }
 
-    // Walk/navigate to the Macro nextRelay (or exact destination cell directly on <=36m loaded 3D routes).
-    const isFinalHop = direct3dLoaded || Boolean(macro?.isFinal);
-    const hopTarget = isFinalHop ? destination : (macro?.nextRelay ?? destination);
+    // Pure-3D direct navigation for loaded targets (project loaded frontier ONLY if unloaded or >64m).
+    const isFinalHop = targetLoaded && horizToDest <= 64;
+    const hopTarget = isFinalHop
+      ? destination
+      : resolveStandableTarget(bot, here, destination, {
+          maxVerticalSnap: 0,
+          maxFrontierBlocks: 56,
+        }).pos;
     const beforeHopPos = bot.entity.position.clone();
     const goal =
       isFinalHop && options.standExactCell
@@ -234,9 +233,14 @@ export async function travelToTarget(
             isFinalHop ? arrivalRange : 3.2,
           );
     const hopPace = here.y - hopTarget.y > 2.5 ? "cautious" : "normal";
+    const hopDist = Math.hypot(hopTarget.x - here.x, hopTarget.z - here.z);
+    const hopTimeoutMs = Math.min(
+      18_000,
+      Math.max(hopDist > 30 ? 12_000 : 8_000, Math.min(18_000, deadline - Date.now())),
+    );
     const navOk = await navigateToGoal(bot, goal, {
       pace: hopPace,
-      timeoutMs: Math.min(10_000, Math.max(3_000, deadline - Date.now())),
+      timeoutMs: Math.min(hopTimeoutMs, Math.max(3_000, deadline - Date.now())),
       isCancelled: options.isCancelled,
     });
     if (options.isCancelled() || !bot.entity) break;

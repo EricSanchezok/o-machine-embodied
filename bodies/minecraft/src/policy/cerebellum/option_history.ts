@@ -197,12 +197,18 @@ export class OptionHistory {
       facts.push(name + " ×" + count);
     }
     if (until.distance !== undefined) {
-      const goal = params.destination as { x: number; y: number; z: number } | undefined;
-      if (!goal) return;
+      const rawGoal = params.destination as { x: number; y: number; z: number } | undefined;
+      if (!rawGoal) return;
+      const snapped = snapshot.resolvedDestination;
+      const goal = snapped?.pos ?? rawGoal;
       const here = snapshot.position;
       const distance = Math.hypot(here.x - goal.x, here.y - goal.y, here.z - goal.z);
       if (!(distance <= until.distance)) return;
-      facts.push(distance.toFixed(1) + " blocks from the destination");
+      facts.push(
+        snapped
+          ? `${distance.toFixed(1)} blocks from destination (${Math.floor(goal.x)},${Math.floor(goal.y)},${Math.floor(goal.z)}; ground-snapped from y=${snapped.snappedFromY})`
+          : `${distance.toFixed(1)} blocks from the destination`,
+      );
     }
     if (until.built) {
       if (

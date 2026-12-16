@@ -10,7 +10,10 @@ import { dismountVehicle, driveBoatToTarget } from "../src/action/skills/mobilit
 import { isSafeTemporaryPlacementCell } from "../src/action/skills/primitives/traversal_primitives.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
-import { detectSealedCavity, planMacroTerrainRoute } from "../src/observation/read/terrain_graph.js";
+import {
+  detectForwardWaterCrossing,
+  detectSealedCavity,
+} from "../src/observation/read/terrain_graph.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildHandshake } from "../src/interface/handshake.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
@@ -170,7 +173,7 @@ function createGridBot(options: {
 }
 
 describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 vehicles/flight & portals", () => {
-  it("routes across loaded chunks with Macro A*, avoiding lava walls and classifying wide water spans as boat mode", () => {
+  it("detects wide forward open-water spans for auto-boat deployment without any 2.5D macro grid", () => {
     // 40-block wide ocean between x=8..48, dry land on both shores (x<=7 and x>=49), plus a lava strip at z=0..3 near x=20
     const bot = createGridBot({
       pos: new Vec3(0, 64, 0),
@@ -185,18 +188,17 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
       },
     });
 
-    const route = planMacroTerrainRoute(bot, new Vec3(0, 64, 0), new Vec3(56, 64, 0), {
-      hasBoat: true,
-      stepSize: 4,
+    const crossing = detectForwardWaterCrossing(bot, new Vec3(0, 64, 0), new Vec3(56, 64, 0), {
+      minSpanBlocks: 20,
     });
-    expect(route.reachableInLoadedChunks).toBe(true);
-    expect(route.waterCrossingSpan).toBeGreaterThanOrEqual(24);
-    expect(route.segments.some((s) => s.mode === "boat")).toBe(true);
-    // Route must never step onto the lava strip at x=4, |z|<=4!
-    for (const wp of route.waypoints) {
-      const below = bot.blockAt(new Vec3(wp.x, wp.y - 1, wp.z));
-      expect(below?.name).not.toBe("lava");
-    }
+    expect(crossing).not.toBeNull();
+    expect(crossing!.spanBlocks).toBeGreaterThanOrEqual(24);
+    // Entry and exit shore must never sit on lava!
+    const startBelow = bot.blockAt(new Vec3(crossing!.start.x, crossing!.start.y - 1, crossing!.start.z));
+    const endBelow = bot.blockAt(new Vec3(crossing!.end.x, crossing!.end.y - 1, crossing!.end.z));
+    expect(startBelow?.name).not.toBe("lava");
+    expect(endBelow?.name).not.toBe("lava");
+    expect(crossing!.end.x).toBeGreaterThanOrEqual(48);
   });
 
   it("L2 clears obstructing cobweb/gravel inside hitbox and L3 escapes sealed raw cave while refusing structural rooms with zero broken blocks", async () => {

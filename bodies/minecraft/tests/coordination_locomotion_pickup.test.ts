@@ -7,7 +7,8 @@ const MC_DATA = minecraftData("1.21.4");
 
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { AttentionController } from "../src/action/attention.js";
-import { advancePathCarrot, moveContinuously } from "../src/action/skills/mobility/locomotion.js";
+import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
+import { advancePathCarrot } from "../src/action/skills/mobility/path_planner.js";
 import { buildDoorAwareMovements, collectNearbyDrops } from "../src/action/skills/primitives/navigation.js";
 import { MINECRAFT_CEREBELLUM_GUIDANCE } from "../src/interface/cerebellum_guidance.js";
 import { buildHandshake } from "../src/interface/handshake.js";

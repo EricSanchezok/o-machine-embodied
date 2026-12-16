@@ -71,6 +71,7 @@ export * from "./action/skills/primitives/traversal_primitives.js";
 export * from "./action/skills/mobility/entrapment.js";
 export * from "./action/skills/mobility/flight.js";
 export * from "./action/skills/mobility/locomotion.js";
+export * from "./action/skills/mobility/path_planner.js";
 export * from "./action/skills/mobility/travel.js";
 export * from "./action/skills/mobility/vehicles.js";
 export * from "./action/skills/combat/combat.js";

@@ -37,6 +37,11 @@ PASSABLE_SUFFIXES = (
     "_rail",
     "_sapling",
     "_tulip",
+    "_roots",
+    "_vines",
+    "_vines_plant",
+    "_fungus",
+    "_sprouts",
 )
 PASSABLE_NAMES = frozenset(
     {
@@ -50,19 +55,78 @@ PASSABLE_NAMES = frozenset(
         "scaffolding",
         "rail",
         "short_grass",
+        "grass",
         "tall_grass",
         "fern",
+        "large_fern",
+        "dead_bush",
+        "bush",
+        "firefly_bush",
+        "leaf_litter",
         "dandelion",
         "poppy",
+        "blue_orchid",
+        "allium",
+        "azure_bluet",
+        "oxeye_daisy",
+        "cornflower",
+        "lily_of_the_valley",
+        "sunflower",
+        "lilac",
+        "rose_bush",
+        "peony",
+        "pink_petals",
+        "torchflower",
+        "pitcher_plant",
+        "wither_rose",
+        "closed_eyeblossom",
+        "open_eyeblossom",
+        "seagrass",
+        "tall_seagrass",
+        "glow_lichen",
+        "sugar_cane",
+        "wheat",
+        "carrots",
+        "potatoes",
+        "beetroots",
+        "red_mushroom",
+        "brown_mushroom",
         "vine",
         "snow",
         "lever",
         "tripwire",
+        "tripwire_hook",
         "string",
+        "cobweb",
     }
 )
-NON_SOLID_UNDERFOOT = frozenset(
-    {"air", "cave_air", "void_air", "water", "lava", "fire", "soul_fire"}
+HAZARD_BLOCKS = frozenset(
+    {
+        "water",
+        "lava",
+        "fire",
+        "soul_fire",
+        "campfire",
+        "soul_campfire",
+        "magma_block",
+        "cactus",
+        "sweet_berry_bush",
+        "powder_snow",
+        "wither_rose",
+    }
+)
+NON_SOLID_UNDERFOOT = (
+    AIR_BLOCKS
+    | HAZARD_BLOCKS
+    | frozenset({"iron_bars", "glass_pane", "chain", "lantern", "soul_lantern"})
+)
+UNSTANDABLE_SUPPORT_SUFFIXES = (
+    "_fence",
+    "_wall",
+    "_fence_gate",
+    "_door",
+    "_trapdoor",
+    "_pane",
 )
 
 
@@ -80,6 +144,8 @@ def is_walkthrough(block: str | None) -> bool:
 
 def is_solid_footing(block: str | None) -> bool:
     if block is None or block in NON_SOLID_UNDERFOOT:
+        return False
+    if block.endswith(UNSTANDABLE_SUPPORT_SUFFIXES):
         return False
     return (
         not is_walkthrough(block) or block.endswith("_carpet") or block == "scaffolding"
@@ -292,6 +358,59 @@ class VolumeGrid:
         if not self.in_bounds(x, y, z) or self._collision is None:
             return None
         return self._shapes[self._collision[self._index(x, y, z)]]
+
+    def is_standable(self, wx: int, wy: int, wz: int) -> bool:
+        """Checks whether a 1.8m player can legally stand in `(wx, wy, wz)` using real
+        exported collision AABBs when present (falling back cleanly to block-name rules)."""
+        if not (
+            self.in_bounds(wx, wy - 1, wz)
+            and self.in_bounds(wx, wy, wz)
+            and self.in_bounds(wx, wy + 1, wz)
+        ):
+            return False
+        below = self.block(wx, wy - 1, wz)
+        feet = self.block(wx, wy, wz)
+        head = self.block(wx, wy + 1, wz)
+        if below is None or feet is None or head is None:
+            return False
+        if (
+            below in NON_SOLID_UNDERFOOT
+            or feet in HAZARD_BLOCKS
+            or head in HAZARD_BLOCKS
+            or below.endswith(UNSTANDABLE_SUPPORT_SUFFIXES)
+        ):
+            return False
+        if self._collision is None:
+            return (
+                is_solid_footing(below)
+                and is_walkthrough(feet)
+                and is_walkthrough(head)
+            )
+        below_boxes = self.collision(wx, wy - 1, wz) or []
+        support_top = max(
+            (
+                b[4]
+                for b in below_boxes
+                if b[0] < 0.8 and b[3] > 0.2 and b[2] < 0.8 and b[5] > 0.2
+            ),
+            default=0.0,
+        )
+        if support_top <= 0.0 or support_top > 1.0:
+            return False
+        stand_h = wy - 1 + support_top
+        for ky, name in ((wy, feet), (wy + 1, head)):
+            if name.endswith(("_door", "_fence_gate")):
+                if name == "iron_door" and str(self.state(wx, ky, wz).get("open")).lower() != "true":
+                    return False
+                continue
+            for b in self.collision(wx, ky, wz) or []:
+                if not (b[0] < 0.8 and b[3] > 0.2 and b[2] < 0.8 and b[5] > 0.2):
+                    continue
+                if ky == wy and b[4] <= 0.125 and b[1] == 0:
+                    stand_h = max(stand_h, wy + b[4])
+                elif ky + b[1] < stand_h + 1.8:
+                    return False
+        return True
 
     def light(self, wx: int, wy: int, wz: int) -> tuple[int | None, int | None] | None:
         """Returns `(sky_light, block_light)` in 0..15, or None if unavailable."""

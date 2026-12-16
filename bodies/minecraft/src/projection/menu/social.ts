@@ -119,8 +119,12 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         target,
       );
     }
-    move("approach", "approach:" + name, "Get within talking distance of " + name, target);
-    move("away", "away:" + name, "Give " + name + " more space", target);
+    if (player.distance_m > 2.6 || Math.abs(player.height_diff) > 1.5) {
+      move("approach", "approach:" + name, "Get within talking distance of " + name, target);
+    }
+    if (player.distance_m < 10.5) {
+      move("away", "away:" + name, "Give " + name + " more space", target);
+    }
     const suppressOffTaskGive =
       (ctx.isActiveBuild || ctx.isActiveGather) &&
       !params.partner &&

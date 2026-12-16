@@ -61,6 +61,7 @@ import {
 } from "./sensors.js";
 import { scanOreVeinsCached, type OreVeinCluster } from "./resources.js";
 import { assessCurrentFooting, type TacticalFootingAssessment } from "./tactical_terrain.js";
+import { resolveStandableTarget } from "./terrain_graph.js";
 import {
   findIncomingProjectiles,
   findNearbyPlayers,
@@ -108,6 +109,8 @@ export interface ConnectedWorldSnapshot {
   blockedCompassDirs?: string[];
   deepOreVeins?: OreVeinCluster[];
   tacticalFooting?: TacticalFootingAssessment | null;
+  /** Present ONLY when `assignmentParams.destination` is loaded and ground-snapped from a mid-air/buried Y. */
+  resolvedDestination?: { pos: Vec3; snappedFromY: number; snapDeltaY: number };
   controls: { walk: boolean; sprint: boolean; sneak: boolean; jumping: boolean; grounded: boolean };
   posture: AvatarPosture;
   serverCrouching: boolean;
@@ -531,6 +534,32 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       : null;
 
   const selfPosture = decodeSelfPosture(bot);
+  const rawDest = input.assignmentParams?.destination as
+    | { x?: number; y?: number; z?: number }
+    | undefined;
+  let resolvedDestination: ConnectedWorldSnapshot["resolvedDestination"];
+  if (
+    rawDest &&
+    typeof rawDest.x === "number" &&
+    typeof rawDest.y === "number" &&
+    typeof rawDest.z === "number" &&
+    Number.isFinite(rawDest.x) &&
+    Number.isFinite(rawDest.y) &&
+    Number.isFinite(rawDest.z)
+  ) {
+    const destVec = new Vec3(rawDest.x, rawDest.y, rawDest.z);
+    const resolved = resolveStandableTarget(bot, position, destVec, {
+      maxVerticalSnap: 12,
+      allowAdjacentSnap: false,
+    });
+    if (resolved.targetLoaded && resolved.snapped && !resolved.isFrontier) {
+      resolvedDestination = {
+        pos: resolved.pos,
+        snappedFromY: rawDest.y,
+        snapDeltaY: resolved.snapDeltaY,
+      };
+    }
+  }
   return {
     connected: true,
     sequence: input.sequence,
@@ -555,6 +584,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     blockedCompassDirs,
     deepOreVeins,
     tacticalFooting,
+    ...(resolvedDestination ? { resolvedDestination } : {}),
     controls: {
       walk: !!bot.controlState?.forward,
       sprint: !!bot.controlState?.sprint,

@@ -13,17 +13,15 @@
  */
 
 import type { Bot } from "mineflayer";
-import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import {
-  HAZARD_BLOCK_NAMES,
-  isHandOpenableDoorLike,
-  isWalkableStandingFootBlock,
-} from "../../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
-import { planMacroTerrainRoute } from "../../../observation/read/terrain_graph.js";
-import { getPathfinderEx, getWeatherState } from "../../../shared/mineflayer_ext.js";
+import {
+  resolveStandableTarget,
+  type ResolvedStandableTarget,
+} from "../../../observation/read/terrain_graph.js";
+import { getWeatherState } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import type { AmbientPresenceController } from "../../ambient.js";
 import { AttentionController } from "../../attention.js";
@@ -37,10 +35,19 @@ import {
 import { normalizeAngle } from "../../kinematics.js";
 import {
   buildDoorAwareMovements,
-  normalizeDoorWaypoints,
   openClosedDoorAlongPath,
 } from "../primitives/navigation.js";
 import { escapeSuffocation } from "./entrapment.js";
+import {
+  advancePathCarrot,
+  clearStep,
+  computePathDeviation,
+  DEFAULT_TOTAL_BUDGET_MS,
+  GoalProgressGuard,
+  Incremental3DPathPlanner,
+  isPathAheadBlocked,
+  LONG_ROUTE_TOTAL_BUDGET_MS,
+} from "./path_planner.js";
 
 export interface MotionControls {
   gait: string;
@@ -53,12 +60,11 @@ export interface MotionControls {
 
 const MOVEMENT_HAZARDS = new Set<string>(HAZARD_BLOCK_NAMES);
 const SPRINT_JUMP_INTERVAL_MS = 850;
-const PATH_REPLAN_BUDGET_MS = 65;
-const PATH_RECOVERY_BUDGET_MS = 140;
-const MACRO_RELAY_MIN_HORIZ_M = 36;
 const PATH_DEVIATION_REPLAN_M = 1.8;
 const PATH_GOAL_SHIFT_REPLAN_M = 1.5;
 const PATH_GOAL_REPLAN_MIN_INTERVAL_MS = 320;
+const FRONTIER_REFRESH_INTERVAL_MS = 500;
+const BLOCKED_REPLAN_RETRY_MS = 250;
 const FOLLOW_SPRINT_ON_M = 9.5;
 const FOLLOW_SPRINT_OFF_M = 4.8;
 const EXPLORE_ROLL_TRIGGER_M = 3.5;
@@ -192,149 +198,6 @@ function canSwimToward(bot: Bot, delta: Vec3): boolean {
   return true;
 }
 
-function clearStep(bot: Bot, delta: Vec3): boolean {
-  const feet = bot.entity.position;
-  // Offset by +0.15 so standing on 0.9375-tall blocks (`farmland`, `dirt_path`, `soul_sand`)
-  // resolves `cell` to the open air/crop space above the block rather than inside the floor block.
-  const standY = Math.floor(feet.y + 0.15);
-  const length = Math.hypot(delta.x, delta.z);
-  if (length < 0.05) return false;
-  for (const distance of [0.45, 1, 1.7]) {
-    const scale = Math.min(length, distance) / length;
-    const cell = new Vec3(
-      Math.floor(feet.x + delta.x * scale),
-      standY,
-      Math.floor(feet.z + delta.z * scale),
-    );
-    const floor = bot.blockAt(cell.offset(0, -1, 0));
-    const body = bot.blockAt(cell);
-    const head = bot.blockAt(cell.offset(0, 1, 0));
-    if (
-      !floor ||
-      !body ||
-      !head ||
-      MOVEMENT_HAZARDS.has(floor.name) ||
-      MOVEMENT_HAZARDS.has(body.name) ||
-      MOVEMENT_HAZARDS.has(head.name)
-    )
-      return false;
-    const bodyWalkable =
-      body.boundingBox === "empty" || isWalkableStandingFootBlock(body.name);
-    if (floor.boundingBox !== "block" || !bodyWalkable || head.boundingBox !== "empty") {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Monotonically advances `pathIndex` past reached or already-overshot A* nodes and picks a smooth
- * pure-pursuit lookahead carrot `2.0–3.2m` ahead along `activePath` so sprinting never overshoots
- * a stale tile center and triggers a 180° emergency brake.
- */
-export function advancePathCarrot(
-  bot: Bot,
-  here: Vec3,
-  activePath: readonly Vec3[],
-  pathIndex: number,
-): { pathIndex: number; carrot: Vec3 | null } {
-  let idx = Math.max(0, pathIndex);
-  while (idx < activePath.length) {
-    const node = activePath[idx]!;
-    const horiz = Math.hypot(node.x - here.x, node.z - here.z);
-    const dy = node.y - here.y;
-    if (horiz < 0.72 && Math.abs(dy) <= 1.1) {
-      idx++;
-      continue;
-    }
-    // If we already passed `node` along the horizontal segment toward `next`, skip monotonically.
-    if (idx + 1 < activePath.length && horiz < 1.45 && Math.abs(dy) <= 1.1) {
-      const next = activePath[idx + 1]!;
-      const segX = next.x - node.x;
-      const segZ = next.z - node.z;
-      const toNodeX = node.x - here.x;
-      const toNodeZ = node.z - here.z;
-      if (segX * toNodeX + segZ * toNodeZ < -0.15) {
-        idx++;
-        continue;
-      }
-    }
-    break;
-  }
-
-  if (idx >= activePath.length) {
-    return { pathIndex: idx, carrot: null };
-  }
-
-  const immediate = activePath[idx]!;
-  // Keep exact step-up node when climbing a ledge so jump triggers at the right edge.
-  if (immediate.y - here.y > 0.35) {
-    return { pathIndex: idx, carrot: immediate };
-  }
-
-  let carrot: Vec3 | null = null;
-  for (let j = idx; j < activePath.length; j++) {
-    const pt = activePath[j]!;
-    const dist = Math.hypot(pt.x - here.x, pt.z - here.z);
-    if (dist > 3.2) break;
-    const dy = pt.y - here.y;
-    if (dy > 0.35 || dy < -0.55) {
-      // Stop lookahead right before a climb or drop so we don't diagonal-cut a ledge.
-      break;
-    }
-    if (clearStep(bot, pt.minus(here))) {
-      carrot = pt;
-      if (dist >= 2.0) {
-        // Keep scanning up to 3.2m for smoother straightaways.
-      }
-    }
-  }
-  return { pathIndex: idx, carrot: carrot ?? immediate };
-}
-
-function isPathAheadBlocked(bot: Bot, activePath: readonly Vec3[], pathIndex: number): boolean {
-  const end = Math.min(activePath.length, pathIndex + 2);
-  for (let i = pathIndex; i < end; i++) {
-    const node = activePath[i]!;
-    // Offset Y by +0.15 so post-processed waypoints on 0.9375-tall blocks (`farmland`, `dirt_path`,
-    // `soul_sand`) inspect the air cell above rather than treating the floor block as an obstacle.
-    const cell = new Vec3(Math.floor(node.x), Math.floor(node.y + 0.15), Math.floor(node.z));
-    const body = bot.blockAt(cell);
-    const head = bot.blockAt(cell.offset(0, 1, 0));
-    const floor = bot.blockAt(cell.offset(0, -1, 0));
-    if (
-      !body ||
-      !head ||
-      MOVEMENT_HAZARDS.has(body.name) ||
-      MOVEMENT_HAZARDS.has(head.name) ||
-      (floor && MOVEMENT_HAZARDS.has(floor.name))
-    ) {
-      return true;
-    }
-    const bodyPassable =
-      body.boundingBox === "empty" ||
-      isHandOpenableDoorLike(body.name) ||
-      isWalkableStandingFootBlock(body.name);
-    const headPassable = head.boundingBox === "empty" || isHandOpenableDoorLike(head.name);
-    if (!bodyPassable || !headPassable) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function computePathDeviation(here: Vec3, activePath: readonly Vec3[], pathIndex: number): number {
-  if (activePath.length === 0 || pathIndex >= activePath.length) return Infinity;
-  const cur = activePath[pathIndex]!;
-  let minDist = Math.hypot(cur.x - here.x, cur.z - here.z);
-  if (pathIndex > 0) {
-    const prev = activePath[pathIndex - 1]!;
-    minDist = Math.min(minDist, Math.hypot(prev.x - here.x, prev.z - here.z));
-  }
-  if (Math.abs(cur.y - here.y) > 1.8) return Infinity;
-  return minDist;
-}
-
 function applyMovementControls(
   bot: Bot,
   step: Vec3 | null,
@@ -426,6 +289,14 @@ export async function moveContinuously(
   let pathIndex = 0;
   let pathGoal: Vec3 | null = null;
   let pathComputedAtMs = 0;
+  let lastBlockedPlanAtMs = 0;
+  const planner = new Incremental3DPathPlanner();
+  const progressGuard = new GoalProgressGuard();
+  let cachedTravelResolution: {
+    rawKey: string;
+    resolved: ResolvedStandableTarget;
+    checkedAtMs: number;
+  } | null = null;
   let sprintCatchUp = false;
   let rollingExploreGoal: Vec3 | null = null;
   let rollingExploreDir: { x: number; z: number } | null = null;
@@ -462,6 +333,9 @@ export async function moveContinuously(
         activePath = [];
         pathIndex = 0;
         pathGoal = null;
+        planner.reset();
+        progressGuard.reset(now);
+        cachedTravelResolution = null;
         rollingExploreGoal = null;
         eqsCommittedSpot = null;
         politeShiftActive = false;
@@ -478,6 +352,7 @@ export async function moveContinuously(
         };
       }
       let effectiveDestinationPos = destination.pos;
+      let travelNavTarget: Vec3 | null = null;
       if (options.continuousExplore && mode === "travel") {
         if (!rollingExploreGoal) {
           rollingExploreGoal = destination.pos.clone();
@@ -501,8 +376,36 @@ export async function moveContinuously(
               here.y,
               rollingExploreGoal.z + rollingExploreDir.z * EXPLORE_ROLL_STEP_M,
             );
+            cachedTravelResolution = null;
           }
           effectiveDestinationPos = rollingExploreGoal;
+        }
+      }
+      if (mode === "travel") {
+        const rawCell = effectiveDestinationPos.floored();
+        const rawKey = `${rawCell.x},${rawCell.y},${rawCell.z}`;
+        const needRefresh =
+          !cachedTravelResolution ||
+          cachedTravelResolution.rawKey !== rawKey ||
+          (cachedTravelResolution.resolved.isFrontier &&
+            (now - cachedTravelResolution.checkedAtMs >= FRONTIER_REFRESH_INTERVAL_MS ||
+              here.distanceTo(cachedTravelResolution.resolved.pos) < 8));
+        if (needRefresh) {
+          cachedTravelResolution = {
+            rawKey,
+            resolved: resolveStandableTarget(bot, here, effectiveDestinationPos, {
+              maxVerticalSnap: 12,
+              allowAdjacentSnap: true,
+              maxFrontierBlocks: 56,
+            }),
+            checkedAtMs: now,
+          };
+        }
+        const resolved = cachedTravelResolution!.resolved;
+        travelNavTarget = resolved.pos;
+        if (resolved.snapped && !resolved.isFrontier) {
+          // Ground-snapped loaded destination replaces mid-air/buried Y for arrival & movement.
+          effectiveDestinationPos = resolved.pos;
         }
       }
       let delta = effectiveDestinationPos.minus(here);
@@ -511,6 +414,7 @@ export async function moveContinuously(
       let ambientCrouchHold = false;
       let allowHoldStep = false;
       let ambientStepActive = false;
+      let courtesyStepActive = false;
 
       if (mode === "surface" && !inWater) {
         return { ok: true, detail: "Left water.", reason: "arrived" };
@@ -639,6 +543,9 @@ export async function moveContinuously(
             settings.ambient?.clearActive();
             settings.attention.clearAmbientTarget();
             delta = eqsCommittedSpot.minus(here);
+            if (horizontal <= comfortMax + 1.5 && Math.abs(destination.pos.y - here.y) <= 2.5) {
+              courtesyStepActive = true;
+            }
           } else if (listeningBeat) {
             settings.ambient?.clearActive();
             settings.attention.clearAmbientTarget();
@@ -654,6 +561,7 @@ export async function moveContinuously(
               settings.ambient?.clearActive();
               settings.attention.clearAmbientTarget();
               delta = eqsCommittedSpot.minus(here);
+              courtesyStepActive = true;
             } else if (
               settings.ambient &&
               ((partnerStoppedSinceMs > 0 && now - partnerStoppedSinceMs >= 3_500) || isRaining)
@@ -751,31 +659,83 @@ export async function moveContinuously(
       }
       const suffocationCheckMs = options.continuousExplore ? 1_600 : 2_000;
       const stallAbortMs = options.continuousExplore ? 2_800 : 4_500;
-      if (ambientStepActive && now - lastProgress > 2_000) {
-        // An ambient Smart Object micro-step got blocked (e.g. porch railing or doorframe):
-        // silently cancel only the ambient step and keep holding/accompanying calmly — never fail
-        // `hold_position` or `follow` with `Route blocked`.
-        settings.ambient?.clearActive();
-        settings.attention.clearAmbientTarget();
-        allowHoldStep = false;
-        ambientStepActive = false;
+      const cancelSoftYieldStep = (): void => {
+        if (ambientStepActive) {
+          settings.ambient?.clearActive();
+          settings.attention.clearAmbientTarget();
+          allowHoldStep = false;
+          ambientStepActive = false;
+        }
+        if (courtesyStepActive) {
+          politeShiftActive = false;
+          eqsCommittedSpot = null;
+          nextEqsAtMs = now + 2_500;
+          courtesyStepActive = false;
+        }
         stepping = false;
         step = null;
         activePath = [];
         pathIndex = 0;
+        pathGoal = null;
+        planner.reset();
+        progressGuard.reset(now);
         if (bot.pathfinder) bot.pathfinder.setGoal(null);
         bot.clearControlStates();
         previous = here.clone();
         lastProgress = now;
-      } else if (now - lastProgress > suffocationCheckMs) {
+      };
+
+      const formatBlockedDetail = (targetPoint: Vec3, suffix: string): string => {
+        const f = here.floored();
+        const t = targetPoint.floored();
+        return `Route blocked from (${f.x},${f.y},${f.z}) toward (${t.x},${t.y},${t.z}) (${suffix}).`;
+      };
+
+      const goalDirectedMode =
+        mode === "travel" || mode === "approach" || mode === "collect" || mode === "exit";
+      if (goalDirectedMode && stepping) {
+        progressGuard.observePosition(
+          here,
+          effectiveDestinationPos,
+          pathIndex,
+          activePath.length,
+          now,
+        );
+      }
+
+      if ((ambientStepActive || courtesyStepActive) && now - lastProgress > 2_000) {
+        // An ambient Smart Object micro-step or EQS courtesy yield got blocked (e.g. porch railing,
+        // stairs, or furniture): silently cancel only the micro-shift and keep holding/following calmly.
+        cancelSoftYieldStep();
+      } else if (now - lastProgress > suffocationCheckMs && !planner.isSearching()) {
         const freed = await escapeSuffocation(bot, { isCancelled: cancelled });
         if (freed.ok) {
           lastProgress = Date.now();
           continue;
         }
       }
-      if (mode !== "hold" && now - lastProgress > stallAbortMs)
-        return { ok: false, detail: "Route blocked. Try another approach.", reason: "route_blocked" };
+      if (mode !== "hold" && !courtesyStepActive && !ambientStepActive) {
+        const loopCheck = goalDirectedMode ? progressGuard.checkBlocked(now) : { blocked: false };
+        if (loopCheck.blocked) {
+          return {
+            ok: false,
+            detail: formatBlockedDetail(
+              effectiveDestinationPos,
+              loopCheck.reason === "ping_pong"
+                ? "no net progress toward destination"
+                : "no walkable 3D path",
+            ),
+            reason: "route_blocked",
+          };
+        }
+        if (now - lastProgress > stallAbortMs) {
+          return {
+            ok: false,
+            detail: formatBlockedDetail(effectiveDestinationPos, "stalled against obstacle"),
+            reason: "route_blocked",
+          };
+        }
+      }
 
       const canRiseDirectly = (() => {
         const aboveHead = bot.blockAt(here.offset(0, 2, 0).floored());
@@ -786,6 +746,7 @@ export async function moveContinuously(
         Boolean(bot.pathfinder) &&
         mode !== "exit" &&
         (mode === "away" ||
+          planner.isSearching() ||
           (inWater && !canSwimToward(bot, delta) && !(delta.y > 0.5 && canRiseDirectly)) ||
           (!inWater &&
             (!clearStep(bot, step!) || now - lastProgress > 1_000 || Math.abs(step!.y) > 1.6)));
@@ -798,20 +759,9 @@ export async function moveContinuously(
         const desiredGoal: Vec3 | null =
           mode === "away"
             ? null
-            : (() => {
-                const end = here.plus(step).floored();
-                // Keep <=36m loaded destinations on true 3D voxel A* so multi-story interiors,
-                // staircases, and doorways are never hijacked by 4-block 2.5D macro heightmap relays.
-                const horizToEnd = Math.hypot(end.x - here.x, end.z - here.z);
-                const useMacroRelay =
-                  mode === "travel" && (horizToEnd > MACRO_RELAY_MIN_HORIZ_M || !bot.blockAt(end));
-                return useMacroRelay
-                  ? planMacroTerrainRoute(bot, here, end, {
-                      hasBoat: false,
-                      allowBridge: false,
-                    }).nextRelay
-                  : end;
-              })();
+            : mode === "travel" && travelNavTarget
+              ? travelNavTarget.floored()
+              : here.plus(step).floored();
 
         const exhausted = activePath.length === 0 || pathIndex >= activePath.length || !carrot;
         const deviated = !exhausted && computePathDeviation(here, activePath, pathIndex) > PATH_DEVIATION_REPLAN_M;
@@ -823,11 +773,15 @@ export async function moveContinuously(
               now - pathComputedAtMs >= PATH_GOAL_REPLAN_MIN_INTERVAL_MS,
           );
         const awayRefresh = mode === "away" && now - pathComputedAtMs >= 500;
-        const shouldReplan =
-          exhausted ||
-          ((deviated || aheadBlocked || goalShifted || awayRefresh) && now - pathComputedAtMs >= 150);
+        const retryCooldownOk = now - lastBlockedPlanAtMs >= BLOCKED_REPLAN_RETRY_MS;
+        const shouldStepPlanner =
+          planner.isSearching() ||
+          (retryCooldownOk &&
+            (exhausted ||
+              ((deviated || aheadBlocked || goalShifted || awayRefresh) &&
+                now - pathComputedAtMs >= 150)));
 
-        if (shouldReplan) {
+        if (shouldStepPlanner) {
           movements ??= buildDoorAwareMovements(bot, mode === "away" ? "urgent" : "cautious", {
             allowOpenClosedDoors: mode !== "away",
             allowDig: false,
@@ -843,39 +797,59 @@ export async function moveContinuously(
               })[0]?.pos ?? null;
           }
           if (plannedGoal) {
-            const replanBudgetMs =
-              exhausted && now - lastProgress > 1_200
-                ? PATH_RECOVERY_BUDGET_MS
-                : PATH_REPLAN_BUDGET_MS;
-            const route = getPathfinderEx(bot)?.getPathTo?.(
-              movements,
-              new pathfinder.goals.GoalNear(plannedGoal.x, plannedGoal.y, plannedGoal.z, 1),
-              replanBudgetMs,
-            );
-            const rawPath = route?.path ?? [];
-            if (rawPath.length > 0) {
-              normalizeDoorWaypoints(bot, rawPath);
-              activePath = rawPath.map((n) => new Vec3(n.x, n.y, n.z));
+            const totalBudgetMs =
+              here.distanceTo(plannedGoal) > 40 || (exhausted && now - lastProgress > 1_200)
+                ? LONG_ROUTE_TOTAL_BUDGET_MS
+                : DEFAULT_TOTAL_BUDGET_MS;
+            const planStep = planner.step(bot, movements, here, plannedGoal, {
+              goalRange: 1,
+              totalBudgetMs,
+              nowMs: now,
+            });
+            if (goalDirectedMode) {
+              progressGuard.recordPlanResult(planStep, here, now);
+            }
+            if (planStep.state === "ready") {
+              activePath = planStep.path;
               pathIndex = 0;
-              pathGoal = plannedGoal.clone();
+              pathGoal = planStep.goal;
               advanced = advancePathCarrot(bot, here, activePath, 0);
               pathIndex = advanced.pathIndex;
               carrot = advanced.carrot;
-            } else if (mode === "away" && !carrot) {
-              carrot = plannedGoal;
+              pathComputedAtMs = now;
+            } else if (planStep.state === "blocked") {
+              lastBlockedPlanAtMs = now;
+              pathComputedAtMs = now;
+              if (ambientStepActive || courtesyStepActive) {
+                cancelSoftYieldStep();
+              } else if (mode === "away" && !carrot) {
+                carrot = plannedGoal;
+              } else if (goalDirectedMode) {
+                const blockedCheck = progressGuard.checkBlocked(now);
+                if (blockedCheck.blocked) {
+                  return {
+                    ok: false,
+                    detail: formatBlockedDetail(effectiveDestinationPos, "no walkable 3D path"),
+                    reason: "route_blocked",
+                  };
+                }
+              }
             }
+          } else {
+            pathComputedAtMs = now;
           }
-          // Retain previous valid `activePath`/`carrot` on single-frame A* timeout instead of braking!
-          pathComputedAtMs = now;
         }
-        if (activePath.length > 0 && mode !== "away") {
+        if (step && activePath.length > 0 && mode !== "away") {
           openClosedDoorAlongPath(bot, activePath, pathIndex, doorCooldownByKey, doorOpenState, now);
         }
-        step = carrot?.minus(here) ?? (mode === "away" && clearStep(bot, step) ? step : null);
+        if (step) {
+          step = carrot?.minus(here) ?? (mode === "away" && clearStep(bot, step) ? step : null);
+        }
       } else if (step) {
         activePath = [];
         pathIndex = 0;
         pathGoal = null;
+        planner.reset();
         step = new Vec3(step.x, 0, step.z);
       }
 

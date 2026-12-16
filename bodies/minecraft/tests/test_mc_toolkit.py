@@ -440,6 +440,53 @@ class FieldChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             mc_toolkit.diff_blueprint_vs_volume(bp, (0, 0, 0), v)
 
+    def test_standability_rejects_fences_walls_and_flowers(self) -> None:
+        # Fences/walls are 1.5 blocks tall and flowers have no collision; neither is valid footing.
+        for non_footing in (
+            "spruce_fence",
+            "cobblestone_wall",
+            "oak_fence_gate",
+            "spruce_door",
+            "oxeye_daisy",
+            "cornflower",
+            "allium",
+            "pink_petals",
+            "large_fern",
+            "lantern",
+        ):
+            self.assertFalse(
+                mc_toolkit.is_solid_footing(non_footing),
+                f"expected is_solid_footing({non_footing!r}) to be False",
+            )
+        for flower in ("oxeye_daisy", "cornflower", "allium", "lily_of_the_valley", "pink_petals"):
+            self.assertTrue(
+                mc_toolkit.is_walkthrough(flower),
+                f"expected is_walkthrough({flower!r}) to be True",
+            )
+        self.assertTrue(mc_toolkit.is_solid_footing("grass_block"))
+        self.assertTrue(mc_toolkit.is_solid_footing("yellow_carpet"))
+
+        raw = _make_sample_volume(
+            (0, 75, 0),
+            (4, 5, 1),
+            {
+                (0, 75, 0): "grass_block",
+                (0, 76, 0): "oxeye_daisy",
+                (1, 75, 0): "grass_block",
+                (1, 76, 0): "spruce_fence",
+                (2, 75, 0): "oak_planks",
+                (2, 76, 0): "yellow_carpet",
+            },
+        )
+        grid = mc_toolkit.load_volume({"ok": True, "data": raw})
+        # Standing IN the oxeye_daisy cell above grass_block is valid; standing ON TOP of it is NOT!
+        self.assertTrue(grid.is_standable(0, 76, 0))
+        self.assertFalse(grid.is_standable(0, 77, 0))
+        # Standing ON TOP of a 1.5-tall spruce_fence is NOT valid!
+        self.assertFalse(grid.is_standable(1, 77, 0))
+        # Standing on yellow_carpet over oak_planks IS valid!
+        self.assertTrue(grid.is_standable(2, 76, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

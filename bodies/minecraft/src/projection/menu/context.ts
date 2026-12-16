@@ -192,7 +192,9 @@ export function createMenuContext(
   const reserve = (params.reserve ?? {}) as Record<string, number>;
   const available = (name: string) => (view.inventoryCounts[name] ?? 0) - (reserve[name] ?? 0);
   const site = params.target as Vec3 | undefined;
-  const destination = (params.destination ?? site) as Vec3 | undefined;
+  const destination = (
+    params.destination ? (view.resolvedDestination?.pos ?? params.destination) : site
+  ) as Vec3 | undefined;
   const atSite = (pos: Vec3) => !site || pos.equals(site);
   const protectedCells = (params.protected ?? []) as Vec3[];
   const mutable = (pos: Vec3) => atSite(pos) && !protectedCells.some((cell) => pos.equals(cell));

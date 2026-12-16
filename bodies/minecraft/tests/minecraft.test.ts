@@ -15,7 +15,7 @@ import {
   computeDoorClearCenter,
   normalizeDoorWaypoints,
 } from "../src/action/skills/primitives/navigation.js";
-import { planMacroTerrainRoute } from "../src/observation/read/terrain_graph.js";
+import { resolveStandableTarget } from "../src/observation/read/terrain_graph.js";
 import { performAuthMeHandshake } from "../src/connection/authme.js";
 import { ProfileStore } from "../src/connection/profiles.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
@@ -1031,15 +1031,18 @@ describe("@omachine/body-minecraft v0.5", () => {
     const a2 = expDampAlpha(0.1, 0.2);
     expect(1 - (1 - a1) * (1 - a1)).toBeCloseTo(a2, 6);
 
-    const route = planMacroTerrainRoute(
-      createFakeBot({ pos: new Vec3(64, 90, -446) }),
+    const unloadedBot = createFakeBot({ pos: new Vec3(64, 90, -446) });
+    (unloadedBot as unknown as { blockAt: () => null }).blockAt = () => null;
+    const resolved = resolveStandableTarget(
+      unloadedBot,
       new Vec3(64, 90, -446),
       new Vec3(-616, 153, -1644),
-      { hasBoat: false, stepSize: 4 },
+      { maxFrontierBlocks: 56 },
     );
-    expect(route.waypoints.length).toBeGreaterThan(0);
-    expect(route.isFinal).toBe(false);
-    expect(route.reachableInLoadedChunks).toBe(false);
+    expect(resolved.isFrontier).toBe(true);
+    expect(resolved.targetLoaded).toBe(false);
+    expect(resolved.pos.distanceTo(new Vec3(64, 90, -446))).toBeGreaterThan(20);
+    expect(resolved.pos.distanceTo(new Vec3(64, 90, -446))).toBeLessThanOrEqual(57);
   });
 
   it("loads design_blueprint geometry from command.blobs without mutating args and rejects conflicts or extra keys", async () => {
