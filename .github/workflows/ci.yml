@@ -24,6 +24,8 @@ jobs:
         run: node scripts/run-gates.mjs
       - name: Validate embodied catalog index
         run: node protocol/validate-catalog.mjs
+      - name: Verify Companion SMP server/client parity and zero-conflict keymap
+        run: python3 bodies/minecraft/docker/companion-smp/scripts/verify-companion-smp.py
 
   sdk-python:
     name: Python SDK & Lint

@@ -63,7 +63,7 @@ All source files under `bodies/minecraft/src/` follow POMDP dataflow boundaries 
 
 Because `@omachine/body-minecraft` is a pure network client, `oms-ext-embodied` can launch and supervise it automatically over `stdio` — **no separate terminal process and no Bearer token needed**:
 
-> Need a full-featured, cloud-agnostic personal survival server (pre-baked thin Docker image with 46 pinned Paper 1.21.4 datapacks & plugins, automated RCON hot backups, and one-command ops)? See [`docker/companion-smp/README.md`](docker/companion-smp/README.md).
+> Need the full **one-click Companion SMP survival server & client showcase** (public GHCR image `ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4` with 59 pinned Paper 1.21.4 addons, 3 first-party O-Machine plugins, zero-touch auto-tuning, and matching zero-conflict Fabric `.mrpack` client pack on GitHub Releases)? See [`docker/companion-smp/README.md`](docker/companion-smp/README.md) and [`client-pack/README.md`](client-pack/README.md).
 
 ```sh
 # 1. (Optional) Start local PaperMC 1.21.4 + AuthMeReloaded survival server

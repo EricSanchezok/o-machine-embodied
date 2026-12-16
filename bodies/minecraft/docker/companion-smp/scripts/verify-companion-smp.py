@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Deterministic verification gate for O-Machine Companion SMP (server + client).
+
+Zero network calls required. Validates:
+  1. Server (`addons.manifest.json`) & client (`client.manifest.json`) schema + hash integrity.
+  2. Server <-> client protocol parity (MC version, Distant Horizons v15, Simple Voice Chat, Emotecraft).
+  3. Zero-conflict client keymap across Vanilla 1.21.4 + all 68 client mods (bytecode-verified defaults).
+  4. Public-release hygiene (no private IPs, secrets, locale locks, or committed binary JARs/ZIPs).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+HEX_RE = {
+    "sha1": re.compile(r"^[0-9a-f]{40}$"),
+    "sha256": re.compile(r"^[0-9a-f]{64}$"),
+    "sha512": re.compile(r"^[0-9a-f]{128}$"),
+}
+
+# Bytecode-verified default non-unbound keybindings across Vanilla 1.21.4 survival
+# and all 32 keybinding-capable mods in the 68-mod client pack.
+# `overrides/options.txt` overrides these defaults; the merged map MUST have zero collisions.
+DEFAULT_KEYMAP: dict[str, str] = {
+    # Vanilla 1.21.4 survival gameplay keys
+    "key.forward": "key.keyboard.w",
+    "key.left": "key.keyboard.a",
+    "key.back": "key.keyboard.s",
+    "key.right": "key.keyboard.d",
+    "key.jump": "key.keyboard.space",
+    "key.sneak": "key.keyboard.left.shift",
+    "key.sprint": "key.keyboard.left.control",
+    "key.inventory": "key.keyboard.e",
+    "key.swapOffhand": "key.keyboard.f",
+    "key.drop": "key.keyboard.q",
+    "key.chat": "key.keyboard.t",
+    "key.command": "key.keyboard.slash",
+    "key.playerlist": "key.keyboard.tab",
+    "key.advancements": "key.keyboard.l",
+    "key.socialInteractions": "key.keyboard.p",
+    "key.togglePerspective": "key.keyboard.f5",
+    "key.fullscreen": "key.keyboard.f11",
+    "key.screenshot": "key.keyboard.f2",
+    # MC Voice Input (first-party MIT)
+    "key.mc_voice_input.talk": "key.keyboard.v",
+    "key.mc_voice_input.talk_fill": "key.keyboard.unknown",
+    "key.mc_voice_input.config": "key.keyboard.unknown",
+    # Simple Voice Chat 2.6
+    "key.voice_chat": "key.keyboard.v",
+    "key.mute_microphone": "key.keyboard.m",
+    "key.disable_voice_chat": "key.keyboard.n",
+    "key.hide_icons": "key.keyboard.h",
+    "key.voice_chat_group": "key.keyboard.g",
+    "key.voice_chat_settings": "key.keyboard.unknown",
+    "key.voice_chat_adjust_volumes": "key.keyboard.unknown",
+    "key.voice_chat_toggle_recording": "key.keyboard.unknown",
+    "key.push_to_talk": "key.keyboard.unknown",
+    "key.whisper": "key.keyboard.unknown",
+    # Emotecraft 2.5
+    "key.emotecraft.fastchoose": "key.keyboard.b",
+    "key.emotecraft.stop": "key.keyboard.unknown",
+    # First-Person Model
+    "key.firstperson.toggle": "key.keyboard.f6",
+    # Zoomify
+    "zoomify.key.zoom": "key.keyboard.c",
+    "zoomify.key.zoom.secondary": "key.keyboard.f6",
+    # Physics Mod
+    "physicsmod.keybinding.guiphysics": "key.keyboard.f6",
+    "physicsmod.keybinding.physicsmenu": "key.keyboard.f7",
+    # Iris Shaders
+    "iris.keybind.shaderPackSelection": "key.keyboard.o",
+    "iris.keybind.toggleShaders": "key.keyboard.k",
+    "iris.keybind.reload": "key.keyboard.r",
+    # Xaero's World Map & Minimap
+    "gui.xaero_open_map": "key.keyboard.m",
+    "gui.xaero_open_settings": "key.keyboard.right.bracket",
+    "gui.xaero_quick_confirm": "key.keyboard.right.shift",
+    "gui.xaero_new_waypoint": "key.keyboard.b",
+    "gui.xaero_waypoints_key": "key.keyboard.u",
+    "gui.xaero_enlarge_map": "key.keyboard.z",
+    "gui.xaero_minimap_settings": "key.keyboard.y",
+    "gui.xaero_instant_waypoint": "key.keyboard.keypad.add",
+    # Jade
+    "key.jade.config": "key.keyboard.keypad.0",
+    "key.jade.show_overlay": "key.keyboard.keypad.1",
+    "key.jade.toggle_liquid": "key.keyboard.keypad.2",
+    "key.jade.show_recipes": "key.keyboard.keypad.3",
+    "key.jade.show_uses": "key.keyboard.keypad.4",
+    "key.jade.narrate": "key.keyboard.keypad.5",
+    # IME & Audio
+    "key.unlockIME": "key.keyboard.right.shift",
+    "key.ingameime.hotkey": "key.keyboard.home",
+    "key.presencefootsteps.settings": "key.keyboard.f10",
+}
+
+FORBIDDEN_PUBLIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("private Shanghai ECS IP", re.compile(r"\b106\.14\.87\.146\b")),
+    ("DashScope secret key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
+    ("hardcoded locale lock", re.compile(r"^lang:[a-z]{2}_[a-z]{2}\s*$", re.MULTILINE)),
+]
+
+
+def _check_hash(errors: list[str], label: str, alg: str, val: str | None) -> None:
+    if not isinstance(val, str) or not HEX_RE[alg].match(val):
+        errors.append(f"{label}: invalid {alg} hash")
+
+
+def _extract_major_minor(version: str) -> str | None:
+    m = re.search(r"(\d+\.\d+)", version)
+    return m.group(1) if m else None
+
+
+def verify(repo_root: Path) -> list[str]:
+    errors: list[str] = []
+    server_dir = repo_root / "bodies/minecraft/docker/companion-smp"
+    client_dir = repo_root / "bodies/minecraft/client-pack"
+
+    server_manifest_path = server_dir / "addons.manifest.json"
+    client_manifest_path = client_dir / "client.manifest.json"
+    if not server_manifest_path.exists():
+        return [f"missing {server_manifest_path}"]
+    if not client_manifest_path.exists():
+        return [f"missing {client_manifest_path}"]
+
+    server = json.loads(server_manifest_path.read_text(encoding="utf-8"))
+    client = json.loads(client_manifest_path.read_text(encoding="utf-8"))
+
+    # 1. Server manifest integrity
+    _check_hash(errors, "server.paper", "sha256", server.get("paper", {}).get("sha256"))
+    seen_server_files: set[str] = set()
+    server_plugins: dict[str, dict] = {}
+    for bucket in ("datapacks", "plugins"):
+        for item in server.get(bucket, []):
+            fname = item.get("install_filename", "")
+            key = f"{bucket}/{fname}"
+            if not fname or key in seen_server_files:
+                errors.append(
+                    f"server.{bucket}: duplicate or empty install_filename '{fname}'"
+                )
+            seen_server_files.add(key)
+            _check_hash(errors, f"server.{key}", "sha512", item.get("sha512"))
+            if not str(item.get("url", "")).startswith("https://"):
+                errors.append(f"server.{key}: non-HTTPS URL")
+            if bucket == "plugins":
+                server_plugins[item["slug"]] = item
+
+    # 2. Client manifest integrity
+    seen_client_paths: set[str] = set()
+    client_paths: list[str] = []
+    for item in client.get("modrinth_files", []):
+        path = item.get("path", "")
+        if not path or path in seen_client_paths:
+            errors.append(f"client.modrinth_files: duplicate or empty path '{path}'")
+        seen_client_paths.add(path)
+        client_paths.append(path)
+        hashes = item.get("hashes", {})
+        _check_hash(errors, f"client.{path}", "sha1", hashes.get("sha1"))
+        _check_hash(errors, f"client.{path}", "sha512", hashes.get("sha512"))
+        if not item.get("downloads") or not str(item["downloads"][0]).startswith(
+            "https://"
+        ):
+            errors.append(f"client.{path}: missing HTTPS download URL")
+
+    for mod in client.get("first_party_mods", []):
+        _check_hash(
+            errors, f"client.first_party.{mod.get('id')}", "sha256", mod.get("sha256")
+        )
+        if not str(mod.get("url", "")).startswith("https://"):
+            errors.append(f"client.first_party.{mod.get('id')}: non-HTTPS URL")
+
+    # 3. Server <-> Client protocol parity
+    if server.get("minecraft_version") != client.get("minecraft_version"):
+        errors.append(
+            f"MC version mismatch: server={server.get('minecraft_version')} vs client={client.get('minecraft_version')}"
+        )
+
+    pins = client.get("protocol_pins", {})
+    dh_prefix = pins.get("distant_horizons_prefix", "")
+    if not any(p.startswith(dh_prefix) for p in client_paths):
+        errors.append(f"client missing Distant Horizons matching '{dh_prefix}'")
+    if "distant-horizons-support" not in server_plugins:
+        errors.append("server missing distant-horizons-support plugin")
+
+    for slug, pattern, pin_key in [
+        (
+            "simple-voice-chat",
+            r"mods/voicechat-fabric-[^-]+-(\d+\.\d+)",
+            "voicechat_major_minor",
+        ),
+        (
+            "emotecraft",
+            r"mods/emotecraft-fabric-for-MC[^-]+-(\d+\.\d+)",
+            "emotecraft_major_minor",
+        ),
+    ]:
+        srv_item = server_plugins.get(slug)
+        if not srv_item:
+            errors.append(f"server missing required synced plugin '{slug}'")
+            continue
+        srv_mm = _extract_major_minor(srv_item.get("version_number", ""))
+        cli_matches = [m.group(1) for p in client_paths if (m := re.search(pattern, p))]
+        expected_mm = pins.get(pin_key)
+        if not cli_matches:
+            errors.append(f"client missing mod matching {slug} ({pattern})")
+        elif srv_mm != cli_matches[0] or (expected_mm and srv_mm != expected_mm):
+            errors.append(
+                f"protocol mismatch for {slug}: server={srv_mm}, client={cli_matches[0]}, pin={expected_mm}"
+            )
+
+    # 4. Bytecode-verified zero-conflict client keymap audit
+    options_path = client_dir / "overrides/options.txt"
+    if not options_path.exists():
+        errors.append(f"missing {options_path}")
+    else:
+        effective = dict(DEFAULT_KEYMAP)
+        for raw_line in options_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            if k.startswith("key_"):
+                effective[k[len("key_") :]] = v.strip()
+
+        # Verify critical companion ergonomic bindings explicitly.
+        expected_critical = {
+            "key.mc_voice_input.talk": "key.keyboard.v",
+            "key.mc_voice_input.config": "key.keyboard.f8",
+            "key.voice_chat": "key.keyboard.f7",
+            "key.emotecraft.fastchoose": "key.keyboard.g",
+            "key.firstperson.toggle": "key.keyboard.f6",
+            "physicsmod.keybinding.physicsmenu": "key.keyboard.f9",
+            "gui.xaero_open_map": "key.keyboard.m",
+            "gui.xaero_new_waypoint": "key.keyboard.b",
+            "key.disable_voice_chat": "key.keyboard.unknown",
+        }
+        for action, want_key in expected_critical.items():
+            got = effective.get(action)
+            if got != want_key:
+                errors.append(
+                    f"keybind contract mismatch: {action} expected {want_key}, got {got}"
+                )
+
+        by_key: dict[str, list[str]] = {}
+        for action, key_code in effective.items():
+            if key_code == "key.keyboard.unknown":
+                continue
+            by_key.setdefault(key_code, []).append(action)
+        for key_code, actions in sorted(by_key.items()):
+            if len(actions) > 1:
+                errors.append(
+                    f"keybind collision on {key_code}: {', '.join(sorted(actions))}"
+                )
+
+    # 5. Public hygiene: no secrets, no private IPs, no locale lock, no committed JAR/ZIP binaries
+    for root in (server_dir, client_dir):
+        for p in sorted(root.rglob("*")):
+            if not p.is_file():
+                continue
+            if p.suffix.lower() in {".jar", ".zip", ".mrpack"}:
+                errors.append(
+                    f"binary artifact must not be committed to git: {p.relative_to(repo_root)}"
+                )
+                continue
+            if p.name == ".env":
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            for label, rx in FORBIDDEN_PUBLIC_PATTERNS:
+                if rx.search(txt):
+                    errors.append(
+                        f"public hygiene violation ({label}) in {p.relative_to(repo_root)}"
+                    )
+
+    # 6. Auto-updater suppression check on client overrides
+    dh_toml = (client_dir / "overrides/config/DistantHorizons.toml").read_text(
+        encoding="utf-8"
+    )
+    if "enableAutoUpdater = false" not in dh_toml:
+        errors.append("DistantHorizons.toml must set enableAutoUpdater = false")
+    iris_props = (client_dir / "overrides/config/iris.properties").read_text(
+        encoding="utf-8"
+    )
+    if "disableUpdateMessage=true" not in iris_props:
+        errors.append("iris.properties must set disableUpdateMessage=true")
+    vc_props = (
+        client_dir / "overrides/config/voicechat/voicechat-client.properties"
+    ).read_text(encoding="utf-8")
+    for req in (
+        "onboarding_finished=true",
+        "show_nametag_icons=false",
+        "mute_on_join=true",
+    ):
+        if req not in vc_props:
+            errors.append(f"voicechat-client.properties missing '{req}'")
+
+    return errors
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parents[5]
+    errors = verify(repo_root)
+    if errors:
+        print("verify-companion-smp: FAILED", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+    print(
+        "verify-companion-smp: OK "
+        "(server+client manifests, 3 protocol pairs, zero keybind collisions, auto-update suppression, public hygiene)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

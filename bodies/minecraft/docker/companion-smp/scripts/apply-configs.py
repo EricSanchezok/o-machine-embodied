@@ -13,6 +13,16 @@ import re
 import shutil
 from pathlib import Path
 
+_CHANGED_COUNT = 0
+
+
+def _write_changed(path: Path, content: str, *, backup: bool = True) -> None:
+    global _CHANGED_COUNT
+    if backup and path.exists():
+        _backup_once(path)
+    path.write_text(content, encoding="utf-8")
+    _CHANGED_COUNT += 1
+
 
 def _backup_once(path: Path) -> None:
     backup = path.with_suffix(path.suffix + ".omachine.bak")
@@ -94,8 +104,7 @@ def _patch_authme(
                 flags=re.MULTILINE,
             )
             if mupdated != mtext:
-                _backup_once(msg_file)
-                msg_file.write_text(mupdated, encoding="utf-8")
+                _write_changed(msg_file, mupdated)
                 msg_changed = True
 
     mode_note = (
@@ -109,8 +118,7 @@ def _patch_authme(
             f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, sessions=true{mode_note})"
         )
     if updated != text:
-        _backup_once(cfg)
-        cfg.write_text(updated, encoding="utf-8")
+        _write_changed(cfg, updated)
     return (
         f"AuthMe: tuned maxRegPerIp={max_reg_per_ip}, "
         f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, minPasswordLength=8, sessions=true{mode_note}"
@@ -136,8 +144,7 @@ def _patch_bluemap(plugins_dir: Path, render_threads: int) -> str:
     )
     if updated == text:
         return f"BlueMap: already accept-download=true, render-thread-count={render_threads}"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return f"BlueMap: enabled accept-download=true and render-thread-count={render_threads}"
 
 
@@ -160,8 +167,7 @@ def _patch_excellent_enchants(plugins_dir: Path) -> str:
                 flags=re.MULTILINE,
             )
             if updated != text:
-                _backup_once(cfg)
-                cfg.write_text(updated, encoding="utf-8")
+                _write_changed(cfg, updated)
                 changed.append("config.yml (Disabled.List += veinminer)")
 
     for target in ("veinminer", "treecapitator", "tree_feller", "timber"):
@@ -175,7 +181,7 @@ def _patch_excellent_enchants(plugins_dir: Path) -> str:
             )
             if updated != text:
                 # Avoid leaving .omachine.bak inside enchants/ where plugin scanners may inspect it.
-                yml.write_text(updated, encoding="utf-8")
+                _write_changed(yml, updated, backup=False)
                 changed.append(yml.name)
 
     if changed:
@@ -219,8 +225,7 @@ def _patch_levelled_mobs(plugins_dir: Path) -> str:
     )
     if updated == text:
         return "LevelledMobs: v4 rules already tuned (challenge-bronze, NOT_NAMETAGGED, NOT_TAMED)"
-    _backup_once(rules)
-    rules.write_text(updated, encoding="utf-8")
+    _write_changed(rules, updated)
     return "LevelledMobs: set v4 default-rule challenge-bronze + NOT_NAMETAGGED + NOT_TAMED"
 
 
@@ -239,8 +244,7 @@ def _patch_essentials_waystones_only(plugins_dir: Path) -> str:
         text,
         count=1,
     )
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "EssentialsX: disabled /sethome & /home (kept /tpa, /back, /spawn for Waystones travel)"
 
 
@@ -283,8 +287,7 @@ def _patch_dh_support(plugins_dir: Path, scheduler_threads: int) -> str:
             "DHSupport: already tuned "
             f"(generate_new_chunks=false, scheduler_threads={scheduler_threads}, scan_to_sea_level=true, nether_rd=96)"
         )
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return (
         "DHSupport: set generate_new_chunks=false, "
         f"scheduler_threads={scheduler_threads}, scan_to_sea_level=true, nether_rd=96"
@@ -304,8 +307,7 @@ def _patch_axgraves(plugins_dir: Path) -> str:
     )
     if updated == text:
         return "AxGraves: already despawn-time-seconds=-1 (never despawn)"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "AxGraves: set despawn-time-seconds=-1 (gravestones persist until claimed)"
 
 
@@ -333,8 +335,7 @@ def _patch_essentials_protect(plugins_dir: Path) -> str:
         )
     if updated == text:
         return "EssentialsProtect: anti-grief rules already active"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return (
         "EssentialsProtect: disabled creeper/enderman/ghast/dragon block grief & fire spread "
         "(villagers/piglins/TNT intact)"
@@ -360,8 +361,7 @@ def _patch_chunky(plugins_dir: Path) -> str:
     )
     if updated == text:
         return "Chunky: already continue-on-restart=true, update-interval=15"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "Chunky: set continue-on-restart=true and update-interval=15"
 
 
@@ -383,8 +383,7 @@ def _patch_paper_runtime(data_dir: Path) -> str:
             flags=re.MULTILINE,
         )
         if updated != text:
-            _backup_once(pg)
-            pg.write_text(updated, encoding="utf-8")
+            _write_changed(pg, updated)
             changes.append("paper-global.yml (worker=2, io=2)")
 
     pw = data_dir / "config" / "paper-world-defaults.yml"
@@ -415,8 +414,7 @@ def _patch_paper_runtime(data_dir: Path) -> str:
             flags=re.MULTILINE,
         )
         if updated != text:
-            _backup_once(pw)
-            pw.write_text(updated, encoding="utf-8")
+            _write_changed(pw, updated)
             changes.append("paper-world-defaults.yml (smooth autosave/elytra/redstone)")
 
     if changes:
@@ -427,7 +425,9 @@ def _patch_paper_runtime(data_dir: Path) -> str:
 def _patch_voicechat(plugins_dir: Path) -> str:
     cfg = plugins_dir / "voicechat" / "voicechat-server.properties"
     if not cfg.exists():
-        return "SimpleVoiceChat: voicechat-server.properties not generated yet (skipped)"
+        return (
+            "SimpleVoiceChat: voicechat-server.properties not generated yet (skipped)"
+        )
     text = cfg.read_text(encoding="utf-8")
     updated = text
     replacements = [
@@ -440,8 +440,7 @@ def _patch_voicechat(plugins_dir: Path) -> str:
         updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
     if updated == text:
         return "SimpleVoiceChat: already tuned (port=24454, max_voice_distance=48.0, codec=VOIP)"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "SimpleVoiceChat: tuned port=24454, max_voice_distance=48.0, codec=VOIP, allow_recording=true"
 
 
@@ -466,7 +465,9 @@ def _patch_carryonpaper(plugins_dir: Path) -> str:
 
     for line in lines:
         stripped = line.strip()
-        is_top_level = bool(line) and not line[0].isspace() and not stripped.startswith("#")
+        is_top_level = (
+            bool(line) and not line[0].isspace() and not stripped.startswith("#")
+        )
 
         if in_blocks_whitelist:
             if re.match(r"^[ \t]+-\s+\S+", line):
@@ -506,10 +507,9 @@ def _patch_carryonpaper(plugins_dir: Path) -> str:
                 in_entities_blacklist = True
                 seen_entities_bl = set()
                 continue
-        elif section == "update-checker":
-            if re.match(r"^[ \t]+enabled:\s*", line):
-                out.append("  enabled: false\n")
-                continue
+        elif section == "update-checker" and re.match(r"^[ \t]+enabled:\s*", line):
+            out.append("  enabled: false\n")
+            continue
 
         out.append(line)
 
@@ -519,8 +519,7 @@ def _patch_carryonpaper(plugins_dir: Path) -> str:
     updated = "".join(out)
     if updated == text:
         return "CarryOnPaper: already tuned (animals-only, zero slowness, villagers/armor_stands excluded)"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "CarryOnPaper: tuned animals-only (blocks.whitelist=[]), zero slowness, excluded VILLAGER/WANDERING_TRADER/ARMOR_STAND"
 
 
@@ -547,8 +546,7 @@ def _patch_cdisc(plugins_dir: Path) -> str:
         flags=re.MULTILINE,
     )
     if updated != text:
-        _backup_once(cfg)
-        cfg.write_text(updated, encoding="utf-8")
+        _write_changed(cfg, updated)
         changes.append("config.yml (simplevoicechat, distance=48.0)")
     if sources.exists():
         stext = sources.read_text(encoding="utf-8")
@@ -560,8 +558,7 @@ def _patch_cdisc(plugins_dir: Path) -> str:
             flags=re.MULTILINE,
         )
         if supdated != stext:
-            _backup_once(sources)
-            sources.write_text(supdated, encoding="utf-8")
+            _write_changed(sources, supdated)
             changes.append("sources.yml (http=true)")
     if changes:
         return f"CDisc: tuned {', '.join(changes)}"
@@ -584,8 +581,7 @@ def _patch_realistic_seasons(plugins_dir: Path) -> str:
         updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
     if updated == text:
         return "RealisticSeasons: already tuned (10d seasons, gentle temp -25..45C, winterCrop=0.65)"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "RealisticSeasons: tuned seasonDuration=10, gentle extreme thresholds (-25..45C), winterGrowthMultiplier=0.65"
 
 
@@ -606,15 +602,25 @@ def _patch_sleeper(plugins_dir: Path) -> str:
         updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
     if updated == text:
         return "Sleeper: already tuned (smooth animation, actionbar, GSit+AFK aware)"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "Sleeper: tuned UseAnimation=true, ActionbarMessages=true, GSitPoseToSleep=true, IgnoreAFKPlayers=true"
 
 
 def _patch_commands_yml(data_dir: Path) -> str:
     cfg = data_dir / "commands.yml"
     if not cfg.exists():
-        return "Paper commands.yml: not generated yet (skipped)"
+        _write_changed(
+            cfg,
+            "command-block-overrides: []\n"
+            "ignore-vanilla-permissions: false\n"
+            "aliases:\n"
+            "  co:\n"
+            "  - coreprotect:co $1-\n"
+            "  icanhasbukkit:\n"
+            "  - version $1-\n",
+            backup=False,
+        )
+        return "Paper commands.yml: created with /co -> coreprotect:co $1-"
     text = cfg.read_text(encoding="utf-8")
     if re.search(r"^\s*co:\s*\n\s*-\s*coreprotect:co\b", text, re.MULTILINE):
         return "Paper commands.yml: /co already pinned to coreprotect:co"
@@ -627,9 +633,113 @@ def _patch_commands_yml(data_dir: Path) -> str:
     )
     if updated == text:
         return "Paper commands.yml: aliases block not found (skipped)"
-    _backup_once(cfg)
-    cfg.write_text(updated, encoding="utf-8")
+    _write_changed(cfg, updated)
     return "Paper commands.yml: pinned /co -> coreprotect:co $1- (prevents CarryOnPaper alias collision)"
+
+
+def _patch_disable_update_checks(plugins_dir: Path) -> str:
+    """Disable noisy runtime update checkers across all pinned plugins."""
+    simple_rules: list[tuple[str, str, str]] = [
+        (
+            "ArmorStandEditor/config.yml",
+            r"^(\s*runTheUpdateChecker:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "AuraSkills/config.yml",
+            r"^(\s*check_for_updates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "AuthMe/config.yml",
+            r"^(\s*checkForUpdates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "BreweryX/config.yml",
+            r"^(\s*resolveUpdatesFrom:\s*)(?!None\b)\S+(\s*)$",
+            r"\g<1>None\g<2>",
+        ),
+        (
+            "ClickVillagers/config.yml",
+            r"^(\s*check_updates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "CoreProtect/config.yml",
+            r"^(\s*check-updates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "Essentials/config.yml",
+            r"^(\s*update-check:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "GSit/config.yml",
+            r"^(\s*check-for-update:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        ("ImageFrame/config.yml", r"^(\s*Updater:\s*)true(\s*)$", r"\g<1>false\g<2>"),
+        (
+            "MineChess/config.yml",
+            r"^(\s*update_notify:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "packetevents/config.yml",
+            r"^(\s*check-for-updates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+        (
+            "PacketEvents/config.yml",
+            r"^(\s*check-for-updates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
+    ]
+    changed: list[str] = []
+    for rel, pattern, repl in simple_rules:
+        cfg = plugins_dir / rel
+        if not cfg.exists():
+            continue
+        text = cfg.read_text(encoding="utf-8")
+        updated = re.sub(pattern, repl, text, count=1, flags=re.MULTILINE)
+        if updated != text:
+            _write_changed(cfg, updated)
+            changed.append(cfg.parent.name)
+
+    # Section-scoped update-notifier / update-checker blocks (linear O(n), zero backtracking).
+    section_rules: list[tuple[str, str, tuple[str, ...]]] = [
+        ("AxGraves/config.yml", "update-notifier", ("enabled", "on-join")),
+        ("CDisc/config.yml", "update-checker", ("enabled", "notify-ops")),
+    ]
+    for rel, sec_name, keys in section_rules:
+        cfg = plugins_dir / rel
+        if not cfg.exists():
+            continue
+        text = cfg.read_text(encoding="utf-8")
+        lines = text.splitlines(keepends=True)
+        in_sec = False
+        out: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if line and not line[0].isspace() and not stripped.startswith("#"):
+                in_sec = stripped.rstrip(":") == sec_name
+            elif in_sec:
+                for key in keys:
+                    if re.match(rf"^[ \t]+{re.escape(key)}:\s*true\s*$", line):
+                        indent = line[: len(line) - len(line.lstrip())]
+                        line = f"{indent}{key}: false\n"
+                        break
+            out.append(line)
+        updated = "".join(out)
+        if updated != text:
+            _write_changed(cfg, updated)
+            changed.append(cfg.parent.name)
+
+    if changed:
+        return f"UpdateCheckers: disabled in {', '.join(sorted(set(changed)))}"
+    return "UpdateCheckers: all plugin update checkers already disabled"
 
 
 def main() -> int:
@@ -656,14 +766,18 @@ def main() -> int:
         action="store_true",
         help="Disable EssentialsX /sethome & /home so teleportation uses physical TeaWaystones",
     )
+    parser.add_argument(
+        "--exit-code-on-change",
+        action="store_true",
+        help="Exit with code 10 when one or more configuration files were modified (0 when unchanged)",
+    )
     args = parser.parse_args()
 
+    global _CHANGED_COUNT
+    _CHANGED_COUNT = 0
+
     plugins_dir = args.data_dir / "plugins"
-    if not plugins_dir.exists():
-        print(
-            f"[apply-configs] {plugins_dir} does not exist yet; boot the server once first."
-        )
-        return 1
+    plugins_dir.mkdir(parents=True, exist_ok=True)
 
     results = [
         _patch_authme(
@@ -684,15 +798,18 @@ def main() -> int:
         _patch_cdisc(plugins_dir),
         _patch_realistic_seasons(plugins_dir),
         _patch_sleeper(plugins_dir),
+        _patch_disable_update_checks(plugins_dir),
         _patch_commands_yml(args.data_dir),
         _patch_paper_runtime(args.data_dir),
     ]
     if args.waystones_only:
         results.append(_patch_essentials_waystones_only(plugins_dir))
 
-    print("[apply-configs] summary:")
+    print(f"[apply-configs] summary (modified_files={_CHANGED_COUNT}):")
     for line in results:
         print(f"  - {line}")
+    if args.exit_code_on_change and _CHANGED_COUNT > 0:
+        return 10
     return 0
 
 

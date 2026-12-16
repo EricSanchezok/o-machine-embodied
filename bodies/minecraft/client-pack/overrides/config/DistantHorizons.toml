@@ -1,0 +1,25 @@
+# Pre-configured for O-Machine Companion SMP (DHSupport 0.14.0 Protocol v15)
+# Balanced 128-chunk LOD radius + MEDIUM quality for smooth frame rates across laptops
+# and desktop GPUs; high-end GPU users can raise to 256 / HIGH in-game.
+[client.advanced.graphics.quality]
+lodChunkRenderDistanceRadius = 128
+horizontalQuality = "MEDIUM"
+verticalQuality = "MEDIUM"
+increaseQualityWhenZoomedIn = true
+
+[client.advanced.graphics.genericRendering]
+# Disable DH blocky clouds so Iris shader volumetric clouds render cleanly
+enableCloudRendering = false
+
+[client.advanced.graphics.fog]
+# Let Iris shaders render smooth atmospheric horizon fog
+enableDhFog = false
+
+[client.advanced.autoUpdater]
+# Keep DH locked to 3.2.0-b (Protocol v15) to match server DHSupport 0.14.0
+enableAutoUpdater = false
+enableSilentUpdates = false
+
+[common.worldGenerator]
+# Must stay true so DH streams pre-generated LODs from the server plugin
+enableDistantGeneration = true

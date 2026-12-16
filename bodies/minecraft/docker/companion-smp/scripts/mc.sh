@@ -17,7 +17,7 @@ if [[ -f ".env" ]]; then
   set +a
 fi
 
-IMAGE_TAG="${MC_IMAGE:-omachine-mc-companion-smp:1.21.4}"
+IMAGE_TAG="${MC_IMAGE:-ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4}"
 CONTAINER="${MC_CONTAINER_NAME:-omachine-mc-smp}"
 BACKUP_CONTAINER="${MC_BACKUP_CONTAINER_NAME:-omachine-mc-smp-backups}"
 DATA_DIR="${MC_DATA_DIR:-./data}"
@@ -47,7 +47,9 @@ Build & Distribution:
   export-image [file.tar.gz]  Export the built image as a single portable .tar.gz archive
 
 Lifecycle:
-  up                          Start Minecraft server + RCON hot-backup sidecar
+  pull                        Pull the latest public Companion SMP image from GHCR
+  up                          Start Minecraft server + RCON hot-backup sidecar (auto-tunes on first boot)
+  upgrade                     Pull latest image and recreate container cleanly (preserves world & custom plugins)
   down                        Stop containers cleanly (keeps ./data and ./backups intact)
   restart                     Restart the Minecraft server container
   logs                        Tail live server logs (Ctrl-C to exit)
@@ -99,11 +101,23 @@ case "${cmd}" in
     echo "[mc] on the target server run: gunzip -c $(basename "${out_file}") | docker load"
     ;;
 
+  pull)
+    docker compose pull minecraft
+    ;;
+
   up)
     require_env
     mkdir -p "${DATA_DIR}" "${MC_BACKUP_DIR:-./backups}"
-    docker compose up -d --no-build
-    echo "[mc] stack started. Run './scripts/mc.sh logs' to watch startup, then './scripts/mc.sh init' on first boot."
+    docker compose up -d
+    echo "[mc] stack started. First boot auto-hydrates /data/.omachine-cache and applies conflict-free configs & LuckPerms."
+    echo "[mc] watch startup via './scripts/mc.sh logs'."
+    ;;
+
+  upgrade)
+    require_env
+    docker compose pull minecraft
+    docker compose up -d minecraft
+    echo "[mc] upgraded to latest ${IMAGE_TAG}. Watch startup via './scripts/mc.sh logs'."
     ;;
 
   down)

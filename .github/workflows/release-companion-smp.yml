@@ -1,0 +1,159 @@
+name: Release Companion SMP (Server GHCR + Client .mrpack)
+
+# Publishes the single-track O-Machine Companion SMP release artifacts on `smp-v*` tags
+# (or manual `workflow_dispatch`):
+#   1. Multi-arch (`linux/amd64`, `linux/arm64`) public light server image to GHCR:
+#      `ghcr.io/<owner>/omachine-mc-companion-smp:1.21.4`, `:v<X.Y.Z>`, `:latest`
+#   2. Verified Fabric 1.21.4 client pack `.mrpack` (plus optional upgrade patch `.zip`
+#      and `SHA256SUMS.txt`) attached directly to the GitHub Release.
+
+on:
+  push:
+    tags:
+      - 'smp-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. smp-v2.2.0)'
+        required: true
+        type: string
+      previous_manifest_ref:
+        description: 'Optional git ref of previous release to also emit a thin client upgrade patch .zip (e.g. smp-v2.2.0)'
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify Manifests, Keybinds & First-Party Paper Plugins
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      pack_version: ${{ steps.meta.outputs.pack_version }}
+      mc_version: ${{ steps.meta.outputs.mc_version }}
+      image_name: ${{ steps.meta.outputs.image_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          PACK_VER="$(python3 -c 'import json; print(json.load(open("bodies/minecraft/client-pack/client.manifest.json"))["pack_version"])')"
+          MC_VER="$(python3 -c 'import json; print(json.load(open("bodies/minecraft/client-pack/client.manifest.json"))["minecraft_version"])')"
+          OWNER_LOWER="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "pack_version=${PACK_VER}" >> "$GITHUB_OUTPUT"
+          echo "mc_version=${MC_VER}" >> "$GITHUB_OUTPUT"
+          echo "image_name=ghcr.io/${OWNER_LOWER}/omachine-mc-companion-smp" >> "$GITHUB_OUTPUT"
+      - name: Lint Python scripts (ruff)
+        run: uvx ruff check sdks bodies cerebellums && uvx ruff format --check sdks bodies cerebellums
+      - name: Verify server/client parity, zero keybind collisions & public hygiene
+        run: python3 bodies/minecraft/docker/companion-smp/scripts/verify-companion-smp.py
+
+  publish-server-image:
+    name: Publish Multi-Arch Light Server Image (GHCR)
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch Companion SMP light image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: bodies/minecraft/docker/companion-smp/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ needs.verify.outputs.image_name }}:${{ needs.verify.outputs.mc_version }}
+            ${{ needs.verify.outputs.image_name }}:v${{ needs.verify.outputs.pack_version }}
+            ${{ needs.verify.outputs.image_name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-client-release:
+    name: Build Client .mrpack & Publish GitHub Release
+    needs: [verify, publish-server-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build verified client .mrpack (and optional diff upgrade patch)
+        run: |
+          mkdir -p dist-release
+          DIFF_ARGS=()
+          PREV_REF="${{ inputs.previous_manifest_ref }}"
+          if [[ -z "${PREV_REF}" ]]; then
+            # Auto-detect the immediately preceding smp-v* tag if one exists with client.manifest.json.
+            CURR_TAG="${{ needs.verify.outputs.release_tag }}"
+            PREV_TAG="$(git tag --list 'smp-v*' --sort=-v:refname | grep -Fxv "${CURR_TAG}" | head -n 1 || true)"
+            if [[ -n "${PREV_TAG}" ]] && git cat-file -e "${PREV_TAG}:bodies/minecraft/client-pack/client.manifest.json" 2>/dev/null; then
+              PREV_REF="${PREV_TAG}"
+            fi
+          fi
+          if [[ -n "${PREV_REF}" ]]; then
+            git show "${PREV_REF}:bodies/minecraft/client-pack/client.manifest.json" > /tmp/prev-client.manifest.json
+            DIFF_ARGS=(--diff-from /tmp/prev-client.manifest.json)
+          fi
+          python3 bodies/minecraft/client-pack/scripts/build-pack.py \
+            --output dist-release \
+            --version "${{ needs.verify.outputs.pack_version }}" \
+            "${DIFF_ARGS[@]}"
+          ls -lh dist-release/
+      - name: Generate Release Notes
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          # O-Machine Companion SMP ${{ needs.verify.outputs.mc_version }} — v${{ needs.verify.outputs.pack_version }}
+
+          Single-track, one-click reproducible Minecraft **${{ needs.verify.outputs.mc_version }}** server + Fabric client pack for [O-Machine Embodied](https://github.com/EricSanchezok/o-machine-embodied).
+
+          ## 1. One-Click Public Server Image (GHCR)
+
+          \`\`\`sh
+          docker pull ${{ needs.verify.outputs.image_name }}:${{ needs.verify.outputs.mc_version }}
+          \`\`\`
+
+          - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 3 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`).
+          - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 22 datapacks + 34 plugins into \`/data/.omachine-cache\` on first boot (subsequent restarts hit cache in \`<0.2 s\` with zero network I/O).
+          - Zero-touch auto-tuning applies conflict-free plugin configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
+          - Full quickstart: [\`bodies/minecraft/docker/companion-smp/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/docker/companion-smp/README.md)
+
+          ## 2. One-Click Client Modpack (\`.mrpack\`)
+
+          Download \`OMachine-Companion-SMP-${{ needs.verify.outputs.mc_version }}-v${{ needs.verify.outputs.pack_version }}.mrpack\` below and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2**.
+
+          - **Zero keybind conflicts** (bytecode-verified across Vanilla + all 68 mods):
+            - **\`V\`** *(hold)*: Push-to-talk directly into chat (\`MC Voice Input\`) · **\`F8\`**: Voice Input config (API key / ASR model)
+            - **\`F7\`**: Simple Voice Chat menu & volume mixer (Emily / CDisc / players)
+            - **\`G\`**: Emotecraft 3D emote wheel · **\`F6\`**: First-Person body · **\`F9\`**: Physics Mod menu
+            - **\`O\` / \`K\` / \`R\`**: Shaders menu / toggle / reload · **\`C\`**: Zoomify telescope · **\`M\` / \`B\` / \`U\` / \`Z\` / \`Y\`**: Xaero maps & waypoints
+          - **Zero update-nag popups** and **no \`🔌\` disconnected plug icon** beside AI companions' nameplates.
+          - Full guide: [\`bodies/minecraft/client-pack/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/client-pack/README.md)
+          EOF
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.verify.outputs.release_tag }}"
+          TITLE="Companion SMP ${{ needs.verify.outputs.mc_version }} v${{ needs.verify.outputs.pack_version }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist-release/* --clobber
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG}" dist-release/* --title "${TITLE}" --notes-file /tmp/release-notes.md
+          fi

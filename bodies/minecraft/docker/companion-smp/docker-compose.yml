@@ -1,19 +1,18 @@
 # Cloud-agnostic Paper 1.21.4 Companion SMP stack (Main Server + RCON Hot Backup).
 #
-# Usage:
-#   cp env.example .env    # Edit secrets, OPS, WHITELIST, RAM, and bind hosts
-#   ./scripts/mc.sh build  # Build pre-baked thin image (zero runtime Modrinth downloads)
-#   ./scripts/mc.sh up     # Start server + rolling hot-backup sidecar
-#   ./scripts/mc.sh init   # Apply recommended plugin configs, gamerules, and LuckPerms
+# One-Click Public Quick Start:
+#   cp env.example .env       # Set MC_RCON_PASSWORD, MC_OPS, MC_WHITELIST
+#   docker compose up -d      # Pulls public GHCR light image, caches & verifies all 59 addons,
+#                             # and auto-applies conflict-free configs & LuckPerms permissions!
+#
+# Upgrading later:
+#   docker compose pull && docker compose up -d
 #
 # Zero vendor lock-in: runs identically on any Docker host (cloud VPS, home Linux, macOS).
 
 services:
   minecraft:
-    build:
-      context: ../../../..
-      dockerfile: bodies/minecraft/docker/companion-smp/Dockerfile
-    image: ${MC_IMAGE:-omachine-mc-companion-smp:1.21.4}
+    image: ${MC_IMAGE:-ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4}
     container_name: ${MC_CONTAINER_NAME:-omachine-mc-smp}
     restart: unless-stopped
     tty: true
@@ -32,7 +31,6 @@ services:
       UID: "${MC_UID:-1000}"
       GID: "${MC_GID:-1000}"
       TYPE: "CUSTOM"
-      CUSTOM_SERVER: "/opt/omachine-mc/server/paper-1.21.4-232.jar"
       USE_AIKAR_FLAGS: "true"
       MEMORY: "${MC_MEMORY:-4G}"
       ONLINE_MODE: "${MC_ONLINE_MODE:-FALSE}"
@@ -54,6 +52,14 @@ services:
       RCON_PASSWORD: "${MC_RCON_PASSWORD:?Set MC_RCON_PASSWORD in .env}"
       OM_VOICE_API_KEY: "${OM_VOICE_API_KEY:-}"
       OMACHINE_SYNC_MANAGED_ADDONS: "${OMACHINE_SYNC_MANAGED_ADDONS:-true}"
+      OMACHINE_AUTO_TUNE: "${OMACHINE_AUTO_TUNE:-true}"
+      OMACHINE_MODRINTH_CDN: "${OMACHINE_MODRINTH_CDN:-}"
+      MC_AUTHME_MAX_REG_PER_IP: "${MC_AUTHME_MAX_REG_PER_IP:-20}"
+      MC_AUTHME_MAX_LOGIN_PER_IP: "${MC_AUTHME_MAX_LOGIN_PER_IP:-20}"
+      MC_AUTHME_PRIVATE: "${MC_AUTHME_PRIVATE:-false}"
+      MC_WAYSTONES_ONLY: "${MC_WAYSTONES_ONLY:-false}"
+      MC_BLUEMAP_RENDER_THREADS: "${MC_BLUEMAP_RENDER_THREADS:-2}"
+      MC_DHS_THREADS: "${MC_DHS_THREADS:-2}"
     volumes:
       - "${MC_DATA_DIR:-./data}:/data"
     healthcheck:
@@ -61,8 +67,8 @@ services:
       interval: 15s
       timeout: 5s
       retries: 30
-      # First boot downloads plugin runtime libraries into /data/libraries once.
-      start_period: 180s
+      # First boot downloads & verifies pinned addons into /data/.omachine-cache once.
+      start_period: 240s
 
   backups:
     image: itzg/mc-backup:latest
@@ -84,8 +90,8 @@ services:
       PAUSE_IF_NO_PLAYERS: "${MC_BACKUP_PAUSE_IF_IDLE:-true}"
       PRUNE_BACKUPS_DAYS: "${MC_BACKUP_PRUNE_DAYS:-14}"
       PRUNE_BACKUPS_COUNT: "${MC_BACKUP_PRUNE_COUNT:-20}"
-      # Skip regenerable BlueMap tile cache and Distant Horizons LOD SQLite DB to keep backups small and fast.
-      EXCLUDES: "*.jar,cache,logs,bluemap/web/maps,plugins/DHSupport/*.sqlite*"
+      # Skip regenerable addon cache, BlueMap tile cache, and Distant Horizons LOD SQLite DB.
+      EXCLUDES: "*.jar,cache,.omachine-cache,logs,bluemap/web/maps,plugins/DHSupport/*.sqlite*"
     volumes:
       - "${MC_DATA_DIR:-./data}:/data:ro"
       - "${MC_BACKUP_DIR:-./backups}:/backups"

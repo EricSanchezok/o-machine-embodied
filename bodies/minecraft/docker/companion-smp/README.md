@@ -1,96 +1,84 @@
-# O-Machine Companion SMP — Cloud-Agnostic Paper 1.21.4 Deployment Kit
+# O-Machine Companion SMP — One-Click Paper 1.21.4 Server & Public Client Pack
 
-A **100% vendor-neutral, pre-baked thin-image** deployment stack for running a visually rich, long-term **Minecraft Java Edition 1.21.4** personal survival server tailored for co-op play with [`@omachine/body-minecraft`](../../README.md).
+A **100% single-track, cloud-agnostic, zero-build** deployment stack for running a visually rich, long-term **Minecraft Java Edition 1.21.4** personal survival server tailored for co-op play with [`@omachine/body-minecraft`](../../README.md) — paired with an official zero-conflict Fabric 1.21.4 client pack in [`../../client-pack/`](../../client-pack/README.md).
 
-- **Zero client mods & zero forced resource packs**: Players join with a standard vanilla 1.21.4 client (optional client-side shaders, minimaps, Simple Voice Chat, Emotecraft, and Distant Horizons LOD mod work seamlessly).
-- **59 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) plus 3 zero-dependency first-party O-Machine plugins (`om-thought-bubble`, `om-chat-style`, `om-voice-bridge`) — live-verified zero-error on Paper 1.21.4:
-  - **World & Dimensions (9 Datapacks)**: `Terralith` + `Terratonic` (replaces standalone Tectonic) + `Geophilic` + `Terraphilic` (compat bridge) · `Incendium` + `Amplified Nether` · `Nullscape` + `Stellarity Lite` + `zz_stellarity-x-nullscape`.
+- **True one-click public image**: Pull `ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4` (`linux/amd64` & `linux/arm64`) — pre-compiles O-Machine's 3 zero-dependency first-party plugins (`om-thought-bubble`, `om-chat-style`, `om-voice-bridge`), caches and SHA-512-verifies Paper 1.21.4 + 22 datapacks + 34 Paper plugins into `/data/.omachine-cache` on first boot (subsequent restarts hit cache in `<0.2 s` with zero network I/O), and auto-applies conflict-free configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
+- **Zero client mods required (plus optional 1-click full-immersion `.mrpack`)**: Vanilla 1.21.4 clients can join immediately, or import the matching `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases) for Distant Horizons LODs, shaders, Sound Physics cave reverb, Simple Voice Chat 3D audio, `mc-voice-input` (`V` push-to-talk), and Emotecraft 3D emotes (`G`) with **zero keybind conflicts**.
+- **59 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) plus 3 first-party O-Machine plugins:
+  - **World & Dimensions (9 Datapacks)**: `Terralith` + `Terratonic` + `Geophilic` + `Terraphilic` · `Incendium` + `Amplified Nether` · `Nullscape` + `Stellarity Lite` + `zz_stellarity-x-nullscape`.
   - **Structures, Taverns & Dungeons (8 Datapacks)**: `Dungeons and Taverns`, `Structory`, `Structory: Towers`, `Trek`, `Tidal Towns`, `Hopo Better Mineshaft`, `Hopo Better Underwater Ruins`, `Hopo Better Ruined Portals`.
-  - **Server-Side Visuals, Voice & Social Atmosphere (2 Datapacks + 12 Plugins)**: `Spawn Animations`, `Gardener's Dream` · `Distant Horizons Support` (server-side LOD streaming for optional DH clients; `0.14.0` uses protocol v15 — pair with client `Distant Horizons 3.2.0-b-1.21.4`), `BlueMap` (live 3D web map), `SkinsRestorer`, `GSit`, `Emotecraft` (3D character emote sync), `Simple Voice Chat` + `CDisc Music` (3D spatial custom music discs) + `om-voice-bridge` (3D AI TTS), `RealisticSeasons` (four seasons, weather & gentle temperature), `MineChess` (in-world 3D chess), `ArmorStandEditor-Reborn`, `ImageFrame`, `om-thought-bubble`, `om-chat-style`.
-  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 25 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `Lootin Remastered` (per-player dungeon chests & End-ship Elytra), `BreweryX`, `EmakiCooking` (+ `EmakiCoreLib`: chopping board, wok, grinder & steamer stations), `EvenMoreFish`, `Click Villagers`, `CarryOnPaper` (animals-only pickup, zero conflict with ClickVillagers/graves), `Sleeper` (smooth night-skip animation + GSit/AFK aware), `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `EssentialsXProtect`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
-- **Cloud-agnostic & privacy-safe**: No cloud provider SDKs, IPs, domains, or credentials exist anywhere in this directory. All secrets and player lists live exclusively in your local `.env` (gitignored).
-- **Built-in RCON hot backups**: Ships with an [`itzg/mc-backup`](https://github.com/itzg/docker-mc-backup) sidecar that flushes saves safely via RCON and prunes old archives automatically.
+  - **Visuals, Voice & Social Atmosphere (2 Datapacks + 12 Plugins)**: `Spawn Animations`, `Gardener's Dream` · `Distant Horizons Support 0.14.0` (Protocol v15), `BlueMap`, `SkinsRestorer`, `GSit`, `Emotecraft 2.5.8`, `Simple Voice Chat 2.6.25` + `CDisc Music 2.2.7` + `om-voice-bridge`, `RealisticSeasons 1.1.0`, `MineChess 2.14.1`, `ArmorStandEditor-Reborn`, `ImageFrame`, `om-thought-bubble`, `om-chat-style`.
+  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 25 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `Lootin Remastered 14.0.2`, `BreweryX`, `EmakiCooking 2.0.0` (+ `EmakiCoreLib 3.2.0`), `EvenMoreFish`, `Click Villagers`, `CarryOnPaper 1.0.2` (animals-only), `Sleeper 1.10.8`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `EssentialsXProtect`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
+- **Cloud-agnostic & privacy-safe**: Zero secrets, IPs, domains, or personal saves live in the image or repo. Your server's private identity lives exclusively in `.env` (gitignored) and `./data/`.
 
 ---
 
-## Architecture: Thin Image + External Persistent Volume
+## Architecture: Single-Track Light Image + Persistent Cache & Volume
 
 ```text
-Thin Image (stateless, rebuildable, pushable to any registry or exported as .tar.gz)
-  ├── Paper 1.21.4 Build 232  (/opt/omachine-mc/server/)
-  ├── 37 Pinned Paper Plugins (/opt/omachine-mc/plugins/ — 34 manifest + 3 first-party)
-  ├── 22 Ordered Datapacks    (/opt/omachine-mc/datapacks/  10_* .. 83_*)
-  └── omachine-entrypoint.sh  (syncs plugins & datapacks BEFORE chunk (0,0) generates)
+Public GHCR Light Image (~230 MB, linux/amd64 + linux/arm64, zero third-party JAR redistribution)
+  ├── 3 Pre-Built First-Party Plugins  (/opt/omachine-mc/first-party-plugins/om-*.jar)
+  ├── Pinned SHA-256 / SHA-512 Manifest (/opt/omachine-mc/addons.manifest.json)
+  ├── Cache Fetcher & Auto-Tuner       (/opt/omachine-mc/scripts/{fetch-addons,apply-configs}.py)
+  └── omachine-entrypoint.sh           (SHA-512 cache -> managed sync -> auto-tune -> Paper start)
 
-Host Volume (persistent, backed up by `itzg/mc-backup`)
-  ├── ./data/     (world saves, player data, plugin YAML configs)
-  └── ./backups/  (rolling RCON-flushed .tar.gz archives, excluding BlueMap & DHS LOD caches)
+Host Persistent Volume (your private instance — survives every upgrade)
+  ├── ./data/.omachine-cache/          (SHA-512 verified Paper + 56 addons; excluded from backups)
+  ├── ./data/plugins/                  (managed plugins + any custom private plugins left untouched!)
+  ├── ./data/world/                    (world saves, player data, ordered datapacks)
+  └── ./backups/                       (rolling RCON-flushed .tar.gz archives via itzg/mc-backup)
 ```
-
-Because datapacks are prefixed deterministically (`10_geophilic.zip` → `20_terralith.zip` → `30_terratonic.zip` → `40_terraphilic.zip`, and `52_nullscape.zip` → `53_stellarity-lite.zip` → `54_zz_stellarity-x-nullscape.zip`) and synced **before** Paper launches, fresh worlds generate cleanly from chunk `(0, 0)` with zero outbound downloads at runtime.
 
 ---
 
-## Quick Start (Any Linux VPS / Cloud Host / Local Docker)
+## Quick Start (3 Steps — No Git Clone or Build Required!)
 
-### 1. Configure Local `.env`
+### 1. Download Compose & Configure `.env`
 
 ```sh
-cd bodies/minecraft/docker/companion-smp
+mkdir -p companion-smp && cd companion-smp
+curl -fsSLO https://raw.githubusercontent.com/EricSanchezok/o-machine-embodied/main/bodies/minecraft/docker/companion-smp/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/EricSanchezok/o-machine-embodied/main/bodies/minecraft/docker/companion-smp/env.example
 cp env.example .env
-# Edit .env: set a strong MC_RCON_PASSWORD, MC_OPS, MC_WHITELIST, and MC_MEMORY
+# Edit .env: set MC_RCON_PASSWORD, MC_OPS, MC_WHITELIST, and MC_MEMORY (4G recommended)
 ```
 
-Recommended host specs:
-- **Optimal**: 4 vCPU / 8 GiB RAM (`MC_MEMORY=4G` or `5G`) — smooth Chunky pre-gen + live BlueMap 3D rendering.
-- **Budget**: 2 vCPU / 4 GiB RAM (`MC_MEMORY=2500M`, `MC_BLUEMAP_RENDER_THREADS=1`) — works well once Chunky pre-generation finishes.
-
-### 2. Build the Thin Image (Two Deployment Workflows)
-
-**Option A — Build directly on the target server (fast international network):**
+### 2. Launch Server (Auto-Hydrates & Auto-Tunes)
 
 ```sh
-./scripts/mc.sh build
-./scripts/mc.sh up
+docker compose up -d
+docker compose logs -f minecraft
 ```
 
-**Option B — Build on a fast machine (e.g., Apple Silicon Mac) and transfer to a remote x86_64 VPS:**
+On first boot, the container automatically:
+1. Downloads and cryptographically verifies Paper 1.21.4 + all 56 pinned addons into `./data/.omachine-cache/` (set `OMACHINE_MODRINTH_CDN` or `HTTPS_PROXY` in `.env` if hosting on a restricted network — SHA-512 verification is always enforced);
+2. Syncs all 22 ordered datapacks before chunk `(0, 0)` generates and all 37 plugins into `./data/plugins/`;
+3. Applies conflict-free plugin configs (`CarryOnPaper` animals-only, `/co` pinned to `CoreProtect`, gentle `RealisticSeasons`, `CDisc` wired to `Simple Voice Chat 48m`, update checkers disabled across all plugins), survival gamerules, and non-OP LuckPerms defaults, then restarts cleanly once.
+
+### 3. Upgrade Anytime (One Command)
 
 ```sh
-# 1. Cross-build the self-contained linux/amd64 thin image locally
-./scripts/mc.sh build --platform linux/amd64
-
-# 2a. Push to any container registry (GHCR / Docker Hub / private ACR), OR
-# 2b. Export as a single offline archive (~250 MB compressed):
-./scripts/mc.sh export-image omachine-mc-companion-smp-1.21.4.tar.gz
-
-# 3. Copy docker-compose.yml, scripts/, env.example (plus your .env) & archive to the server:
-#    gunzip -c omachine-mc-companion-smp-1.21.4.tar.gz | docker load
-#    ./scripts/mc.sh up
+docker compose pull && docker compose up -d
 ```
 
-### 3. Run One-Time First-Boot Initialization & Chunk Pre-Generation
+Unchanged addons hit `./data/.omachine-cache/` in `<0.2 s` (zero network download), custom server-local plugins in `./data/plugins/` are preserved untouched, and updated first-party plugins + any new delta addons sync automatically.
 
-Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (...)!`):
+### Optional: Pre-Generate World Chunks & Distant Horizons LODs
 
 ```sh
-# Applies AuthMe multi-bot limits (maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20, sessions=true,
-# optional `--authme-private` admin-only registration lockdown), AxGraves despawn=-1,
-# BlueMap accept-download=true, Chunky continue-on-restart, DHSupport low-CPU LOD config,
-# EssentialsXProtect anti-grief (no creeper/enderman/ghast terrain damage or fire spread,
-# villagers & piglins intact), LevelledMobs v4 rules, ExcellentEnchants dedup, Paper smoothness
-# tuning, survival gamerules, non-OP LuckPerms permissions (`tpa`/`tpahere`/`msg`/`r`/`gsit`/
-# `skins`/`graves`/`waystones`/`imageframe`), verifies `/datapack list`, and restarts cleanly once:
-./scripts/mc.sh init
-# Optional flags: `--waystones-only` (disable `/sethome`/`/home`), `--authme-private` (kick unregistered strangers)
-
-# Pre-generate a 3,000-block radius (6000x6000) around spawn so exploration stays lag-free:
-./scripts/mc.sh chunky 3000
-./scripts/mc.sh chunky-status
-# Optional: once Chunky finishes, pre-build Distant Horizons LODs (radius in chunks; 188 chunks ≈ 3000 blocks):
-# ./scripts/mc.sh console "dhs pregen start world 0 0 188"
-# ./scripts/mc.sh console "dhs pregen status world"
+docker exec omachine-mc-smp rcon-cli "chunky world world"
+docker exec omachine-mc-smp rcon-cli "chunky center 0 0"
+docker exec omachine-mc-smp rcon-cli "chunky radius 3000"
+docker exec omachine-mc-smp rcon-cli "chunky start"
+# Once Chunky finishes, pre-build Distant Horizons LODs (188 chunks ≈ 3000 blocks):
+# docker exec omachine-mc-smp rcon-cli "dhs pregen start world 0 0 188"
 ```
+
+---
+
+## Companion Client Pack (`.mrpack`)
+
+Download the matching `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases) and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2**. See [`../../client-pack/README.md`](../../client-pack/README.md) for the complete zero-conflict hotkey layout (`V` push-to-talk, `F8` voice input setup, `F7` 3D voice volumes, `G` 3D emotes, `O`/`K` shaders, `M`/`B` maps).
 
 ---
 
@@ -98,25 +86,15 @@ Once the server finishes its first startup (`./scripts/mc.sh logs` shows `Done (
 
 | Concern | Built-in Protection |
 | --- | --- |
-| **Offline-mode impersonation** | Whitelist (`MC_ENABLE_WHITELIST=TRUE`) or AuthMe private lockdown (`MC_AUTHME_PRIVATE=true` / `--authme-private`: disables self-registration & kicks unregistered logins immediately) + `AuthMeReloaded` passwords (`maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20` for multi-bot hosts). |
-| **RCON exposure** | `25575` is hard-bound to `127.0.0.1` in `docker-compose.yml`. Run admin commands over SSH via `./scripts/mc.sh console`. |
-| **BlueMap 3D map exposure** | `8100` defaults to `127.0.0.1`. Expose only via SSH tunnel (`ssh -L 8100:127.0.0.1:8100 user@host`), VPN, or a password-protected reverse proxy (Caddy/Nginx). |
-| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; `./scripts/mc.sh init` grants clean `LuckPerms` non-OP permissions (`gsit`, `tpa`/`tpahere`, `msg`/`r`, `skins`, `graves`, `waystones`, `imageframe`). |
-| **Grief / Creeper accidents** | `CoreProtect` logs every block/chest change; roll back anytime with `/co rollback t:10m r:25`. |
-| **Automated hot backups** | `backups` sidecar flushes via RCON every `12h` and keeps 14 days / 20 archives in `./backups/`. Run `./scripts/mc.sh backup` for an immediate snapshot. |
-
-### Optional Off-Site Cloud Backup (S3 / OSS / R2 / B2 — Provider-Agnostic)
-
-To mirror `./backups/` to any S3-compatible bucket (AWS S3, Aliyun OSS, Cloudflare R2, Backblaze B2), install [`rclone`](https://rclone.org/) on the host, configure a remote once (`rclone config`), and add a daily cron job:
-
-```sh
-0 4 * * * rclone sync /path/to/companion-smp/backups remote:your-mc-backups-bucket --transfers 2
-```
-
----
+| **Offline-mode impersonation** | Whitelist (`MC_ENABLE_WHITELIST=TRUE`) or AuthMe private lockdown (`MC_AUTHME_PRIVATE=true`) + `AuthMeReloaded` passwords (`maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20` for multi-bot hosts). |
+| **RCON exposure** | `25575` is hard-bound to `127.0.0.1` in `docker-compose.yml`. |
+| **BlueMap 3D map exposure** | `8100` defaults to `127.0.0.1`. Expose only via SSH tunnel (`ssh -L 8100:127.0.0.1:8100 user@host`), VPN, or an authenticated reverse proxy. |
+| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; auto-tuning grants clean `LuckPerms` non-OP permissions (and explicitly denies `carryon.carry.blocks`). |
+| **Grief / Creeper accidents** | `EssentialsXProtect` prevents creeper/enderman/ghast/dragon terrain damage & fire spread; `CoreProtect` logs every block/chest change (`/co rollback t:10m r:25`). |
+| **Automated hot backups** | `backups` sidecar flushes via RCON every `12h` and keeps 14 days / 20 archives in `./backups/` (excluding regenerable `.omachine-cache`, BlueMap web tiles, and DHS SQLite LODs). |
 
 ## Connecting `@omachine/body-minecraft`
 
 1. Add your AI companion's username (e.g., `OMachineBot`) to `MC_WHITELIST` in `.env` (not `MC_OPS`).
 2. When calling `join_server` (or saving `~/.omachine-minecraft/profiles.json` with `0600` permissions), provide `<server-ip>`, port `25565`, `auth: "offline"`, and its `server_password` — `@omachine/body-minecraft` handles AuthMe `/register` and `/login` silently with zero password leaks.
-3. Optional flair: give your AI companion a custom skin in-game via `/skin set <skin-name> OMachineBot`.
+3. Optional flair: give your AI companion a custom skin via `/skin set <skin-name> OMachineBot`, and set `OM_VOICE_API_KEY` in `.env` + `/om-voice set OMachineBot Maia 1.15` for 3D spatial AI speech.

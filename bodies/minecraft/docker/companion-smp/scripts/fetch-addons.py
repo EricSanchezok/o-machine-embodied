@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Download and cryptographically verify Paper + pinned Modrinth addons.
 
-Standard-library only so it runs inside minimal Docker build stages and on
+Standard-library only so it runs inside minimal Docker runtimes and on
 any host without installing Python packages.
+
+Supports incremental SHA-256 / SHA-512 caching in the destination directory
+(zero network traffic when hashes already match) and an optional Modrinth CDN
+base URL override (`--modrinth-cdn` / `OMACHINE_MODRINTH_CDN`) while always
+enforcing exact cryptographic checksum verification against the manifest.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -18,7 +24,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "o-machine-embodied-companion-smp/1.0 (+https://github.com/EricSanchezok/o-machine-embodied)"
+USER_AGENT = "o-machine-embodied-companion-smp/2.2 (+https://github.com/EricSanchezok/o-machine-embodied)"
+DEFAULT_MODRINTH_CDN = "https://cdn.modrinth.com"
 
 
 def _hash_file(path: Path, algorithm: str) -> str:
@@ -27,6 +34,15 @@ def _hash_file(path: Path, algorithm: str) -> str:
         for chunk in iter(lambda: handle.read(1024 * 64), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _rewrite_url(url: str, modrinth_cdn: str) -> str:
+    cdn = modrinth_cdn.strip().rstrip("/")
+    if not cdn or cdn == DEFAULT_MODRINTH_CDN:
+        return url
+    if url.startswith(DEFAULT_MODRINTH_CDN + "/"):
+        return cdn + url[len(DEFAULT_MODRINTH_CDN) :]
+    return url
 
 
 def _download_verified(
@@ -38,10 +54,10 @@ def _download_verified(
     algorithm: str,
     retries: int,
     timeout: float,
-) -> tuple[str, int]:
+) -> tuple[str, int, bool]:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and _hash_file(dest, algorithm) == expected_hash:
-        return (label, dest.stat().st_size)
+        return (label, dest.stat().st_size, True)
 
     tmp_path = dest.with_suffix(dest.suffix + ".part")
     last_error: Exception | None = None
@@ -64,7 +80,7 @@ def _download_verified(
                     f"checksum mismatch for {label}: expected {algorithm}={expected_hash[:16]}..., got {actual[:16]}..."
                 )
             tmp_path.replace(dest)
-            return (label, dest.stat().st_size)
+            return (label, dest.stat().st_size, False)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             last_error = exc
             tmp_path.unlink(missing_ok=True)
@@ -75,7 +91,9 @@ def _download_verified(
     )
 
 
-def _build_jobs(manifest: dict[str, Any], output_dir: Path) -> list[dict[str, Any]]:
+def _build_jobs(
+    manifest: dict[str, Any], output_dir: Path, modrinth_cdn: str
+) -> list[dict[str, Any]]:
     paper = manifest["paper"]
     jobs: list[dict[str, Any]] = [
         {
@@ -90,7 +108,7 @@ def _build_jobs(manifest: dict[str, Any], output_dir: Path) -> list[dict[str, An
         jobs.append(
             {
                 "label": f"datapack:{entry['install_filename']}",
-                "url": entry["url"],
+                "url": _rewrite_url(entry["url"], modrinth_cdn),
                 "dest": output_dir / "datapacks" / entry["install_filename"],
                 "expected_hash": entry["sha512"],
                 "algorithm": "sha512",
@@ -100,7 +118,7 @@ def _build_jobs(manifest: dict[str, Any], output_dir: Path) -> list[dict[str, An
         jobs.append(
             {
                 "label": f"plugin:{entry['install_filename']}",
-                "url": entry["url"],
+                "url": _rewrite_url(entry["url"], modrinth_cdn),
                 "dest": output_dir / "plugins" / entry["install_filename"],
                 "expected_hash": entry["sha512"],
                 "algorithm": "sha512",
@@ -111,7 +129,7 @@ def _build_jobs(manifest: dict[str, Any], output_dir: Path) -> list[dict[str, An
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Fetch and verify pinned Paper + Modrinth addons."
+        description="Fetch and cryptographically verify pinned Paper + Modrinth addons."
     )
     parser.add_argument(
         "--manifest",
@@ -123,7 +141,19 @@ def main() -> int:
         "--output",
         type=Path,
         required=True,
-        help="Destination directory (creates server/, plugins/, datapacks/)",
+        help="Destination cache directory (creates server/, plugins/, datapacks/)",
+    )
+    parser.add_argument(
+        "--first-party-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of pre-built first-party JARs to include in plugins.list",
+    )
+    parser.add_argument(
+        "--modrinth-cdn",
+        type=str,
+        default=os.environ.get("OMACHINE_MODRINTH_CDN", ""),
+        help="Optional Modrinth CDN base URL mirror (SHA-512 verification is always enforced)",
     )
     parser.add_argument(
         "--workers", type=int, default=6, help="Parallel download worker count"
@@ -135,12 +165,19 @@ def main() -> int:
     args = parser.parse_args()
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    jobs = _build_jobs(manifest, args.output)
+    jobs = _build_jobs(manifest, args.output, args.modrinth_cdn)
+    cdn_note = (
+        f" (mirror={args.modrinth_cdn.strip().rstrip('/')})"
+        if args.modrinth_cdn.strip()
+        else ""
+    )
     print(
-        f"[fetch-addons] fetching {len(jobs)} verified artifacts into {args.output} ..."
+        f"[fetch-addons] verifying {len(jobs)} pinned artifacts in {args.output}{cdn_note} ..."
     )
 
     total_bytes = 0
+    cached_count = 0
+    downloaded_count = 0
     failed: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=max(1, args.workers)
@@ -161,9 +198,13 @@ def main() -> int:
         for future in concurrent.futures.as_completed(future_map):
             label = future_map[future]
             try:
-                _, size = future.result()
+                _, size, cached = future.result()
                 total_bytes += size
-                print(f"  [ok] {label} ({size / 1024:.1f} KiB)")
+                if cached:
+                    cached_count += 1
+                else:
+                    downloaded_count += 1
+                    print(f"  [fetched] {label} ({size / 1024:.1f} KiB)")
             except Exception as exc:  # noqa: BLE001
                 failed.append(f"{label}: {exc}")
                 print(f"  [FAIL] {label}: {exc}", file=sys.stderr)
@@ -172,9 +213,14 @@ def main() -> int:
         print(f"[fetch-addons] {len(failed)} download(s) failed.", file=sys.stderr)
         return 1
 
-    # Write deterministic managed-file lists so runtime entrypoint cleans stale managed artifacts only.
+    plugin_names = [entry["install_filename"] for entry in manifest["plugins"]]
+    if args.first_party_dir and args.first_party_dir.exists():
+        for jar in sorted(args.first_party_dir.glob("*.jar")):
+            if jar.name not in plugin_names:
+                plugin_names.append(jar.name)
+
     (args.output / "plugins.list").write_text(
-        "\n".join(entry["install_filename"] for entry in manifest["plugins"]) + "\n",
+        "\n".join(plugin_names) + "\n",
         encoding="utf-8",
     )
     (args.output / "datapacks.list").write_text(
@@ -182,7 +228,9 @@ def main() -> int:
         encoding="utf-8",
     )
     print(
-        f"[fetch-addons] OK: {len(jobs)} artifacts verified ({total_bytes / (1024 * 1024):.1f} MiB total)."
+        f"[fetch-addons] OK: {len(jobs)} artifacts verified "
+        f"({cached_count} cached, {downloaded_count} downloaded, "
+        f"{total_bytes / (1024 * 1024):.1f} MiB total)."
     )
     return 0
 

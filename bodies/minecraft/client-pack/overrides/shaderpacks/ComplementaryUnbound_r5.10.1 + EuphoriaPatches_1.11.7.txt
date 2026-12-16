@@ -1,0 +1,6 @@
+# Pre-configured for SPBR & Patrix 32x LabPBR resource packs
+# RP_MODE=3 => labPBR (RP Required), POM=true => crisp 3D relief with low latency
+RP_MODE=3
+POM=true
+POM_QUALITY=64
+POM_DISTANCE=48

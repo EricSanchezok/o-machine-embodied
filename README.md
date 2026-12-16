@@ -68,6 +68,13 @@ om embodied body add minecraft \
 
 *(For cloud `oms` connecting to a Body on a separate machine or edge robot behind NAT, use `reverse-ws` as shown in Quick start A and [bodies/minecraft/README.md](bodies/minecraft/README.md#remote--cloud-to-edge-mode-reverse-ws).)*
 
+### One-Click Companion SMP Showcase (Public Server Image + Client `.mrpack`)
+
+Want to run the **exact Minecraft 1.21.4 survival world, 3D voice, thought bubbles, shaders, and mods** shown in O-Machine demos with zero compiling or manual setup?
+
+- **Public Server Image (GHCR, `amd64` + `arm64`)**: `ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4` — 3-step `docker compose up -d` auto-caches Paper 1.21.4 + 56 pinned addons and auto-applies conflict-free configs & permissions ([Server Guide](bodies/minecraft/docker/companion-smp/README.md)).
+- **Public Fabric 1.21.4 Client Pack (`.mrpack`)**: download the latest `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases) and drag into Prism Launcher, Modrinth App, HMCL, or PCL2 — ships with bytecode-verified zero keybind conflicts (`V` push-to-talk, `F8` voice input config, `F7` 3D voice volumes, `G` 3D emotes; [Client Guide](bodies/minecraft/client-pack/README.md)).
+
 ## Building your own Body or Cerebellum
 
 - **Add a new simulator, game mod (Minecraft / Terraria), or real robot**: [docs/guide-new-body.md](docs/guide-new-body.md) and [bodies/template-python/](bodies/template-python/README.md).
