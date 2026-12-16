@@ -13,6 +13,7 @@ Once you call `set_directive`, your body's real-time controller runs continuousl
      - Gather: `params: { until: { inventory: { raw_iron: 16 } } }`
      - Build or demolish: `params: { build_revision: 4, until: { built: true } }`
    - **Fluid tactical situations** (sheltering indoors, defending a doorway, escorting through rough terrain, scouting) → set `ttl_secs: 30` to `60` with a clear tactical posture (`shelter indoors`, `sortie & return`, `escort & peel`, `reposition & heal`). Expiry wakes you cleanly so you can reassess while movement stays smooth.
+   - **Open-ended waiting, rest, or offline Lobby standby** → omit `ttl_secs` (or call `stop` after `leave_server`); never renew a repeating `ttl_secs` timer while idle.
 3. **Keep `rules` mission-specific, never generic scripts**:
    - Good rules express real boundaries or tactical overrides: `["Stay inside the wooden cabin unless Eric goes outside"]`, `["Do not mine player-built structures or open Eric's labeled chests"]`, `["Prioritize hunting skeletons even at medium risk"]`.
    - Avoid blanket hardcoded rules like *"always flee below 12 HP"* or *"never approach creepers"* — your live controller already weighs health, armor, weapons, food, and threats dynamically.
