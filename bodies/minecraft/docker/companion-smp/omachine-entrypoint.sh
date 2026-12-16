@@ -4,7 +4,7 @@
 # Runs BEFORE upstream `itzg/minecraft-server` `/start` so that:
 # 1. All 22 ordered worldgen/structure/gameplay datapacks are synced into
 #    `/data/${LEVEL:-world}/datapacks` BEFORE Paper generates chunk (0, 0).
-# 2. All 22 managed Paper plugins are synced into `/data/plugins` without
+# 2. All managed Paper plugins are synced into `/data/plugins` without
 #    touching plugin config directories or extra user-added plugins.
 # 3. Runtime requires zero outbound internet calls to PaperMC or Modrinth.
 

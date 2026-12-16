@@ -204,9 +204,42 @@ case "${cmd}" in
       "om.voice.self" \
       "voicechat.listen" \
       "voicechat.speak" \
-      "voicechat.groups"; do
+      "voicechat.groups" \
+      "carryon.use" \
+      "carryon.carry.entities" \
+      "cdisc.create" \
+      "cdisc.create.playlist" \
+      "cdisc.player" \
+      "cdisc.pair" \
+      "cdisc.preset" \
+      "cdisc.messages" \
+      "cdisc.clear" \
+      "cdisc.portable" \
+      "cdisc.sneak_toggle" \
+      "sleeper.sleep" \
+      "sleeper.vote" \
+      "minechess.join" \
+      "minechess.leave" \
+      "minechess.spectate" \
+      "minechess.stats" \
+      "emakicooking.use" \
+      "emakicooking.station.chopping_board.use" \
+      "emakicooking.station.chopping_board.cut" \
+      "emakicooking.station.wok.use" \
+      "emakicooking.station.wok.stir" \
+      "emakicooking.station.wok.serve" \
+      "emakicooking.station.grinder.use" \
+      "emakicooking.station.steamer.use" \
+      "emakicooking.station.steamer.fuel" \
+      "emakicooking.station.steamer.moisture" \
+      "emakicooking.recipe.*" \
+      "emotes.play.player" \
+      "emotes.stop.player" \
+      "lootin.autoreplenish"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
+    # Defense-in-depth: block-carrying stays disabled for default players (animals/mobs only).
+    rcon "lp group default permission set carryon.carry.blocks false" >/dev/null || true
 
     echo "[mc] verifying datapack load order (later packs override earlier packs):"
     rcon "datapack list enabled" || true

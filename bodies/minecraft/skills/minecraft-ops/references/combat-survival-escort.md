@@ -45,3 +45,9 @@
   - `act(action="glide", pos)` — launches and steers an Elytra flight (with firework rockets when carried).
   - `act(action="portal", pos?)` — steps cleanly through a Nether or End portal (survives dimension transitions without aborting).
 - Save important bases, Nether portals, villages, and cave entrances with `om-call minecraft pin_waypoint --name <name> --pos X,Y,Z`.
+
+## Shared Dungeon Loot, Seasons & Co-op Night Skips
+
+- **Per-player dungeon loot**: when exploring structures or End ships on servers with instanced loot containers, open dungeon chests, barrels, minecarts, and End-ship Elytra frames to take your own share without breaking them so teammates can still claim theirs.
+- **Seasonal weather & temperature**: on servers running dynamic seasons (`/seasons info`, `/seasons calendar`), watch seasonal cold/heat cues during long outdoor trips, take shelter under a roof or indoors during severe weather, and expect slower outdoor crop growth in winter.
+- **Smooth night skips**: when resting with teammates on normal nights, sleeping in a bed (or lying down via `/lay` where enabled) smoothly accelerates dawn; during blood-moon or horde nights stay geared for defense instead of relying on beds.

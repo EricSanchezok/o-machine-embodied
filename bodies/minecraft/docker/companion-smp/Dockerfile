@@ -4,7 +4,8 @@
 # Build context: repository root (`o-machine-embodied/`).
 #
 # - `fetcher` stage downloads and cryptographically verifies Paper 1.21.4 + 22 ordered
-#   datapacks + 23 Paper plugins (incl. Simple Voice Chat) against `addons.manifest.json`.
+#   datapacks + 34 Paper plugins (incl. Simple Voice Chat, Emotecraft, CDisc, Lootin,
+#   CarryOnPaper, Sleeper, RealisticSeasons, MineChess, EmakiCooking) against `addons.manifest.json`.
 # - `plugin_builder` stage compiles the zero-dependency first-party Paper 1.21.4 plugins:
 #   - `plugins/paper-thought-bubble` -> `om-thought-bubble.jar`
 #   - `plugins/paper-chat-style` -> `om-chat-style.jar`
@@ -31,7 +32,7 @@ RUN cd /plugins/paper-thought-bubble && gradle --no-daemon clean jar && \
 FROM itzg/minecraft-server:java21
 
 LABEL org.opencontainers.image.title="O-Machine Minecraft Companion SMP (Paper 1.21.4)" \
-      org.opencontainers.image.description="Pre-baked, cloud-agnostic Paper 1.21.4 + 22 datapacks + 26 plugins (incl. Simple Voice Chat & om-thought-bubble/om-chat-style/om-voice-bridge) thin image for O-Machine embodied Minecraft companion" \
+      org.opencontainers.image.description="Pre-baked, cloud-agnostic Paper 1.21.4 + 22 datapacks + 37 plugins (incl. Simple Voice Chat, Emotecraft, CDisc, Lootin, CarryOnPaper, Sleeper, RealisticSeasons, MineChess, EmakiCooking & om-thought-bubble/om-chat-style/om-voice-bridge) thin image for O-Machine embodied Minecraft companion" \
       org.opencontainers.image.source="https://github.com/EricSanchezok/o-machine-embodied"
 
 COPY --from=fetcher /opt/omachine-mc /opt/omachine-mc

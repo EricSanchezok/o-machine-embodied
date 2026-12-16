@@ -445,6 +445,193 @@ def _patch_voicechat(plugins_dir: Path) -> str:
     return "SimpleVoiceChat: tuned port=24454, max_voice_distance=48.0, codec=VOIP, allow_recording=true"
 
 
+def _patch_carryonpaper(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "CarryOnPaper" / "config.yml"
+    if not cfg.exists():
+        return "CarryOnPaper: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    section = ""
+    in_blocks_whitelist = False
+    in_entities_blacklist = False
+    seen_entities_bl: set[str] = set()
+    required_entity_bl = ("VILLAGER", "WANDERING_TRADER", "ARMOR_STAND")
+
+    def flush_entity_blacklist() -> None:
+        for mob in required_entity_bl:
+            if mob not in seen_entities_bl:
+                out.append(f"    - {mob}\n")
+                seen_entities_bl.add(mob)
+
+    for line in lines:
+        stripped = line.strip()
+        is_top_level = bool(line) and not line[0].isspace() and not stripped.startswith("#")
+
+        if in_blocks_whitelist:
+            if re.match(r"^[ \t]+-\s+\S+", line):
+                continue
+            in_blocks_whitelist = False
+
+        if in_entities_blacklist:
+            m_item = re.match(r"^[ \t]+-\s+(\S+)\s*$", line)
+            if m_item:
+                seen_entities_bl.add(m_item.group(1))
+                out.append(line)
+                continue
+            flush_entity_blacklist()
+            in_entities_blacklist = False
+
+        if is_top_level:
+            section = stripped.rstrip(":")
+
+        if re.match(r"^carry-speed-modifier:\s*", line):
+            out.append("carry-speed-modifier: 0.0\n")
+            continue
+        if re.match(r"^block-actions-while-carrying:\s*", line):
+            out.append("block-actions-while-carrying: false\n")
+            continue
+
+        if section == "blocks":
+            if re.match(r"^[ \t]+allow-all:\s*", line):
+                out.append("  allow-all: false\n")
+                continue
+            if re.match(r"^[ \t]+whitelist:\s*(?:\[\])?\s*$", line):
+                out.append("  whitelist: []\n")
+                in_blocks_whitelist = True
+                continue
+        elif section == "entities":
+            if re.match(r"^[ \t]+blacklist:\s*$", line):
+                out.append(line)
+                in_entities_blacklist = True
+                seen_entities_bl = set()
+                continue
+        elif section == "update-checker":
+            if re.match(r"^[ \t]+enabled:\s*", line):
+                out.append("  enabled: false\n")
+                continue
+
+        out.append(line)
+
+    if in_entities_blacklist:
+        flush_entity_blacklist()
+
+    updated = "".join(out)
+    if updated == text:
+        return "CarryOnPaper: already tuned (animals-only, zero slowness, villagers/armor_stands excluded)"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "CarryOnPaper: tuned animals-only (blocks.whitelist=[]), zero slowness, excluded VILLAGER/WANDERING_TRADER/ARMOR_STAND"
+
+
+def _patch_cdisc(plugins_dir: Path) -> str:
+    cdisc_dir = plugins_dir / "CDisc"
+    cfg = cdisc_dir / "config.yml"
+    sources = cdisc_dir / "sources.yml"
+    if not cfg.exists():
+        return "CDisc: config.yml not generated yet (skipped)"
+    changes: list[str] = []
+    text = cfg.read_text(encoding="utf-8")
+    updated = re.sub(
+        r"^(\s*voice-backend:\s*)\S+(\s*)$",
+        r"\g<1>simplevoicechat\g<2>",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"(^svc-config:\n(?:[ \t]+.*\n)*?[ \t]+distance:\s*)[0-9.]+(\s*$)",
+        r"\g<1>48.0\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if updated != text:
+        _backup_once(cfg)
+        cfg.write_text(updated, encoding="utf-8")
+        changes.append("config.yml (simplevoicechat, distance=48.0)")
+    if sources.exists():
+        stext = sources.read_text(encoding="utf-8")
+        supdated = re.sub(
+            r"^([ \t]*http:\s*)(?:true|false)(\s*)$",
+            r"\g<1>true\g<2>",
+            stext,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if supdated != stext:
+            _backup_once(sources)
+            sources.write_text(supdated, encoding="utf-8")
+            changes.append("sources.yml (http=true)")
+    if changes:
+        return f"CDisc: tuned {', '.join(changes)}"
+    return "CDisc: already tuned (simplevoicechat, distance=48.0, http=true)"
+
+
+def _patch_realistic_seasons(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "RealisticSeasons" / "config.yml"
+    if not cfg.exists():
+        return "RealisticSeasons: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = text
+    replacements = [
+        (r"^(\s*seasonDuration:\s*)\d+(\s*)$", r"\g<1>10\g<2>"),
+        (r"^(\s*extremeColdThreshold:\s*)-?[0-9.]+(\s*)$", r"\g<1>-25.0\g<2>"),
+        (r"^(\s*extremeHeatThreshold:\s*)-?[0-9.]+(\s*)$", r"\g<1>45.0\g<2>"),
+        (r"^(\s*winterGrowthMultiplier:\s*)[0-9.]+(\s*)$", r"\g<1>0.65\g<2>"),
+    ]
+    for pattern, repl in replacements:
+        updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
+    if updated == text:
+        return "RealisticSeasons: already tuned (10d seasons, gentle temp -25..45C, winterCrop=0.65)"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "RealisticSeasons: tuned seasonDuration=10, gentle extreme thresholds (-25..45C), winterGrowthMultiplier=0.65"
+
+
+def _patch_sleeper(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "Sleeper" / "config.yml"
+    if not cfg.exists():
+        return "Sleeper: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = text
+    replacements = [
+        (r"^(\s*CheckForUpdates:\s*)(?:true|false)(\s*)$", r"\g<1>false\g<2>"),
+        (r"^(\s*UseAnimation:\s*)(?:true|false)(\s*)$", r"\g<1>true\g<2>"),
+        (r"^(\s*ActionbarMessages:\s*)(?:true|false)(\s*)$", r"\g<1>true\g<2>"),
+        (r"^(\s*GSitPoseToSleep:\s*)(?:true|false)(\s*)$", r"\g<1>true\g<2>"),
+        (r"^(\s*IgnoreAFKPlayers:\s*)(?:true|false)(\s*)$", r"\g<1>true\g<2>"),
+    ]
+    for pattern, repl in replacements:
+        updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
+    if updated == text:
+        return "Sleeper: already tuned (smooth animation, actionbar, GSit+AFK aware)"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "Sleeper: tuned UseAnimation=true, ActionbarMessages=true, GSitPoseToSleep=true, IgnoreAFKPlayers=true"
+
+
+def _patch_commands_yml(data_dir: Path) -> str:
+    cfg = data_dir / "commands.yml"
+    if not cfg.exists():
+        return "Paper commands.yml: not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    if re.search(r"^\s*co:\s*\n\s*-\s*coreprotect:co\b", text, re.MULTILINE):
+        return "Paper commands.yml: /co already pinned to coreprotect:co"
+    updated = re.sub(
+        r"^(aliases:\s*\n)",
+        r"\g<1>  co:\n  - coreprotect:co $1-\n",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if updated == text:
+        return "Paper commands.yml: aliases block not found (skipped)"
+    _backup_once(cfg)
+    cfg.write_text(updated, encoding="utf-8")
+    return "Paper commands.yml: pinned /co -> coreprotect:co $1- (prevents CarryOnPaper alias collision)"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Apply safe, idempotent plugin configuration overrides after first boot."
@@ -493,6 +680,11 @@ def main() -> int:
         _patch_excellent_enchants(plugins_dir),
         _patch_levelled_mobs(plugins_dir),
         _patch_voicechat(plugins_dir),
+        _patch_carryonpaper(plugins_dir),
+        _patch_cdisc(plugins_dir),
+        _patch_realistic_seasons(plugins_dir),
+        _patch_sleeper(plugins_dir),
+        _patch_commands_yml(args.data_dir),
         _patch_paper_runtime(args.data_dir),
     ]
     if args.waystones_only:

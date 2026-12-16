@@ -44,3 +44,9 @@
   - `mode="stonecutter"` (`target="<output_block>"`, `count`, `properties: { input: "stone" }`) — 1:1 stair crafting (saves 33% stone compared to crafting table!).
   - `mode="beacon"` (`properties: { primary_effect, secondary_effect? }`) — feeds payment ingot and configures active beacon buffs.
   - `mode="book"` (`pages: ["Page 1...", "Page 2..."]`, `properties: { title?: "..." }`) — writes a `writable_book` or signs a `written_book` (omit `title` to keep editable).
+
+## Server Cozy-Life Stations, Animal Carry & Social Hangouts
+
+- **Physical cooking stations** (on servers with `/ecooking`): sneak-right-click dedicated stations — oak-log chopping board (cut with `iron_axe`), iron-block wok over campfire/magma/lava (stir with `iron_shovel`, serve with bowl), grindstone grinder, and barrel steamer atop a furnace/smoker (feed fuel and water). Normal non-sneak clicks keep vanilla grindstone/barrel behavior untouched.
+- **Portable animal carry**: on servers with empty-hand mob carrying, sneak-right-click with empty hands on non-villager livestock or pets to pick them up and place them in pens without breaking fences; avoid sneaking empty-handed onto mobs when you do not intend to pick them up.
+- **Spatial music & board games**: when relaxing at base with teammates, custom music discs can be written via `/cdisc` while holding a music disc for spatial jukebox playback, and 3D chess matches run via `/chess`.

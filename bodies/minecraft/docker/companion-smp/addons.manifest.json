@@ -786,6 +786,162 @@
       "size": 939410,
       "install_filename": "voicechat-bukkit.jar",
       "category": "voice"
+    },
+    {
+      "slug": "emotecraft",
+      "version_id": "nyMO0fCO",
+      "version_number": "2.5.8+1.21.4-paper",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper"
+      ],
+      "original_filename": "emotecraft-paper-for-MC1.21.4-2.5.8.jar",
+      "url": "https://cdn.modrinth.com/data/pZ2wrerK/versions/nyMO0fCO/emotecraft-paper-for-MC1.21.4-2.5.8.jar",
+      "sha512": "f5e64932bb5ab026ae3bae4e1f1a1b6ca34eb0bca3eeb2ed073ac0074d52bd1be29d04c4bfaa1d5d36da56926be415aaf31bfe5c97470e1017ed471ef227894c",
+      "size": 1718300,
+      "install_filename": "emotecraft.jar",
+      "category": "social"
+    },
+    {
+      "slug": "cdisc-music",
+      "version_id": "sKoMBoMe",
+      "version_number": "2.2.7",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "cdisc-2.2.7.jar",
+      "url": "https://cdn.modrinth.com/data/uQjcky5I/versions/sKoMBoMe/cdisc-2.2.7.jar",
+      "sha512": "a6e7cb070eb3f330a85a55f6ee47d14f0dd28c6aaf0217783774ca2424d5b8c7a19a66d88febabfe7e341da6cd9f350ba0017398c8acecfd61b53f034d59398b",
+      "size": 3225104,
+      "install_filename": "cdisc-music.jar",
+      "category": "voice"
+    },
+    {
+      "slug": "lootin-remastered",
+      "version_id": "hgHXb0Hd",
+      "version_number": "14.0.2",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "Lootin-14.0.2.jar",
+      "url": "https://cdn.modrinth.com/data/79PHFfQM/versions/hgHXb0Hd/Lootin-14.0.2.jar",
+      "sha512": "1b22f2d8422cdb33b6c335560c9bd982aff3b4da27159744dd265e40520e6f95b54b8ee7849ea56c6d4d9e82f69a467b79c87b39a4caa7cb20ee824461793efb",
+      "size": 12046766,
+      "install_filename": "lootin-remastered.jar",
+      "category": "adventure"
+    },
+    {
+      "slug": "carryonpaper",
+      "version_id": "2LAHtLUk",
+      "version_number": "1.0.2",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "CarryOnPaper-1.0.2.jar",
+      "url": "https://cdn.modrinth.com/data/z42br7Kq/versions/2LAHtLUk/CarryOnPaper-1.0.2.jar",
+      "sha512": "349f1decf324232ca0ecf800daed9b1af462d78bc27b94f729ba4444170f330c2c3f6ebcbf7d2a6eafa3b158d94852df39459397692c2a73910115b58ad9605c",
+      "size": 717582,
+      "install_filename": "carryonpaper.jar",
+      "category": "cozy-life"
+    },
+    {
+      "slug": "sleeper",
+      "version_id": "hvoPVYQT",
+      "version_number": "1.10.8",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "Sleeper-1.10.8.jar",
+      "url": "https://cdn.modrinth.com/data/Kt3eUOUy/versions/hvoPVYQT/Sleeper-1.10.8.jar",
+      "sha512": "c8526f7b956d88854777af7c765aedc7880b45d71cc9ef1242ddf7609f2b08154573b423c4162ecd92c3298b8b1c58f3f2e1c6c8b20377b271a01c7c919fea76",
+      "size": 819616,
+      "install_filename": "sleeper.jar",
+      "category": "qol"
+    },
+    {
+      "slug": "realisticseasons",
+      "version_id": "Y3PHsLuk",
+      "version_number": "1.1.0",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "RealisticSeasons-1.1.0.jar",
+      "url": "https://cdn.modrinth.com/data/LfIePOyW/versions/Y3PHsLuk/RealisticSeasons-1.1.0.jar",
+      "sha512": "1e3d943e89a400e74973c4042188e4e6ba27561b5fc623db175f06c90e94eb04734a73f68daf99e921591a55c63d13584df5b1ffc2f04ec7800d3146e43cbaec",
+      "size": 94712,
+      "install_filename": "realisticseasons.jar",
+      "category": "atmosphere"
+    },
+    {
+      "slug": "minechess-minigame",
+      "version_id": "eBWsUOEF",
+      "version_number": "2.14.1",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "MineChess-2.14.1.jar",
+      "url": "https://cdn.modrinth.com/data/MxywpDby/versions/eBWsUOEF/MineChess-2.14.1.jar",
+      "sha512": "486a0db0f831fc0f7e7492cb567f7bc7463cb4d7dff09de15f35a8e862a39df4aadb3556cea7c6c9db3e5034c68a6e83779c5a786ac80a0ede523b2e9aa3ac42",
+      "size": 590632,
+      "install_filename": "minechess-minigame.jar",
+      "category": "social"
+    },
+    {
+      "slug": "emakicooking",
+      "version_id": "4W2PceFw",
+      "version_number": "2.0.0",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "EmakiCooking-2.0.0.jar",
+      "url": "https://cdn.modrinth.com/data/NlpcnczH/versions/4W2PceFw/EmakiCooking-2.0.0.jar",
+      "sha512": "ab1678b9e6a9949bf6da7b6e5ab37c882f6b1640d5feabed251eec7db1dff5f927c70547df78ec5a73905655ba26bafaa3c01b80a5cdf3cfdfa28d7df2d2673b",
+      "size": 180034,
+      "install_filename": "emakicooking.jar",
+      "category": "cozy-life"
+    },
+    {
+      "slug": "emaki-corelib",
+      "version_id": "qMgnqPT4",
+      "version_number": "3.2.0",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "EmakiCoreLib-3.2.0.jar",
+      "url": "https://cdn.modrinth.com/data/EGYz2X2a/versions/qMgnqPT4/EmakiCoreLib-3.2.0.jar",
+      "sha512": "615640ec3e66f131644e95e8f9cc9766fbee291a0ef13be286d3cbd342eacd8df7242f087402e2ace12c64bd65c02d29321ec67f885dab0b153d2ac34e24eefe",
+      "size": 431830,
+      "install_filename": "emaki-corelib.jar",
+      "category": "dependency"
     }
   ]
 }
