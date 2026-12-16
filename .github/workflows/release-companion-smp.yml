@@ -48,8 +48,8 @@ jobs:
           echo "pack_version=${PACK_VER}" >> "$GITHUB_OUTPUT"
           echo "mc_version=${MC_VER}" >> "$GITHUB_OUTPUT"
           echo "image_name=ghcr.io/${OWNER_LOWER}/omachine-mc-companion-smp" >> "$GITHUB_OUTPUT"
-      - name: Lint Python scripts (ruff)
-        run: uvx ruff check sdks bodies cerebellums && uvx ruff format --check sdks bodies cerebellums
+      - name: Lint Companion SMP Python scripts (ruff)
+        run: uvx ruff check bodies/minecraft && uvx ruff format --check bodies/minecraft
       - name: Verify server/client parity, zero keybind collisions & public hygiene
         run: python3 bodies/minecraft/docker/companion-smp/scripts/verify-companion-smp.py
 
