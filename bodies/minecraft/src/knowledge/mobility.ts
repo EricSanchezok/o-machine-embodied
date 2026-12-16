@@ -54,10 +54,9 @@ export function isBoatItemName(name: string | null | undefined): boolean {
   return isBoatEntityName(name);
 }
 
-/** True for rideable rail minecarts (`minecart`, `chest_minecart`, etc.). */
+/** True for rideable rail minecarts (`minecart` only; container/utility minecarts are non-rideable). */
 export function isMinecartEntityName(name: string | null | undefined): boolean {
-  if (!name) return false;
-  return name === "minecart" || name.endsWith("_minecart");
+  return name === "minecart";
 }
 
 /** Classifies a rideable entity's 1.21.4 physics and control contract. */

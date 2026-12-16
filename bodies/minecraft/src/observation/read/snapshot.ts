@@ -198,6 +198,7 @@ export interface ConnectedWorldSnapshot {
   biome: string;
   matureCropsCount: number;
   hud: HudSnapshot;
+  recentSystemMessages: Array<{ kind: string; text: string; age_ms: number }>;
   openWindowTitle: string | null;
   hasRangedBow: boolean;
   waterNearby: boolean;
@@ -657,6 +658,13 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     biome,
     matureCropsCount: neighborhood.matureCrops.length,
     hud,
+    recentSystemMessages: input.store
+      .getRecentSystemMessages({ maxAgeMs: 60_000, limit: 6, nowMs })
+      .map((entry) => ({
+        kind: entry.kind,
+        text: input.store.redactor ? input.store.redactor.scrub(entry.text) : entry.text,
+        age_ms: Math.max(0, nowMs - entry.timestampMs),
+      })),
     openWindowTitle,
     hasRangedBow,
     waterNearby: neighborhood.waterNearby,

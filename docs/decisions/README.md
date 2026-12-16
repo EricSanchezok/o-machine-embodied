@@ -103,3 +103,4 @@ A decision starts `Proposed`. Once implemented, its status becomes `Accepted` an
 - [0033 — System-1 Door Navigation, Farmland 0.9375 Physics, 3D Indoor Routing, and Cerebellum Menu Denoising](0033-minecraft-s1-door-navigation-farmland-physics-and-menu-denoising.md)
 - [0034 — General Multi-Crop Farming Physics, Zero-Cursor Drops, and Objective Container & Spatial Sign Perception](0034-general-farming-zero-cursor-drops-and-objective-containers.md)
 - [0035 — Single-Track Public Companion SMP Release & Zero-Conflict Client Pack](0035-single-track-public-companion-smp-release-and-client-pack.md)
+- [0036 — Generic Minecraft Interaction Primitives, Server Feedback Capture, Entity Display Decoding & HUD Steady-State Isolation](0036-minecraft-generic-interaction-feedback-display-decoding-and-hud-steady-state.md)

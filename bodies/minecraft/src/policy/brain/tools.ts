@@ -180,7 +180,11 @@ async function handleCommunicationTool(
     }
     const interrupted = await checkActionDialogueGate(command, `Command '${line}'`, host);
     if (interrupted) return { result: interrupted };
-    const replies = await host.sendCommandAndCapture(line, 650);
+    const rawWait = typeof args.wait_ms === "number" && Number.isFinite(args.wait_ms)
+      ? Math.round(args.wait_ms)
+      : 650;
+    const waitMs = Math.max(150, Math.min(5_000, rawWait));
+    const replies = await host.sendCommandAndCapture(line, waitMs);
     return {
       result: okToolResult(
         command.call_id,

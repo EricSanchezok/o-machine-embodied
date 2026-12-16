@@ -133,7 +133,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(isHostileMob(bot, "skeleton_horse")).toBe(false);
     expect(isHostileMob(bot, "cow")).toBe(false);
     expect(isVehicleOrMount(bot, "pale_oak_boat")).toBe(true);
-    expect(isVehicleOrMount(bot, "chest_minecart")).toBe(true);
+    expect(isVehicleOrMount(bot, "minecart")).toBe(true);
+    expect(isVehicleOrMount(bot, "chest_minecart")).toBe(false);
+    expect(isVehicleOrMount(bot, "hopper_minecart")).toBe(false);
     expect(isVehicleOrMount(bot, "horse")).toBe(true);
 
     // Dynamic harvestability via minecraft-data harvestTools (iron pickaxe harvests diamond_ore, not obsidian).
@@ -553,9 +555,11 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(combatIds).toContain("mine:wheat:-2,64,2");
 
     const state = frame.state as Record<string, unknown>;
-    expect((state["hud"] as { action_bar: string | null }).action_bar).toBe(
-      "10/20 HP | 22/22 Mana",
-    );
+    // 2Hz Cerebellum frame omits oscillating action_bar (preserving steady-state coasting) while
+    // keeping structural boss_bars/scoreboard; full action_bar lives in Brain observe & query(hud).
+    expect(frame.summary_text).not.toContain("10/20 HP | 22/22 Mana");
+    expect((state["hud"] as Record<string, unknown>)["action_bar"]).toBeUndefined();
+    expect((state["hud"] as { boss_bars: unknown[] }).boss_bars).toEqual([]);
   });
 
   it("supports lossless query() across blocks, containers, inventory, commands, and HUD", async () => {

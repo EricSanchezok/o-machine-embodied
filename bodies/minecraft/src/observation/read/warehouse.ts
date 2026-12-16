@@ -18,6 +18,7 @@ import {
 } from "../../knowledge/blocks.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { formatBlockKey } from "../../shared/coords.js";
+import { decodeEntityDisplayedItem } from "../decode/entities.js";
 import { readBlockSignText } from "../decode/signs.js";
 import { extractComponentPlainText } from "../decode/text.js";
 import type { ObservationStore } from "../record/store.js";
@@ -159,28 +160,6 @@ const CARDINAL_SIGN_BACKING: Readonly<Record<string, readonly [number, number]>>
   west: [1, 0],
 };
 
-function extractItemFrameItemName(bot: Bot, entity: Record<string, unknown>): string | null {
-  const meta = entity.metadata as unknown[] | undefined;
-  if (!Array.isArray(meta)) return null;
-  const registry = getMinecraftRegistry(bot);
-  // Java 1.21.4 item_frame / glow_item_frame stores the displayed slot at metadata index 8.
-  const candidates = [meta[8], ...meta];
-  for (const slot of candidates) {
-    if (!slot || typeof slot !== "object") continue;
-    const rec = slot as Record<string, unknown>;
-    if (typeof rec.name === "string" && rec.name && rec.name !== "air") {
-      return rec.name.replace(/^minecraft:/, "");
-    }
-    const itemId = typeof rec.itemId === "number" ? rec.itemId : undefined;
-    const itemCount = typeof rec.itemCount === "number" ? rec.itemCount : 1;
-    if (itemId !== undefined && itemCount > 0) {
-      const def = (registry.items as Record<number, { name?: string }>)[itemId];
-      if (def?.name && def.name !== "air") return def.name;
-    }
-  }
-  return null;
-}
-
 /**
  * Discovers ALL physical signs (directly mounted on the container's front/sides AND standing or
  * wall-mounted directly above it) plus adjacent item frames attached to a single or double
@@ -192,6 +171,7 @@ export function findAttachedContainerLabels(
   canonicalPos: Vec3,
   otherHalfPos?: Vec3,
 ): AttachedContainerLabels {
+  const registry = getMinecraftRegistry(bot);
   const halves = otherHalfPos ? [canonicalPos.floored(), otherHalfPos.floored()] : [canonicalPos.floored()];
   const halfKeys = new Set(halves.map((h) => formatBlockKey(h)));
 
@@ -259,7 +239,7 @@ export function findAttachedContainerLabels(
       return dy >= -0.6 && dy <= 1.35 && entity.position.distanceTo(center) <= 1.45;
     });
     if (!closeToHalf) continue;
-    const itemName = extractItemFrameItemName(bot, entity as unknown as Record<string, unknown>);
+    const itemName = decodeEntityDisplayedItem(entity, registry)?.name ?? null;
     if (itemName && !seenFramed.has(itemName)) {
       seenFramed.add(itemName);
       framedItems.push(itemName);

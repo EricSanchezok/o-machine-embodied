@@ -3,6 +3,7 @@ import type { ObservationStore } from "../record/store.js";
 import { publicEvidence } from "../decode/evidence.js";
 import {
   decodeAnimalMetadata,
+  decodeEntityDisplayedItem,
   decodeVillagerMetadata,
   extractEntityDisplayName,
 } from "../decode/entities.js";
@@ -111,6 +112,7 @@ export function readEntities(
         dropped = { unknown_reason: "unrecognized_stack" };
       }
     }
+    const displayedItem = decodeEntityDisplayedItem(entity, registry, serverRegistries);
     const villagerMeta = decodeVillagerMetadata(entity, registry);
     const animalMeta =
       !villagerMeta && getAnimalHusbandrySpec(name) ? decodeAnimalMetadata(entity, registry) : null;
@@ -123,6 +125,7 @@ export function readEntities(
         villagerMeta?.profession_name,
         villagerMeta?.level_name,
         JSON.stringify(dropped),
+        JSON.stringify(displayedItem),
       ]
         .join(" ")
         .toLowerCase()
@@ -134,13 +137,15 @@ export function readEntities(
         ? "player"
         : name === "item"
           ? "dropped_item"
-          : name.endsWith("_display") || name === "armor_stand"
-            ? "label_or_display"
-            : isHostileMob(bot, name)
-              ? "hostile"
-              : isVehicleOrMount(bot, name)
-                ? "vehicle_or_mount"
-                : (entity.type ?? "unknown");
+          : name === "item_frame" || name === "glow_item_frame"
+            ? "item_frame"
+            : name.endsWith("_display") || name === "armor_stand"
+              ? "label_or_display"
+              : isHostileMob(bot, name)
+                ? "hostile"
+                : isVehicleOrMount(bot, name)
+                  ? "vehicle_or_mount"
+                  : (entity.type ?? "unknown");
     const details =
       params.ref || params.detail
         ? {
@@ -176,6 +181,7 @@ export function readEntities(
       ...(rel.bearing ? { bearing: rel.bearing } : {}),
       dy: rel.dy,
       dropped_item: dropped,
+      ...(displayedItem ? { displayed_item: displayedItem } : {}),
       ...(villagerMeta ? { villager: villagerMeta } : {}),
       ...(animalMeta ? { animal: animalMeta } : {}),
       ...details,

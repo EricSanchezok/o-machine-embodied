@@ -13,8 +13,13 @@ import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
 import { isEdibleItem } from "../../../knowledge/items.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { extractItemRichInfo } from "../../../observation/decode/items.js";
 import { countInventoryItem } from "../../../observation/read/inventory.js";
-import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import {
+  collectRecentServerFeedback,
+  summarizeOpenWindow,
+} from "../../../observation/read/scans.js";
 import { readSight } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
@@ -448,18 +453,187 @@ export async function dropInventoryItem(
   };
 }
 
+/**
+ * Resolves a carried player item by exact integer inventory slot (`9..45`), exact Minecraft item
+ * name, or case-insensitive custom display name (disambiguating duplicate-ID custom discs/gear).
+ */
+export function resolveCarriedItem(
+  bot: Bot,
+  store: ObservationStore | undefined,
+  selector: { target?: string; slot?: number },
+): ReturnType<Bot["inventory"]["items"]>[number] | null {
+  const slots = bot.inventory?.slots;
+  if (
+    typeof selector.slot === "number" &&
+    Number.isInteger(selector.slot) &&
+    selector.slot >= 9 &&
+    selector.slot <= 45
+  ) {
+    const direct = Array.isArray(slots) ? slots[selector.slot] : null;
+    if (direct) return direct;
+  }
+  const query = selector.target?.trim();
+  if (!query) return null;
+  const items = bot.inventory?.items?.() ?? [];
+  const exact = items.find((entry) => entry.name === query);
+  if (exact) return exact;
+  const registry = getMinecraftRegistry(bot);
+  const serverRegistries = store?.getServerItemRegistries();
+  const lower = query.toLowerCase();
+  const byCustomName = items.find((entry) => {
+    const rich = extractItemRichInfo(entry, registry, 0, serverRegistries);
+    return rich?.custom_name?.toLowerCase() === lower;
+  });
+  return byCustomName ?? null;
+}
+
+/**
+ * Safely clears main hand, off-hand, or both without EVER tossing items on the ground when the
+ * inventory is full (unlike Mineflayer's built-in `bot.unequip("hand")`).
+ */
+export async function emptyHandsSafe(
+  bot: Bot,
+  destination: "hand" | "off-hand" | "both",
+  isCancelled: () => boolean,
+): Promise<BlockActionOutcome> {
+  checkInventoryOpActive(isCancelled);
+  if (bot.currentWindow) {
+    try {
+      bot.closeWindow(bot.currentWindow);
+    } catch {
+      // Ignore stale window close errors.
+    }
+    await delay(60);
+  }
+  const slots = bot.inventory?.slots;
+  const wantHand = destination === "hand" || destination === "both";
+  const wantOffhand = destination === "off-hand" || destination === "both";
+  const currentHotbarIdx = Number.isInteger(bot.quickBarSlot) ? bot.quickBarSlot : 0;
+  const currentHotbarSlot = 36 + currentHotbarIdx;
+  const hasMainItem = Boolean(
+    Array.isArray(slots) ? slots[currentHotbarSlot] : bot.heldItem,
+  );
+  const hasOffhandItem = Boolean(Array.isArray(slots) ? slots[45] : null);
+
+  const emptyHotbarIndices: number[] = [];
+  const emptyMainSlots: number[] = [];
+  if (Array.isArray(slots)) {
+    for (let i = 0; i < 9; i++) {
+      if (!slots[36 + i]) emptyHotbarIndices.push(i);
+    }
+    for (let s = 9; s <= 35; s++) {
+      if (!slots[s]) emptyMainSlots.push(s);
+    }
+  }
+
+  // Atomic upfront slot budget check so we never leave half-cleared hands or drop items.
+  let chosenHotbarIndex = currentHotbarIdx;
+  let mainHandDestSlot: number | null = null;
+  if (wantHand && hasMainItem) {
+    if (emptyHotbarIndices.length > 0) {
+      chosenHotbarIndex = emptyHotbarIndices[0]!;
+    } else if (emptyMainSlots.length > 0 && typeof bot.clickWindow === "function") {
+      mainHandDestSlot = emptyMainSlots[0]!;
+    } else {
+      return {
+        ok: false,
+        summary: "Inventory is full; store or drop an item to free a slot before emptying your hand.",
+      };
+    }
+  }
+
+  let offhandDestSlot: number | null = null;
+  if (wantOffhand && hasOffhandItem) {
+    const reservedHotbarSlot = 36 + chosenHotbarIndex;
+    const freeMain = emptyMainSlots.find((s) => s !== mainHandDestSlot);
+    const freeOtherHotbar = emptyHotbarIndices
+      .map((i) => 36 + i)
+      .find((s) => s !== reservedHotbarSlot);
+    offhandDestSlot = freeMain ?? freeOtherHotbar ?? null;
+    if (offhandDestSlot === null || typeof bot.clickWindow !== "function") {
+      return {
+        ok: false,
+        summary:
+          "Inventory is full; store or drop an item to free a slot before clearing your off-hand.",
+      };
+    }
+  }
+
+  const moveSlotToEmpty = async (fromSlot: number, toEmptySlot: number) => {
+    const s1 = waitForWindowSlotSync(bot, 0, 220);
+    await bot.clickWindow(fromSlot, 0, 0);
+    await s1;
+    checkInventoryOpActive(isCancelled);
+    const s2 = waitForWindowSlotSync(bot, 0, 220);
+    await bot.clickWindow(toEmptySlot, 0, 0);
+    await s2;
+  };
+
+  if (wantHand && hasMainItem) {
+    if (chosenHotbarIndex !== currentHotbarIdx) {
+      if (typeof bot.setQuickBarSlot === "function") {
+        bot.setQuickBarSlot(chosenHotbarIndex);
+      } else {
+        (bot as { quickBarSlot?: number }).quickBarSlot = chosenHotbarIndex;
+      }
+      await delay(40);
+    } else if (mainHandDestSlot !== null) {
+      await moveSlotToEmpty(currentHotbarSlot, mainHandDestSlot);
+    }
+  }
+
+  if (wantOffhand && hasOffhandItem && offhandDestSlot !== null) {
+    await moveSlotToEmpty(45, offhandDestSlot);
+  }
+
+  await syncInventoryWithServer(bot, 160);
+  const label =
+    destination === "both"
+      ? "both hands"
+      : destination === "off-hand"
+        ? "off-hand"
+        : "main hand";
+  return {
+    ok: true,
+    summary: `Cleared ${label}.`,
+    data: { cleared: destination },
+  };
+}
+
 export async function equipSpecificItem(
   bot: Bot,
-  options: { target?: string; slot?: string | number; isCancelled: () => boolean },
+  options: {
+    target?: string;
+    slot?: string | number;
+    store?: ObservationStore;
+    isCancelled: () => boolean;
+  },
 ): Promise<BlockActionOutcome> {
   const itemName = options.target?.trim();
-  if (!itemName) {
-    return { ok: false, summary: "equip requires 'target' (item name from inventory)." };
+  const numericSlot =
+    typeof options.slot === "number" && Number.isInteger(options.slot) ? options.slot : undefined;
+
+  if (itemName?.toLowerCase() === "empty" || itemName?.toLowerCase() === "none") {
+    const dest =
+      options.slot === "off-hand" || options.slot === "both" ? options.slot : "hand";
+    return emptyHandsSafe(bot, dest, options.isCancelled);
+  }
+  if (!itemName && numericSlot === undefined) {
+    return {
+      ok: false,
+      summary: "equip requires 'target' (item name, custom name, or 'empty') or an integer inventory 'slot' (9..45).",
+    };
   }
   checkInventoryOpActive(options.isCancelled);
-  const item = bot.inventory.items().find((entry) => entry.name === itemName);
+  const item = resolveCarriedItem(bot, options.store, { target: itemName, slot: numericSlot });
   if (!item) {
-    return { ok: false, summary: `No '${itemName}' in inventory to equip.` };
+    return {
+      ok: false,
+      summary:
+        numericSlot !== undefined
+          ? `Inventory slot ${numericSlot} is empty.`
+          : `No '${itemName}' in inventory to equip.`,
+    };
   }
   const validDestinations = new Set(["hand", "off-hand", "head", "torso", "legs", "feet"]);
   const destination = (
@@ -469,8 +643,8 @@ export async function equipSpecificItem(
   await bot.equip(item, destination);
   return {
     ok: true,
-    summary: `Equipped ${itemName} into ${destination}.`,
-    data: { item: itemName, slot: destination },
+    summary: `Equipped ${item.name} into ${destination}.`,
+    data: { item: item.name, slot: destination, ...(numericSlot !== undefined ? { source_slot: numericSlot } : {}) },
   };
 }
 
@@ -481,41 +655,49 @@ export async function useEquippedItem(
     markProgress?: () => void;
     store?: ObservationStore;
     target?: string;
+    slot?: number;
     pos?: { x: number; y: number; z: number };
     isCancelled: () => boolean;
   },
 ): Promise<BlockActionOutcome> {
-  const itemName = options.target?.trim() ?? bot.heldItem?.name;
-  if (!itemName) {
-    return { ok: false, summary: "use requires 'target' (item name) or a held item." };
+  const itemName = options.target?.trim() ?? (options.slot === undefined ? bot.heldItem?.name : undefined);
+  if (!itemName && options.slot === undefined) {
+    return { ok: false, summary: "use requires 'target' (item name), an inventory 'slot', or a held item." };
   }
   checkInventoryOpActive(options.isCancelled);
-  const item = bot.inventory.items().find((entry) => entry.name === itemName);
+  const item = resolveCarriedItem(bot, options.store, { target: itemName, slot: options.slot });
   if (!item) {
-    return { ok: false, summary: `No '${itemName}' in inventory to use.` };
+    return {
+      ok: false,
+      summary:
+        options.slot !== undefined
+          ? `Inventory slot ${options.slot} is empty.`
+          : `No '${itemName}' in inventory to use.`,
+    };
   }
+  const resolvedName = item.name;
   checkInventoryOpActive(options.isCancelled);
   await bot.equip(item, "hand");
   if (options.isCancelled()) return { ok: false, summary: "use cancelled." };
 
   if (
-    isEdibleItem(bot, itemName) ||
-    itemName === "milk_bucket" ||
-    itemName === "potion" ||
-    itemName === "honey_bottle"
+    isEdibleItem(bot, resolvedName) ||
+    resolvedName === "milk_bucket" ||
+    resolvedName === "potion" ||
+    resolvedName === "honey_bottle"
   ) {
     const alwaysEdible =
-      itemName === "golden_apple" ||
-      itemName === "enchanted_golden_apple" ||
-      itemName === "chorus_fruit" ||
-      itemName === "milk_bucket" ||
-      itemName === "potion" ||
-      itemName === "honey_bottle";
+      resolvedName === "golden_apple" ||
+      resolvedName === "enchanted_golden_apple" ||
+      resolvedName === "chorus_fruit" ||
+      resolvedName === "milk_bucket" ||
+      resolvedName === "potion" ||
+      resolvedName === "honey_bottle";
     if (!alwaysEdible && typeof bot.food === "number" && bot.food >= 20) {
       return {
         ok: false,
         summary: "Food is full (20/20); no item consumed.",
-        data: { item: itemName, health: Math.round(bot.health), food: Math.round(bot.food) },
+        data: { item: resolvedName, health: Math.round(bot.health), food: Math.round(bot.food) },
       };
     }
     options.onSubmitted?.();
@@ -562,10 +744,13 @@ export async function useEquippedItem(
     await syncInventoryWithServer(bot, 200);
     return {
       ok: true,
-      summary: `Consumed ${itemName} (hp=${Math.round(bot.health)}/20, food=${Math.round(bot.food)}/20).`,
-      data: { item: itemName, health: Math.round(bot.health), food: Math.round(bot.food) },
+      summary: `Consumed ${resolvedName} (hp=${Math.round(bot.health)}/20, food=${Math.round(bot.food)}/20).`,
+      data: { item: resolvedName, health: Math.round(bot.health), food: Math.round(bot.food) },
     };
   }
+
+  const startedAtMs = Date.now();
+  const prevActionBar = options.store?.getLastActionBar()?.text ?? null;
 
   if (options.pos) {
     const targetPosition = new Vec3(
@@ -590,18 +775,25 @@ export async function useEquippedItem(
       checkInventoryOpActive(options.isCancelled);
       options.onSubmitted?.();
       await bot.activateBlock(targetBlock);
-      await delay(160);
+      await delay(180);
       options.markProgress?.();
       checkInventoryOpActive(options.isCancelled);
       if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
       const openWindow = summarizeOpenWindow(bot, { store: options.store });
+      const feedback = collectRecentServerFeedback(options.store, startedAtMs, prevActionBar);
+      const fbText = feedback.server_messages?.length
+        ? ` Server: ${feedback.server_messages.join(" | ")}`
+        : feedback.action_bar
+          ? ` HUD: ${feedback.action_bar}`
+          : "";
       return {
         ok: true,
-        summary: `Used ${itemName} on ${targetBlock.name} at (${targetPosition.x}, ${targetPosition.y}, ${targetPosition.z}).`,
+        summary: `Used ${resolvedName} on ${targetBlock.name} at (${targetPosition.x}, ${targetPosition.y}, ${targetPosition.z}).${fbText}`,
         data: {
-          item: itemName,
+          item: resolvedName,
           pos: { x: targetPosition.x, y: targetPosition.y, z: targetPosition.z },
           ...(openWindow ? { open_window: openWindow } : {}),
+          ...feedback,
         },
       };
     }
@@ -623,11 +815,21 @@ export async function useEquippedItem(
   options.markProgress?.();
   if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
   const openWindow = summarizeOpenWindow(bot, { store: options.store });
+  const feedback = collectRecentServerFeedback(options.store, startedAtMs, prevActionBar);
+  const fbText = feedback.server_messages?.length
+    ? ` Server: ${feedback.server_messages.join(" | ")}`
+    : feedback.action_bar
+      ? ` HUD: ${feedback.action_bar}`
+      : "";
   return {
     ok: true,
     summary: openWindow
-      ? `Used ${itemName} and opened window '${openWindow.title}'.`
-      : `Used ${itemName}.`,
-    data: { item: itemName, ...(openWindow ? { open_window: openWindow } : {}) },
+      ? `Used ${resolvedName} and opened window '${openWindow.title}'.${fbText}`
+      : `Used ${resolvedName}.${fbText}`,
+    data: {
+      item: resolvedName,
+      ...(openWindow ? { open_window: openWindow } : {}),
+      ...feedback,
+    },
   };
 }

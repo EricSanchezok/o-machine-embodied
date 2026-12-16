@@ -147,6 +147,27 @@ def verify(repo_root: Path) -> list[str]:
             if bucket == "plugins":
                 server_plugins[item["slug"]] = item
 
+    server_assets = server.get("server_assets", [])
+    client_sha512_by_url = {
+        str(item.get("downloads", [""])[0]): item.get("hashes", {}).get("sha512")
+        for item in client.get("modrinth_files", [])
+        if item.get("downloads")
+    }
+    for asset in server_assets:
+        aid = asset.get("id", "")
+        _check_hash(errors, f"server.asset.{aid}", "sha512", asset.get("sha512"))
+        url = str(asset.get("url", ""))
+        if not url.startswith("https://"):
+            errors.append(f"server.asset.{aid}: non-HTTPS URL")
+        if url in client_sha512_by_url and client_sha512_by_url[url] != asset.get(
+            "sha512"
+        ):
+            errors.append(
+                f"server.asset.{aid}: SHA-512 drifted from client.manifest.json"
+            )
+    if not any(a.get("id") == "emotecraft-builtin-emotes" for a in server_assets):
+        errors.append("server.server_assets missing 'emotecraft-builtin-emotes'")
+
     # 2. Client manifest integrity
     seen_client_paths: set[str] = set()
     client_paths: list[str] = []

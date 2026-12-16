@@ -11,6 +11,12 @@ import {
   VILLAGER_PROFESSION_NAMES,
 } from "../../knowledge/agriculture.js";
 import type { MinecraftRegistry } from "../../knowledge/registry.js";
+import {
+  decodeItemStack,
+  extractItemRichInfo,
+  type ItemRichInfo,
+  type ServerItemRegistries,
+} from "./items.js";
 import { extractComponentPlainText } from "./text.js";
 
 /**
@@ -382,6 +388,45 @@ export function decodeVillagerMetadata(
     level_name: VILLAGER_CAREER_LEVEL_NAMES[level] ?? `level_${level}`,
     unhappy_ticks,
   };
+}
+
+/**
+ * Decodes Java 1.21.4 displayed item metadata for `item_frame`, `glow_item_frame` (metadata key
+ * `item`, fallback index 8), and `item_display` (`item_stack`, fallback index 23). Handles both
+ * raw protocol stacks (`{ itemId, itemCount, components }`) and Mineflayer `Item` objects.
+ */
+export function decodeEntityDisplayedItem(
+  entity: unknown,
+  registry?: MinecraftRegistry,
+  serverRegistries?: ServerItemRegistries,
+): ItemRichInfo | null {
+  if (!entity || typeof entity !== "object") return null;
+  const ent = entity as { name?: string; metadata?: unknown[] };
+  if (
+    ent.name !== "item_frame" &&
+    ent.name !== "glow_item_frame" &&
+    ent.name !== "item_display"
+  ) {
+    return null;
+  }
+  const raw =
+    ent.name === "item_display"
+      ? getMetadataByKey(ent, registry, "item_stack", 23)
+      : getMetadataByKey(ent, registry, "item", 8);
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  let decoded: ItemRichInfo | null = null;
+  if ("itemId" in rec && "itemCount" in rec && registry) {
+    decoded = decodeItemStack(rec, registry, undefined, serverRegistries);
+  } else if (typeof rec.name === "string") {
+    decoded = extractItemRichInfo(rec, registry, 4, serverRegistries);
+  } else if (typeof rec.itemId === "number" && registry) {
+    decoded = decodeItemStack({ ...rec, itemCount: rec.itemCount ?? 1 }, registry, undefined, serverRegistries);
+  }
+  if (!decoded || !decoded.name || decoded.name === "air" || decoded.name === "unknown_item") {
+    return null;
+  }
+  return decoded;
 }
 
 /**

@@ -22,7 +22,11 @@ import {
   isSignBlock,
 } from "../../../knowledge/blocks.js";
 import { isVehicleOrMount } from "../../../knowledge/entities.js";
-import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import {
+  collectRecentServerFeedback,
+  type ServerActionFeedback,
+  summarizeOpenWindow,
+} from "../../../observation/read/scans.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import {
@@ -32,18 +36,63 @@ import {
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
+import { smoothLookAt, waitOnePhysicsTick } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { mountVehicle } from "../mobility/vehicles.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
 import { writeSignText } from "../primitives/fluids_and_signs.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { transferContainerItems } from "./containers.js";
+import { emptyHandsSafe, resolveCarriedItem } from "./inventory_ops.js";
 
 const { goals } = pathfinderPkg;
 
+function formatFeedbackSuffix(feedback: ServerActionFeedback): string {
+  if (feedback.server_messages?.length) {
+    return ` Server: ${feedback.server_messages.join(" | ")}`;
+  }
+  if (feedback.action_bar) {
+    return ` HUD: ${feedback.action_bar}`;
+  }
+  return "";
+}
+
+async function prepareInteractionHands(
+  bot: Bot,
+  store: ObservationStore | undefined,
+  options: { item?: string; slot?: number; isCancelled: () => boolean },
+): Promise<BlockActionOutcome | null> {
+  const requested = options.item?.trim();
+  const lower = requested?.toLowerCase();
+  if (lower === "empty" || lower === "none") {
+    const res = await emptyHandsSafe(bot, "hand", options.isCancelled);
+    return res.ok ? null : res;
+  }
+  if (lower === "empty_both") {
+    const res = await emptyHandsSafe(bot, "both", options.isCancelled);
+    return res.ok ? null : res;
+  }
+  if (requested || options.slot !== undefined) {
+    const found = resolveCarriedItem(bot, store, { target: requested, slot: options.slot });
+    if (!found) {
+      return {
+        ok: false,
+        summary:
+          options.slot !== undefined
+            ? `Inventory slot ${options.slot} is empty.`
+            : "The requested item is unavailable.",
+      };
+    }
+    await bot.equip(found, "hand");
+    if (options.isCancelled()) return { ok: false, summary: "Interaction interrupted." };
+  }
+  return null;
+}
+
 /**
- * Interacts with any nearby entity (vehicle, mount, villager, animal) or block (container,
- * bed, door/gate/trapdoor with idempotent `open`/`closed`/`toggle`, switch, station, plugin block).
+ * Interacts with any nearby entity (vehicle, mount, villager, animal, item frame, chest minecart)
+ * or block (container, bed, door/gate/trapdoor, switch, station, plugin block), or performs a
+ * stationary remote raycast click (`mode: "raycast_right" | "raycast_left"`).
  */
 export async function interactWithWorldTarget(
   bot: Bot,
@@ -53,6 +102,7 @@ export async function interactWithWorldTarget(
     pos?: { x: number; y: number; z: number };
     mode?: string;
     item?: string;
+    slot?: number;
     signText?: string[];
     sneak?: boolean;
     worldRecord: WorldRecord;
@@ -66,6 +116,100 @@ export async function interactWithWorldTarget(
   const { isCancelled, worldRecord, unreachable, store } = options;
   const targetName = options.target?.trim();
   const origin = bot.entity.position;
+  const rawMode = options.mode?.trim().toLowerCase();
+  const hasExplicitHandControl =
+    Boolean(options.sneak) || Boolean(options.item?.trim()) || options.slot !== undefined;
+
+  // 0. Universal stationary remote raycast click (`raycast_right` | `raycast_left`).
+  if (rawMode === "raycast_right" || rawMode === "raycast_left") {
+    const targetEntity = options.entityId !== undefined ? bot.entities[options.entityId] : undefined;
+    const aimVec = options.pos
+      ? new Vec3(options.pos.x + 0.5, options.pos.y + 0.5, options.pos.z + 0.5)
+      : targetEntity?.position
+        ? targetEntity.position.offset(0, (targetEntity.height ?? 1.0) * 0.5, 0)
+        : null;
+    if (!aimVec) {
+      return {
+        ok: false,
+        summary: `interact(mode='${rawMode}') requires target 'pos' or 'entity_id'.`,
+      };
+    }
+    const handErr = await prepareInteractionHands(bot, store, {
+      item: options.item,
+      slot: options.slot,
+      isCancelled,
+    });
+    if (handErr) return handErr;
+
+    await smoothLookAt(bot, aimVec, { speed: "purposeful", isCancelled });
+    await waitOnePhysicsTick(bot);
+    if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
+
+    const startedAtMs = Date.now();
+    const prevActionBar = store?.getLastActionBar()?.text ?? null;
+    const blockPos = options.pos
+      ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
+      : null;
+    const eyePos = bot.entity.position.offset(0, 1.62, 0);
+    const withinReach = aimVec.distanceTo(eyePos) <= 4.5;
+    const nearbyBlock = blockPos && withinReach ? bot.blockAt(blockPos) : null;
+
+    options.onSubmitted?.();
+    const runClick = async () => {
+      if (rawMode === "raycast_right") {
+        if (nearbyBlock && !isAirBlock(nearbyBlock.name)) {
+          await bot.activateBlock(nearbyBlock);
+        } else {
+          bot.activateItem();
+          try {
+            await delay(60);
+          } finally {
+            try {
+              bot.deactivateItem();
+            } catch {
+              // Ignore deactivate errors on instant air click.
+            }
+          }
+        }
+      } else {
+        const client = getRawClient(bot);
+        if (nearbyBlock && !isAirBlock(nearbyBlock.name) && client?.write) {
+          client.write("block_dig", { status: 0, location: nearbyBlock.position, face: 1, sequence: 0 });
+          if (typeof bot.swingArm === "function") bot.swingArm("right");
+          client.write("block_dig", { status: 1, location: nearbyBlock.position, face: 1, sequence: 0 });
+        } else if (typeof bot.swingArm === "function") {
+          bot.swingArm("right");
+        }
+      }
+      await delay(220);
+    };
+    if (options.sneak) {
+      try {
+        bot.setControlState("sneak", true);
+        await delay(60);
+        await runClick();
+      } finally {
+        forceReleaseSneak(bot);
+      }
+    } else {
+      await runClick();
+    }
+    if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
+    options.markProgress?.();
+    if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
+    const openWindow = summarizeOpenWindow(bot, { store });
+    const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+    return {
+      ok: true,
+      summary: `Sent ${rawMode} toward (${Number(aimVec.x.toFixed(1))}, ${Number(aimVec.y.toFixed(1))}, ${Number(aimVec.z.toFixed(1))}).${formatFeedbackSuffix(feedback)}`,
+      data: {
+        mode: rawMode,
+        target_pos: { x: aimVec.x, y: aimVec.y, z: aimVec.z },
+        ...(openWindow ? { open_window: openWindow } : {}),
+        ...feedback,
+      },
+    };
+  }
 
   // 1. Explicit entity interaction by `entityId` or matching nearby entity name.
   const entityMatch =
@@ -111,13 +255,13 @@ export async function interactWithWorldTarget(
         );
       }
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
-      if (options.item) {
-        const heldItem = bot.inventory.items().find((entry) => entry.name === options.item);
-        if (!heldItem) return { ok: false, summary: "The requested item is unavailable." };
-        await bot.equip(heldItem, "hand");
-        if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
-      }
-      if (isVehicleOrMount(bot, entityMatch.name ?? "")) {
+      const handErr = await prepareInteractionHands(bot, store, {
+        item: options.item,
+        slot: options.slot,
+        isCancelled,
+      });
+      if (handErr) return handErr;
+      if (!hasExplicitHandControl && isVehicleOrMount(bot, entityMatch.name ?? "")) {
         return mountVehicle(bot, {
           entityId: entityMatch.id,
           target: entityMatch.name ?? undefined,
@@ -126,6 +270,10 @@ export async function interactWithWorldTarget(
           markProgress: options.markProgress,
         });
       }
+      const startedAtMs = Date.now();
+      const prevActionBar = store?.getLastActionBar()?.text ?? null;
+      const usesInteractAt =
+        entityMatch.name === "armor_stand" || entityMatch.name === "interaction";
       options.onSubmitted?.();
       if (options.sneak) {
         try {
@@ -133,21 +281,24 @@ export async function interactWithWorldTarget(
           await delay(60);
           const client = getRawClient(bot);
           if (client?.write) {
-            client.write("use_entity", {
-              target: entityMatch.id,
-              mouse: 2,
-              x: 0,
-              y: 1.0,
-              z: 0,
-              hand: 0,
-              sneaking: true,
-            });
-            client.write("use_entity", {
-              target: entityMatch.id,
-              mouse: 0,
-              hand: 0,
-              sneaking: true,
-            });
+            if (usesInteractAt) {
+              client.write("use_entity", {
+                target: entityMatch.id,
+                mouse: 2,
+                x: 0,
+                y: 1.0,
+                z: 0,
+                hand: 0,
+                sneaking: true,
+              });
+            } else {
+              client.write("use_entity", {
+                target: entityMatch.id,
+                mouse: 0,
+                hand: 0,
+                sneaking: true,
+              });
+            }
           } else {
             await bot.activateEntity(entityMatch);
           }
@@ -163,15 +314,17 @@ export async function interactWithWorldTarget(
       options.markProgress?.();
       if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
       const openWindow = summarizeOpenWindow(bot, { store });
+      const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
       return {
         ok: true,
         summary: openWindow
-          ? `Interacted with ${entityMatch.name} and opened '${openWindow.title}'.`
-          : `Interacted with ${entityMatch.name} (id=${entityMatch.id}).`,
+          ? `Interacted with ${entityMatch.name} and opened '${openWindow.title}'.${formatFeedbackSuffix(feedback)}`
+          : `Interacted with ${entityMatch.name} (id=${entityMatch.id}).${formatFeedbackSuffix(feedback)}`,
         data: {
           entity_id: entityMatch.id,
           target: entityMatch.name,
           ...(openWindow ? { open_window: openWindow } : {}),
+          ...feedback,
         },
       };
     }
@@ -251,8 +404,9 @@ export async function interactWithWorldTarget(
     });
   }
 
-  // 2b. Container -> inspect contents.
-  if (isContainerBlock(freshBlock.name) && freshBlock.name !== "ender_chest") {
+  // 2b. Container -> inspect contents (bypassed when sneaking or using a specific item/slot,
+  // e.g. shift-right-clicking a barrel station or placing a carried entity on a container).
+  if (!hasExplicitHandControl && isContainerBlock(freshBlock.name) && freshBlock.name !== "ender_chest") {
     return transferContainerItems(bot, {
       mode: "inspect",
       pos: {
@@ -314,7 +468,7 @@ export async function interactWithWorldTarget(
   }
 
   // 2c. Door / Fence Gate / Trapdoor -> explicit iron-door error + idempotent `open | closed | toggle`.
-  if (isDoorLikeBlock(freshBlock.name)) {
+  if (!hasExplicitHandControl && isDoorLikeBlock(freshBlock.name)) {
     if (!isHandOpenableDoorLike(freshBlock.name)) {
       return {
         ok: false,
@@ -365,13 +519,16 @@ export async function interactWithWorldTarget(
     };
   }
 
-  // 2d. Any other interactable block (lever, button, bell, note_block, anvil, plugin blocks, etc.).
-  if (options.item) {
-    const heldItem = bot.inventory.items().find((entry) => entry.name === options.item);
-    if (!heldItem) return { ok: false, summary: "The requested item is unavailable." };
-    await bot.equip(heldItem, "hand");
-    if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
-  }
+  // 2d. Any other interactable block (lever, button, bell, note_block, jukebox, plugin stations,
+  // sneak-right-click barrels/stations, or placing carried items/entities onto blocks).
+  const handErr = await prepareInteractionHands(bot, store, {
+    item: options.item,
+    slot: options.slot,
+    isCancelled,
+  });
+  if (handErr) return handErr;
+  const startedAtMs = Date.now();
+  const prevActionBar = store?.getLastActionBar()?.text ?? null;
   options.onSubmitted?.();
   if (options.sneak) {
     try {
@@ -390,15 +547,17 @@ export async function interactWithWorldTarget(
   options.markProgress?.();
   if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
   const openWindow = summarizeOpenWindow(bot, { store });
+  const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
   return {
     ok: true,
     summary: openWindow
-      ? `Interacted with ${freshBlock.name} at (${freshBlock.position.x},${freshBlock.position.y},${freshBlock.position.z}) and opened '${openWindow.title}'.`
-      : `Activated ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).`,
+      ? `Interacted with ${freshBlock.name} at (${freshBlock.position.x},${freshBlock.position.y},${freshBlock.position.z}) and opened '${openWindow.title}'.${formatFeedbackSuffix(feedback)}`
+      : `Activated ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).${formatFeedbackSuffix(feedback)}`,
     data: {
       block: freshBlock.name,
       pos: { x: freshBlock.position.x, y: freshBlock.position.y, z: freshBlock.position.z },
       ...(openWindow ? { open_window: openWindow } : {}),
+      ...feedback,
     },
   };
 }

@@ -89,7 +89,7 @@ Download the matching `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub
 | **Offline-mode impersonation** | Whitelist (`MC_ENABLE_WHITELIST=TRUE`) or AuthMe private lockdown (`MC_AUTHME_PRIVATE=true`) + `AuthMeReloaded` passwords (`maxRegPerIp/maxLoginPerIp/maxJoinPerIp=20` for multi-bot hosts). |
 | **RCON exposure** | `25575` is hard-bound to `127.0.0.1` in `docker-compose.yml`. |
 | **BlueMap 3D map exposure** | `8100` defaults to `127.0.0.1`. Expose only via SSH tunnel (`ssh -L 8100:127.0.0.1:8100 user@host`), VPN, or an authenticated reverse proxy. |
-| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; auto-tuning grants clean `LuckPerms` non-OP permissions (and explicitly denies `carryon.carry.blocks`). |
+| **AI companion permissions** | Keep `OMachineBot` out of `MC_OPS`; auto-tuning grants clean `LuckPerms` non-OP permissions while restricting `CarryOnPaper` to animals-only (`blocks.allow-all: false`, `blocks.whitelist: []`). |
 | **Grief / Creeper accidents** | `EssentialsXProtect` prevents creeper/enderman/ghast/dragon terrain damage & fire spread; `CoreProtect` logs every block/chest change (`/co rollback t:10m r:25`). |
 | **Automated hot backups** | `backups` sidecar flushes via RCON every `12h` and keeps 14 days / 20 archives in `./backups/` (excluding regenerable `.omachine-cache`, BlueMap web tiles, and DHS SQLite LODs). |
 

@@ -356,7 +356,7 @@ export class CerebellumExecutor {
           case "wave": {
             const releaseHeadLock = this.attention.acquireActionLock();
             try {
-              await friendlyWave(bot, isCancelled);
+              await friendlyWave(bot, isCancelled, undefined, runtime.store);
             } finally {
               releaseHeadLock();
             }

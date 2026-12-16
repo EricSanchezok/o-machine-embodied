@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +125,49 @@ def _build_jobs(
                 "algorithm": "sha512",
             }
         )
+    for entry in manifest.get("server_assets", []):
+        jobs.append(
+            {
+                "label": f"asset:{entry['id']}",
+                "url": _rewrite_url(entry["url"], modrinth_cdn),
+                "dest": output_dir / "assets" / entry["cache_filename"],
+                "expected_hash": entry["sha512"],
+                "algorithm": "sha512",
+            }
+        )
     return jobs
+
+
+def _extract_server_assets(manifest: dict[str, Any], output_dir: Path) -> None:
+    grouped: dict[str, list[str]] = {}
+    for entry in manifest.get("server_assets", []):
+        archive = output_dir / "assets" / entry["cache_filename"]
+        prefix = str(entry["extract_prefix"])
+        suffix = str(entry.get("extract_suffix", ""))
+        target_dir = str(entry["target_dir"]).strip("/")
+        dest_dir = output_dir / target_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        extracted = grouped.setdefault(target_dir, [])
+        with zipfile.ZipFile(archive) as zf:
+            for member in sorted(zf.namelist()):
+                if not member.startswith(prefix) or member.endswith("/"):
+                    continue
+                if suffix and not member.endswith(suffix):
+                    continue
+                basename = Path(member).name
+                if not basename or basename in {".", ".."}:
+                    continue
+                payload = zf.read(member)
+                out_file = dest_dir / basename
+                if not out_file.exists() or out_file.read_bytes() != payload:
+                    out_file.write_bytes(payload)
+                if basename not in extracted:
+                    extracted.append(basename)
+    for target_dir, names in grouped.items():
+        (output_dir / f"{target_dir}.list").write_text(
+            "\n".join(sorted(names)) + "\n",
+            encoding="utf-8",
+        )
 
 
 def main() -> int:
@@ -227,6 +270,7 @@ def main() -> int:
         "\n".join(entry["install_filename"] for entry in manifest["datapacks"]) + "\n",
         encoding="utf-8",
     )
+    _extract_server_assets(manifest, args.output)
     print(
         f"[fetch-addons] OK: {len(jobs)} artifacts verified "
         f"({cached_count} cached, {downloaded_count} downloaded, "

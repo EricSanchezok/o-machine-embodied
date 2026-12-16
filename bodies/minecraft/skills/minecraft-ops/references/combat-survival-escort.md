@@ -46,8 +46,9 @@
   - `act(action="portal", pos?)` — steps cleanly through a Nether or End portal (survives dimension transitions without aborting).
 - Save important bases, Nether portals, villages, and cave entrances with `om-call minecraft pin_waypoint --name <name> --pos X,Y,Z`.
 
-## Shared Dungeon Loot, Seasons & Co-op Night Skips
+## Shared Dungeon Loot, Seasons, Co-op Night Skips & 3D Emotes
 
-- **Per-player dungeon loot**: when exploring structures or End ships on servers with instanced loot containers, open dungeon chests, barrels, minecarts, and End-ship Elytra frames to take your own share without breaking them so teammates can still claim theirs.
-- **Seasonal weather & temperature**: on servers running dynamic seasons (`/seasons info`, `/seasons calendar`), watch seasonal cold/heat cues during long outdoor trips, take shelter under a roof or indoors during severe weather, and expect slower outdoor crop growth in winter.
+- **Per-player dungeon loot**: when exploring structures or End ships on servers with instanced loot containers, open dungeon chests, barrels, and `chest_minecart` entities (`act(action="interact", entity_id=...)`) to take your own share without breaking them so teammates can still claim theirs. Find End-ship Elytra frames via `query(kind="entities", query="elytra")` and right-click them with `act(action="interact", entity_id=...)` rather than punching them. Never try to store items into read-only dungeon loot containers.
+- **Seasonal weather & temperature**: check `query(kind="hud")` (which includes the live action bar and recent server notices) or run `/seasons info` / `/seasons calendar` during long outdoor trips, take shelter under a roof or indoors during extreme temperatures or storms, and expect slower outdoor crop growth in winter.
 - **Smooth night skips**: when resting with teammates on normal nights, sleeping in a bed (or lying down via `/lay` where enabled) smoothly accelerates dawn; during blood-moon or horde nights stay geared for defense instead of relying on beds.
+- **3D character emotes**: if `query(kind="commands", query="emote")` advertises `/emotes`, you can express yourself visually with `om-call minecraft command --command '/emotes play "Waving"'` (available built-in emotes include `Waving`, `Clap`, `Point`, `Here`, `Back Flip`, `Club Penguin Dance`, `Crying`, `Kazotsky Kick`, `Palm`) and stop looping emotes with `/emotes stop`.

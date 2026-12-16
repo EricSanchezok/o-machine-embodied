@@ -221,6 +221,7 @@ case "${cmd}" in
       "voicechat.groups" \
       "carryon.use" \
       "carryon.carry.entities" \
+      "carryon.carry.blocks" \
       "cdisc.create" \
       "cdisc.create.playlist" \
       "cdisc.player" \
@@ -252,8 +253,8 @@ case "${cmd}" in
       "lootin.autoreplenish"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
-    # Defense-in-depth: block-carrying stays disabled for default players (animals/mobs only).
-    rcon "lp group default permission set carryon.carry.blocks false" >/dev/null || true
+    # Note: CarryOnPaper checks `carryon.carry.blocks` BEFORE `canCarryBlock()`; animals-only
+    # enforcement uses `blocks.allow-all: false` + `blocks.whitelist: []` so EmakiCooking works.
 
     echo "[mc] verifying datapack load order (later packs override earlier packs):"
     rcon "datapack list enabled" || true

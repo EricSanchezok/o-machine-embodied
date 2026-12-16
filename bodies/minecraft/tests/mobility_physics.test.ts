@@ -58,7 +58,8 @@ describe("Substrate B static Java 1.21.4 mobility physics & taxonomy", () => {
     }
     expect(isBoatEntityName("boat")).toBe(true);
     expect(isMinecartEntityName("minecart")).toBe(true);
-    expect(isMinecartEntityName("chest_minecart")).toBe(true);
+    expect(isMinecartEntityName("chest_minecart")).toBe(false);
+    expect(isVehicleOrMount(null, "chest_minecart")).toBe(false);
     expect(isVehicleOrMount(null, "pig")).toBe(true);
     expect(isVehicleOrMount(null, "strider")).toBe(true);
     expect(isVehicleOrMount(null, "camel")).toBe(true);

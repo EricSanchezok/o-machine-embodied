@@ -9,6 +9,7 @@ applies targeted, non-destructive edits.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 from pathlib import Path
@@ -637,6 +638,54 @@ def _patch_commands_yml(data_dir: Path) -> str:
     return "Paper commands.yml: pinned /co -> coreprotect:co $1- (prevents CarryOnPaper alias collision)"
 
 
+def _patch_minechess(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "MineChess" / "config.yml"
+    if not cfg.exists():
+        return "MineChess: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    wanted = ('"/om-bubble"', '"/msg"')
+    missing = [
+        cmd
+        for cmd in wanted
+        if not re.search(
+            rf"^\s*-\s*['\"]?{re.escape(cmd.strip('"'))}['\"]?\s*$", text, re.MULTILINE
+        )
+    ]
+    if not missing:
+        return "MineChess: commands_whitelist already allows /om-bubble and /msg"
+    anchor = re.search(r"^(commands_whitelist:\s*\n)", text, re.MULTILINE)
+    if not anchor:
+        return "MineChess: commands_whitelist section not found (skipped)"
+    insert = "".join(f"  - {cmd}\n" for cmd in missing)
+    updated = text[: anchor.end()] + insert + text[anchor.end() :]
+    _write_changed(cfg, updated)
+    return f"MineChess: added {', '.join(missing)} to commands_whitelist"
+
+
+def _patch_emotecraft(data_dir: Path) -> str:
+    cfg = data_dir / "config" / "emotecraft.json"
+    if not cfg.exists():
+        return "Emotecraft: config/emotecraft.json not generated yet (skipped)"
+    raw = cfg.read_text(encoding="utf-8")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return "Emotecraft: config/emotecraft.json invalid JSON (skipped)"
+    if not isinstance(parsed, dict):
+        return "Emotecraft: unexpected config/emotecraft.json structure (skipped)"
+    changed = False
+    if parsed.get("debug") is not False:
+        parsed["debug"] = False
+        changed = True
+    if parsed.get("emotesFolderOnLogicalServer") is not True:
+        parsed["emotesFolderOnLogicalServer"] = True
+        changed = True
+    if not changed:
+        return "Emotecraft: already configured (debug=false, emotesFolderOnLogicalServer=true)"
+    _write_changed(cfg, json.dumps(parsed, indent=2) + "\n")
+    return "Emotecraft: set debug=false and emotesFolderOnLogicalServer=true"
+
+
 def _patch_disable_update_checks(plugins_dir: Path) -> str:
     """Disable noisy runtime update checkers across all pinned plugins."""
     simple_rules: list[tuple[str, str, str]] = [
@@ -796,6 +845,8 @@ def main() -> int:
         _patch_voicechat(plugins_dir),
         _patch_carryonpaper(plugins_dir),
         _patch_cdisc(plugins_dir),
+        _patch_emotecraft(args.data_dir),
+        _patch_minechess(plugins_dir),
         _patch_realistic_seasons(plugins_dir),
         _patch_sleeper(plugins_dir),
         _patch_disable_update_checks(plugins_dir),

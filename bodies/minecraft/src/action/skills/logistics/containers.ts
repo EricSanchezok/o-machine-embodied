@@ -14,8 +14,12 @@ import { Vec3 } from "vec3";
 import { isContainerBlock } from "../../../knowledge/blocks.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { extractItemRichInfo } from "../../../observation/decode/items.js";
+import { extractComponentPlainText } from "../../../observation/decode/text.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
-import { summarizeOpenWindow } from "../../../observation/read/scans.js";
+import {
+  collectRecentServerFeedback,
+  summarizeOpenWindow,
+} from "../../../observation/read/scans.js";
 import {
   extractCustomContainerTitle,
   findAttachedContainerLabels,
@@ -29,6 +33,56 @@ import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_
 import type { UnreachableBlocks } from "../../reachability.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
+
+const READ_ONLY_LOOT_REFUSAL_PATTERN =
+  /can'?t put items in loot|loot container|cannot (?:place|put|store) items/i;
+
+const DEFAULT_LOOT_TITLE_SET = new Set([
+  "chest",
+  "large chest",
+  "barrel",
+  "minecart with chest",
+]);
+
+/**
+ * Detects styled/colored default container titles (e.g. `§6Chest` or `{ color: "gold", text: "Chest" }`)
+ * used by per-player instanced dungeon loot plugins without matching vanilla plain translatable titles
+ * (`container.chest`) or player anvil renames.
+ */
+export function isStyledDefaultContainerTitle(rawTitle: unknown): boolean {
+  if (rawTitle === null || rawTitle === undefined) return false;
+  const plain = extractComponentPlainText(rawTitle).trim().toLowerCase();
+  if (!DEFAULT_LOOT_TITLE_SET.has(plain)) return false;
+  if (typeof rawTitle === "string") {
+    if (rawTitle.includes("§")) return true;
+    const trimmed = rawTitle.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        return isStyledDefaultContainerTitle(parsed);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+  if (typeof rawTitle === "object") {
+    const rec = rawTitle as Record<string, unknown>;
+    if (typeof rec.color === "string" && rec.color.trim().length > 0) return true;
+    if (typeof rec.text === "string" && rec.text.includes("§")) return true;
+    if (Array.isArray(rec.extra)) {
+      return rec.extra.some(
+        (child) =>
+          child &&
+          typeof child === "object" &&
+          (typeof (child as Record<string, unknown>).color === "string" ||
+            (typeof (child as Record<string, unknown>).text === "string" &&
+              ((child as Record<string, unknown>).text as string).includes("§"))),
+      );
+    }
+  }
+  return false;
+}
 
 function checkContainerActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check the container before retrying.");
@@ -281,6 +335,8 @@ export async function transferContainerItems(
     await delay(100);
   }
 
+  const startedAtMs = Date.now();
+  const prevActionBar = store?.getLastActionBar()?.text ?? null;
   const openContainer = await bot.openContainer(containerBlock);
   try {
     await waitForWindowSlotSync(bot, openContainer.id, 220);
@@ -291,6 +347,8 @@ export async function transferContainerItems(
     ) {
       return { ok: false, summary: "The container closed or changed before the transfer." };
     }
+    const rawWindowTitle = (openContainer as { title?: unknown }).title;
+    const instancedLoot = isStyledDefaultContainerTitle(rawWindowTitle);
 
     let movedCount = 0;
     const transferred: Record<string, number> = {};
@@ -363,6 +421,24 @@ export async function transferContainerItems(
         inventoryChange !== -expected ||
         containerChange !== expected
       ) {
+        const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+        const lootRefused =
+          depositing &&
+          ((feedback.server_messages ?? []).some((m) => READ_ONLY_LOOT_REFUSAL_PATTERN.test(m)) ||
+            (feedback.action_bar ? READ_ONLY_LOOT_REFUSAL_PATTERN.test(feedback.action_bar) : false));
+        if (lootRefused) {
+          worldRecord.forgetContainer(pair.canonicalPos);
+          return {
+            ok: false,
+            summary:
+              "Container refused deposit (per-player or read-only loot container). Take items instead of storing.",
+            data: {
+              read_only_loot_container: true,
+              instanced_loot: true,
+              ...feedback,
+            },
+          };
+        }
         return {
           ok: false,
           summary: `Transfer unconfirmed. ${targetItem} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
@@ -370,6 +446,7 @@ export async function transferContainerItems(
             unconfirmed: true,
             inventory_change: inventoryChange,
             container_change: containerChange,
+            ...feedback,
           },
         };
       }
@@ -408,9 +485,9 @@ export async function transferContainerItems(
       const richInfo = extractItemRichInfo(containerItem, registry, 4, serverRegistries);
       if (richInfo) richItems.push(richInfo);
     }
-    const customName = extractCustomContainerTitle((openContainer as { title?: unknown }).title);
-    // Never write private per-player ender_chest contents into shared spatial WorldRecord.
-    if (containerBlock.name !== "ender_chest") {
+    const customName = extractCustomContainerTitle(rawWindowTitle);
+    // Never write private per-player ender_chest or instanced dungeon loot contents into shared spatial WorldRecord.
+    if (containerBlock.name !== "ender_chest" && !instancedLoot) {
       const labels = findAttachedContainerLabels(bot, pair.canonicalPos, pair.otherHalfPos);
       worldRecord.recordContainerContents(pair.canonicalPos, snapshotTotals, {
         otherHalfPos: pair.otherHalfPos,
@@ -418,6 +495,8 @@ export async function transferContainerItems(
         label: labels.label || customName || undefined,
         customName,
       });
+    } else if (instancedLoot) {
+      worldRecord.forgetContainer(pair.canonicalPos);
     }
     const totalSlots = openContainer.inventoryStart ?? 27;
     const emptySlots = Math.max(0, totalSlots - openContainer.containerItems().length);
@@ -448,6 +527,7 @@ export async function transferContainerItems(
           ? `Withdrew ${isBatchMode ? batchSummary : `${movedCount}x ${itemName}`} from ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
           : `Inspected ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z}) (${emptySlots} empty slot(s)): ${contentsSummary}.`;
 
+    const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
     return {
       ok: true,
       summary,
@@ -456,11 +536,13 @@ export async function transferContainerItems(
         block: containerBlock.name,
         pos: positionPayload,
         ...(customName ? { custom_name: customName } : {}),
+        ...(instancedLoot ? { instanced_loot: true } : {}),
         moved: movedCount,
         ...(isBatchMode ? { transferred, shortages } : {}),
         empty_slots: emptySlots,
         totals: snapshotTotals,
         items: richItems,
+        ...feedback,
       },
     };
   } finally {
@@ -537,6 +619,8 @@ export async function interactWithOpenWindow(
     );
     checkContainerActive(options.isCancelled);
     if (bot.currentWindow !== activeWindow) throw new Error("Window changed.");
+    const startedAtMs = Date.now();
+    const prevActionBar = options.store?.getLastActionBar()?.text ?? null;
     options.onSubmitted?.();
     await bot.clickWindow(slotIndex, mode === "right_click" ? 1 : 0, mode === "quick_move" ? 1 : 0);
     await waitForWindowSlotSync(bot, activeWindow.id, 240);
@@ -547,6 +631,7 @@ export async function interactWithOpenWindow(
     const leftoverCursor = bot.currentWindow?.selectedItem
       ? extractItemRichInfo(bot.currentWindow.selectedItem, registry, 2, serverRegistries)
       : null;
+    const feedback = collectRecentServerFeedback(options.store, startedAtMs, prevActionBar);
 
     return {
       ok: true,
@@ -559,6 +644,7 @@ export async function interactWithOpenWindow(
         window_still_open: Boolean(updatedWindow),
         ...(leftoverCursor ? { cursor_item: leftoverCursor } : {}),
         ...(updatedWindow ? { open_window: updatedWindow } : {}),
+        ...feedback,
       },
     };
   }

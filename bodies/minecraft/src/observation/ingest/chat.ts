@@ -324,6 +324,12 @@ export class ChatIngest {
     const classified = classifySystemMessage(scrubbed, bot?.username);
     if (!classified) return;
 
+    const suppressHandshakeAuthNoise =
+      classified.kind === "auth_or_blocked" && Boolean(this.callbacks.isAuthHandshakeInProgress?.());
+    if (!suppressHandshakeAuthNoise) {
+      this.store.recordSystemMessage(classified.kind, classified.text);
+    }
+
     if (classified.kind === "respawn_set" && bot?.entity) {
       this.store.worldRecord.setLandmark(
         "respawn",
@@ -347,7 +353,7 @@ export class ChatIngest {
     }
 
     if (classified.kind === "auth_or_blocked" || classified.kind === "action_request") {
-      if (classified.kind === "auth_or_blocked" && this.callbacks.isAuthHandshakeInProgress?.()) {
+      if (suppressHandshakeAuthNoise) {
         return;
       }
       this.store.eventLog.push(`[server] ${classified.text}`);

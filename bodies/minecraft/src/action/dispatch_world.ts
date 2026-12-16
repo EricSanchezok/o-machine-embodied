@@ -81,6 +81,7 @@ export async function dispatchWorldAndInventoryAction(
         pos: params.pos,
         mode: params.mode,
         item: params.held_item,
+        slot: typeof params.slot === "number" ? params.slot : undefined,
         signText: params.sign_text,
         sneak: params.sneak,
         onSubmitted: context.onSubmitted,
@@ -465,7 +466,12 @@ export async function dispatchWorldAndInventoryAction(
       });
 
     case "equip":
-      return equipSpecificItem(bot, { isCancelled, target: params.target, slot: params.slot });
+      return equipSpecificItem(bot, {
+        isCancelled,
+        target: params.target,
+        slot: params.slot,
+        store,
+      });
 
     case "use": {
       const targetName = params.target?.trim();
@@ -530,6 +536,7 @@ export async function dispatchWorldAndInventoryAction(
         markProgress,
         store,
         target: params.target,
+        slot: typeof params.slot === "number" ? params.slot : undefined,
         pos: params.pos,
         isCancelled,
       });

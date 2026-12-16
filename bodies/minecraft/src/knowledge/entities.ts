@@ -129,16 +129,25 @@ export function isHostileMob(bot: Bot | null | undefined, entityName: string): b
   return definition.category === "Hostile mobs" || definition.type === "hostile";
 }
 
+/** Utility/container minecart entities that are interactive rather than rideable mounts. */
+export const NON_RIDEABLE_MINECART_NAMES = new Set([
+  "chest_minecart",
+  "hopper_minecart",
+  "furnace_minecart",
+  "tnt_minecart",
+  "spawner_minecart",
+  "command_block_minecart",
+]);
+
 export function isVehicleOrMount(bot: Bot | null | undefined, entityName: string): boolean {
-  if (!entityName) return false;
+  if (!entityName || NON_RIDEABLE_MINECART_NAMES.has(entityName)) return false;
   if (
     RIDEABLE_ANIMAL_NAMES.has(entityName) ||
     entityName.endsWith("_boat") ||
     entityName.endsWith("_raft") ||
     entityName === "boat" ||
     entityName === "chest_boat" ||
-    entityName === "minecart" ||
-    entityName.endsWith("_minecart")
+    entityName === "minecart"
   ) {
     return true;
   }

@@ -75,6 +75,9 @@ export function projectBrainView(
         weather: s.weather,
         biome: s.biome,
         hud: s.hud,
+        ...(s.recentSystemMessages.length > 0
+          ? { recent_system_messages: s.recentSystemMessages }
+          : {}),
         threats: projectThreats(s.hostiles, 8),
         ...(s.tacticalFooting
           ? { tactical_footing: projectTacticalFooting(s.tacticalFooting, s.food) }

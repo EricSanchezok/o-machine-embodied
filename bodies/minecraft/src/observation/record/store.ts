@@ -15,6 +15,7 @@ import { unixNowMs } from "@omachine/body-sdk";
 
 import type { MinecraftRegistry } from "../../knowledge/registry.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
+import type { SystemMessageKind } from "../decode/commands.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ServerItemRegistries } from "../decode/items.js";
 import { ChangeHistory } from "./changes.js";
@@ -34,6 +35,8 @@ import { WorldRecord } from "./world_record.js";
 const MAX_CACHED_MAPS = 32;
 const MAX_RECENT_COLLECTS = 64;
 const MAX_RECENT_STIMULI = 32;
+const MAX_RECENT_SYSTEM_MESSAGES = 24;
+const SYSTEM_MESSAGE_DEDUP_MS = 1_500;
 const STIMULUS_RETENTION_MS = 12_000;
 
 export type SalientStimulusKind =
@@ -61,6 +64,12 @@ export interface SalientStimulus {
 }
 
 export interface ActionBarRecord {
+  text: string;
+  timestampMs: number;
+}
+
+export interface SystemMessageRecord {
+  kind: SystemMessageKind;
   text: string;
   timestampMs: number;
 }
@@ -195,6 +204,7 @@ export class ObservationStore {
   private availableCommands: string[] = [];
   private totalCommandCount = 0;
   private lastActionBar: ActionBarRecord | null = null;
+  private readonly recentSystemMessages: SystemMessageRecord[] = [];
 
   constructor(
     options: {
@@ -507,6 +517,46 @@ export class ObservationStore {
     return this.lastActionBar;
   }
 
+  getActionBarSince(sinceMs: number, previousText?: string | null): string | null {
+    const bar = this.lastActionBar;
+    if (!bar || bar.timestampMs < sinceMs) return null;
+    if (previousText !== undefined && previousText !== null && bar.text === previousText) {
+      return null;
+    }
+    return bar.text;
+  }
+
+  recordSystemMessage(
+    kind: SystemMessageKind,
+    text: string,
+    timestampMs = unixNowMs(),
+  ): void {
+    const clean = text.trim();
+    if (!clean) return;
+    const prev = this.recentSystemMessages.at(-1);
+    if (prev && prev.text === clean && timestampMs - prev.timestampMs <= SYSTEM_MESSAGE_DEDUP_MS) {
+      prev.timestampMs = timestampMs;
+      return;
+    }
+    this.recentSystemMessages.push({ kind, text: clean, timestampMs });
+    while (this.recentSystemMessages.length > MAX_RECENT_SYSTEM_MESSAGES) {
+      this.recentSystemMessages.shift();
+    }
+  }
+
+  getRecentSystemMessages(
+    options: { sinceMs?: number; maxAgeMs?: number; limit?: number; nowMs?: number } = {},
+  ): SystemMessageRecord[] {
+    const nowMs = options.nowMs ?? unixNowMs();
+    const minTs = Math.max(
+      options.sinceMs ?? 0,
+      options.maxAgeMs !== undefined ? nowMs - options.maxAgeMs : 0,
+    );
+    const filtered = this.recentSystemMessages.filter((entry) => entry.timestampMs >= minTs);
+    const limit = options.limit ?? filtered.length;
+    return limit >= filtered.length ? filtered : filtered.slice(-limit);
+  }
+
   /**
    * Clears server-connection ephemera (permitted command tree, pushed recipes, action bar)
    * on disconnect or pre-spawn reconnect setup.
@@ -536,6 +586,7 @@ export class ObservationStore {
     this.totalCommandCount = 0;
     this.serverRecipes.clear();
     this.lastActionBar = null;
+    this.recentSystemMessages.length = 0;
     this.cachedItemTagsVersion = -1;
     this.cachedItemTags.clear();
   }

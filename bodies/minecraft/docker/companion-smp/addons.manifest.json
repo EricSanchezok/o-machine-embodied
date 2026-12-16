@@ -943,5 +943,19 @@
       "install_filename": "emaki-corelib.jar",
       "category": "dependency"
     }
+  ],
+  "server_assets": [
+    {
+      "id": "emotecraft-builtin-emotes",
+      "slug": "emotecraft",
+      "version_number": "2.5.8+1.21.4-fabric",
+      "url": "https://cdn.modrinth.com/data/pZ2wrerK/versions/njhJbosE/emotecraft-fabric-for-MC1.21.4-2.5.8.jar",
+      "sha512": "4c0b18bf1d182ee73ad3046a8673354a79114f83b688fb7fe11142aa10b517ebcd4ccccf267f921effc9a4c538ca9248bb4b28d425750289dcade21c07a6f42d",
+      "size": 1259819,
+      "cache_filename": "emotecraft-fabric-2.5.8.jar",
+      "extract_prefix": "assets/emotecraft/emotes/",
+      "extract_suffix": ".json",
+      "target_dir": "emotes"
+    }
   ]
 }

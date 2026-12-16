@@ -139,6 +139,13 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             maxLength: 200,
             description: "Single authorized server slash command starting with '/' (never credentials).",
           },
+          wait_ms: {
+            type: "integer",
+            minimum: 150,
+            maximum: 5000,
+            description:
+              "Optional reply capture window in milliseconds (150..5000, default 650). Increase to 2000..4000 for async server commands that fetch or process data.",
+          },
         },
         required: ["command"],
         additionalProperties: false,
@@ -227,7 +234,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           target: {
             type: "string",
             description:
-              "Block, entity, recipe output or item name. For a container transfer or 'consume', supply the item name here.",
+              "Block, entity, recipe output, or item name (also matches custom item display names for equip/use). For equip, pass 'empty' to safely clear hand/off-hand without dropping items. For container transfers or 'consume', supply the item name here.",
           },
           player: {
             type: "string",
@@ -259,12 +266,12 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           mode: {
             type: "string",
             description:
-              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_surface'|'clear'. For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'. For window: inspect|click|right_click|quick_move|close.",
+              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_surface'|'clear'. For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'|'raycast_right'|'raycast_left' (raycast aims at pos/entity without walking and sends a right- or left-click). For window: inspect|click|right_click|quick_move|close.",
           },
           slot: {
             type: ["string", "integer"],
             description:
-              "Equipment destination ('hand'|'off-hand'|'head'|'torso'|'legs'|'feet') for equip, or integer slot index for window click.",
+              "For equip: destination ('hand'|'off-hand'|'both'|'head'|'torso'|'legs'|'feet') or an integer player inventory slot (9..45) to equip into hand. For interact/use: optional integer inventory slot (9..45) to hold exact custom/duplicate items. For window: integer container slot index.",
           },
           fuel: {
             type: "string",
@@ -327,7 +334,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           held_item: {
             type: "string",
             description:
-              "Optional item to hold in hand before action='interact' (e.g. 'wheat' to breed cows, 'bucket' to milk).",
+              "Optional item name (or custom display name) to hold before action='interact' (e.g. 'wheat' to breed cows, 'coal' to fuel a station), or 'empty' to clear main hand / 'empty_both' to safely clear both main hand and off-hand without dropping items.",
           },
           yaw: {
             type: "number",

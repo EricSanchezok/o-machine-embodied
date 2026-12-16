@@ -119,6 +119,7 @@ apply_rcon_defaults() {
     "voicechat.groups" \
     "carryon.use" \
     "carryon.carry.entities" \
+    "carryon.carry.blocks" \
     "cdisc.create" \
     "cdisc.create.playlist" \
     "cdisc.player" \
@@ -150,7 +151,9 @@ apply_rcon_defaults() {
     "lootin.autoreplenish"; do
     rcon-cli "lp group default permission set ${perm} true" >/dev/null || true
   done
-  rcon-cli "lp group default permission set carryon.carry.blocks false" >/dev/null || true
+  # Note: CarryOnPaper checks `carryon.carry.blocks` BEFORE `canCarryBlock()` and cancels every
+  # empty-hand sneak-right-click on every block (blocking EmakiCooking stations) if denied.
+  # Animals-only enforcement therefore relies on `blocks.allow-all: false` + `blocks.whitelist: []`.
 }
 
 if [[ "${OMACHINE_SYNC_MANAGED_ADDONS:-true}" == "true" ]]; then
@@ -174,10 +177,20 @@ if [[ "${OMACHINE_SYNC_MANAGED_ADDONS:-true}" == "true" ]]; then
     "${DATA_DIR}/${WORLD_NAME}/datapacks" \
     "${CACHE_DIR}/datapacks.list"
 
+  if [[ -f "${CACHE_DIR}/emotes.list" ]]; then
+    echo "[omachine-mc] syncing Emotecraft server emotes into ${DATA_DIR}/emotes ..."
+    sync_managed_dir \
+      "${CACHE_DIR}/emotes" \
+      "" \
+      "${DATA_DIR}/emotes" \
+      "${CACHE_DIR}/emotes.list"
+  fi
+
   if [[ "$(id -u)" == "0" ]]; then
     chown -R "${MC_UID}:${MC_GID}" \
       "${CACHE_DIR}" \
       "${DATA_DIR}/plugins" \
+      "${DATA_DIR}/emotes" \
       "${DATA_DIR}/${WORLD_NAME}" 2>/dev/null || true
   fi
 else

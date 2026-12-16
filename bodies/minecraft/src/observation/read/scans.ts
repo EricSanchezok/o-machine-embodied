@@ -74,6 +74,33 @@ export function captureHudSnapshot(
   };
 }
 
+export interface ServerActionFeedback {
+  server_messages?: string[];
+  action_bar?: string;
+}
+
+/**
+ * Captures fresh server system messages and ActionBar updates that arrived since an action began,
+ * giving Brain tool receipts immediate visibility into server/plugin responses without waking S1.
+ */
+export function collectRecentServerFeedback(
+  store: ObservationStore | undefined,
+  sinceMs: number,
+  previousActionBar: string | null = null,
+): ServerActionFeedback {
+  if (!store) return {};
+  const messages = store
+    .getRecentSystemMessages({ sinceMs, limit: 6 })
+    .map((entry) => (store.redactor ? store.redactor.scrub(entry.text) : entry.text))
+    .filter(Boolean);
+  const rawBar = store.getActionBarSince(sinceMs, previousActionBar);
+  const actionBar = rawBar ? (store.redactor ? store.redactor.scrub(rawBar) : rawBar) : null;
+  return {
+    ...(messages.length > 0 ? { server_messages: messages } : {}),
+    ...(actionBar ? { action_bar: actionBar } : {}),
+  };
+}
+
 /**
  * Single-source reader for the currently open Minecraft server/plugin/container GUI window.
  */

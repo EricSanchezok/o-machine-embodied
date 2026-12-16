@@ -233,7 +233,6 @@ function formatWorldSnapshotToFrame(
     .map(([itemName, count]) => `${itemName}=${count}`)
     .join(", ");
 
-  const hudBrief = view.hud.action_bar ? ` | hud: ${view.hud.action_bar.slice(0, 60)}` : "";
   const activeSummaryHazards = view.hazards.filter((h) => h !== "dark_area_needs_torch");
   const hazardBrief =
     activeSummaryHazards.length > 0 ? ` | HAZARDS: ${activeSummaryHazards.join(",")}` : "";
@@ -254,7 +253,7 @@ function formatWorldSnapshotToFrame(
       : "";
 
   const summaryText = metadata.redactor.scrub(
-    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20 light=${view.lightLevel}${armorBrief}${effectBrief} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}${hudBrief}`,
+    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20 light=${view.lightLevel}${armorBrief}${effectBrief} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}`,
   );
 
   const landmarks = view.landmarks.slice(0, 8).map((landmark) => ({
@@ -463,7 +462,12 @@ function formatWorldSnapshotToFrame(
       terrain_at_1_2_4_7_blocks: view.terrain,
       headings: view.headings,
     },
-    hud: view.hud,
+    // Omit oscillating action_bar from 2Hz Cerebellum state so periodic HUD bars never break
+    // steady-state continuation; full action_bar lives in Brain observe, server_status & query(hud).
+    hud: {
+      boss_bars: view.hud.boss_bars,
+      scoreboard: view.hud.scoreboard,
+    },
     craftable_now: view.craftableNow.map((entry) => entry.item),
     smeltable_now: view.smeltableNow.map((entry) => `${entry.input}->${entry.output}`),
     active_blueprint: serializedBlueprint,

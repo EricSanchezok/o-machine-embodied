@@ -506,6 +506,13 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
     }
     case "hud": {
       const hud = captureHudSnapshot(bot, store, now);
+      const recentSystemMessages = store
+        .getRecentSystemMessages({ maxAgeMs: 60_000, limit: 12, nowMs: now })
+        .map((entry) => ({
+          kind: entry.kind,
+          text: store.redactor ? store.redactor.scrub(entry.text) : entry.text,
+          age_ms: Math.max(0, now - entry.timestampMs),
+        }));
       const timing = store.server.get("set_title_time") as
         | { fadeIn: number; stay: number; fadeOut: number }
         | undefined;
@@ -534,7 +541,19 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
             })),
           }
         : {};
-      return fields({ ...hud, title, subtitle, ...titleStatus, ...extra }, "display");
+      return fields(
+        {
+          ...hud,
+          ...(recentSystemMessages.length > 0
+            ? { recent_system_messages: recentSystemMessages }
+            : {}),
+          title,
+          subtitle,
+          ...titleStatus,
+          ...extra,
+        },
+        "display",
+      );
     }
     case "window": {
       const menu = summarizeOpenWindow(bot, {
