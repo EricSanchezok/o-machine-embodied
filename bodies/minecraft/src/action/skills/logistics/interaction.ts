@@ -24,7 +24,7 @@ import {
 import { isVehicleOrMount } from "../../../knowledge/entities.js";
 import {
   collectRecentServerFeedback,
-  type ServerActionFeedback,
+  formatServerFeedbackSuffix,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
@@ -46,16 +46,6 @@ import { transferContainerItems } from "./containers.js";
 import { emptyHandsSafe, resolveCarriedItem } from "./inventory_ops.js";
 
 const { goals } = pathfinderPkg;
-
-function formatFeedbackSuffix(feedback: ServerActionFeedback): string {
-  if (feedback.server_messages?.length) {
-    return ` Server: ${feedback.server_messages.join(" | ")}`;
-  }
-  if (feedback.action_bar) {
-    return ` HUD: ${feedback.action_bar}`;
-  }
-  return "";
-}
 
 async function prepareInteractionHands(
   bot: Bot,
@@ -201,7 +191,7 @@ export async function interactWithWorldTarget(
     const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
     return {
       ok: true,
-      summary: `Sent ${rawMode} toward (${Number(aimVec.x.toFixed(1))}, ${Number(aimVec.y.toFixed(1))}, ${Number(aimVec.z.toFixed(1))}).${formatFeedbackSuffix(feedback)}`,
+      summary: `Sent ${rawMode} toward (${Number(aimVec.x.toFixed(1))}, ${Number(aimVec.y.toFixed(1))}, ${Number(aimVec.z.toFixed(1))}).${formatServerFeedbackSuffix(feedback)}`,
       data: {
         mode: rawMode,
         target_pos: { x: aimVec.x, y: aimVec.y, z: aimVec.z },
@@ -318,8 +308,8 @@ export async function interactWithWorldTarget(
       return {
         ok: true,
         summary: openWindow
-          ? `Interacted with ${entityMatch.name} and opened '${openWindow.title}'.${formatFeedbackSuffix(feedback)}`
-          : `Interacted with ${entityMatch.name} (id=${entityMatch.id}).${formatFeedbackSuffix(feedback)}`,
+          ? `Interacted with ${entityMatch.name} and opened '${openWindow.title}'.${formatServerFeedbackSuffix(feedback)}`
+          : `Interacted with ${entityMatch.name} (id=${entityMatch.id}).${formatServerFeedbackSuffix(feedback)}`,
         data: {
           entity_id: entityMatch.id,
           target: entityMatch.name,
@@ -551,8 +541,8 @@ export async function interactWithWorldTarget(
   return {
     ok: true,
     summary: openWindow
-      ? `Interacted with ${freshBlock.name} at (${freshBlock.position.x},${freshBlock.position.y},${freshBlock.position.z}) and opened '${openWindow.title}'.${formatFeedbackSuffix(feedback)}`
-      : `Activated ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).${formatFeedbackSuffix(feedback)}`,
+      ? `Interacted with ${freshBlock.name} at (${freshBlock.position.x},${freshBlock.position.y},${freshBlock.position.z}) and opened '${openWindow.title}'.${formatServerFeedbackSuffix(feedback)}`
+      : `Activated ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).${formatServerFeedbackSuffix(feedback)}`,
     data: {
       block: freshBlock.name,
       pos: { x: freshBlock.position.x, y: freshBlock.position.y, z: freshBlock.position.z },

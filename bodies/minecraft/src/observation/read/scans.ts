@@ -101,6 +101,69 @@ export function collectRecentServerFeedback(
   };
 }
 
+/** Formats recent server chat or ActionBar feedback into a concise, single-line summary suffix. */
+export function formatServerFeedbackSuffix(feedback: ServerActionFeedback): string {
+  if (feedback.server_messages?.length) {
+    return ` Server: ${feedback.server_messages.join(" | ")}`;
+  }
+  if (feedback.action_bar) {
+    return ` HUD: ${feedback.action_bar}`;
+  }
+  return "";
+}
+
+/**
+ * Idempotently enriches any action outcome's `data` and `summary` with fresh server feedback
+ * (chat notices always; ActionBar notices when `includeActionBar` is true or `!outcome.ok`).
+ */
+export function attachServerFeedback<
+  T extends { ok: boolean; summary: string; data?: Record<string, unknown> },
+>(
+  outcome: T,
+  store: ObservationStore | undefined,
+  sinceMs: number,
+  previousActionBar: string | null = null,
+  options: { includeActionBar?: boolean } = {},
+): T {
+  const fresh = collectRecentServerFeedback(store, sinceMs, previousActionBar);
+  const existingMsgs = Array.isArray(outcome.data?.server_messages)
+    ? outcome.data.server_messages.filter((m): m is string => typeof m === "string" && m.length > 0)
+    : [];
+  const mergedMsgs = [...existingMsgs];
+  for (const msg of fresh.server_messages ?? []) {
+    if (!mergedMsgs.includes(msg)) mergedMsgs.push(msg);
+  }
+  const allowActionBar = (options.includeActionBar ?? true) || !outcome.ok;
+  const existingBar =
+    typeof outcome.data?.action_bar === "string" && outcome.data.action_bar.length > 0
+      ? outcome.data.action_bar
+      : undefined;
+  const mergedBar = existingBar ?? (allowActionBar ? fresh.action_bar : undefined);
+
+  if (mergedMsgs.length === 0 && !mergedBar) {
+    return outcome;
+  }
+
+  const effectiveFeedback: ServerActionFeedback = {
+    ...(mergedMsgs.length > 0 ? { server_messages: mergedMsgs } : {}),
+    ...(mergedBar ? { action_bar: mergedBar } : {}),
+  };
+  const suffix = formatServerFeedbackSuffix(effectiveFeedback);
+  const alreadyHasSummaryFeedback =
+    (mergedMsgs.length > 0 && mergedMsgs.every((m) => outcome.summary.includes(m))) ||
+    (mergedMsgs.length === 0 && Boolean(mergedBar && outcome.summary.includes(mergedBar)));
+
+  return {
+    ...outcome,
+    summary:
+      suffix && !alreadyHasSummaryFeedback ? `${outcome.summary}${suffix}` : outcome.summary,
+    data: {
+      ...(outcome.data ?? {}),
+      ...effectiveFeedback,
+    },
+  };
+}
+
 /**
  * Single-source reader for the currently open Minecraft server/plugin/container GUI window.
  */

@@ -27,10 +27,16 @@ import {
 import type { ServerRecipeRecord } from "../../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
+import { attachServerFeedback } from "../../../observation/read/scans.js";
+import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import type { AtomicActionParams } from "../../../shared/actions.js";
 import { delay } from "../../../shared/timing.js";
-import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
+import {
+  parkWindowCursorSafe,
+  syncInventoryWithServer,
+  waitForWindowSlotSync,
+} from "../../inventory_resync.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
 
@@ -129,9 +135,10 @@ async function operateSingleFurnace(
     markProgress?: () => void;
     serverRecipes?: readonly ServerRecipeRecord[];
     worldRecord?: WorldRecord;
+    store?: ObservationStore;
   },
 ): Promise<BlockActionOutcome> {
-  const { isCancelled, onSubmitted, markProgress, serverRecipes, worldRecord } = context;
+  const { isCancelled, onSubmitted, markProgress, serverRecipes, worldRecord, store } = context;
   const { target, count = 1 } = params;
 
   const station = bot.blockAt(blockPos);
@@ -151,6 +158,8 @@ async function operateSingleFurnace(
     return { ok: false, summary: "The selected furnace is unreachable or changed." };
   }
 
+  const startedAtMs = Date.now();
+  const prevActionBar = store?.getLastActionBar()?.text ?? null;
   const { furnace, rawFuelTicks, rawTotalFuel } = await openFurnaceWithSync(bot, freshStation, 280);
   try {
     checkFurnaceActive(isCancelled);
@@ -242,16 +251,25 @@ async function operateSingleFurnace(
       if (!furnace.inputItem()) {
         worldRecord?.clearActiveFurnace(blockPos);
       }
-      return {
-        ok,
-        summary: `Inventory gained ${Math.max(received, ok ? expectedMin : 0)} ${outputName} (expected at least ${expectedMin}).`,
-        data: {
-          item: outputName,
-          received: Math.max(received, ok ? expectedMin : 0),
-          expected_min: expectedMin,
-          pos: snapshot.pos,
+      return attachServerFeedback(
+        {
+          ok,
+          summary: ok
+            ? `Inventory gained ${Math.max(received, expectedMin)} ${outputName} (expected at least ${expectedMin}).`
+            : `Furnace at (${blockPos.x},${blockPos.y},${blockPos.z}) rejected or failed to yield ${outputName} (expected at least ${expectedMin}; furnace may be locked or server-managed).`,
+          data: {
+            item: outputName,
+            received: Math.max(received, ok ? expectedMin : 0),
+            expected_min: expectedMin,
+            pos: snapshot.pos,
+            ...(!ok ? { rejected: true } : {}),
+          },
         },
-      };
+        store,
+        startedAtMs,
+        prevActionBar,
+        { includeActionBar: true },
+      );
     }
 
     // mode === "start"
@@ -300,23 +318,52 @@ async function operateSingleFurnace(
         throw new Error("Insufficient fuel.");
       }
       if (fuelNeeded > 0) {
+        const fuelSlotBefore = furnace.fuelItem()?.count ?? 0;
+        const invFuelBefore = countInventoryItem(bot, chosenFuel);
         onSubmitted?.();
         await furnace.putFuel(registry.itemsByName[chosenFuel]!.id, null, fuelNeeded);
-        await waitForWindowSlotSync(bot, furnace.id, 180);
+        await waitForWindowSlotSync(bot, furnace.id, 220);
+        checkFurnaceActive(isCancelled);
+        const fuelSlotAfter = furnace.fuelItem()?.count ?? 0;
+        const invFuelAfter = countInventoryItem(bot, chosenFuel);
+        const fuelAccepted =
+          fuelSlotAfter > fuelSlotBefore ||
+          invFuelAfter < invFuelBefore ||
+          (!isBurning && (furnace.fuel ?? 0) > 0);
+        if (!fuelAccepted) {
+          return attachServerFeedback(
+            {
+              ok: false,
+              summary: `Furnace at (${blockPos.x},${blockPos.y},${blockPos.z}) rejected fuel placement (slot unchanged; furnace may be locked or server-managed).`,
+              data: {
+                pos: snapshot.pos,
+                station: freshStation.name,
+                rejected: true,
+              },
+            },
+            store,
+            startedAtMs,
+            prevActionBar,
+            { includeActionBar: true },
+          );
+        }
       }
     }
 
     checkFurnaceActive(isCancelled);
     const inputBefore = furnace.inputItem()?.count ?? 0;
+    const invInputBefore = countInventoryItem(bot, target);
     onSubmitted?.();
     await furnace.putInput(source.id, null, count);
     await waitForWindowSlotSync(bot, furnace.id, 220);
     await delay(60);
     markProgress?.();
     const placed = furnace.inputItem();
+    const slotDelta = placed?.name === target ? placed.count - inputBefore : 0;
+    const invDelta = invInputBefore - countInventoryItem(bot, target);
+    const minProgress = count <= 1 ? 1 : Math.max(1, count - 1);
     const confirmed =
-      placed?.name === target &&
-      (placed.count >= inputBefore + count - 1 || (furnace.fuel ?? 0) > 0);
+      (placed?.name === target && slotDelta >= minProgress) || invDelta >= minProgress;
     if (confirmed) {
       worldRecord?.recordActiveFurnace(
         blockPos,
@@ -326,15 +373,29 @@ async function operateSingleFurnace(
         placed?.count ?? count,
       );
     }
-    return {
-      ok: confirmed,
-      summary: confirmed
-        ? `Loaded ${count} ${target} into ${freshStation.name} @(${blockPos.x},${blockPos.y},${blockPos.z}).`
-        : "Input submitted. Inspect this furnace before retrying.",
-      data: { pos: snapshot.pos, station: freshStation.name, expected: smeltOutput, count, finished: false },
-    };
+    return attachServerFeedback(
+      {
+        ok: confirmed,
+        summary: confirmed
+          ? `Loaded ${count} ${target} into ${freshStation.name} @(${blockPos.x},${blockPos.y},${blockPos.z}).`
+          : `Furnace at (${blockPos.x},${blockPos.y},${blockPos.z}) rejected input placement (slot unchanged; furnace may be locked or server-managed).`,
+        data: {
+          pos: snapshot.pos,
+          station: freshStation.name,
+          expected: smeltOutput,
+          count,
+          finished: false,
+          ...(!confirmed ? { rejected: true } : {}),
+        },
+      },
+      store,
+      startedAtMs,
+      prevActionBar,
+      { includeActionBar: true },
+    );
   } finally {
     if (bot.currentWindow) {
+      await parkWindowCursorSafe(bot, furnace, isCancelled);
       try {
         furnace.close();
       } catch {
@@ -360,8 +421,11 @@ async function executeParallelBatchSmelt(
     markProgress?: () => void;
     serverRecipes?: readonly ServerRecipeRecord[];
     worldRecord?: WorldRecord;
+    store?: ObservationStore;
   },
 ): Promise<BlockActionOutcome> {
+  const batchStartMs = Date.now();
+  const batchPrevBar = context.store?.getLastActionBar()?.text ?? null;
   const target = params.target?.trim();
   if (!target) {
     return { ok: false, summary: "batch_smelt requires 'target' (input item name to smelt)." };
@@ -389,6 +453,9 @@ async function executeParallelBatchSmelt(
   const activeStations = stations.slice(0, Math.min(6, requested));
   let remaining = requested;
   let totalLoaded = 0;
+  let stationsTried = 0;
+  let consecutiveServerRejections = 0;
+  const rejectionNotes: string[] = [];
   const dispatched: Array<{ station: string; pos: { x: number; y: number; z: number }; count: number }> = [];
 
   for (let i = 0; i < activeStations.length && remaining > 0; i++) {
@@ -396,6 +463,7 @@ async function executeParallelBatchSmelt(
     const station = activeStations[i]!;
     const stationsLeft = activeStations.length - i;
     const share = Math.ceil(remaining / stationsLeft);
+    stationsTried++;
     try {
       const res = await operateSingleFurnace(
         bot,
@@ -407,11 +475,20 @@ async function executeParallelBatchSmelt(
       if (res.ok) {
         totalLoaded += share;
         remaining -= share;
+        consecutiveServerRejections = 0;
         dispatched.push({
           station: station.name,
           pos: { x: station.position.x, y: station.position.y, z: station.position.z },
           count: share,
         });
+      } else if (res.data?.rejected) {
+        rejectionNotes.push(res.summary);
+        const hasServerMsg =
+          Array.isArray(res.data.server_messages) && res.data.server_messages.length > 0;
+        if (hasServerMsg) {
+          consecutiveServerRejections++;
+          if (consecutiveServerRejections >= 2) break;
+        }
       }
     } catch {
       // Skip occupied or fuel-short station and try remaining ones.
@@ -419,10 +496,22 @@ async function executeParallelBatchSmelt(
   }
 
   if (totalLoaded === 0) {
-    return {
-      ok: false,
-      summary: `Could not load '${target}' into any nearby furnace (check fuel or occupied outputs).`,
-    };
+    return attachServerFeedback(
+      {
+        ok: false,
+        summary:
+          rejectionNotes[0] ??
+          `Could not load '${target}' into any nearby furnace (check fuel or occupied outputs).`,
+        data: {
+          stations_tried: stationsTried,
+          ...(rejectionNotes.length > 0 ? { rejected: true } : {}),
+        },
+      },
+      context.store,
+      batchStartMs,
+      batchPrevBar,
+      { includeActionBar: true },
+    );
   }
 
   return {
@@ -447,8 +536,11 @@ async function collectAllNearbyFurnaces(
     markProgress?: () => void;
     serverRecipes?: readonly ServerRecipeRecord[];
     worldRecord?: WorldRecord;
+    store?: ObservationStore;
   },
 ): Promise<BlockActionOutcome> {
+  const sweepStartMs = Date.now();
+  const sweepPrevBar = context.store?.getLastActionBar()?.text ?? null;
   const seenKeys = new Set<string>();
   const stations: Array<NonNullable<ReturnType<Bot["blockAt"]>>> = [];
   for (const st of findNearbyFurnaces(bot, 24)) {
@@ -476,6 +568,8 @@ async function collectAllNearbyFurnaces(
 
   const collectedTotals: Record<string, number> = {};
   let stationsSwept = 0;
+  let consecutiveServerRejections = 0;
+  const rejectionNotes: string[] = [];
 
   for (const station of stations) {
     if (context.isCancelled()) break;
@@ -492,6 +586,15 @@ async function collectAllNearbyFurnaces(
         if (received > 0) {
           collectedTotals[res.data.item] = (collectedTotals[res.data.item] ?? 0) + received;
           stationsSwept++;
+          consecutiveServerRejections = 0;
+        }
+      } else if (res.data?.rejected) {
+        rejectionNotes.push(res.summary);
+        const hasServerMsg =
+          Array.isArray(res.data.server_messages) && res.data.server_messages.length > 0;
+        if (hasServerMsg) {
+          consecutiveServerRejections++;
+          if (consecutiveServerRejections >= 2) break;
         }
       }
     } catch {
@@ -501,11 +604,23 @@ async function collectAllNearbyFurnaces(
 
   const entries = Object.entries(collectedTotals);
   if (entries.length === 0) {
-    return {
-      ok: false,
-      summary: `Checked ${stations.length} furnace(s); no finished outputs ready yet.`,
-      data: { checked: stations.length, collected: {} },
-    };
+    return attachServerFeedback(
+      {
+        ok: false,
+        summary:
+          rejectionNotes[0] ??
+          `Checked ${stations.length} furnace(s); no finished outputs ready yet.`,
+        data: {
+          checked: stations.length,
+          collected: {},
+          ...(rejectionNotes.length > 0 ? { rejected: true } : {}),
+        },
+      },
+      context.store,
+      sweepStartMs,
+      sweepPrevBar,
+      { includeActionBar: true },
+    );
   }
 
   return {
@@ -528,6 +643,7 @@ export async function operateFurnace(
     markProgress?: () => void;
     serverRecipes?: readonly ServerRecipeRecord[];
     worldRecord?: WorldRecord;
+    store?: ObservationStore;
   },
 ): Promise<BlockActionOutcome> {
   const mode = (params.mode ?? "start").toLowerCase();

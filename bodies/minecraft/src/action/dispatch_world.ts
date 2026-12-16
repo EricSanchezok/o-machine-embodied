@@ -441,6 +441,7 @@ export async function dispatchWorldAndInventoryAction(
         markProgress,
         serverRecipes: store?.serverRecipes.list(),
         worldRecord,
+        store,
       });
 
     case "give":

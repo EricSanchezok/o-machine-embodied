@@ -14,6 +14,11 @@ import { Vec3 } from "vec3";
 import { isWalkableStandingFootBlock } from "../knowledge/blocks.js";
 import { isBoatItemName } from "../knowledge/mobility.js";
 import { readCarriedItems } from "../observation/read/inventory.js";
+import {
+  attachServerFeedback,
+  collectRecentServerFeedback,
+  formatServerFeedbackSuffix,
+} from "../observation/read/scans.js";
 import type { AtomicActionParams } from "../shared/actions.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
@@ -44,6 +49,22 @@ import {
 } from "./space_types.js";
 
 export type { AtomicActionContext, AtomicActionOutcome } from "./space_types.js";
+
+/**
+ * Interactive actions whose `ok: true` summary/data also capture live ActionBar feedback
+ * (e.g., cooking stations, plugin menus, furnaces). Routine locomotion/mining/look successes
+ * skip ambient 1 Hz HUD ActionBar ticks while still always propagating chat `server_messages`
+ * and full feedback on every `ok: false` / thrown error.
+ */
+const ACTION_BAR_INTERACTIVE_ACTIONS = new Set([
+  "interact",
+  "use",
+  "window",
+  "chest",
+  "smelt",
+  "station",
+  "trade",
+]);
 
 /** Executes any orthogonal atomic physical action cleanly, with zero whitelists. */
 export async function executeAtomicAction(
@@ -98,16 +119,30 @@ export async function executeAtomicAction(
     };
   }
 
-  const mobilityResult = await dispatchMobilityAction(bot, params, context);
-  if (mobilityResult) return mobilityResult;
+  const startedAtMs = Date.now();
+  const prevActionBar = context.store?.getLastActionBar()?.text ?? null;
+  const includeActionBar = ACTION_BAR_INTERACTIVE_ACTIONS.has(params.action);
 
-  const combatResult = await dispatchCombatAndSurvivalAction(bot, params, context);
-  if (combatResult) return combatResult;
-
-  const lifeResult = await dispatchLifeAndStationAction(bot, params, context);
-  if (lifeResult) return lifeResult;
-
-  return dispatchWorldAndInventoryAction(bot, params, context);
+  try {
+    const outcome =
+      (await dispatchMobilityAction(bot, params, context)) ??
+      (await dispatchCombatAndSurvivalAction(bot, params, context)) ??
+      (await dispatchLifeAndStationAction(bot, params, context)) ??
+      (await dispatchWorldAndInventoryAction(bot, params, context));
+    return attachServerFeedback(outcome, context.store, startedAtMs, prevActionBar, {
+      includeActionBar: includeActionBar || !outcome.ok,
+    });
+  } catch (error) {
+    const feedback = collectRecentServerFeedback(context.store, startedAtMs, prevActionBar);
+    const suffix = formatServerFeedbackSuffix(feedback);
+    if (suffix) {
+      const base = error instanceof Error ? error.message : String(error);
+      if (!base.includes(suffix.trim())) {
+        throw new Error(`${base}${suffix}`);
+      }
+    }
+    throw error;
+  }
 }
 
 async function dispatchMobilityAction(

@@ -17,6 +17,7 @@ import { extractItemRichInfo } from "../../../observation/decode/items.js";
 import { extractComponentPlainText } from "../../../observation/decode/text.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
 import {
+  attachServerFeedback,
   collectRecentServerFeedback,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
@@ -29,7 +30,12 @@ import {
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import { delay } from "../../../shared/timing.js";
-import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
+import {
+  parkWindowCursorSafe,
+  syncInventoryWithServer,
+  waitForGuiClickOutcome,
+  waitForWindowSlotSync,
+} from "../../inventory_resync.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
@@ -428,27 +434,39 @@ export async function transferContainerItems(
             (feedback.action_bar ? READ_ONLY_LOOT_REFUSAL_PATTERN.test(feedback.action_bar) : false));
         if (lootRefused) {
           worldRecord.forgetContainer(pair.canonicalPos);
-          return {
+          return attachServerFeedback(
+            {
+              ok: false,
+              summary:
+                "Container refused deposit (per-player or read-only loot container). Take items instead of storing.",
+              data: {
+                read_only_loot_container: true,
+                instanced_loot: true,
+                ...feedback,
+              },
+            },
+            store,
+            startedAtMs,
+            prevActionBar,
+            { includeActionBar: true },
+          );
+        }
+        return attachServerFeedback(
+          {
             ok: false,
-            summary:
-              "Container refused deposit (per-player or read-only loot container). Take items instead of storing.",
+            summary: `Transfer unconfirmed. ${targetItem} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
             data: {
-              read_only_loot_container: true,
-              instanced_loot: true,
+              unconfirmed: true,
+              inventory_change: inventoryChange,
+              container_change: containerChange,
               ...feedback,
             },
-          };
-        }
-        return {
-          ok: false,
-          summary: `Transfer unconfirmed. ${targetItem} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
-          data: {
-            unconfirmed: true,
-            inventory_change: inventoryChange,
-            container_change: containerChange,
-            ...feedback,
           },
-        };
+          store,
+          startedAtMs,
+          prevActionBar,
+          { includeActionBar: true },
+        );
       }
       movedCount += amount;
       transferred[targetItem] = (transferred[targetItem] ?? 0) + amount;
@@ -547,6 +565,7 @@ export async function transferContainerItems(
     };
   } finally {
     if (bot.currentWindow === openContainer) {
+      await parkWindowCursorSafe(bot, openContainer, isCancelled);
       try {
         openContainer.close();
       } catch {
@@ -622,8 +641,17 @@ export async function interactWithOpenWindow(
     const startedAtMs = Date.now();
     const prevActionBar = options.store?.getLastActionBar()?.text ?? null;
     options.onSubmitted?.();
-    await bot.clickWindow(slotIndex, mode === "right_click" ? 1 : 0, mode === "quick_move" ? 1 : 0);
-    await waitForWindowSlotSync(bot, activeWindow.id, 240);
+    const clickOutcome = await waitForGuiClickOutcome(
+      bot,
+      activeWindow.id,
+      slotIndex,
+      () =>
+        bot.clickWindow(
+          slotIndex,
+          mode === "right_click" ? 1 : 0,
+          mode === "quick_move" ? 1 : 0,
+        ),
+    );
     checkContainerActive(options.isCancelled);
     options.markProgress?.();
 
@@ -631,22 +659,34 @@ export async function interactWithOpenWindow(
     const leftoverCursor = bot.currentWindow?.selectedItem
       ? extractItemRichInfo(bot.currentWindow.selectedItem, registry, 2, serverRegistries)
       : null;
-    const feedback = collectRecentServerFeedback(options.store, startedAtMs, prevActionBar);
+    const itemLabel = clickedItem?.custom_name ?? clickedItem?.name ?? "empty";
+    const baseSummary =
+      clickOutcome.transition === "opened" && updatedWindow
+        ? `Clicked slot ${slotIndex} (${itemLabel}); opened '${updatedWindow.title}' (${updatedWindow.slots.length} non-empty slot(s)).`
+        : clickOutcome.transition === "closed" || !updatedWindow
+          ? `Clicked slot ${slotIndex} (${itemLabel}); window closed.`
+          : leftoverCursor
+            ? `Clicked slot ${slotIndex} (${itemLabel}); cursor now holds ${leftoverCursor.name} x${leftoverCursor.count}.`
+            : `Clicked slot ${slotIndex} (${itemLabel}).`;
 
-    return {
-      ok: true,
-      summary: leftoverCursor
-        ? `Clicked slot ${slotIndex} (${clickedItem?.custom_name ?? clickedItem?.name ?? "empty"}); cursor now holds ${leftoverCursor.name} x${leftoverCursor.count}.`
-        : `Clicked slot ${slotIndex} (${clickedItem?.custom_name ?? clickedItem?.name ?? "empty"}).`,
-      data: {
-        clicked_slot: slotIndex,
-        clicked_item: clickedItem,
-        window_still_open: Boolean(updatedWindow),
-        ...(leftoverCursor ? { cursor_item: leftoverCursor } : {}),
-        ...(updatedWindow ? { open_window: updatedWindow } : {}),
-        ...feedback,
+    return attachServerFeedback(
+      {
+        ok: true,
+        summary: baseSummary,
+        data: {
+          clicked_slot: slotIndex,
+          clicked_item: clickedItem,
+          window_transition: clickOutcome.transition,
+          window_still_open: Boolean(updatedWindow),
+          ...(leftoverCursor ? { cursor_item: leftoverCursor } : {}),
+          ...(updatedWindow ? { open_window: updatedWindow } : {}),
+        },
       },
-    };
+      options.store,
+      startedAtMs,
+      prevActionBar,
+      { includeActionBar: true },
+    );
   }
   return {
     ok: false,

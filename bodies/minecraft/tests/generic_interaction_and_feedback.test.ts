@@ -5,10 +5,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import {
+  interactWithOpenWindow,
   isStyledDefaultContainerTitle,
   transferContainerItems,
 } from "../src/action/skills/logistics/containers.js";
+import { operateFurnace } from "../src/action/skills/logistics/furnace.js";
 import { interactWithWorldTarget } from "../src/action/skills/logistics/interaction.js";
+import { executeAtomicAction } from "../src/action/space.js";
 import {
   emptyHandsSafe,
   equipSpecificItem,
@@ -548,6 +551,311 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
       expect(hasAdvertisedEmoteCommand(store)).toBe(true);
       await friendlyWave(ctx.bot, () => false, undefined, store);
       expect(ctx.chats).toEqual(['/emotes play "Waving"']);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("propagates server feedback across executeAtomicAction (ok, fail, and thrown error) without ambient HUD spam on look", async () => {
+    const ctx = makeMockBot();
+    try {
+      const store = new ObservationStore();
+      // Routine ok=true look must NOT append ambient ActionBar ticks.
+      const lookRes = await executeAtomicAction(
+        ctx.bot,
+        { action: "look", yaw: 0.5, pitch: 0 },
+        {
+          worldRecord: store.worldRecord,
+          unreachable: new UnreachableBlocks(),
+          store,
+          isCancelled: () => {
+            // Emit ambient HUD tick mid-action to verify routine look ignores it.
+            store.setActionBar("20/20❤ 20/20 Mana", Date.now());
+            return false;
+          },
+        },
+      );
+      expect(lookRes.ok).toBe(true);
+      expect(lookRes.summary).not.toContain("HUD:");
+      expect(lookRes.data?.["action_bar"]).toBeUndefined();
+
+      // Server chat message arriving during a failing action surfaces in BOTH summary and data.
+      (ctx.bot as unknown as { openContainer: () => Promise<never> }).openContainer = async () => {
+        store.recordSystemMessage("generic_system", "You cannot open this protected container.");
+        throw new Error("Container open rejected");
+      };
+      const blockCtx = makeMockBot({ blocks: { "2,64,0": { name: "chest" } } });
+      try {
+        (blockCtx.bot as unknown as { openContainer: () => Promise<never> }).openContainer = async () => {
+          store.recordSystemMessage("generic_system", "You cannot open this protected container.");
+          throw new Error("Container open rejected");
+        };
+        await expect(
+          executeAtomicAction(
+            blockCtx.bot,
+            { action: "chest", mode: "inspect", pos: { x: 2, y: 64, z: 0 } },
+            {
+              worldRecord: store.worldRecord,
+              unreachable: new UnreachableBlocks(),
+              store,
+              isCancelled: () => false,
+            },
+          ),
+        ).rejects.toThrow("You cannot open this protected container.");
+      } finally {
+        blockCtx.cleanup();
+      }
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("detects locked/server-managed furnace click rejection (including already-burning furnaces), parks cursor, and short-circuits batch_smelt", async () => {
+    const slots: Array<Record<string, unknown> | null> = new Array(46).fill(null);
+    slots[36] = { name: "raw_iron", count: 16, slot: 36 };
+    slots[37] = { name: "coal", count: 8, slot: 37 };
+    const ctx = makeMockBot({
+      slots,
+      blocks: {
+        "2,64,0": { name: "furnace", properties: { lit: true } },
+        "3,64,0": { name: "furnace", properties: { lit: true } },
+        "4,64,0": { name: "furnace", properties: { lit: true } },
+      },
+    });
+    try {
+      const store = new ObservationStore();
+      let openedCount = 0;
+      let cursorParked = false;
+      const makeLockedFurnace = () => {
+        const wSlots: Array<Record<string, unknown> | null> = new Array(39).fill(null);
+        // Already burning raw_iron (the exact false-positive case!)
+        wSlots[0] = { name: "raw_iron", count: 4, slot: 0 };
+        wSlots[1] = { name: "coal", count: 2, slot: 1 };
+        wSlots[2] = { name: "iron_ingot", count: 2, slot: 2 };
+        // Mirror player inventory slots inside the open furnace window (`inventoryStart=3..38`).
+        wSlots[30] = { name: "raw_iron", count: 16, slot: 30 };
+        wSlots[31] = { name: "coal", count: 8, slot: 31 };
+        const f = {
+          id: 20 + openedCount,
+          inventoryStart: 3,
+          inventoryEnd: 39,
+          slots: wSlots,
+          selectedItem: null as Record<string, unknown> | null,
+          fuel: 0.7,
+          inputItem: () => wSlots[0],
+          fuelItem: () => wSlots[1],
+          outputItem: () => wSlots[2],
+          putFuel: async () => {
+            store.recordSystemMessage("generic_system", "这批实物正在交接，暂时保留。");
+          },
+          putInput: async () => {
+            // Simulate server cancelling click and bouncing raw_iron back onto cursor.
+            f.selectedItem = { name: "raw_iron", count: 8, slot: -1 };
+            store.recordSystemMessage("generic_system", "这批实物正在交接，暂时保留。");
+          },
+          takeOutput: async () => {
+            store.recordSystemMessage("generic_system", "这批实物正在交接，暂时保留。");
+          },
+          close: () => {
+            ctx.bot.currentWindow = null;
+          },
+        };
+        return f;
+      };
+
+      (ctx.bot as unknown as { openFurnace: () => Promise<ReturnType<typeof makeLockedFurnace>> }).openFurnace =
+        async () => {
+          openedCount++;
+          const f = makeLockedFurnace();
+          ctx.bot.currentWindow = f as unknown as Bot["currentWindow"];
+          return f;
+        };
+      (ctx.bot as unknown as { clickWindow: (slot: number) => Promise<void> }).clickWindow = async (slot) => {
+        const w = ctx.bot.currentWindow as unknown as ReturnType<typeof makeLockedFurnace> | null;
+        if (w && w.selectedItem && slot >= w.inventoryStart) {
+          w.slots[slot] = w.selectedItem;
+          w.selectedItem = null;
+          cursorParked = true;
+        }
+      };
+      (ctx.bot as unknown as { findBlocks: () => Vec3[] }).findBlocks = () => [
+        new Vec3(2, 64, 0),
+        new Vec3(3, 64, 0),
+        new Vec3(4, 64, 0),
+      ];
+
+      // 1. Single furnace start on already-burning locked furnace must return ok=false + server message + parked cursor.
+      const startRes = await operateFurnace(
+        ctx.bot,
+        { action: "smelt", mode: "start", pos: { x: 2, y: 64, z: 0 }, target: "raw_iron", count: 8 },
+        { isCancelled: () => false, worldRecord: store.worldRecord, store },
+      );
+      expect(startRes.ok).toBe(false);
+      expect(startRes.data?.["rejected"]).toBe(true);
+      expect(startRes.summary).toContain("这批实物正在交接，暂时保留。");
+      expect(cursorParked).toBe(true);
+
+      // 2. Single furnace collect on locked furnace surfaces server refusal in summary & data.
+      const collectRes = await operateFurnace(
+        ctx.bot,
+        { action: "smelt", mode: "collect", pos: { x: 2, y: 64, z: 0 }, target: "iron_ingot" },
+        { isCancelled: () => false, worldRecord: store.worldRecord, store },
+      );
+      expect(collectRes.ok).toBe(false);
+      expect(collectRes.summary).toContain("这批实物正在交接，暂时保留。");
+
+      // 3. batch_smelt across 3 locked furnaces short-circuits after 2 consecutive server rejections.
+      openedCount = 0;
+      const batchRes = await operateFurnace(
+        ctx.bot,
+        { action: "smelt", mode: "batch_smelt", target: "raw_iron", count: 16 },
+        { isCancelled: () => false, worldRecord: store.worldRecord, store },
+      );
+      expect(batchRes.ok).toBe(false);
+      expect(batchRes.summary).toContain("这批实物正在交接，暂时保留。");
+      expect(openedCount).toBe(2);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("handles deferred-tick Paper plugin GUI transitions (cancel set_slot -> next-tick open_window / close_window)", async () => {
+    const ctx = makeMockBot();
+    try {
+      const store = new ObservationStore();
+      const page1Slots: Array<Record<string, unknown> | null> = new Array(90).fill(null);
+      page1Slots[1] = { name: "book", count: 1, slot: 1, customName: '{"text":"按用途领料"}' };
+      const page1 = {
+        id: 30,
+        type: "minecraft:generic_9x6",
+        title: "§108 · 全镇调度 1",
+        inventoryStart: 54,
+        inventoryEnd: 90,
+        slots: page1Slots,
+        selectedItem: null,
+      };
+      const page2Slots: Array<Record<string, unknown> | null> = new Array(90).fill(null);
+      page2Slots[0] = { name: "bread", count: 1, slot: 0, customName: '{"text":"面包 · 可调 105"}' };
+      const page2 = {
+        id: 31,
+        type: "minecraft:generic_9x6",
+        title: "§108 · 领料 1",
+        inventoryStart: 54,
+        inventoryEnd: 90,
+        slots: page2Slots,
+        selectedItem: null,
+      };
+
+      ctx.bot.currentWindow = page1 as unknown as Bot["currentWindow"];
+      const client = ctx.bot._client as unknown as EventEmitter;
+
+      // Click 1: Paper cancels click on page1 (t+10ms set_slot), then opens page2 next tick (t+55ms open_window + window_items).
+      (ctx.bot as unknown as { clickWindow: () => Promise<void> }).clickWindow = async () => {
+        setTimeout(() => {
+          client.emit("set_slot", { windowId: 30, slot: 1 });
+        }, 10);
+        setTimeout(() => {
+          ctx.bot.currentWindow = page2 as unknown as Bot["currentWindow"];
+          client.emit("open_window", { windowId: 31 });
+          client.emit("window_items", { windowId: 31, items: page2Slots });
+        }, 55);
+      };
+
+      const res1 = await interactWithOpenWindow(ctx.bot, {
+        mode: "click",
+        slot: 1,
+        store,
+        isCancelled: () => false,
+      });
+      expect(res1.ok).toBe(true);
+      expect(res1.data?.["window_transition"]).toBe("opened");
+      expect((res1.data?.["open_window"] as { title: string }).title).toBe("08 · 领料 1");
+      expect(res1.summary).toContain("opened '08 · 领料 1'");
+
+      // Click 2: Paper cancels click on page2 (t+10ms), then sends chat confirmation + closes menu next tick (t+55ms).
+      (ctx.bot as unknown as { clickWindow: () => Promise<void> }).clickWindow = async () => {
+        setTimeout(() => {
+          client.emit("set_slot", { windowId: 31, slot: 0 });
+        }, 10);
+        setTimeout(() => {
+          store.recordSystemMessage("generic_system", "#1 面包 本单 32 已发 32。");
+          ctx.bot.currentWindow = null;
+          client.emit("close_window", { windowId: 31 });
+        }, 55);
+      };
+
+      const res2 = await interactWithOpenWindow(ctx.bot, {
+        mode: "click",
+        slot: 0,
+        store,
+        isCancelled: () => false,
+      });
+      expect(res2.ok).toBe(true);
+      expect(res2.data?.["window_transition"]).toBe("closed");
+      expect(res2.data?.["window_still_open"]).toBe(false);
+      expect(res2.data?.["server_messages"]).toEqual(["#1 面包 本单 32 已发 32。"]);
+      expect(res2.summary).toContain("window closed");
+      expect(res2.summary).toContain("#1 面包 本单 32 已发 32。");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("surfaces server refusal message in summary and parks cursor on rejected container withdraw", async () => {
+    const slots: Array<Record<string, unknown> | null> = new Array(46).fill(null);
+    const ctx = makeMockBot({
+      slots,
+      blocks: { "2,64,0": { name: "chest" } },
+    });
+    try {
+      const store = new ObservationStore();
+      const cSlots: Array<Record<string, unknown> | null> = new Array(63).fill(null);
+      cSlots[0] = { name: "bread", count: 16, slot: 0, type: 100 };
+      let cursorParked = false;
+      const fakeContainer = {
+        id: 40,
+        title: "08 · 出门补给",
+        inventoryStart: 27,
+        inventoryEnd: 63,
+        slots: cSlots,
+        selectedItem: null as Record<string, unknown> | null,
+        containerItems: () => [cSlots[0]!],
+        close: () => {
+          ctx.bot.currentWindow = null;
+        },
+        deposit: vi.fn(),
+        withdraw: vi.fn(),
+      };
+      (ctx.bot as unknown as { openContainer: () => Promise<typeof fakeContainer> }).openContainer = async () => {
+        ctx.bot.currentWindow = fakeContainer as unknown as Bot["currentWindow"];
+        return fakeContainer;
+      };
+      (ctx.bot as unknown as { clickWindow: (slot: number) => Promise<void> }).clickWindow = async (slot) => {
+        if (slot < 27) {
+          // Server rejects withdraw and bounces stack to cursor.
+          fakeContainer.selectedItem = { name: "bread", count: 16, slot: -1 };
+          store.recordSystemMessage("generic_system", "这批实物正在交接，暂时保留。");
+        } else if (fakeContainer.selectedItem) {
+          fakeContainer.slots[slot] = fakeContainer.selectedItem;
+          fakeContainer.selectedItem = null;
+          cursorParked = true;
+        }
+      };
+
+      const res = await transferContainerItems(ctx.bot, {
+        mode: "take",
+        target: "bread",
+        count: 16,
+        pos: { x: 2, y: 64, z: 0 },
+        worldRecord: store.worldRecord,
+        store,
+        unreachable: new UnreachableBlocks(),
+        isCancelled: () => false,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.summary).toContain("这批实物正在交接，暂时保留。");
+      expect(res.data?.["server_messages"]).toEqual(["这批实物正在交接，暂时保留。"]);
+      expect(cursorParked).toBe(true);
     } finally {
       ctx.cleanup();
     }
