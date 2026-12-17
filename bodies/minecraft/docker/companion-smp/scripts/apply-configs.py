@@ -740,25 +740,42 @@ def _patch_commands_yml(data_dir: Path) -> str:
             "aliases:\n"
             "  co:\n"
             "  - coreprotect:co $1-\n"
+            "  t:\n"
+            "  - essentials:msg $1-\n"
             "  icanhasbukkit:\n"
             "  - version $1-\n",
             backup=False,
         )
-        return "Paper commands.yml: created with /co -> coreprotect:co $1-"
+        return "Paper commands.yml: created with /co -> coreprotect:co and /t -> essentials:msg"
     text = cfg.read_text(encoding="utf-8")
-    if re.search(r"^\s*co:\s*\n\s*-\s*coreprotect:co\b", text, re.MULTILINE):
-        return "Paper commands.yml: /co already pinned to coreprotect:co"
-    updated = re.sub(
-        r"^(aliases:\s*\n)",
-        r"\g<1>  co:\n  - coreprotect:co $1-\n",
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
+    updated = text
+    added: list[str] = []
+    if not re.search(r"^\s*co:\s*\n\s*-\s*coreprotect:co\b", updated, re.MULTILINE):
+        next_text = re.sub(
+            r"^(aliases:\s*\n)",
+            r"\g<1>  co:\n  - coreprotect:co $1-\n",
+            updated,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if next_text != updated:
+            updated = next_text
+            added.append("/co -> coreprotect:co")
+    if not re.search(r"^\s*t:\s*\n\s*-\s*essentials:msg\b", updated, re.MULTILINE):
+        next_text = re.sub(
+            r"^(aliases:\s*\n)",
+            r"\g<1>  t:\n  - essentials:msg $1-\n",
+            updated,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if next_text != updated:
+            updated = next_text
+            added.append("/t -> essentials:msg")
     if updated == text:
-        return "Paper commands.yml: aliases block not found (skipped)"
+        return "Paper commands.yml: /co and /t aliases already pinned"
     _write_changed(cfg, updated)
-    return "Paper commands.yml: pinned /co -> coreprotect:co $1- (prevents CarryOnPaper alias collision)"
+    return f"Paper commands.yml: pinned {', '.join(added)}"
 
 
 def _patch_minechess(plugins_dir: Path) -> str:
@@ -846,6 +863,84 @@ def _patch_geyser(plugins_dir: Path) -> str:
         return "Geyser-Spigot: already tuned (floodgate, transport=both 19132/19133, nether-roof-workaround=true, no updates/metrics)"
     _write_changed(cfg, updated)
     return "Geyser-Spigot: tuned auth-type=floodgate, transport=both (port=19132, webrtc-port=19133), motd passthrough, show-coordinates=true, nether-roof-workaround=true, updates/metrics disabled"
+
+
+def _patch_mtvehicles(plugins_dir: Path) -> str:
+    """Tune MTVehicles 2.5+ for safe, zero-grief survival SMP driving (no auto-update, no TNT/explosions, no Vault fuel lock)."""
+    cfg = plugins_dir / "MTVehicles" / "config.yml"
+    if not cfg.exists():
+        return "MTVehicles: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = _patch_yaml_key_values(
+        text,
+        root_kv={
+            "autoUpdate": "false",
+            "trunkEnabled": "true",
+            "putOneselfAsOwner": "false",
+            "damageEnabled": "false",
+            "explodingVehicle": "false",
+            "destructibleVehicle": "false",
+            "extremeHelicopterFall": "false",
+            "airplaneTNT": "false",
+            "tankTNT": "false",
+            "fuelEnabled": "false",
+            "driveUp": "'both'",
+            "driveOnCarpets": "true",
+        },
+        section_kv={},
+    )
+    if updated == text:
+        return "MTVehicles: already tuned (autoUpdate=false, fuelEnabled=false, zero explosions/TNT)"
+    _write_changed(cfg, updated)
+    return "MTVehicles: tuned autoUpdate=false, fuelEnabled=false, trunkEnabled=true, zero damage/explosions/TNT"
+
+
+def _patch_hikarivehicle(plugins_dir: Path) -> str:
+    """Tune HikariVehicle 1.1+ for crisp cross-platform karting with zero accidental NPC/companion collision damage."""
+    cfg = plugins_dir / "HikariVehicle" / "config.yml"
+    if not cfg.exists():
+        return "HikariVehicle: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = _patch_yaml_key_values(
+        text,
+        root_kv={
+            "language": "zh_cn",
+        },
+        section_kv={
+            "movement": {
+                "max-speed": "14.0",
+            },
+            "terrain": {
+                "step-height": "1.0",
+            },
+            "collision": {
+                "enabled": "false",
+            },
+        },
+    )
+    if updated == text:
+        return "HikariVehicle: already tuned (zh_cn, max-speed=14.0, step-height=1.0, collision=false)"
+    _write_changed(cfg, updated)
+    return "HikariVehicle: tuned language=zh_cn, max-speed=14.0, step-height=1.0, collision.enabled=false"
+
+
+def _patch_worldedit(plugins_dir: Path) -> str:
+    """Guard WorldEdit default block change limit against accidental massive edits on OP accounts."""
+    cfg = plugins_dir / "WorldEdit" / "config.yml"
+    if not cfg.exists():
+        return "WorldEdit: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = re.sub(
+        r"(^limits:\n(?:[ \t]+.*\n)*?[ \t]+max-blocks-changed:\n[ \t]+default:\s*)-?\d+(\s*$)",
+        r"\g<1>50000\g<2>",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if updated == text:
+        return "WorldEdit: already guarded (limits.max-blocks-changed.default=50000)"
+    _write_changed(cfg, updated)
+    return "WorldEdit: set limits.max-blocks-changed.default=50000"
 
 
 def _patch_floodgate(plugins_dir: Path) -> str:
@@ -1053,6 +1148,9 @@ def main() -> int:
         _patch_sleeper(plugins_dir),
         _patch_geyser(plugins_dir),
         _patch_floodgate(plugins_dir),
+        _patch_worldedit(plugins_dir),
+        _patch_hikarivehicle(plugins_dir),
+        _patch_mtvehicles(plugins_dir),
         _patch_disable_update_checks(plugins_dir),
         _patch_commands_yml(args.data_dir),
         _patch_paper_runtime(args.data_dir),

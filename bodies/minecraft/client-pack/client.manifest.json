@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "pack_version": "2.2.0",
+  "pack_version": "2.4.0",
   "name": "O-Machine Companion SMP 1.21.4",
-  "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), and a bytecode-verified zero-conflict keymap.",
+  "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), OpenBoatUtils F1 racing physics + 3D F1/MTVehicles packs, and a bytecode-verified zero-conflict keymap.",
   "minecraft_version": "1.21.4",
   "fabric_loader": "0.20.1",
   "protocol_pins": {
@@ -1163,6 +1163,51 @@
         "https://cdn.modrinth.com/data/pZ2wrerK/versions/njhJbosE/emotecraft-fabric-for-MC1.21.4-2.5.8.jar"
       ],
       "fileSize": 1259819
+    },
+    {
+      "path": "mods/OpenBoatUtils-0.5.1c+1.21.4.jar",
+      "hashes": {
+        "sha1": "1c30bc464108b2aafc0c27c2b8ef9f7331289e72",
+        "sha512": "f707c789d02975cce6e898e1623638641abfe8ab820517603c06f170145176d45e4f8d80f222f832e77eadd8faad3c1399487afbd7c278e9db134bb7dd26218c"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/kNtBiHzs/versions/USbaCmJR/OpenBoatUtils-0.5.1c%2B1.21.4.jar"
+      ],
+      "fileSize": 445189
+    },
+    {
+      "path": "resourcepacks/MTVehicles_Pack_v0.2.3_1.21.4.zip",
+      "hashes": {
+        "sha1": "f7f5abf35f2b109bd270bcafd0d5688878ed478a",
+        "sha512": "b2901c12d61aac2ecf3ddfa5cf3d52e07fa581000ef2e1043234f9042efedd34c06ad4300a962984a79914ac546085100c2f5156a61bd28f1a5aab1061af8e0b"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/p051WN0k/versions/6LKD4Abw/MTVehicles_Pack_v0.2.3_1.21.4.zip"
+      ],
+      "fileSize": 7907409
+    },
+    {
+      "path": "resourcepacks/TheFormula_v1.8.0.zip",
+      "hashes": {
+        "sha1": "950131f2e794bf88f6aa056ad4d9be27a2da49c2",
+        "sha512": "189bd84e7fdfb83ee07aa1d57b9b0cc659fc0b6486fa4a37a93a3edf9f87f552d505d576c702b12a8c47568f5b6f9fda12be86cc3bef67d21faf5995c1ff8dd7"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/hbCigrLw/versions/8yWJtzCz/TheFormula_v1.8.0.zip"
+      ],
+      "fileSize": 6796305
     }
   ]
 }

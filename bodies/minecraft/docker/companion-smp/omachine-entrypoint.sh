@@ -2,7 +2,7 @@
 # Single-track entrypoint wrapper for O-Machine Companion SMP (Paper 1.21.4).
 #
 # Runs BEFORE upstream `itzg/minecraft-server` `/start` so that:
-# 1. Paper 1.21.4 + 22 ordered datapacks + 37 Paper plugins are fetched and verified
+# 1. Paper 1.21.4 + 22 ordered datapacks + 41 Paper plugins are fetched and verified
 #    by SHA-256 / SHA-512 into `/data/.omachine-cache` (subsequent restarts hit cache
 #    in <0.2 s with zero network traffic).
 # 2. All managed plugins (manifest plugins + pre-built first-party `om-*.jar` plugins)
@@ -148,7 +148,20 @@ apply_rcon_defaults() {
     "emakicooking.recipe.*" \
     "emotes.play.player" \
     "emotes.stop.player" \
-    "lootin.autoreplenish"; do
+    "lootin.autoreplenish" \
+    "timingsystem.packs.default" \
+    "timingsystem.packs.racehoster" \
+    "hikarivehicle.drive" \
+    "hikarivehicle.place" \
+    "mtvehicles.menu" \
+    "mtvehicles.limit.3" \
+    "mtvehicles.ride" \
+    "mtvehicles.oppakken" \
+    "mtvehicles.kofferbak" \
+    "mtvehicles.public" \
+    "mtvehicles.private" \
+    "mtvehicles.addmember" \
+    "mtvehicles.addrider"; do
     rcon-cli "lp group default permission set ${perm} true" >/dev/null || true
   done
   # Note: CarryOnPaper checks `carryon.carry.blocks` BEFORE `canCarryBlock()` and cancels every

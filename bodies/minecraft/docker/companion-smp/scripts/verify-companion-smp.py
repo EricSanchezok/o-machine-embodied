@@ -221,6 +221,26 @@ def verify(repo_root: Path) -> list[str]:
     if 'r"\\g<1>false\\g<2>"' not in apply_txt or "bedrockAutoLogin" not in apply_txt:
         errors.append("apply-configs.py must lock AuthMe bedrockAutoLogin to false")
 
+    # Racing & vehicles suite parity (WorldEdit + TimingSystem + HikariVehicle + MTVehicles + client OpenBoatUtils/packs)
+    for req_slug in ("worldedit", "timingsystem", "hikarivehicle", "mtvehicles"):
+        if req_slug not in server_plugins:
+            errors.append(f"server missing required racing/vehicle plugin '{req_slug}'")
+    for req_prefix in (
+        "mods/OpenBoatUtils-",
+        "resourcepacks/MTVehicles_Pack_",
+        "resourcepacks/TheFormula_",
+    ):
+        if not any(p.startswith(req_prefix) for p in client_paths):
+            errors.append(f"client missing racing asset matching '{req_prefix}'")
+    for req_guard in (
+        '"autoUpdate": "false"',
+        '"tankTNT": "false"',
+        '"airplaneTNT": "false"',
+        "essentials:msg $1-",
+    ):
+        if req_guard not in apply_txt:
+            errors.append(f"apply-configs.py missing racing safety guard '{req_guard}'")
+
     for slug, pattern, pin_key in [
         (
             "simple-voice-chat",
@@ -290,6 +310,11 @@ def verify(repo_root: Path) -> list[str]:
                 errors.append(
                     f"keybind collision on {key_code}: {', '.join(sorted(actions))}"
                 )
+        options_txt = options_path.read_text(encoding="utf-8")
+        if '"file/MTVehicles_Pack_v0.2.3_1.21.4.zip"' not in options_txt:
+            errors.append(
+                "options.txt must enable file/MTVehicles_Pack_v0.2.3_1.21.4.zip by default"
+            )
 
     # 5. Public hygiene: no secrets, no private IPs, no locale lock, no committed JAR/ZIP binaries
     for root in (server_dir, client_dir):

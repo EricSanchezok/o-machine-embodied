@@ -250,7 +250,20 @@ case "${cmd}" in
       "emakicooking.recipe.*" \
       "emotes.play.player" \
       "emotes.stop.player" \
-      "lootin.autoreplenish"; do
+      "lootin.autoreplenish" \
+      "timingsystem.packs.default" \
+      "timingsystem.packs.racehoster" \
+      "hikarivehicle.drive" \
+      "hikarivehicle.place" \
+      "mtvehicles.menu" \
+      "mtvehicles.limit.3" \
+      "mtvehicles.ride" \
+      "mtvehicles.oppakken" \
+      "mtvehicles.kofferbak" \
+      "mtvehicles.public" \
+      "mtvehicles.private" \
+      "mtvehicles.addmember" \
+      "mtvehicles.addrider"; do
       rcon "lp group default permission set ${perm} true" >/dev/null || true
     done
     # Note: CarryOnPaper checks `carryon.carry.blocks` BEFORE `canCarryBlock()`; animals-only

@@ -129,7 +129,7 @@ jobs:
           \`\`\`
 
           - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 3 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`).
-          - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 22 datapacks + 34 plugins into \`/data/.omachine-cache\` on first boot (subsequent restarts hit cache in \`<0.2 s\` with zero network I/O).
+          - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 22 datapacks + 41 Paper plugins (including Geyser/Floodgate mobile Bedrock cross-play and the full F1 racing & 3D vehicles suite: \`TimingSystem\`, \`WorldEdit\`, \`HikariVehicle\`, \`MTVehicles\`) into \`/data/.omachine-cache\` on first boot (subsequent restarts hit cache in \`<0.2 s\` with zero network I/O).
           - Zero-touch auto-tuning applies conflict-free plugin configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
           - Full quickstart: [\`bodies/minecraft/docker/companion-smp/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/docker/companion-smp/README.md)
 
@@ -137,7 +137,7 @@ jobs:
 
           Download \`OMachine-Companion-SMP-${{ needs.verify.outputs.mc_version }}-v${{ needs.verify.outputs.pack_version }}.mrpack\` below and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2**.
 
-          - **Zero keybind conflicts** (bytecode-verified across Vanilla + all 68 mods):
+          - **Zero keybind conflicts** (bytecode-verified across Vanilla + all 69 mods, including \`OpenBoatUtils\` + \`MTVehicles\` 3D cars pack + toggleable \`The Formula\` 3D F1 pack):
             - **\`V\`** *(hold)*: Push-to-talk directly into chat (\`MC Voice Input\`) · **\`F8\`**: Voice Input config (API key / ASR model)
             - **\`F7\`**: Simple Voice Chat menu & volume mixer (Emily / CDisc / players)
             - **\`G\`**: Emotecraft 3D emote wheel · **\`F6\`**: First-Person body · **\`F9\`**: Physics Mod menu

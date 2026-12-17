@@ -10,7 +10,7 @@ mipmapLevels:4
 biomeBlendRadius:4
 entityDistanceScaling:1.25
 guiScale:0
-resourcePacks:["vanilla","fabric","file/SPBR_Legacy-261207.zip","file/SPBR-GlowingOre.zip","file/FreshAnimations_v1.11.2_1.20+.zip"]
+resourcePacks:["vanilla","fabric","file/SPBR_Legacy-261207.zip","file/SPBR-GlowingOre.zip","file/FreshAnimations_v1.11.2_1.20+.zip","file/MTVehicles_Pack_v0.2.3_1.21.4.zip"]
 key_key.mc_voice_input.talk:key.keyboard.v
 key_key.mc_voice_input.talk_fill:key.keyboard.unknown
 key_key.mc_voice_input.config:key.keyboard.f8

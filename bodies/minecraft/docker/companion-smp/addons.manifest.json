@@ -991,6 +991,74 @@
       "size": 11561378,
       "install_filename": "floodgate-spigot.jar",
       "category": "crossplay"
+    },
+    {
+      "slug": "worldedit",
+      "version_id": "2YDdVDmG",
+      "version_number": "7.3.19",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "folia",
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "worldedit-bukkit-7.3.19.jar",
+      "url": "https://cdn.modrinth.com/data/1u6JkXh5/versions/2YDdVDmG/worldedit-bukkit-7.3.19.jar",
+      "sha512": "105b1f2c3d1f55ba8db3357421655f0d2597f736b1419336aae5c9210a492c0a8d6c136dfc1143131bfc4186f247393ef0b1eabf497796030317371e5196acde",
+      "size": 7313661,
+      "install_filename": "worldedit.jar",
+      "category": "racing"
+    },
+    {
+      "slug": "timingsystem",
+      "version_id": "3.6",
+      "version_number": "3.6",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "TimingSystem-3.6.jar",
+      "url": "https://github.com/FrostHexABG/TimingSystem/releases/download/3.6/TimingSystem-3.6.jar",
+      "sha512": "ee11455486430e8ec786218e8ddd1eb113a7c47caa3352450c8a59aa099d94089e1e492b1dc370999ecaa2b2cf1f1817a4275ef24671268f496bcec6a1d38599",
+      "size": 6900304,
+      "install_filename": "timingsystem.jar",
+      "category": "racing"
+    },
+    {
+      "slug": "hikarivehicle",
+      "version_id": "B1lleL5B",
+      "version_number": "1.1.2",
+      "version_type": "release",
+      "loaders": [
+        "bukkit",
+        "paper",
+        "purpur"
+      ],
+      "original_filename": "HikariVehicle-1.1.2.jar",
+      "url": "https://cdn.modrinth.com/data/SgVq0mdF/versions/B1lleL5B/HikariVehicle-1.1.2.jar",
+      "sha512": "e70b2baae7bdb67ce31d41e849748d36964b330f72d4463588b325db4fa4033c28ed38ef2e12916b3aade907f1950c16c5a6cb7d08afcb529ca7ad656972e479",
+      "size": 40500,
+      "install_filename": "hikarivehicle.jar",
+      "category": "racing"
+    },
+    {
+      "slug": "mtvehicles",
+      "version_id": "2.5.8",
+      "version_number": "2.5.8",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "purpur",
+        "spigot"
+      ],
+      "original_filename": "MTVehicles.jar",
+      "url": "https://github.com/MTVehicles/MinetopiaVehicles/releases/download/2.5.8/MTVehicles.jar",
+      "sha512": "f057157bbf350fc2d19a4bcc3f275b17e2bb97360d60bde172c1bf069bc95fb8554b10e7b923b09cd31c64d21fe6cccf05446581fd307ec8cc54aa2aa4a2028b",
+      "size": 1724592,
+      "install_filename": "mtvehicles.jar",
+      "category": "racing"
     }
   ],
   "server_assets": [

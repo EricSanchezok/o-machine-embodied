@@ -2,8 +2,9 @@
 
 The companion Minecraft Java **1.21.4 (Fabric 0.20.1)** client modpack built to pair 1:1 with the public [`ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4`](../docker/companion-smp/README.md) server image and [`@omachine/body-minecraft`](../README.md).
 
-- **Zero binary blobs in Git**: All 76 Modrinth mods, shaders, and resource packs are pinned by SHA-1 / SHA-512 in [`client.manifest.json`](client.manifest.json); our MIT-licensed push-to-talk mod [`mc-voice-input`](https://github.com/EricSanchezok/mc-voice-input) is fetched by SHA-256 during release builds.
-- **Zero red keybind conflicts**: Every keybinding across Vanilla 1.21.4 and all 68 mods is audited at bytecode level and enforced automatically in CI.
+- **Zero binary blobs in Git**: All 79 Modrinth mods, shaders, and resource packs are pinned by SHA-1 / SHA-512 in [`client.manifest.json`](client.manifest.json); our MIT-licensed push-to-talk mod [`mc-voice-input`](https://github.com/EricSanchezok/mc-voice-input) is fetched by SHA-256 during release builds.
+- **Zero red keybind conflicts**: Every keybinding across Vanilla 1.21.4 and all 69 mods (including `OpenBoatUtils` for non-ice F1/ramp physics) is audited at bytecode level and enforced automatically in CI.
+- **Racing & 3D vehicles ready**: `MTVehicles_Pack_v0.2.3_1.21.4.zip` is enabled by default for open-world 3D sports cars, motorcycles, and helicopters (`/mtv menu`); `TheFormula_v1.8.0.zip` is pre-installed in `resourcepacks/` (toggle ON under *Options -> Resource Packs* anytime to turn boats into 3D Ferrari/Red Bull/Mercedes F1 cars via bundled `EMF + ETF`).
 - **Zero update-nag popups**: Auto-updaters and update notifications are pre-disabled for Distant Horizons, Iris, Xaero's Minimap/World Map, and Mod Menu.
 - **Out-of-the-box AI voice harmony**: Simple Voice Chat skips its first-run wizard, hides the `🔌` disconnected plug icon next to AI companions' nameplates, sets `omachine_ai` and `cdisc` volumes to `100%`, and starts muted on join so holding `V` (`mc-voice-input`) speaks cleanly to Emily without leaking mic audio.
 - **Locale & hardware friendly**: Follows your OS/launcher language automatically (no hardcoded locale) and starts Distant Horizons at a balanced `128`-chunk `MEDIUM` preset (press `K` anytime to toggle shaders off on integrated GPUs, or raise DH to `256` / `HIGH` on desktop GPUs).
@@ -12,7 +13,7 @@ The companion Minecraft Java **1.21.4 (Fabric 0.20.1)** client modpack built to 
 
 ## Quick Start (1-Click Import)
 
-1. Download the latest `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` (~100 KB) from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases).
+1. Download the latest `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` (~100 KB) from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases). *(Already have an older instance? Grab the thin `patch-vOLD-to-vNEW.zip` from the same Release and extract it into your instance folder — preserves `options.txt`, `servers.dat`, and Xaero maps!)*
 2. Import the `.mrpack` into your launcher:
    - **Prism Launcher**: *Add Instance -> Import -> Browse* -> select `.mrpack`.
    - **Modrinth App**: *Create new instance -> Import from file* -> select `.mrpack`.
