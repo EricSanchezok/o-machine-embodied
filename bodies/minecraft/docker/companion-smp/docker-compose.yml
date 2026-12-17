@@ -19,8 +19,11 @@ services:
     stdin_open: true
     ports:
       - "${MC_GAME_BIND:-0.0.0.0}:${MC_GAME_PORT:-25565}:25565"
-      # GeyserMC Bedrock Edition (iOS / iPadOS / Android) cross-play UDP port.
+      # GeyserMC Bedrock Edition (iOS / iPadOS / Android) dual transport:
+      # 19132/UDP (RakNet) + 19132/TCP (built-in NetherNet signaling) + 19133/UDP (NetherNet WebRTC).
       - "${MC_BEDROCK_BIND:-0.0.0.0}:${MC_BEDROCK_PORT:-19132}:19132/udp"
+      - "${MC_BEDROCK_BIND:-0.0.0.0}:${MC_BEDROCK_PORT:-19132}:19132/tcp"
+      - "${MC_BEDROCK_BIND:-0.0.0.0}:${MC_BEDROCK_WEBRTC_PORT:-19133}:19133/udp"
       # Simple Voice Chat UDP 3D spatial voice transport (pairs with client Sound Physics Remastered).
       - "${MC_VOICE_BIND:-0.0.0.0}:${MC_VOICE_PORT:-24454}:24454/udp"
       # Security: keep RCON bound to loopback only; use `./scripts/mc.sh console` over SSH.

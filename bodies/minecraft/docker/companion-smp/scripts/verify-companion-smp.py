@@ -212,10 +212,11 @@ def verify(repo_root: Path) -> list[str]:
                 f"server missing required Bedrock cross-play plugin '{req_slug}'"
             )
     compose_txt = (server_dir / "docker-compose.yml").read_text(encoding="utf-8")
-    if ":19132/udp" not in compose_txt:
-        errors.append(
-            "docker-compose.yml missing Geyser Bedrock 19132/udp port mapping"
-        )
+    for req_port in (":19132/udp", ":19132/tcp", ":19133/udp"):
+        if req_port not in compose_txt:
+            errors.append(
+                f"docker-compose.yml missing Geyser Bedrock {req_port} port mapping"
+            )
     apply_txt = (server_dir / "scripts/apply-configs.py").read_text(encoding="utf-8")
     if 'r"\\g<1>false\\g<2>"' not in apply_txt or "bedrockAutoLogin" not in apply_txt:
         errors.append("apply-configs.py must lock AuthMe bedrockAutoLogin to false")

@@ -776,6 +776,8 @@ def _patch_geyser(plugins_dir: Path) -> str:
         section_kv={
             "bedrock": {
                 "port": "19132",
+                "webrtc-port": "19133",
+                "transport": "both",
                 "clone-remote-port": "false",
             },
             "java": {
@@ -793,9 +795,9 @@ def _patch_geyser(plugins_dir: Path) -> str:
         },
     )
     if updated == text:
-        return "Geyser-Spigot: already tuned (floodgate, port=19132, nether-roof-workaround=true, no updates/metrics)"
+        return "Geyser-Spigot: already tuned (floodgate, transport=both 19132/19133, nether-roof-workaround=true, no updates/metrics)"
     _write_changed(cfg, updated)
-    return "Geyser-Spigot: tuned auth-type=floodgate, port=19132, motd passthrough, show-coordinates=true, nether-roof-workaround=true, updates/metrics disabled"
+    return "Geyser-Spigot: tuned auth-type=floodgate, transport=both (port=19132, webrtc-port=19133), motd passthrough, show-coordinates=true, nether-roof-workaround=true, updates/metrics disabled"
 
 
 def _patch_floodgate(plugins_dir: Path) -> str:
