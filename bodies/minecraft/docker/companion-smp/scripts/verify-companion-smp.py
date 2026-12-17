@@ -331,6 +331,20 @@ def verify(repo_root: Path) -> list[str]:
     ):
         if req not in vc_props:
             errors.append(f"voicechat-client.properties missing '{req}'")
+    sp_props_path = (
+        client_dir / "overrides/config/sound_physics_remastered/soundphysics.properties"
+    )
+    if not sp_props_path.exists():
+        errors.append(f"missing {sp_props_path}")
+    else:
+        sp_props = sp_props_path.read_text(encoding="utf-8")
+        for req in (
+            "enabled=true",
+            "block_absorption=0.4",
+            "simple_voice_chat_integration=true",
+        ):
+            if req not in sp_props:
+                errors.append(f"soundphysics.properties missing '{req}'")
 
     return errors
 

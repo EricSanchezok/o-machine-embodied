@@ -12,12 +12,14 @@ provider:
   request_timeout_ms: 25000
 
 audio:
-  # Max 3D spatial EntityAudioChannel hearing range in blocks (works with Sound Physics Remastered).
+  # 3D -> 2D walkie-talkie handoff radius in blocks (same-world listeners within this distance use 3D EntityAudioChannel).
   entity_distance: 48.0
+  # OpenAL 3D linear attenuation max distance in blocks (0.0 = auto-match boundary gain to radio_gain for C0 continuity: 75.0m at 48m / 0.72).
+  entity_attenuation_distance: 0.0
   # Automatically route public speech to a 2D walkie-talkie channel for players beyond entity_distance or in another dimension.
   radio_fallback_enabled: true
-  # Gentle gain scaling for 2D radio fallback so distant speech sits naturally under nearby 3D audio.
-  radio_gain: 0.80
+  # Gain scaling for 2D radio fallback; matched automatically at entity_distance so 3D -> 2D handoff has zero dead zone or volume jump.
+  radio_gain: 0.72
   # Maximum characters spoken per message (truncated at natural punctuation; full text always stays in chat).
   max_spoken_chars: 110
   # Max waiting utterances queued per speaker before dropping stale oldest entries.

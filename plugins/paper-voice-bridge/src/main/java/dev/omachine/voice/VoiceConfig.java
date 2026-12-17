@@ -27,6 +27,10 @@ public final class VoiceConfig {
     public static final double MAX_SPEECH_RATE = 2.0;
     public static final double DEFAULT_SPEECH_RATE = 1.0;
     public static final double DEFAULT_EMILY_SPEECH_RATE = 1.15;
+    public static final float DEFAULT_ENTITY_DISTANCE = 48.0f;
+    public static final float DEFAULT_RADIO_GAIN = 0.72f;
+    private static final float MIN_ENTITY_DISTANCE = 8.0f;
+    private static final float MAX_ENTITY_DISTANCE = 256.0f;
 
     public record SpeakerSpec(String canonicalName, boolean enabled, String voice, double speechRate) {
     }
@@ -39,6 +43,7 @@ public final class VoiceConfig {
         int connectTimeoutMs,
         int requestTimeoutMs,
         float entityDistance,
+        float entityAttenuationDistance,
         boolean radioFallbackEnabled,
         float radioGain,
         int maxSpokenChars,
@@ -116,9 +121,19 @@ public final class VoiceConfig {
         int connectTimeoutMs = Math.max(1_000, cfg.getInt("provider.connect_timeout_ms", 5_000));
         int requestTimeoutMs = Math.max(5_000, cfg.getInt("provider.request_timeout_ms", 25_000));
 
-        float entityDistance = (float) Math.max(8.0, Math.min(256.0, cfg.getDouble("audio.entity_distance", 48.0)));
+        float entityDistance = (float) Math.max(
+            MIN_ENTITY_DISTANCE,
+            Math.min(MAX_ENTITY_DISTANCE, cfg.getDouble("audio.entity_distance", DEFAULT_ENTITY_DISTANCE))
+        );
         boolean radioFallback = cfg.getBoolean("audio.radio_fallback_enabled", true);
-        float radioGain = (float) Math.max(0.1, Math.min(1.2, cfg.getDouble("audio.radio_gain", 0.80)));
+        float radioGain = (float) Math.max(0.1, Math.min(1.2, cfg.getDouble("audio.radio_gain", DEFAULT_RADIO_GAIN)));
+        double configuredAttenuation = cfg.getDouble("audio.entity_attenuation_distance", 0.0);
+        float entityAttenuationDistance = resolveEntityAttenuationDistance(
+            entityDistance,
+            radioFallback,
+            radioGain,
+            configuredAttenuation
+        );
         int maxSpokenChars = Math.max(24, Math.min(300, cfg.getInt("audio.max_spoken_chars", 110)));
         int maxQueueDepth = Math.max(1, Math.min(8, cfg.getInt("audio.max_queue_depth", 2)));
         int queueTtlSeconds = Math.max(3, Math.min(60, cfg.getInt("audio.queue_ttl_seconds", 12)));
@@ -154,6 +169,7 @@ public final class VoiceConfig {
             connectTimeoutMs,
             requestTimeoutMs,
             entityDistance,
+            entityAttenuationDistance,
             radioFallback,
             radioGain,
             maxSpokenChars,
@@ -254,6 +270,7 @@ public final class VoiceConfig {
             cur.connectTimeoutMs(),
             cur.requestTimeoutMs(),
             cur.entityDistance(),
+            cur.entityAttenuationDistance(),
             cur.radioFallbackEnabled(),
             cur.radioGain(),
             cur.maxSpokenChars(),
@@ -345,6 +362,47 @@ public final class VoiceConfig {
             return String.format(Locale.ROOT, "%.1f", normalized);
         }
         return String.format(Locale.ROOT, "%.2f", normalized);
+    }
+
+    /**
+     * Resolves the OpenAL linear attenuation max distance ({@code EntityAudioChannel#setDistance})
+     * so 3D spatial voice meets the 2D walkie-talkie fallback at {@code entityDistance} with zero
+     * dead zone and zero volume cliff.
+     *
+     * <p>Simple Voice Chat uses {@code AL_LINEAR_DISTANCE_CLAMPED} with
+     * {@code AL_REFERENCE_DISTANCE = D / 2} and {@code AL_MAX_DISTANCE = D}, yielding gain
+     * {@code G_3D(d; D) = clamp(2 - 2*d / D, 0, 1)}. Setting
+     * {@code D = 2 * entityDistance / (2 - clamp(radioGain, 0.10, 0.95))} guarantees
+     * {@code G_3D(entityDistance; D) == radioGain} (exact C0 continuity at the handoff radius).
+     */
+    public static float resolveEntityAttenuationDistance(
+        float entityDistance,
+        boolean radioFallbackEnabled,
+        float radioGain,
+        double configuredAttenuation
+    ) {
+        float handoff = (float) Math.max(MIN_ENTITY_DISTANCE, Math.min(MAX_ENTITY_DISTANCE, entityDistance));
+        if (Double.isFinite(configuredAttenuation) && configuredAttenuation > 0.0) {
+            return (float) Math.max(handoff, Math.min(MAX_ENTITY_DISTANCE, configuredAttenuation));
+        }
+        if (!radioFallbackEnabled) {
+            return handoff;
+        }
+        double targetBoundaryGain = Double.isFinite(radioGain)
+            ? Math.max(0.10, Math.min(0.95, radioGain))
+            : DEFAULT_RADIO_GAIN;
+        double matched = (2.0 * handoff) / (2.0 - targetBoundaryGain);
+        double rounded = Math.round(matched * 10.0) / 10.0;
+        return (float) Math.max(handoff, Math.min(MAX_ENTITY_DISTANCE, rounded));
+    }
+
+    /** Computes Simple Voice Chat's OpenAL linear distance gain {@code clamp(2 - 2*d / D, 0, 1)}. */
+    public static double computeOpenAlLinearGain(double distance, float attenuationDistance) {
+        if (!Double.isFinite(distance) || distance <= 0.0 || !Float.isFinite(attenuationDistance) || attenuationDistance <= 0.0f) {
+            return 1.0;
+        }
+        double raw = 2.0 - (2.0 * distance / attenuationDistance);
+        return Math.max(0.0, Math.min(1.0, raw));
     }
 
     /** Pure helper for unit tests verifying speaker lookup without Bukkit runtime. */

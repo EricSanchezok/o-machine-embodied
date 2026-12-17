@@ -508,16 +508,64 @@ def _patch_voicechat(plugins_dir: Path) -> str:
     updated = text
     replacements = [
         (r"^(\s*port\s*=\s*)\d+(\s*)$", r"\g<1>24454\g<2>"),
-        (r"^(\s*max_voice_distance\s*=\s*)[0-9.]+(\s*)$", r"\g<1>48.0\g<2>"),
+        (r"^(\s*max_voice_distance\s*=\s*)[0-9.]+(\s*)$", r"\g<1>72.0\g<2>"),
         (r"^(\s*codec\s*=\s*)\S+(\s*)$", r"\g<1>VOIP\g<2>"),
         (r"^(\s*allow_recording\s*=\s*)(?:true|false)(\s*)$", r"\g<1>true\g<2>"),
     ]
     for pattern, repl in replacements:
         updated = re.sub(pattern, repl, updated, count=1, flags=re.MULTILINE)
     if updated == text:
-        return "SimpleVoiceChat: already tuned (port=24454, max_voice_distance=48.0, codec=VOIP)"
+        return "SimpleVoiceChat: already tuned (port=24454, max_voice_distance=72.0, codec=VOIP)"
     _write_changed(cfg, updated)
-    return "SimpleVoiceChat: tuned port=24454, max_voice_distance=48.0, codec=VOIP, allow_recording=true"
+    return "SimpleVoiceChat: tuned port=24454, max_voice_distance=72.0, codec=VOIP, allow_recording=true"
+
+
+def _patch_om_voice_bridge(plugins_dir: Path) -> str:
+    cfg = plugins_dir / "om-voice-bridge" / "config.yml"
+    if not cfg.exists():
+        return "OMVoiceBridge: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+
+    # Detect whether audio.entity_attenuation_distance is already configured so
+    # explicit admin overrides are preserved intact.
+    in_audio = False
+    has_atten_key = False
+    for line in lines:
+        stripped = line.strip()
+        if line and not line[0].isspace() and not stripped.startswith("#"):
+            in_audio = stripped.rstrip(":") == "audio"
+        elif in_audio and re.match(r"^[ \t]+entity_attenuation_distance:\s*", line):
+            has_atten_key = True
+            break
+
+    in_audio = False
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if line and not line[0].isspace() and not stripped.startswith("#"):
+            in_audio = stripped.rstrip(":") == "audio"
+        elif in_audio:
+            # Migrate the legacy 0.8 / 0.80 default to 0.72 so 3D attenuation (75m)
+            # meets 2D walkie-talkie gain cleanly at 48m without clobbering custom values.
+            m_gain = re.match(r"^([ \t]+radio_gain:\s*)0\.80?(\s*)$", line)
+            if m_gain:
+                line = f"{m_gain.group(1)}0.72{m_gain.group(2)}"
+                if not line.endswith("\n"):
+                    line += "\n"
+            out.append(line)
+            if not has_atten_key and re.match(r"^[ \t]+entity_distance:\s*", line):
+                indent = line[: len(line) - len(line.lstrip())]
+                out.append(f"{indent}entity_attenuation_distance: 0.0\n")
+                has_atten_key = True
+            continue
+        out.append(line)
+
+    updated = "".join(out)
+    if updated == text:
+        return "OMVoiceBridge: already tuned (C0 3D/2D continuity enabled)"
+    _write_changed(cfg, updated)
+    return "OMVoiceBridge: enabled C0 3D/2D continuity (entity_attenuation_distance=0.0, radio_gain=0.72)"
 
 
 def _patch_carryonpaper(plugins_dir: Path) -> str:
@@ -996,6 +1044,7 @@ def main() -> int:
         _patch_excellent_enchants(plugins_dir),
         _patch_levelled_mobs(plugins_dir),
         _patch_voicechat(plugins_dir),
+        _patch_om_voice_bridge(plugins_dir),
         _patch_carryonpaper(plugins_dir),
         _patch_cdisc(plugins_dir),
         _patch_emotecraft(args.data_dir),

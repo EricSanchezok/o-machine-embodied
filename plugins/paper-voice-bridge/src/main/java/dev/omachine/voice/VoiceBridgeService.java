@@ -46,8 +46,10 @@ import org.bukkit.plugin.java.JavaPlugin;
  * <p>Acoustic routing:
  * <ul>
  *   <li>Public speech within {@code entityDistance} (same world): {@link EntityAudioChannel}
- *       anchored to the speaking entity so client-side {@code Sound Physics Remastered} renders
- *       true 3D direction, cave reverb, and wall occlusion.</li>
+ *       anchored to the speaking entity with OpenAL attenuation radius
+ *       {@code entityAttenuationDistance} so client-side {@code Sound Physics Remastered} renders
+ *       true 3D direction, cave reverb, and wall occlusion while meeting {@code radioGain} cleanly
+ *       at the handoff boundary (zero dead zone, zero volume cliff).</li>
  *   <li>Public speech beyond {@code entityDistance} or in another dimension: automatic 2D
  *       {@link StaticAudioChannel} walkie-talkie fallback for opted-in listeners (zero duplicates).</li>
  *   <li>Private whispers ({@code /msg}, {@code /r}): strictly delivered only to the single
@@ -608,12 +610,12 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             Entity speakerEntity = api.fromEntity(speaker);
             nearChannel = api.createEntityAudioChannel(UUID.randomUUID(), speakerEntity);
             if (nearChannel != null) {
-                nearChannel.setDistance(snap.entityDistance());
+                float attenuationDistance = snap.entityAttenuationDistance();
+                nearChannel.setDistance(attenuationDistance);
                 nearChannel.setCategory(VOLUME_CATEGORY_ID);
                 Set<UUID> farSet = Set.copyOf(radioChannels.keySet());
                 UUID privateTarget = utterance.privateTargetUuid();
                 UUID speakerId = utterance.speakerUuid();
-                float maxDist = snap.entityDistance();
                 nearChannel.setFilter((ServerPlayer sp) -> {
                     if (playback.cancelled.get()) {
                         return false;
@@ -631,14 +633,15 @@ public final class VoiceBridgeService implements VoicechatPlugin {
                     if (id.equals(speakerId)) {
                         return false;
                     }
-                    // Verify live 3D range cleanly using SVC position coordinates.
+                    // Guard live 3D range using the attenuation radius (not the 3D/2D handoff radius)
+                    // so listeners stepping past entityDistance mid-utterance finish smoothly without cutoff.
                     Position lp = sp.getPosition();
                     Position spPos = speakerEntity.getPosition();
                     if (lp != null && spPos != null) {
                         double dx = lp.getX() - spPos.getX();
                         double dy = lp.getY() - spPos.getY();
                         double dz = lp.getZ() - spPos.getZ();
-                        if (dx * dx + dy * dy + dz * dz > (double) maxDist * (double) maxDist + 4.0) {
+                        if (dx * dx + dy * dy + dz * dz > (double) attenuationDistance * (double) attenuationDistance + 4.0) {
                             return false;
                         }
                     }
@@ -710,14 +713,17 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         }
         return String.format(
             Locale.ROOT,
-            "SVC=%s (在线语音=%d) | Key=%s (%s) | 模型=%s | 3D=%dm + 对讲机=%s | 已启用角色=%s",
+            "SVC=%s (在线语音=%d) | Key=%s (%s) | 模型=%s | 3D=%dm(衰减%dm) + 对讲机=%s | 已启用角色=%s",
             isVoicechatReady() ? "已连接" : "未连接",
             countConnectedVoicePlayers(),
             hasKey ? "已就绪" : "未配置",
             snap.apiKeyEnv(),
             snap.model(),
             Math.round(snap.entityDistance()),
-            snap.radioFallbackEnabled() ? "开" : "关",
+            Math.round(snap.entityAttenuationDistance()),
+            snap.radioFallbackEnabled()
+                ? String.format(Locale.ROOT, "开(%d%%)", Math.round(snap.radioGain() * 100.0f))
+                : "关",
             enabledSpeakers.isEmpty() ? "无" : String.join(", ", enabledSpeakers)
         );
     }

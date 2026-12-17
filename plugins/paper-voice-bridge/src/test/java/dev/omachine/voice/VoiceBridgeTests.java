@@ -194,6 +194,40 @@ class VoiceBridgeTests {
     }
 
     @Test
+    void spatialAttenuationAutoMatchesRadioGainWithZeroBoundaryCliff() {
+        // Default: 48m handoff + 0.72 radio_gain -> exact 75.0m OpenAL attenuation distance.
+        float defaultAtten = VoiceConfig.resolveEntityAttenuationDistance(
+            VoiceConfig.DEFAULT_ENTITY_DISTANCE,
+            true,
+            VoiceConfig.DEFAULT_RADIO_GAIN,
+            0.0
+        );
+        assertEquals(75.0f, defaultAtten, 0.01f);
+
+        // Full volume across 0..37.5m (AL_REFERENCE_DISTANCE = D / 2), smooth fade to exact 0.72 at 48m.
+        assertEquals(1.0, VoiceConfig.computeOpenAlLinearGain(0.0, defaultAtten), 0.0001);
+        assertEquals(1.0, VoiceConfig.computeOpenAlLinearGain(37.5, defaultAtten), 0.0001);
+        double gainAtBoundary = VoiceConfig.computeOpenAlLinearGain(48.0, defaultAtten);
+        assertEquals(VoiceConfig.DEFAULT_RADIO_GAIN, gainAtBoundary, 0.001);
+        // Continues decaying smoothly past 48m for mid-sentence walkers instead of hard-cutting to silence.
+        assertTrue(VoiceConfig.computeOpenAlLinearGain(55.0, defaultAtten) > 0.50);
+        assertEquals(0.0, VoiceConfig.computeOpenAlLinearGain(75.0, defaultAtten), 0.0001);
+
+        // Custom radio_gain (e.g., 0.80) also auto-matches with 0.00 dB seam (D = 80.0m).
+        float atten80 = VoiceConfig.resolveEntityAttenuationDistance(48.0f, true, 0.80f, 0.0);
+        assertEquals(80.0f, atten80, 0.01f);
+        assertEquals(0.80, VoiceConfig.computeOpenAlLinearGain(48.0, atten80), 0.001);
+
+        // When 2D radio fallback is disabled, 3D voice fades naturally to 0% right at entityDistance.
+        assertEquals(48.0f, VoiceConfig.resolveEntityAttenuationDistance(48.0f, false, 0.72f, 0.0), 0.01f);
+
+        // Explicit positive override is respected and clamped to [entityDistance, 256.0].
+        assertEquals(90.0f, VoiceConfig.resolveEntityAttenuationDistance(48.0f, true, 0.72f, 90.0), 0.01f);
+        assertEquals(48.0f, VoiceConfig.resolveEntityAttenuationDistance(48.0f, true, 0.72f, 20.0), 0.01f);
+        assertEquals(256.0f, VoiceConfig.resolveEntityAttenuationDistance(48.0f, true, 0.72f, 500.0), 0.01f);
+    }
+
+    @Test
     void dashScopeClientStreamsSsePcmChunksAndRedactsSecretsOnErrors() throws Exception {
         byte[] chunk1 = new byte[] {1, 0, 2, 0, 3, 0, 4, 0};
         byte[] chunk2 = new byte[] {5, 0, 6, 0};
