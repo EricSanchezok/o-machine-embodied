@@ -16,27 +16,41 @@ export interface ParsedChatLine {
 
 const SELF_TOKENS = new Set(["me", "you", "我", "你"]);
 
+// Matches standard Java usernames as well as Floodgate Bedrock usernames prefixed with `.` (e.g. `.Cool_Gamer`).
+const PLAYER_NAME = "\\.?[A-Za-z0-9_]{1,31}";
+const RECIPIENT_NAME = "(?:\\.?[A-Za-z0-9_]{1,31}|[\\u4e00-\\u9fff]{1,32})";
+
 const OUTGOING_WHISPER_PATTERNS: RegExp[] = [
-  /^you\s+whisper\s+to\s+[A-Za-z0-9_]{1,32}\s*:/i,
-  /^你悄悄对\s*[A-Za-z0-9_]{1,32}\s*说\s*[:：]/i,
-  /^\[(?:(?:msg|pm|whisper|tell|私聊|密语)\]\s*\[)?(?:me|you|我)\s*(?:->|→|»)\s*[A-Za-z0-9_]{1,32}\]/i,
+  new RegExp(`^you\\s+whisper\\s+to\\s+${PLAYER_NAME}\\s*:`, "i"),
+  new RegExp(`^你悄悄对\\s*${PLAYER_NAME}\\s*说\\s*[:：]`, "i"),
+  new RegExp(
+    `^\\[(?:(?:msg|pm|whisper|tell|私聊|密语)\\]\\s*\\[)?(?:me|you|我)\\s*(?:->|→|»)\\s*${PLAYER_NAME}\\]`,
+    "i",
+  ),
 ];
 
-const BRACKET_ARROW_WHISPER =
-  /^(?:\[(?:msg|pm|whisper|tell|私聊|密语)\]\s*)?\[(?:[^\]\n]{1,24}\s+)?([A-Za-z0-9_]{1,32})\s*(?:->|→|»)\s*([A-Za-z0-9_\u4e00-\u9fff]{1,32})\]\s*[:：]?\s*(.+)$/i;
+const BRACKET_ARROW_WHISPER = new RegExp(
+  `^(?:\\[(?:msg|pm|whisper|tell|私聊|密语)\\]\\s*)?\\[(?:[^\\]\\n]{1,24}\\s+)?(${PLAYER_NAME})\\s*(?:->|→|»)\\s*(${RECIPIENT_NAME})\\]\\s*[:：]?\\s*(.+)$`,
+  "i",
+);
 
-const VANILLA_WHISPER = /^([A-Za-z0-9_]{1,32})\s+whispers to you\s*:\s*(.+)$/i;
+const VANILLA_WHISPER = new RegExp(`^(${PLAYER_NAME})\\s+whispers to you\\s*:\\s*(.+)$`, "i");
 
-const CJK_WHISPER = /^([A-Za-z0-9_]{1,32})\s*悄悄对你说\s*[:：]\s*(.+)$/i;
+const CJK_WHISPER = new RegExp(`^(${PLAYER_NAME})\\s*悄悄对你说\\s*[:：]\\s*(.+)$`, "i");
 
-const PREFIXED_TAG_WHISPER =
-  /^\[(?:msg|pm|whisper|tell|私聊|密语)\]\s*(?:\[[^\]\n]{1,24}\]\s*)?(?:<([A-Za-z0-9_]{1,32})>|([A-Za-z0-9_]{1,32}))(?:\s*(?:->|→|»)\s*(?:me|you|我|[A-Za-z0-9_]{1,32}))?\s*[:：»>]\s*(.+)$/i;
+const PREFIXED_TAG_WHISPER = new RegExp(
+  `^\\[(?:msg|pm|whisper|tell|私聊|密语)\\]\\s*(?:\\[[^\\]\\n]{1,24}\\]\\s*)?(?:<(${PLAYER_NAME})>|(${PLAYER_NAME}))(?:\\s*(?:->|→|»)\\s*(?:me|you|我|${PLAYER_NAME}))?\\s*[:：»>]\\s*(.+)$`,
+  "i",
+);
 
-const ARROW_BARE_WHISPER =
-  /^([A-Za-z0-9_]{1,32})\s*(?:->|→|»)\s*(me|you|我|[A-Za-z0-9_]{1,32})\s*[:：]\s*(.+)$/i;
+const ARROW_BARE_WHISPER = new RegExp(
+  `^(${PLAYER_NAME})\\s*(?:->|→|»)\\s*(me|you|我|${PLAYER_NAME})\\s*[:：]\\s*(.+)$`,
+  "i",
+);
 
-const PLUGIN_PUBLIC_CHAT =
-  /^(?:\[[^\]\n]{1,32}\]\s+){1,3}(?:<([A-Za-z0-9_]{1,32})>|([A-Za-z0-9_]{1,32}))\s*[:»>]\s+(.+)$/;
+const PLUGIN_PUBLIC_CHAT = new RegExp(
+  `^(?:\\[[^\\]\\n]{1,32}\\]\\s+){1,3}(?:<(${PLAYER_NAME})>|(${PLAYER_NAME}))\\s*[:»>]\\s+(.+)$`,
+);
 
 /**
  * Returns `true` when `token` refers to the local bot itself (`me`, `you`, `我`, `你`, or

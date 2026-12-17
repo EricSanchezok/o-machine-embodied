@@ -31,6 +31,53 @@ def _backup_once(path: Path) -> None:
         shutil.copy2(path, backup)
 
 
+def _patch_yaml_key_values(
+    text: str,
+    root_kv: dict[str, str],
+    section_kv: dict[str, dict[str, str]],
+) -> str:
+    """Linear O(n) YAML key updater for top-level and immediate child keys."""
+    lines = text.splitlines(keepends=True)
+    current_section: str | None = None
+    section_indent = 0
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            out.append(line)
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        newline = "\n" if line.endswith("\n") else ""
+        if indent == 0:
+            current_section = None
+            m = re.match(r"^([A-Za-z0-9_.-]+):(?:\s*(.*))?$", stripped)
+            if m:
+                key, rest = m.group(1), (m.group(2) or "").strip()
+                if key in root_kv:
+                    out.append(f"{key}: {root_kv[key]}{newline}")
+                    continue
+                if key in section_kv and (not rest or rest.startswith("#")):
+                    current_section = key
+                    section_indent = indent
+            out.append(line)
+            continue
+
+        if current_section is not None:
+            if indent <= section_indent:
+                current_section = None
+            else:
+                m = re.match(r"^([A-Za-z0-9_.-]+):\s*.*$", stripped)
+                if m and m.group(1) in section_kv[current_section]:
+                    key = m.group(1)
+                    val = section_kv[current_section][key]
+                    # Only rewrite direct child keys (first indent level inside section).
+                    if indent <= section_indent + 4:
+                        out.append(f"{' ' * indent}{key}: {val}{newline}")
+                        continue
+        out.append(line)
+    return "".join(out)
+
+
 def _patch_authme(
     plugins_dir: Path,
     max_reg_per_ip: int,
@@ -69,6 +116,32 @@ def _patch_authme(
         updated,
         count=1,
         flags=re.MULTILINE,
+    )
+    # Allow Floodgate's single leading '.' prefix (e.g. `.Cool_Gamer`) while keeping strict charset.
+    updated = re.sub(
+        r"^(\s*allowedNicknameCharacters:\s*).*$",
+        r"\g<1>'\\.?[a-zA-Z0-9_]*'",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    # Keep bedrockAutoLogin strictly false so offline/private AuthMe gating is never bypassed.
+    updated = re.sub(
+        r"^(\s*bedrockAutoLogin:\s*)(?:true|false)(\s*)$",
+        r"\g<1>false\g<2>",
+        updated,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    updated = _patch_yaml_key_values(
+        updated,
+        root_kv={},
+        section_kv={
+            "Hooks": {
+                "floodgate": "true",
+                "ignoreBedrockNameCheck": "true",
+            }
+        },
     )
     updated = re.sub(
         r"(^    sessions:\n(?:        #.*\n)*        enabled:\s*)(?:true|false)(\s*$)",
@@ -116,13 +189,15 @@ def _patch_authme(
     if updated == text and not msg_changed:
         return (
             f"AuthMe: already tuned (maxRegPerIp={max_reg_per_ip}, "
-            f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, sessions=true{mode_note})"
+            f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, sessions=true, "
+            f"floodgate=true, bedrockAutoLogin=false{mode_note})"
         )
     if updated != text:
         _write_changed(cfg, updated)
     return (
         f"AuthMe: tuned maxRegPerIp={max_reg_per_ip}, "
-        f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, minPasswordLength=8, sessions=true{mode_note}"
+        f"maxLoginPerIp/maxJoinPerIp={max_login_per_ip}, minPasswordLength=8, "
+        f"sessions=true, floodgate=true, bedrockAutoLogin=false{mode_note}"
     )
 
 
@@ -686,6 +761,70 @@ def _patch_emotecraft(data_dir: Path) -> str:
     return "Emotecraft: set debug=false and emotesFolderOnLogicalServer=true"
 
 
+def _patch_geyser(plugins_dir: Path) -> str:
+    """Tune Geyser-Spigot 2.12+ Sponge Configurate config.yml for Floodgate + Amplified Nether."""
+    cfg = plugins_dir / "Geyser-Spigot" / "config.yml"
+    if not cfg.exists():
+        return "Geyser-Spigot: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = _patch_yaml_key_values(
+        text,
+        root_kv={
+            "notify-on-new-bedrock-update": "false",
+            "enable-metrics": "false",
+        },
+        section_kv={
+            "bedrock": {
+                "port": "19132",
+                "clone-remote-port": "false",
+            },
+            "java": {
+                "auth-type": "floodgate",
+            },
+            "motd": {
+                "passthrough-motd": "true",
+                "passthrough-player-counts": "true",
+                "integrated-ping-passthrough": "true",
+            },
+            "gameplay": {
+                "show-coordinates": "true",
+                "nether-roof-workaround": "true",
+            },
+        },
+    )
+    if updated == text:
+        return "Geyser-Spigot: already tuned (floodgate, port=19132, nether-roof-workaround=true, no updates/metrics)"
+    _write_changed(cfg, updated)
+    return "Geyser-Spigot: tuned auth-type=floodgate, port=19132, motd passthrough, show-coordinates=true, nether-roof-workaround=true, updates/metrics disabled"
+
+
+def _patch_floodgate(plugins_dir: Path) -> str:
+    """Tune Floodgate 2.2+ config.yml for safe offline/AuthMe isolation ('.' prefix, no global link)."""
+    cfg = plugins_dir / "floodgate" / "config.yml"
+    if not cfg.exists():
+        return "Floodgate: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = _patch_yaml_key_values(
+        text,
+        root_kv={
+            "username-prefix": '"."',
+            "replace-spaces": "true",
+        },
+        section_kv={
+            "player-link": {
+                "enable-global-linking": "false",
+            },
+            "metrics": {
+                "enabled": "false",
+            },
+        },
+    )
+    if updated == text:
+        return "Floodgate: already tuned (prefix='.', replace-spaces=true, global-linking=false, metrics=false)"
+    _write_changed(cfg, updated)
+    return "Floodgate: tuned username-prefix='.', replace-spaces=true, enable-global-linking=false, metrics.enabled=false"
+
+
 def _patch_disable_update_checks(plugins_dir: Path) -> str:
     """Disable noisy runtime update checkers across all pinned plugins."""
     simple_rules: list[tuple[str, str, str]] = [
@@ -745,6 +884,11 @@ def _patch_disable_update_checks(plugins_dir: Path) -> str:
             r"^(\s*check-for-updates:\s*)true(\s*)$",
             r"\g<1>false\g<2>",
         ),
+        (
+            "ViaVersion/config.yml",
+            r"^(\s*check-for-updates:\s*)true(\s*)$",
+            r"\g<1>false\g<2>",
+        ),
     ]
     changed: list[str] = []
     for rel, pattern, repl in simple_rules:
@@ -756,6 +900,13 @@ def _patch_disable_update_checks(plugins_dir: Path) -> str:
         if updated != text:
             _write_changed(cfg, updated)
             changed.append(cfg.parent.name)
+
+    # SkinsRestorer 15.x officially suppresses auto-updates via an empty noautoupdate.txt marker.
+    sr_dir = plugins_dir / "SkinsRestorer"
+    sr_marker = sr_dir / "noautoupdate.txt"
+    if sr_dir.is_dir() and not sr_marker.exists():
+        _write_changed(sr_marker, "", backup=False)
+        changed.append("SkinsRestorer")
 
     # Section-scoped update-notifier / update-checker blocks (linear O(n), zero backtracking).
     section_rules: list[tuple[str, str, tuple[str, ...]]] = [
@@ -849,6 +1000,8 @@ def main() -> int:
         _patch_minechess(plugins_dir),
         _patch_realistic_seasons(plugins_dir),
         _patch_sleeper(plugins_dir),
+        _patch_geyser(plugins_dir),
+        _patch_floodgate(plugins_dir),
         _patch_disable_update_checks(plugins_dir),
         _patch_commands_yml(args.data_dir),
         _patch_paper_runtime(args.data_dir),

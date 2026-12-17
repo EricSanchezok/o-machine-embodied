@@ -2,7 +2,7 @@
 #
 # One-Click Public Quick Start:
 #   cp env.example .env       # Set MC_RCON_PASSWORD, MC_OPS, MC_WHITELIST
-#   docker compose up -d      # Pulls public GHCR light image, caches & verifies all 59 addons,
+#   docker compose up -d      # Pulls public GHCR light image, caches & verifies all 62 addons,
 #                             # and auto-applies conflict-free configs & LuckPerms permissions!
 #
 # Upgrading later:
@@ -19,6 +19,8 @@ services:
     stdin_open: true
     ports:
       - "${MC_GAME_BIND:-0.0.0.0}:${MC_GAME_PORT:-25565}:25565"
+      # GeyserMC Bedrock Edition (iOS / iPadOS / Android) cross-play UDP port.
+      - "${MC_BEDROCK_BIND:-0.0.0.0}:${MC_BEDROCK_PORT:-19132}:19132/udp"
       # Simple Voice Chat UDP 3D spatial voice transport (pairs with client Sound Physics Remastered).
       - "${MC_VOICE_BIND:-0.0.0.0}:${MC_VOICE_PORT:-24454}:24454/udp"
       # Security: keep RCON bound to loopback only; use `./scripts/mc.sh console` over SSH.

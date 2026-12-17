@@ -10,7 +10,7 @@
 # - Runtime stage ships ONLY first-party O-Machine code, pinned SHA-256/SHA-512 manifests, and
 #   idempotent auto-tuning scripts (zero redistributed third-party JARs, zero secrets, zero world data).
 # - On first boot, `omachine-entrypoint.sh` fetches and cryptographically verifies Paper 1.21.4 +
-#   22 ordered datapacks + 34 Paper plugins into `/data/.omachine-cache` (subsequent restarts hit
+#   22 ordered datapacks + 37 Paper plugins into `/data/.omachine-cache` (subsequent restarts hit
 #   cache in <0.2 s with zero network traffic) and auto-applies conflict-free configs & permissions.
 
 FROM --platform=$BUILDPLATFORM gradle:8.11-jdk21 AS plugin_builder

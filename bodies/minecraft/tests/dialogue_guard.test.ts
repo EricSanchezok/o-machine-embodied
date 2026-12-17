@@ -123,10 +123,26 @@ describe("Private whisper decoding and echo rejection", () => {
       speaker: "Eric",
       text: "hello everyone",
     });
+    // Floodgate Bedrock players use a leading `.` prefix (and `_` for spaces).
+    expect(parsePluginWhisper("[.Cool_Gamer -> me] 手机端进来了", "Emily")).toEqual({
+      speaker: ".Cool_Gamer",
+      text: "手机端进来了",
+    });
+    expect(parsePluginWhisper(".Alex whispers to you: meet at home", "Emily")).toEqual({
+      speaker: ".Alex",
+      text: "meet at home",
+    });
+    expect(parsePluginPublicChat("[Bedrock] .Cool_Gamer: hi all")).toEqual({
+      speaker: ".Cool_Gamer",
+      text: "hi all",
+    });
   });
 
   it("strictly rejects outgoing whisper echoes and excludes whispers from system notices", () => {
     expect(isOutgoingWhisperEcho("[me -> Eric] 收到暗号", "Emily")).toBe(true);
+    expect(isOutgoingWhisperEcho("[me -> .Cool_Gamer] 收到手机消息", "Emily")).toBe(true);
+    expect(isOutgoingWhisperEcho("You whisper to .Alex: on my way", "Emily")).toBe(true);
+    expect(parsePluginWhisper("[me -> .Cool_Gamer] 收到手机消息", "Emily")).toBeNull();
     expect(isOutgoingWhisperEcho("[我 -> Eric] 收到暗号", "Emily")).toBe(true);
     expect(isOutgoingWhisperEcho("You whisper to Eric: got it", "Emily")).toBe(true);
     expect(isOutgoingWhisperEcho("你悄悄对 Eric 说：收到", "Emily")).toBe(true);

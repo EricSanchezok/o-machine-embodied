@@ -942,6 +942,55 @@
       "size": 431830,
       "install_filename": "emaki-corelib.jar",
       "category": "dependency"
+    },
+    {
+      "slug": "viaversion",
+      "version_id": "kKCCUxhD",
+      "version_number": "5.13.2",
+      "version_type": "release",
+      "loaders": [
+        "folia",
+        "paper",
+        "velocity"
+      ],
+      "original_filename": "ViaVersion-5.13.2.jar",
+      "url": "https://cdn.modrinth.com/data/P1OZGk5p/versions/kKCCUxhD/ViaVersion-5.13.2.jar",
+      "sha512": "0d296ca31012ebe50d35c34a218be10291d1f670c7ae2b63a5adcb817fdb2607b0a6e3a880c6c7da3ce59e6ebfae5e8fc0649a0e5a8953046ecba3a4e1da0db2",
+      "size": 6612292,
+      "install_filename": "viaversion.jar",
+      "category": "crossplay"
+    },
+    {
+      "slug": "geyser",
+      "version_id": "dhYYfYrm",
+      "version_number": "2.12.2-b1342",
+      "version_type": "beta",
+      "loaders": [
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "Geyser-Spigot.jar",
+      "url": "https://cdn.modrinth.com/data/wKkoqHrH/versions/dhYYfYrm/Geyser-Spigot.jar",
+      "sha512": "0a55adc416466531901aa27a79f1296f536d04ce75cbd77ce5795ac46113ac3d2ec8439c7566ecfbdae1ad175c481aa6dc291ee8217eda10276a3135cd4b1ed8",
+      "size": 53845663,
+      "install_filename": "geyser-spigot.jar",
+      "category": "crossplay"
+    },
+    {
+      "slug": "floodgate",
+      "version_id": "2.2.5-b143",
+      "version_number": "2.2.5-b143",
+      "version_type": "release",
+      "loaders": [
+        "paper",
+        "spigot"
+      ],
+      "original_filename": "floodgate-spigot.jar",
+      "url": "https://download.geysermc.org/v2/projects/floodgate/versions/2.2.5/builds/143/downloads/spigot",
+      "sha512": "b87776bab5c1b7e4ed43c12204758521d41d3be9018a82a8de22b6c0279d45a03d87182a9bf765199808b9ba3d4297bcc5d1230976e5067f76552b7206322d34",
+      "size": 11561378,
+      "install_filename": "floodgate-spigot.jar",
+      "category": "crossplay"
     }
   ],
   "server_assets": [

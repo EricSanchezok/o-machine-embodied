@@ -2,7 +2,7 @@
 # Single-track entrypoint wrapper for O-Machine Companion SMP (Paper 1.21.4).
 #
 # Runs BEFORE upstream `itzg/minecraft-server` `/start` so that:
-# 1. Paper 1.21.4 + 22 ordered datapacks + 34 Paper plugins are fetched and verified
+# 1. Paper 1.21.4 + 22 ordered datapacks + 37 Paper plugins are fetched and verified
 #    by SHA-256 / SHA-512 into `/data/.omachine-cache` (subsequent restarts hit cache
 #    in <0.2 s with zero network traffic).
 # 2. All managed plugins (manifest plugins + pre-built first-party `om-*.jar` plugins)
