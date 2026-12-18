@@ -164,6 +164,17 @@ apply_rcon_defaults() {
     "timingsystem.packs.default" \
     "timingsystem.packs.racehoster" \
     "timingsystem.packs.trackbuilder" \
+    "timingsystem.packs.eventhoster" \
+    "timingsystem.event.delete" \
+    "timingsystem.heat.set.pushtopass" \
+    "timingsystem.heat.set.drs" \
+    "timingsystem.heat.set.drsdowntime" \
+    "timingsystem.heat.set.collision" \
+    "timingsystem.heat.set.lonely" \
+    "timingsystem.heat.set.reset" \
+    "timingsystem.heat.set.lapreset" \
+    "timingsystem.heat.set.ghostingdelta" \
+    "timingsystem.heat.add.all" \
     "hikarivehicle.drive" \
     "hikarivehicle.place" \
     "mtvehicles.menu" \
