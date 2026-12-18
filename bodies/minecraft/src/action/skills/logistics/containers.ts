@@ -356,11 +356,23 @@ export async function transferContainerItems(
     const rawWindowTitle = (openContainer as { title?: unknown }).title;
     const instancedLoot = isStyledDefaultContainerTitle(rawWindowTitle);
 
+    const hasHopperMinecartBelow = (pos: Vec3): boolean =>
+      Object.values(bot.entities ?? {}).some((ent) => {
+        if (!ent?.position || ent.name !== "hopper_minecart") return false;
+        return (
+          Math.hypot(ent.position.x - (pos.x + 0.5), ent.position.z - (pos.z + 0.5)) <= 1.25 &&
+          ent.position.y >= pos.y - 1.5 &&
+          ent.position.y <= pos.y + 0.25
+        );
+      });
     const hasHopperDrain =
       containerBlock.name === "hopper" ||
       bot.blockAt(pair.canonicalPos.offset(0, -1, 0))?.name === "hopper" ||
+      hasHopperMinecartBelow(pair.canonicalPos) ||
       Boolean(
-        pair.otherHalfPos && bot.blockAt(pair.otherHalfPos.offset(0, -1, 0))?.name === "hopper",
+        pair.otherHalfPos &&
+          (bot.blockAt(pair.otherHalfPos.offset(0, -1, 0))?.name === "hopper" ||
+            hasHopperMinecartBelow(pair.otherHalfPos)),
       );
     let movedCount = 0;
     let drainedByHopperTotal = 0;
@@ -396,6 +408,17 @@ export async function transferContainerItems(
         shortages[targetItem] = desired - amount;
       }
 
+      const nearbyDropIdsBefore = new Set<number>(
+        Object.values(bot.entities ?? {})
+          .filter(
+            (ent) =>
+              ent?.name === "item" &&
+              ent.position &&
+              bot.entity?.position &&
+              ent.position.distanceTo(bot.entity.position) <= 3.0,
+          )
+          .map((ent) => ent.id),
+      );
       options.onSubmitted?.();
       await transferContainerSlotsSafe(
         bot,
@@ -416,17 +439,18 @@ export async function transferContainerItems(
             .reduce((sum, it) => sum + it.count, 0) - containerBefore,
       });
       // Wait for BOTH chest and player-slot `set_slot` updates to arrive (especially over WAN latency).
-      // For hopper-fed containers (auto-sorters), items deposited into the chest may drain out immediately
-      // into the hopper below (`inventoryChange === -amount`, `0 <= containerChange <= amount`).
+      // For hopper-fed or plugin auto-sorter containers, items deposited into the chest may drain out
+      // immediately (`inventoryChange === -amount`, `0 <= containerChange <= amount`).
       const isTransferSettled = (invDelta: number, contDelta: number) =>
         invDelta === -expected &&
         (contDelta === expected ||
           (depositing && hasHopperDrain && contDelta >= 0 && contDelta <= amount));
+      let sawServerWindowSync = false;
       const syncDeadline = Date.now() + 750;
       let { inventoryChange, containerChange } = readDeltas();
       if (depositing && hasHopperDrain && inventoryChange === -expected && containerChange < expected) {
         // Brief settle tick so any server refusal or partial hopper drain resolves cleanly.
-        await waitForWindowSlotSync(bot, openContainer.id, 160);
+        if (await waitForWindowSlotSync(bot, openContainer.id, 160)) sawServerWindowSync = true;
         ({ inventoryChange, containerChange } = readDeltas());
       }
       while (
@@ -435,11 +459,57 @@ export async function transferContainerItems(
         !isTransferSettled(inventoryChange, containerChange) &&
         Date.now() < syncDeadline
       ) {
-        await waitForWindowSlotSync(bot, openContainer.id, Math.min(200, syncDeadline - Date.now()));
+        if (
+          await waitForWindowSlotSync(bot, openContainer.id, Math.min(200, syncDeadline - Date.now()))
+        ) {
+          sawServerWindowSync = true;
+        }
         ({ inventoryChange, containerChange } = readDeltas());
       }
       options.markProgress?.();
-      const settled = isTransferSettled(inventoryChange, containerChange);
+      let settled = isTransferSettled(inventoryChange, containerChange);
+      let drainedByAutoSorter = false;
+      if (
+        !settled &&
+        depositing &&
+        !isCancelled() &&
+        bot.currentWindow === openContainer &&
+        inventoryChange === -expected &&
+        containerChange >= 0 &&
+        containerChange < expected &&
+        !openContainer.selectedItem
+      ) {
+        // General server-confirmed auto-sorter verification (covers redstone pipes and server-side
+        // sorting plugins without hardcoding plugin names): requires genuine server window sync
+        // (preserving unconfirmed-desync safety when a client delta has zero server confirmation),
+        // no loot-chest refusal, and no fresh ground drop near feet.
+        if (await waitForWindowSlotSync(bot, openContainer.id, 180)) sawServerWindowSync = true;
+        ({ inventoryChange, containerChange } = readDeltas());
+        const feedbackCheck = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+        const refusedByServer =
+          (feedbackCheck.server_messages ?? []).some((m) => READ_ONLY_LOOT_REFUSAL_PATTERN.test(m)) ||
+          (feedbackCheck.action_bar ? READ_ONLY_LOOT_REFUSAL_PATTERN.test(feedbackCheck.action_bar) : false);
+        const freshGroundDrop = Object.values(bot.entities ?? {}).some(
+          (ent) =>
+            ent?.name === "item" &&
+            !nearbyDropIdsBefore.has(ent.id) &&
+            ent.position &&
+            bot.entity?.position &&
+            ent.position.distanceTo(bot.entity.position) <= 3.0,
+        );
+        if (
+          sawServerWindowSync &&
+          !refusedByServer &&
+          !freshGroundDrop &&
+          !openContainer.selectedItem &&
+          inventoryChange === -expected &&
+          containerChange >= 0 &&
+          containerChange < expected
+        ) {
+          settled = true;
+          drainedByAutoSorter = true;
+        }
+      }
       if (isCancelled() || bot.currentWindow !== openContainer || !settled) {
         const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
         const lootRefused =
@@ -482,7 +552,7 @@ export async function transferContainerItems(
           { includeActionBar: true },
         );
       }
-      if (depositing && hasHopperDrain && containerChange < expected) {
+      if (depositing && (hasHopperDrain || drainedByAutoSorter) && containerChange < expected) {
         drainedByHopperTotal += expected - Math.max(0, containerChange);
       }
       movedCount += amount;
@@ -577,6 +647,7 @@ export async function transferContainerItems(
         ...(customName ? { custom_name: customName } : {}),
         ...(instancedLoot ? { instanced_loot: true } : {}),
         moved: movedCount,
+        ...(drainedByHopperTotal > 0 ? { drained_by_hopper: drainedByHopperTotal } : {}),
         ...(isBatchMode ? { transferred, shortages } : {}),
         empty_slots: emptySlots,
         totals: snapshotTotals,

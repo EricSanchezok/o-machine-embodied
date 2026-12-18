@@ -1087,6 +1087,37 @@ def _patch_disable_update_checks(plugins_dir: Path) -> str:
     return "UpdateCheckers: all plugin update checkers already disabled"
 
 
+def _patch_imageframe(plugins_dir: Path, public_url: str) -> str:
+    cfg = plugins_dir / "ImageFrame" / "config.yml"
+    if not cfg.exists():
+        return "ImageFrame: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    clean_url = public_url.strip().rstrip("/")
+    lines = text.splitlines(keepends=True)
+    in_upload = False
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if line and not line[0].isspace() and not stripped.startswith("#"):
+            in_upload = stripped == "UploadService:"
+        elif in_upload:
+            if re.match(r"^  Enabled:\s*(true|false)\s*$", line):
+                want = "true" if clean_url else "false"
+                line = f"  Enabled: {want}\n"
+            elif clean_url and re.match(r"^  DisplayURL:\s*.*$", line):
+                line = f"  DisplayURL: {clean_url}\n"
+        out.append(line)
+    updated = "".join(out)
+    if updated != text:
+        _write_changed(cfg, updated)
+        if clean_url:
+            return f"ImageFrame: enabled UploadService with DisplayURL={clean_url}"
+        return "ImageFrame: disabled UploadService (no MC_IMAGEFRAME_PUBLIC_URL configured)"
+    if clean_url:
+        return f"ImageFrame: UploadService already configured ({clean_url})"
+    return "ImageFrame: UploadService already disabled"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Apply safe, idempotent plugin configuration overrides after first boot."
@@ -1106,6 +1137,11 @@ def main() -> int:
     )
     parser.add_argument("--bluemap-threads", type=int, default=2)
     parser.add_argument("--dhs-threads", type=int, default=2)
+    parser.add_argument(
+        "--imageframe-public-url",
+        default="",
+        help="Public base URL for ImageFrame web upload service (e.g. http://<server-ip>:8517); empty disables UploadService",
+    )
     parser.add_argument(
         "--waystones-only",
         action="store_true",
@@ -1151,6 +1187,7 @@ def main() -> int:
         _patch_worldedit(plugins_dir),
         _patch_hikarivehicle(plugins_dir),
         _patch_mtvehicles(plugins_dir),
+        _patch_imageframe(plugins_dir, args.imageframe_public_url),
         _patch_disable_update_checks(plugins_dir),
         _patch_commands_yml(args.data_dir),
         _patch_paper_runtime(args.data_dir),

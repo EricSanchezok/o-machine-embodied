@@ -27,10 +27,12 @@ import {
   formatServerFeedbackSuffix,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
+import { firstObstruction } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import {
   forceReleaseSneak,
+  getBlockInteractionRange,
   getBlockProperties,
   getRawClient,
 } from "../../../shared/mineflayer_ext.js";
@@ -144,14 +146,46 @@ export async function interactWithWorldTarget(
       ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
       : null;
     const eyePos = bot.entity.position.offset(0, 1.62, 0);
-    const withinReach = aimVec.distanceTo(eyePos) <= 4.5;
-    const nearbyBlock = blockPos && withinReach ? bot.blockAt(blockPos) : null;
+    // Align 1:1 with Paper 1.21.4 `ServerGamePacketListenerImpl.handleAnimate()` / `player.pick()`:
+    // read the live server-authoritative `player.block_interaction_range` (default 4.5, up to 12+
+    // with server/plugin attributes) and raycast along the actual look vector so blocks in
+    // `(4.5m, blockReach]` always emit `block_dig` / `activateBlock` instead of air-only swings
+    // that Paper silently drops when the server ray hits a block within `blockInteractionRange`.
+    const blockReach = getBlockInteractionRange(bot);
+    const rayDelta = aimVec.minus(eyePos);
+    const rayDist = rayDelta.norm();
+    let hitBlock: ReturnType<Bot["blockAt"]> = null;
+    if (rayDist > 1e-4) {
+      const rayEnd = eyePos.plus(rayDelta.scaled(blockReach / rayDist));
+      const obstruction = firstObstruction(bot, eyePos, rayEnd, false);
+      if (obstruction.collision_blocked === true && obstruction.first_collision) {
+        const struck = bot.blockAt(obstruction.first_collision.pos);
+        if (struck && !isAirBlock(struck.name)) {
+          hitBlock = struck;
+        }
+      }
+    }
+    if (!hitBlock && blockPos && rayDist <= blockReach) {
+      const direct = bot.blockAt(blockPos);
+      if (direct && !isAirBlock(direct.name)) {
+        hitBlock = direct;
+      }
+    }
+    const computeHitFace = (targetBlockPos: Vec3): number => {
+      const fromCenter = eyePos.minus(targetBlockPos.offset(0.5, 0.5, 0.5));
+      const ax = Math.abs(fromCenter.x);
+      const ay = Math.abs(fromCenter.y);
+      const az = Math.abs(fromCenter.z);
+      if (ay >= ax && ay >= az) return fromCenter.y >= 0 ? 1 : 0;
+      if (az >= ax) return fromCenter.z >= 0 ? 3 : 2;
+      return fromCenter.x >= 0 ? 5 : 4;
+    };
 
     options.onSubmitted?.();
     const runClick = async () => {
       if (rawMode === "raycast_right") {
-        if (nearbyBlock && !isAirBlock(nearbyBlock.name)) {
-          await bot.activateBlock(nearbyBlock);
+        if (hitBlock && !isAirBlock(hitBlock.name)) {
+          await bot.activateBlock(hitBlock);
         } else {
           bot.activateItem();
           try {
@@ -166,10 +200,11 @@ export async function interactWithWorldTarget(
         }
       } else {
         const client = getRawClient(bot);
-        if (nearbyBlock && !isAirBlock(nearbyBlock.name) && client?.write) {
-          client.write("block_dig", { status: 0, location: nearbyBlock.position, face: 1, sequence: 0 });
+        if (hitBlock && !isAirBlock(hitBlock.name) && client?.write) {
+          const face = computeHitFace(hitBlock.position);
+          client.write("block_dig", { status: 0, location: hitBlock.position, face, sequence: 0 });
           if (typeof bot.swingArm === "function") bot.swingArm("right");
-          client.write("block_dig", { status: 1, location: nearbyBlock.position, face: 1, sequence: 0 });
+          client.write("block_dig", { status: 1, location: hitBlock.position, face, sequence: 0 });
         } else if (typeof bot.swingArm === "function") {
           bot.swingArm("right");
         }
@@ -198,6 +233,15 @@ export async function interactWithWorldTarget(
       data: {
         mode: rawMode,
         target_pos: { x: aimVec.x, y: aimVec.y, z: aimVec.z },
+        block_reach_m: Number(blockReach.toFixed(2)),
+        ...(hitBlock
+          ? {
+              hit_block: {
+                name: hitBlock.name,
+                pos: { x: hitBlock.position.x, y: hitBlock.position.y, z: hitBlock.position.z },
+              },
+            }
+          : {}),
         ...(openWindow ? { open_window: openWindow } : {}),
         ...feedback,
       },

@@ -69,6 +69,7 @@ build_apply_args() {
     --authme-max-login-per-ip "${MC_AUTHME_MAX_LOGIN_PER_IP:-20}"
     --bluemap-threads "${MC_BLUEMAP_RENDER_THREADS:-2}"
     --dhs-threads "${MC_DHS_THREADS:-2}"
+    --imageframe-public-url "${MC_IMAGEFRAME_PUBLIC_URL:-}"
   )
   if [[ "${MC_AUTHME_PRIVATE:-false}" == "true" || "${MC_AUTHME_PRIVATE:-false}" == "TRUE" ]]; then
     APPLY_ARGS+=(--authme-private)
@@ -94,6 +95,7 @@ apply_rcon_defaults() {
     "essentials.tpahere" \
     "essentials.tpaccept" \
     "essentials.tpdeny" \
+    "essentials.tpacancel" \
     "essentials.back" \
     "essentials.spawn" \
     "essentials.msg" \

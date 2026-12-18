@@ -80,6 +80,7 @@ export async function dispatchLifeAndStationAction(
           store,
           unreachable,
           isCancelled,
+          shouldYieldForDialogue: context.shouldYieldForDialogue,
           onSubmitted,
           markProgress,
         });

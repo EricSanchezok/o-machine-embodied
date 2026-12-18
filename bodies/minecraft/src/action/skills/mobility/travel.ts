@@ -61,12 +61,15 @@ export async function travelToTarget(
     store?: ObservationStore;
     timeoutMs?: number;
     isCancelled: () => boolean;
+    shouldYieldForDialogue?: () => boolean;
     markProgress?: () => void;
   },
 ): Promise<BlockActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
     return { ok: false, summary: "Travel cancelled." };
   }
+  const stopForTravel = () =>
+    options.isCancelled() || Boolean(options.shouldYieldForDialogue?.());
 
   const arrivalRange = options.arrivalRange ?? 1.8;
   const deadline = Date.now() + (options.timeoutMs ?? 40_000);
@@ -140,11 +143,16 @@ export async function travelToTarget(
   };
 
   let consecutiveNoProgressHops = 0;
+  let yieldedForDialogue = false;
   for (
     let hop = 0;
     hop < 8 && Date.now() < deadline && !options.isCancelled() && bot.entity;
     hop++
   ) {
+    if (options.shouldYieldForDialogue?.()) {
+      yieldedForDialogue = true;
+      break;
+    }
     const here = bot.entity.position;
     if (hasReachedTarget()) break;
 
@@ -241,8 +249,12 @@ export async function travelToTarget(
     const navOk = await navigateToGoal(bot, goal, {
       pace: hopPace,
       timeoutMs: Math.min(hopTimeoutMs, Math.max(3_000, deadline - Date.now())),
-      isCancelled: options.isCancelled,
+      isCancelled: stopForTravel,
     });
+    if (options.shouldYieldForDialogue?.()) {
+      yieldedForDialogue = true;
+      break;
+    }
     if (options.isCancelled() || !bot.entity) break;
     if (navOk || bot.entity.position.distanceTo(beforeHopPos) >= 2.0) {
       consecutiveNoProgressHops = 0;
@@ -350,6 +362,21 @@ export async function travelToTarget(
   const finalPos = bot.entity.position;
   const remaining = finalPos.distanceTo(destination);
   const feetCell = finalPos.floored();
+  if (yieldedForDialogue && !options.isCancelled()) {
+    return {
+      ok: true,
+      summary: `Paused move_to at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}) (${remaining.toFixed(1)}m remaining) because new player dialogue arrived.`,
+      data: {
+        pos: { x: finalPos.x, y: finalPos.y, z: finalPos.z },
+        feet_cell: feetCell,
+        distance_m: Number(remaining.toFixed(1)),
+        arrival_range_m: arrivalRange,
+        within_pickup_reach: remaining <= 1.5,
+        arrived: false,
+        yielded_for_dialogue: true,
+      },
+    };
+  }
   const arrived =
     !options.isCancelled() &&
     (options.standExactCell ? feetCell.equals(targetCell) : remaining <= arrivalRange);

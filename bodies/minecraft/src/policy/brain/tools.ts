@@ -21,6 +21,7 @@ import {
   type ToolCancelToken,
 } from "@omachine/body-sdk";
 
+import { parseNumericInventorySlot } from "../../action/skills/logistics/inventory_ops.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
@@ -59,23 +60,15 @@ function formatUtcIso(ms: number): string {
   }
 }
 
-/**
- * Single authoritative pre-commit `checkAction` dialogue watermark gate.
- * Covers Body debounce buffer, WS in-flight transit, and upstream LLM thinking windows in one
- * check because every utterance originates at the Body first.
- */
-async function checkActionDialogueGate(
-  command: BodyInvokeToolCommand,
-  actionLabel: string,
-  host: MinecraftToolHost,
-): Promise<BodyToolResult | null> {
-  if (typeof command.dialogue_watermark !== "number") return null;
-  const dialogue = host.getObservationStore().dialogue;
-  if (dialogue.latestRelevantSeq <= command.dialogue_watermark) return null;
+const DIALOGUE_YIELDABLE_SYNC_ACTIONS = new Set<AtomicActionName>(["farm", "move_to"]);
 
-  await host.flushPendingDialogue().catch(() => {});
+function formatNewDialogueNotice(
+  host: MinecraftToolHost,
+  sinceWatermark: number,
+): { detail: string; privacyReminder: string; latestRelevantSeq: number } {
+  const dialogue = host.getObservationStore().dialogue;
   const redactor = host.getRedactor();
-  const newer = dialogue.relevantSince(command.dialogue_watermark);
+  const newer = dialogue.relevantSince(sinceWatermark);
   const hasWhisper = newer.some((u) => u.channel === "whisper");
   const lines = newer.map((u) => {
     const utc = formatUtcIso(u.received_at_ms);
@@ -93,11 +86,33 @@ async function checkActionDialogueGate(
   const privacyReminder = hasWhisper
     ? " Keep private whisper content out of public chat and reply privately with whisper_to."
     : "";
+  return { detail, privacyReminder, latestRelevantSeq: dialogue.latestRelevantSeq };
+}
+
+/**
+ * Single authoritative pre-commit `checkAction` dialogue watermark gate.
+ * Covers Body debounce buffer, WS in-flight transit, and upstream LLM thinking windows in one
+ * check because every utterance originates at the Body first.
+ */
+async function checkActionDialogueGate(
+  command: BodyInvokeToolCommand,
+  actionLabel: string,
+  host: MinecraftToolHost,
+): Promise<BodyToolResult | null> {
+  if (typeof command.dialogue_watermark !== "number") return null;
+  const dialogue = host.getObservationStore().dialogue;
+  if (dialogue.latestRelevantSeq <= command.dialogue_watermark) return null;
+
+  await host.flushPendingDialogue().catch(() => {});
+  const { detail, privacyReminder, latestRelevantSeq } = formatNewDialogueNotice(
+    host,
+    command.dialogue_watermark,
+  );
 
   return {
     call_id: command.call_id,
     is_error: true,
-    dialogue_watermark: dialogue.latestRelevantSeq,
+    dialogue_watermark: latestRelevantSeq,
     parts: [
       textPart(
         `[dialogue_interrupted] ${actionLabel} was NOT executed because newer relevant dialogue arrived after you began this step:${detail}Review the new message above before deciding whether to revise, cancel, or retry.${privacyReminder}`,
@@ -353,7 +368,7 @@ async function handleAtomicActTool(
     mode: typeof args["mode"] === "string" ? args["mode"] : undefined,
     slot:
       typeof args["slot"] === "string" || typeof args["slot"] === "number"
-        ? args["slot"]
+        ? (parseNumericInventorySlot(args["slot"]) ?? args["slot"])
         : undefined,
     fuel: typeof args["fuel"] === "string" ? args["fuel"] : undefined,
     replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
@@ -382,6 +397,10 @@ async function handleAtomicActTool(
   const observed = host.getObservationStore();
   const world = observed.world;
   const health = bot.health;
+  const startDialogueSeq = observed.dialogue.latestRelevantSeq;
+  const shouldYieldForDialogue = DIALOGUE_YIELDABLE_SYNC_ACTIONS.has(action)
+    ? () => observed.dialogue.latestRelevantSeq > startDialogueSeq
+    : undefined;
   let receipt: ReturnType<MinecraftToolHost["project"]["submit"]> | undefined;
   let receiptSettled = false;
   let outcome: Awaited<ReturnType<typeof executeAtomicAction>>;
@@ -406,6 +425,7 @@ async function handleAtomicActTool(
             receipt ??= host.project.submit(bot, actionParams);
           },
           isCancelled,
+          shouldYieldForDialogue,
           onTemporaryBlockPlaced: (tempPos) => {
             const bp = host.getBlueprints();
             if (bp.getActive()) {
@@ -444,7 +464,17 @@ async function handleAtomicActTool(
     throw error;
   }
 
-  const cleanSummary = redactor.scrub(outcome.summary);
+  let cleanSummary = redactor.scrub(outcome.summary);
+  let yieldWatermark: number | undefined;
+  if (outcome.data?.yielded_for_dialogue === true) {
+    await host.flushPendingDialogue().catch(() => {});
+    const { detail, privacyReminder, latestRelevantSeq } = formatNewDialogueNotice(
+      host,
+      startDialogueSeq,
+    );
+    yieldWatermark = latestRelevantSeq;
+    cleanSummary = `${cleanSummary}\nNew player dialogue arrived:${detail}Reply promptly before deciding whether to continue or hand off ongoing work via set_directive.${privacyReminder}`;
+  }
   const confirmed =
     action === "give"
       ? outcome.ok && outcome.deliveryStatus === "confirmed_received"
@@ -456,5 +486,9 @@ async function handleAtomicActTool(
   if (!outcome.ok) {
     return errorToolResult(command.call_id, cleanSummary);
   }
-  return okToolResult(command.call_id, cleanSummary, outcome.data);
+  const result = okToolResult(command.call_id, cleanSummary, outcome.data);
+  if (yieldWatermark !== undefined) {
+    result.dialogue_watermark = yieldWatermark;
+  }
+  return result;
 }

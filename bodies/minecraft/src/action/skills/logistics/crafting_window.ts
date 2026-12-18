@@ -164,17 +164,60 @@ export async function assemblePlanBatchesInWindow(
       for (let i = startSlot; i < endSlot; i++) {
         const it = window.slots[i];
         if (!it || it.type !== itemId) continue;
+        // Prefer the largest stack <= rem (exact whole-stack drop), else the SMALLEST stack > rem
+        // so binary halving splits a 32-stack into 16 rather than forcing 21-click right-click loops
+        // off a 64-stack!
         const better =
           !best ||
           (it.count <= rem && (best.count > rem || it.count > best.count)) ||
-          (best.count > rem && it.count > best.count);
+          (it.count > rem && best.count > rem && it.count < best.count);
         if (better) best = it;
       }
       return best;
     };
 
+    const pickupSlotVerified = async (
+      srcSlot: number,
+      button: 0 | 1,
+      expectedId: number,
+      drainSync: boolean,
+      syncTimeoutMs = 90,
+    ): Promise<boolean> => {
+      if (drainSync) {
+        const pickupSync = waitForWindowSlotSync(bot, window.id, syncTimeoutMs);
+        await clickFast(srcSlot, button, 0);
+        await pickupSync;
+      } else {
+        await clickFast(srcSlot, button, 0);
+      }
+      return ensureCursorMatches(expectedId);
+    };
+
+    const depositWholeVerified = async (targetSlot: number, drainSync: boolean): Promise<void> => {
+      if (drainSync) {
+        // Drain server `set_cursor_item(empty)` so delayed WAN echoes cannot wipe the next pickup.
+        const dropSync = waitForWindowSlotSync(bot, window.id, 80);
+        await clickFast(targetSlot, 0, 0);
+        await dropSync;
+      } else {
+        await clickFast(targetSlot, 0, 0);
+      }
+    };
+
+    const putbackCursorVerified = async (destSlot: number, slowMode: boolean): Promise<void> => {
+      const timeoutMs = slowMode ? 120 : 100;
+      const putbackSync = waitForWindowSlotSync(bot, window.id, timeoutMs);
+      await clickFast(destSlot, 0, 0);
+      await putbackSync;
+      // If a stale in-flight pickup echo satisfied `putbackSync` right before the empty-cursor echo,
+      // wait one extra sync cycle so the empty echo drains before the next ingredient pickup.
+      if (cursor()) {
+        await waitForWindowSlotSync(bot, window.id, timeoutMs);
+      }
+    };
+
     // Fast shared-cursor distribution for small per-slot batch counts (<= 6, e.g. stairs/tools):
-    // picks up a stack ONCE and right-clicks across all target slots without 10 redundant put-backs!
+    // picks up a stack ONCE and right-clicks across all target slots without redundant put-backs.
     if (desiredQty <= 6) {
       let returnSlot = -1;
       for (const targetSlot of targets) {
@@ -195,10 +238,7 @@ export async function assemblePlanBatchesInWindow(
               return false;
             }
             returnSlot = src.slot;
-            const pickupSync = waitForWindowSlotSync(bot, window.id, slowMode ? 260 : 180);
-            await clickFast(src.slot, 0, 0);
-            await pickupSync;
-            if (!(await ensureCursorMatches(itemId))) {
+            if (!(await pickupSlotVerified(src.slot, 0, itemId, true, slowMode ? 180 : 120))) {
               lastDepositFail = `pickup_mismatch src=${src.slot} cursor=${cursor()?.type ?? "null"} expect=${itemId}`;
               return false;
             }
@@ -217,17 +257,15 @@ export async function assemblePlanBatchesInWindow(
       if (cursor()) {
         const dest = returnSlot >= startSlot && !window.slots[returnSlot] ? returnSlot : window.slots.findIndex((s, i) => i >= startSlot && i < endSlot && !s);
         if (dest >= startSlot) {
-          // Await server `set_cursor_item(empty)` before picking up the next ingredient so an
-          // in-flight WAN empty-cursor echo from this putback can never wipe the next pickup!
-          const putbackSync = waitForWindowSlotSync(bot, window.id, slowMode ? 260 : 180);
-          await clickFast(dest, 0, 0);
-          await putbackSync;
+          await putbackCursorVerified(dest, slowMode);
         }
       }
       return true;
     }
 
-    // Whole-stack / binary-halving path for large per-slot counts (> 6, e.g. 16..64 planks/stairs).
+    // Whole-stack / binary-halving path for large per-slot counts (> 6, e.g. 16..64 bread/planks/stairs).
+    // Every pickup, whole-stack drop, and putback drains Paper 1.21.4's `set_cursor_item` / `set_slot`
+    // confirmation so cross-WAN empty-cursor echoes never race with the next pickup (`rem_cursor_lost`).
     for (const targetSlot of targets) {
       for (let guard = 0; guard < 40 && (window.slots[targetSlot]?.count ?? 0) < desiredQty; guard++) {
         check();
@@ -241,22 +279,19 @@ export async function assemblePlanBatchesInWindow(
         const half = Math.ceil(srcCount / 2);
 
         if (srcCount <= rem) {
-          await clickFast(srcSlot, 0, 0);
-          if (!(await ensureCursorMatches(itemId))) {
+          if (!(await pickupSlotVerified(srcSlot, 0, itemId, slowMode))) {
             lastDepositFail = `bulk_pickup_mismatch src=${srcSlot} cursor=${cursor()?.type ?? "null"}`;
             return false;
           }
-          await clickFast(targetSlot, 0, 0);
+          await depositWholeVerified(targetSlot, slowMode);
         } else if (half <= rem) {
-          await clickFast(srcSlot, 1, 0);
-          if (!(await ensureCursorMatches(itemId))) {
+          if (!(await pickupSlotVerified(srcSlot, 1, itemId, slowMode))) {
             lastDepositFail = `split_pickup_mismatch src=${srcSlot} cursor=${cursor()?.type ?? "null"}`;
             return false;
           }
-          await clickFast(targetSlot, 0, 0);
+          await depositWholeVerified(targetSlot, slowMode);
         } else if (half - rem <= 6) {
-          await clickFast(srcSlot, 1, 0);
-          if (!(await ensureCursorMatches(itemId))) {
+          if (!(await pickupSlotVerified(srcSlot, 1, itemId, slowMode))) {
             lastDepositFail = `split_trim_mismatch src=${srcSlot} cursor=${cursor()?.type ?? "null"}`;
             return false;
           }
@@ -266,11 +301,26 @@ export async function assemblePlanBatchesInWindow(
               return false;
             }
             await clickFast(srcSlot, 1, 0);
+            await delay(slowMode ? 30 : 12);
           }
-          await clickFast(targetSlot, 0, 0);
+          await depositWholeVerified(targetSlot, slowMode);
         } else {
-          await clickFast(srcSlot, 0, 0);
-          if (!(await ensureCursorMatches(itemId))) {
+          // O(log N) binary pre-split when `rem > 6` and an empty inventory slot is available:
+          // splits a 64-stack once into 32+32 so the next iteration drops 16 atomically instead of
+          // firing 20 fragile 1-by-1 right-clicks over WAN!
+          const emptySlot =
+            rem > 6
+              ? window.slots.findIndex((s, i) => i >= startSlot && i < endSlot && !s)
+              : -1;
+          if (emptySlot >= startSlot && srcCount >= 16) {
+            if (!(await pickupSlotVerified(srcSlot, 1, itemId, slowMode))) {
+              lastDepositFail = `presplit_pickup_mismatch src=${srcSlot} cursor=${cursor()?.type ?? "null"}`;
+              return false;
+            }
+            await depositWholeVerified(emptySlot, slowMode);
+            continue;
+          }
+          if (!(await pickupSlotVerified(srcSlot, 0, itemId, slowMode))) {
             lastDepositFail = `rem_pickup_mismatch src=${srcSlot} cursor=${cursor()?.type ?? "null"}`;
             return false;
           }
@@ -283,9 +333,13 @@ export async function assemblePlanBatchesInWindow(
             if (slowMode) await delay(25);
           }
           if (cursor()) {
-            const putbackSync = waitForWindowSlotSync(bot, window.id, slowMode ? 180 : 120);
-            await clickFast(srcSlot, 0, 0);
-            await putbackSync;
+            const dest =
+              !window.slots[srcSlot]
+                ? srcSlot
+                : window.slots.findIndex((s, i) => i >= startSlot && i < endSlot && !s);
+            if (dest >= startSlot) {
+              await putbackCursorVerified(dest, slowMode);
+            }
           }
         }
       }
@@ -396,7 +450,7 @@ export async function assemblePlanBatchesInWindow(
         await syncWindowIfSupported();
         await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
         await syncWindowIfSupported();
-        if (cursorRecoveries < 1) {
+        if (cursorRecoveries < 2) {
           cursorRecoveries++;
           continue;
         }
@@ -468,6 +522,20 @@ export async function assemblePlanBatchesInWindow(
           await delay(30);
           actualBatches = readCraftedNow();
         }
+      }
+      // Single-batch fallback: if Paper 1.21.4 ignored a speculative Shift-Click while the output
+      // slot still holds the crafted result, take it cleanly with left-click -> inventory slot.
+      if (actualBatches <= 0 && chunkBatches === 1 && window.slots[0]?.type === plan.resultId) {
+        const takeSync = waitForWindowSlotSync(bot, window.id, 240);
+        await bot.clickWindow(0, 0, 0);
+        await takeSync;
+        check();
+        if (cursor()?.type === plan.resultId) {
+          const placeSync = waitForWindowSlotSync(bot, window.id, 240);
+          await clickFast(targetSlot, 0, 0);
+          await placeSync;
+        }
+        actualBatches = readCraftedNow();
       }
 
       // Clear any leftover remainders (e.g. glass bottles from `honey_block`, buckets from `cake`,

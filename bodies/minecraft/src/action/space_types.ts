@@ -30,6 +30,8 @@ export interface AtomicActionContext {
   reserve?: Record<string, number>;
   blueprintMissing?: Record<string, number>;
   targetChanged?: () => boolean;
+  /** Cooperative dialogue early-yield predicate (set only by Brain synchronous `act`, never Cerebellum). */
+  shouldYieldForDialogue?: () => boolean;
 }
 
 export interface AtomicActionOutcome {

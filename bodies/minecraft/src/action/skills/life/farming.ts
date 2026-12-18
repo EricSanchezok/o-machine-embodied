@@ -372,6 +372,7 @@ export async function harvestFarmArea(
     store?: ObservationStore;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
+    shouldYieldForDialogue?: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
   },
@@ -485,9 +486,15 @@ export async function harvestFarmArea(
   const skippedReasons: string[] = [];
   let harvestedTotal = 0;
   let replantedTotal = 0;
+  let yieldedForDialogue = false;
+  const approachStop = () => isCancelled() || Boolean(options.shouldYieldForDialogue?.());
 
   for (const entry of orderedCandidates) {
     if (isCancelled() || !bot.entity || harvestedTotal >= maxHarvests) break;
+    if (options.shouldYieldForDialogue?.()) {
+      yieldedForDialogue = true;
+      break;
+    }
     const live = bot.blockAt(entry.pos);
     if (!live || live.name !== entry.name) continue;
     if (PROTECTED_CROP_STEM_BLOCKS.has(live.name)) continue;
@@ -501,8 +508,12 @@ export async function harvestFarmArea(
 
     const reached = await approachBlockWithinReach(bot, entry.pos, {
       timeoutMs: 6_500,
-      isCancelled,
+      isCancelled: approachStop,
     });
+    if (options.shouldYieldForDialogue?.()) {
+      yieldedForDialogue = true;
+      break;
+    }
     if (!reached) {
       if (!isCancelled()) unreachable.mark(entry.pos);
       if (skippedReasons.length < 8) skippedReasons.push(`unreach:${entry.name}@${entry.pos.x},${entry.pos.y},${entry.pos.z}`);
@@ -583,13 +594,25 @@ export async function harvestFarmArea(
     }
 
     // Periodic local sweep every 8 harvests vacuums drops in passing across all 4 crop families.
-    if (harvestedTotal > 0 && harvestedTotal % 8 === 0 && !isCancelled() && bot.entity) {
-      await sweepNearbyCropDrops(bot, bot.entity.position.clone(), 5.5, isCancelled, 3_500);
+    if (
+      harvestedTotal > 0 &&
+      harvestedTotal % 8 === 0 &&
+      !isCancelled() &&
+      !options.shouldYieldForDialogue?.() &&
+      bot.entity
+    ) {
+      await sweepNearbyCropDrops(bot, bot.entity.position.clone(), 5.5, approachStop, 3_500);
+    }
+    if (options.shouldYieldForDialogue?.()) {
+      yieldedForDialogue = true;
+      break;
     }
   }
 
   if (harvestedTotal > 0 && !isCancelled()) {
-    await sweepNearbyCropDrops(bot, center, radius + 3, isCancelled, 12_000);
+    if (!yieldedForDialogue) {
+      await sweepNearbyCropDrops(bot, center, radius + 3, approachStop, 12_000);
+    }
     await syncInventoryWithServer(bot, 220);
   }
 
@@ -601,6 +624,25 @@ export async function harvestFarmArea(
   const breakdown = Object.entries(harvestedByCrop)
     .map(([k, v]) => `${k}×${v}`)
     .join(", ");
+  if (yieldedForDialogue) {
+    const progressText =
+      harvestedTotal > 0
+        ? `Harvested ${harvestedTotal} mature crop(s) (${breakdown})${replantedTotal > 0 ? ` and replanted ${replantedTotal}` : ""}`
+        : "Paused crop harvest before cutting the next cell";
+    return {
+      ok: true,
+      summary: `${progressText}, paused cleanly because new player dialogue arrived${remainingMature > 0 ? ` (${remainingMature} mature remaining nearby)` : ""}.`,
+      data: {
+        harvested_total: harvestedTotal,
+        replanted_total: replantedTotal,
+        remaining_mature: remainingMature,
+        harvested_by_crop: harvestedByCrop,
+        candidates_by_crop: candidateByCrop,
+        yielded_for_dialogue: true,
+        ...(skippedReasons.length > 0 ? { skipped: skippedReasons } : {}),
+      },
+    };
+  }
   return {
     ok: harvestedTotal > 0,
     summary:

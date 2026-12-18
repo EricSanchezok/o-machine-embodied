@@ -436,7 +436,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(towerHistory.finishIfObserved(towerParams, towerSnap, null)).toBeUndefined();
   });
 
-  it("5. fast-fails act(move_to) in <50ms on 1-block floating targets above flowers and returns suggested_pos", async () => {
+  it("5. snaps 1-block floating targets above flowers cleanly and fast-fails high mid-air targets (>2m) in <100ms with suggested_pos", async () => {
     const bot = makeVoxelBot({
       pos: new Vec3(-2380.5, 76, -2530.5),
       blockAtName: (x, y, z) => {
@@ -448,16 +448,25 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
         return y <= 75 ? "grass_block" : "air";
       },
     });
+    // Non-exact 1-block floating target snaps cleanly onto the standable y=76 surface.
+    const snappedOutcome = await executeAtomicAction(
+      bot,
+      { action: "move_to", pos: { x: -2374, y: 77, z: -2531 } },
+      { store: new ObservationStore(), isCancelled: () => false },
+    );
+    expect(snappedOutcome.data?.snapped_to).toEqual({ x: -2374, y: 76, z: -2531 });
+
+    // Genuinely high mid-air target (>2 blocks above ground, not flying) still fast-fails with suggested_pos.
     const t0 = Date.now();
     const outcome = await executeAtomicAction(
       bot,
-      { action: "move_to", pos: { x: -2374, y: 77, z: -2531 } },
+      { action: "move_to", pos: { x: -2374, y: 82, z: -2531 } },
       { store: new ObservationStore(), isCancelled: () => false },
     );
     const elapsedMs = Date.now() - t0;
     expect(outcome.ok).toBe(false);
     expect(elapsedMs).toBeLessThan(100);
-    expect(outcome.data?.blocked_reason).toContain("no solid floor under (-2374,77,-2531)");
+    expect(outcome.data?.blocked_reason).toContain("no solid floor under (-2374,82,-2531)");
     expect(outcome.data?.suggested_pos).toEqual({ x: -2374, y: 76, z: -2531 });
   });
 

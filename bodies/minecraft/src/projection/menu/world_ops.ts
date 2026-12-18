@@ -311,21 +311,22 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       // Keep physical doors/gates and night/dusk beds reachable even during build/gather so
       // shelter control stays available without redundant crafting-table click clutter.
       const keepDoorOrNightBed =
-        entry.category === "door" || (entry.category === "bed" && view.isNightOrDusk);
+        (entry.category === "door" && !entry.target.endsWith("_trapdoor")) ||
+        (entry.category === "bed" && view.isNightOrDusk);
       const suppressFocusedInteract =
         (isActiveBuild || isActiveGather) &&
         !site &&
         !allowed?.has("interact") &&
         !keepDoorOrNightBed &&
         !(entry.category === "npc" && allowed?.has("trade"));
-      const suppressUnsolicitedGateOpen =
-        entry.target.endsWith("_fence_gate") &&
-        mode === "open" &&
+      const suppressUnsolicitedBarrierToggle =
+        ((entry.target.endsWith("_fence_gate") && mode === "open") ||
+          entry.target.endsWith("_trapdoor")) &&
         !(site && atSite(pos)) &&
         !allowed?.has("interact");
       if (
         !suppressFocusedInteract &&
-        !suppressUnsolicitedGateOpen &&
+        !suppressUnsolicitedBarrierToggle &&
         !((isActiveBuild || isActiveGather) && entry.target === "crafting_table" && !site) &&
         !(isWarehouseScale && entry.category === "furnace" && !site)
       ) {

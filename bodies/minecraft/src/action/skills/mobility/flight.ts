@@ -588,3 +588,180 @@ export async function traversePortal(
     },
   };
 }
+
+function isFlightPoseClear(bot: Bot, pos: Vec3): boolean {
+  if (typeof bot.blockAt !== "function") return true;
+  const half = 0.28;
+  const sampleYs = [0.05, 0.9, 1.72];
+  for (const sy of sampleYs) {
+    for (const sx of [-half, half]) {
+      for (const sz of [-half, half]) {
+        const blk = bot.blockAt(
+          new Vec3(Math.floor(pos.x + sx), Math.floor(pos.y + sy), Math.floor(pos.z + sz)),
+        );
+        if (blk && blk.boundingBox === "block") return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * 3D free-flight controller for server-authorized ability flight (`store.serverFlying === true`,
+ * e.g. elevated minigame board seats, creative flight, or flight-enabled SMP worlds).
+ * Moves smoothly at safe creative flight speed (~0.42 blocks/tick) with AABB obstacle clearance,
+ * cooperative dialogue early-yield, and fast rubber-band/restriction detection.
+ */
+export async function flyDirectlyToTarget(
+  bot: Bot,
+  destination: Vec3,
+  options: {
+    arrivalRange?: number;
+    store?: ObservationStore;
+    timeoutMs?: number;
+    isCancelled: () => boolean;
+    shouldYieldForDialogue?: () => boolean;
+    markProgress?: () => void;
+  },
+): Promise<BlockActionOutcome> {
+  if (!bot.entity || options.isCancelled()) {
+    return { ok: false, summary: "Flight cancelled." };
+  }
+  const arrivalRange = Math.max(0.6, options.arrivalRange ?? 1.5);
+  const deadline = Date.now() + Math.max(4_000, Math.min(45_000, options.timeoutMs ?? 20_000));
+  const stepPerTick = 0.42;
+
+  try {
+    bot.clearControlStates?.();
+    (bot as Bot & { pathfinder?: { stop?: () => void } }).pathfinder?.stop?.();
+  } catch {
+    // Ignore control-clear errors on minimal mock bots.
+  }
+
+  let bestDist = bot.entity.position.distanceTo(destination);
+  let lastProgressAtMs = Date.now();
+  let yieldedForDialogue = false;
+  let flightRevoked = false;
+  let stallDetected = false;
+
+  while (Date.now() < deadline && bot.entity) {
+    if (options.isCancelled()) {
+      return { ok: false, summary: "Flight cancelled." };
+    }
+    if (options.shouldYieldForDialogue?.()) {
+      yieldedForDialogue = true;
+      break;
+    }
+    if (options.store && !options.store.serverFlying) {
+      flightRevoked = true;
+      break;
+    }
+
+    const here = bot.entity.position.clone();
+    const delta = destination.minus(here);
+    const dist = delta.norm();
+    if (dist <= arrivalRange) {
+      options.markProgress?.();
+      break;
+    }
+
+    if (dist + 0.15 < bestDist) {
+      bestDist = dist;
+      lastProgressAtMs = Date.now();
+      options.markProgress?.();
+    } else if (Date.now() - lastProgressAtMs >= 1_600) {
+      stallDetected = true;
+      break;
+    }
+
+    if (bot.physics) {
+      (bot.physics as { gravity?: number }).gravity = 0;
+    }
+    if (bot.entity.velocity) {
+      bot.entity.velocity.x = 0;
+      bot.entity.velocity.y = 0;
+      bot.entity.velocity.z = 0;
+    }
+
+    const stepLen = Math.min(stepPerTick, dist);
+    const unit = delta.scaled(1 / dist);
+    const candidates: Vec3[] = [
+      here.plus(unit.scaled(stepLen)),
+      here.offset(0, Math.min(stepPerTick, 0.4), 0),
+      here.offset(unit.x * stepLen, 0, unit.z * stepLen),
+      here.offset(-unit.z * stepLen, 0, unit.x * stepLen),
+      here.offset(unit.z * stepLen, 0, -unit.x * stepLen),
+      here.offset(0, -Math.min(stepPerTick, 0.4), 0),
+    ];
+
+    const nextPos = candidates.find((candidate) => isFlightPoseClear(bot, candidate)) ?? null;
+    if (!nextPos) {
+      stallDetected = true;
+      break;
+    }
+
+    const horiz = Math.hypot(destination.x - here.x, destination.z - here.z);
+    if (horiz > 0.15) {
+      const targetYaw = Math.atan2(-(destination.x - here.x), -(destination.z - here.z));
+      const targetPitch = Math.atan2(destination.y - here.y, horiz);
+      await aimAnglesImmediate(bot, targetYaw, targetPitch);
+    }
+
+    bot.entity.position.x = nextPos.x;
+    bot.entity.position.y = nextPos.y;
+    bot.entity.position.z = nextPos.z;
+    if (bot.entity.velocity) {
+      bot.entity.velocity.x = 0;
+      bot.entity.velocity.y = 0;
+      bot.entity.velocity.z = 0;
+    }
+
+    await waitOnePhysicsTick(bot);
+  }
+
+  const finalPos = bot.entity.position.clone();
+  const feetCell = finalPos.floored();
+  const remaining = finalPos.distanceTo(destination);
+  const distMeters = Number(remaining.toFixed(1));
+  const arrived = !options.isCancelled() && !yieldedForDialogue && remaining <= arrivalRange;
+
+  if (yieldedForDialogue) {
+    return {
+      ok: true,
+      summary: `Paused flight at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}) (${distMeters}m remaining) because new player dialogue arrived.`,
+      data: {
+        pos: { x: finalPos.x, y: finalPos.y, z: finalPos.z },
+        feet_cell: feetCell,
+        distance_m: distMeters,
+        arrival_range_m: arrivalRange,
+        within_pickup_reach: remaining <= 1.5,
+        arrived: false,
+        flying: true,
+        yielded_for_dialogue: true,
+      },
+    };
+  }
+
+  const reason = flightRevoked
+    ? "server revoked flight mid-move"
+    : stallDetected
+      ? "flight path blocked or position restricted by server"
+      : `stopped ${distMeters}m away (outside ${arrivalRange}m arrival tolerance)`;
+
+  return {
+    ok: arrived,
+    summary: arrived
+      ? `Flew to (${Math.floor(destination.x)}, ${Math.floor(destination.y)}, ${Math.floor(destination.z)}) (now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distMeters}m).`
+      : `Could not fly to (${Math.floor(destination.x)}, ${Math.floor(destination.y)}, ${Math.floor(destination.z)}) (${reason}; now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distMeters}m).`,
+    data: {
+      pos: { x: finalPos.x, y: finalPos.y, z: finalPos.z },
+      feet_cell: feetCell,
+      distance_m: distMeters,
+      arrival_range_m: arrivalRange,
+      within_pickup_reach: remaining <= 1.5,
+      arrived,
+      flying: Boolean(options.store?.serverFlying),
+      ...(arrived ? {} : { blocked_reason: reason }),
+    },
+  };
+}

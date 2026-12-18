@@ -19,7 +19,10 @@ import {
   collectRecentServerFeedback,
   formatServerFeedbackSuffix,
 } from "../observation/read/scans.js";
-import { isUnstandableSupportBlock } from "../observation/read/terrain_graph.js";
+import {
+  isUnstandableSupportBlock,
+  resolveStandableTarget,
+} from "../observation/read/terrain_graph.js";
 import type { AtomicActionParams } from "../shared/actions.js";
 import { getBlockProperties } from "../shared/mineflayer_ext.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
@@ -38,6 +41,7 @@ import {
 import { escapeSuffocation } from "./skills/mobility/entrapment.js";
 import {
   elytraTravelToTarget,
+  flyDirectlyToTarget,
   throwEnderPearlToTarget,
   traversePortal,
 } from "./skills/mobility/flight.js";
@@ -285,7 +289,7 @@ async function executeMoveToAction(
   params: AtomicActionParams,
   context: AtomicActionContext,
 ): Promise<AtomicActionOutcome> {
-  const { isCancelled, store, markProgress } = context;
+  const { isCancelled, store, markProgress, shouldYieldForDialogue } = context;
   if (params.mode === "escape_entrapment") {
     return escapeSuffocation(bot, { isCancelled, markProgress });
   }
@@ -309,16 +313,36 @@ async function executeMoveToAction(
   }
 
   const arrivalRange = params.player ? 2.4 : 1.5;
-  const cell = destination.floored();
-  const cellBlock = bot.blockAt(cell);
-  const headBlock = bot.blockAt(cell.offset(0, 1, 0));
-  const supportBlock = bot.blockAt(cell.offset(0, -1, 0));
-  const isFluidCell =
+
+  // Server-authorized flight (e.g. elevated minigame board seats, creative flight): use direct 3D
+  // free-flight instead of ground-floor checks and ground 3D A* which push hovering bots sideways.
+  if (store?.serverFlying) {
+    const flyDist = bot.entity.position.distanceTo(destination);
+    const flyTimeoutMs = Math.min(45_000, Math.max(12_000, Math.round(flyDist * 450)));
+    return flyDirectlyToTarget(bot, destination, {
+      arrivalRange,
+      store,
+      timeoutMs: flyTimeoutMs,
+      isCancelled,
+      shouldYieldForDialogue,
+      markProgress,
+    });
+  }
+
+  const requestedCell = destination.floored();
+  const originalCellBlock = bot.blockAt(requestedCell);
+  let snappedFrom: Vec3 | null = null;
+  const exactMode = params.mode?.trim().toLowerCase() === "exact";
+  let cell = requestedCell;
+  let cellBlock = bot.blockAt(cell);
+  let headBlock = bot.blockAt(cell.offset(0, 1, 0));
+  let supportBlock = bot.blockAt(cell.offset(0, -1, 0));
+  let isFluidCell =
     cellBlock?.name === "water" ||
     cellBlock?.name === "lava" ||
     supportBlock?.name === "water" ||
     supportBlock?.name === "lava";
-  const isClimbableTarget =
+  let isClimbableTarget =
     cellBlock?.name === "ladder" ||
     cellBlock?.name === "vine" ||
     cellBlock?.name === "scaffolding" ||
@@ -327,14 +351,14 @@ async function executeMoveToAction(
     supportBlock?.name === "ladder" ||
     supportBlock?.name === "vine" ||
     supportBlock?.name === "scaffolding";
-  const isWalkableFoot = Boolean(
+  let isWalkableFoot = Boolean(
     (cellBlock && isWalkableStandingFootBlock(cellBlock.name)) ||
       (supportBlock && isWalkableStandingFootBlock(supportBlock.name)),
   );
   const isOpenDoorBlock = (blk: ReturnType<Bot["blockAt"]>) =>
     Boolean(blk && isDoorLikeBlock(blk.name) && Boolean(getBlockProperties(blk)["open"]));
-  const headClear = headBlock?.boundingBox === "empty" || isOpenDoorBlock(headBlock);
-  const standHere =
+  let headClear = headBlock?.boundingBox === "empty" || isOpenDoorBlock(headBlock);
+  let standHere =
     !params.player &&
     !isFluidCell &&
     !isClimbableTarget &&
@@ -344,8 +368,60 @@ async function executeMoveToAction(
       !(supportBlock && isUnstandableSupportBlock(supportBlock.name))) ||
       isWalkableFoot);
 
-  // Fast-fail (<5ms) when a loaded non-fluid, non-climbable target floats >=1 block in mid-air
-  // (including 1 block above flowers/grass) so `move_to` never burns 4-59s chasing unstandable air.
+  // For non-exact loaded targets that float 1-2 blocks above ground or land inside a solid block
+  // (e.g., clicking a chest/grass block coordinate), snap cleanly to the nearest standable cell
+  // within 2 vertical blocks / immediate 8-neighbor ring rather than hard-rejecting.
+  if (
+    !params.player &&
+    !exactMode &&
+    !standHere &&
+    !isFluidCell &&
+    !isClimbableTarget &&
+    cellBlock !== null
+  ) {
+    const resolved = resolveStandableTarget(bot, bot.entity.position, destination, {
+      maxVerticalSnap: 2,
+      allowAdjacentSnap: true,
+    });
+    if (resolved.snapped && !resolved.isFrontier) {
+      snappedFrom = requestedCell.clone();
+      destination = resolved.pos.clone();
+      cell = destination.floored();
+      cellBlock = bot.blockAt(cell);
+      headBlock = bot.blockAt(cell.offset(0, 1, 0));
+      supportBlock = bot.blockAt(cell.offset(0, -1, 0));
+      isFluidCell =
+        cellBlock?.name === "water" ||
+        cellBlock?.name === "lava" ||
+        supportBlock?.name === "water" ||
+        supportBlock?.name === "lava";
+      isClimbableTarget =
+        cellBlock?.name === "ladder" ||
+        cellBlock?.name === "vine" ||
+        cellBlock?.name === "scaffolding" ||
+        cellBlock?.name === "twisting_vines" ||
+        cellBlock?.name === "weeping_vines" ||
+        supportBlock?.name === "ladder" ||
+        supportBlock?.name === "vine" ||
+        supportBlock?.name === "scaffolding";
+      isWalkableFoot = Boolean(
+        (cellBlock && isWalkableStandingFootBlock(cellBlock.name)) ||
+          (supportBlock && isWalkableStandingFootBlock(supportBlock.name)),
+      );
+      headClear = headBlock?.boundingBox === "empty" || isOpenDoorBlock(headBlock);
+      standHere =
+        !isFluidCell &&
+        !isClimbableTarget &&
+        headClear &&
+        (((cellBlock?.boundingBox === "empty" || isOpenDoorBlock(cellBlock)) &&
+          supportBlock?.boundingBox === "block" &&
+          !(supportBlock && isUnstandableSupportBlock(supportBlock.name))) ||
+          isWalkableFoot);
+    }
+  }
+
+  // Fast-fail (<5ms) when a loaded non-fluid, non-climbable target still floats >2 blocks in
+  // mid-air (or in exact mode) so `move_to` never burns 4-59s chasing unstandable air.
   if (
     !params.player &&
     !isFluidCell &&
@@ -401,8 +477,25 @@ async function executeMoveToAction(
     store,
     timeoutMs: travelTimeoutMs,
     isCancelled,
+    shouldYieldForDialogue,
     markProgress,
   });
+
+  if (res.data?.yielded_for_dialogue === true) {
+    return {
+      ok: true,
+      summary: res.summary,
+      data: {
+        ...(res.data ?? {}),
+        ...(snappedFrom
+          ? {
+              snapped_from: { x: snappedFrom.x, y: snappedFrom.y, z: snappedFrom.z },
+              snapped_to: { x: cell.x, y: cell.y, z: cell.z },
+            }
+          : {}),
+      },
+    };
+  }
 
   const currentPosition = bot.entity.position;
   if (params.player) {
@@ -431,16 +524,29 @@ async function executeMoveToAction(
       Math.abs(currentPosition.y - destination.y) <= 0.75);
   const arrived =
     !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
-  const withinPickupReach = distance <= 1.5;
+  const reportedDistance =
+    !arrived && snappedFrom && params.pos
+      ? currentPosition.distanceTo(new Vec3(params.pos.x, params.pos.y, params.pos.z))
+      : distance;
+  const reportedDistanceMeters = Number(reportedDistance.toFixed(1));
+  const withinPickupReach = reportedDistance <= 1.5;
   let blockedReason: string | undefined;
   if (!arrived) {
+    const requestedSolidObstacle = Boolean(
+      originalCellBlock &&
+        originalCellBlock.boundingBox !== "empty" &&
+        !isWalkableStandingFootBlock(originalCellBlock.name) &&
+        !isOpenDoorBlock(originalCellBlock),
+    );
     const cellOccupiedBySolidObstacle = Boolean(
       cellBlock &&
         cellBlock.boundingBox !== "empty" &&
         !isWalkableStandingFootBlock(cellBlock.name) &&
         !isOpenDoorBlock(cellBlock),
     );
-    if (!params.player && cellOccupiedBySolidObstacle && cellBlock) {
+    if (!params.player && requestedSolidObstacle && originalCellBlock) {
+      blockedReason = `target cell (${requestedCell.x},${requestedCell.y},${requestedCell.z}) is occupied by ${originalCellBlock.name}`;
+    } else if (!params.player && cellOccupiedBySolidObstacle && cellBlock) {
       blockedReason = `target cell (${cell.x},${cell.y},${cell.z}) is occupied by ${cellBlock.name}`;
     } else if (!params.player && headBlock && !headClear) {
       blockedReason = `low ceiling at (${cell.x},${cell.y + 1},${cell.z}) blocked by ${headBlock.name}`;
@@ -449,25 +555,34 @@ async function executeMoveToAction(
     } else if (!params.player && supportBlock && isUnstandableSupportBlock(supportBlock.name)) {
       blockedReason = `support block ${supportBlock.name} at (${cell.x},${cell.y - 1},${cell.z}) is too tall or narrow to step onto directly`;
     } else if (standHere && distanceMeters <= arrivalRange && !targetCellReached) {
-      blockedReason = `stopped at (${feetCell.x},${feetCell.y},${feetCell.z}) instead of exact target cell (${cell.x},${cell.y},${cell.z}) (dist=${distanceMeters}m)`;
+      blockedReason = `stopped at (${feetCell.x},${feetCell.y},${feetCell.z}) instead of exact target cell (${cell.x},${cell.y},${cell.z}) (dist=${reportedDistanceMeters}m)`;
     } else {
-      blockedReason = `stopped ${distanceMeters}m away (outside ${arrivalRange}m arrival tolerance)`;
+      blockedReason = `stopped ${reportedDistanceMeters}m away (outside ${arrivalRange}m arrival tolerance)`;
     }
   }
+  const snapSuffix = snappedFrom
+    ? ` (snapped from (${snappedFrom.x},${snappedFrom.y},${snappedFrom.z}) to standable (${cell.x},${cell.y},${cell.z}))`
+    : "";
   return {
     ok: arrived,
     summary: arrived
-      ? `Moved to ${targetLabel} (now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distanceMeters}m).`
-      : `Could not reach ${targetLabel} (${blockedReason}; now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${distanceMeters}m${withinPickupReach ? "" : ", outside 1.5m pickup reach"}).`,
+      ? `Moved to ${targetLabel}${snapSuffix} (now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${reportedDistanceMeters}m).`
+      : `Could not reach ${targetLabel}${snapSuffix} (${blockedReason}; now at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}), dist=${reportedDistanceMeters}m${withinPickupReach ? "" : ", outside 1.5m pickup reach"}).`,
     data: {
       ...(res.data ?? {}),
       pos: { x: currentPosition.x, y: currentPosition.y, z: currentPosition.z },
       feet_cell: feetCell,
-      distance_m: distanceMeters,
+      distance_m: reportedDistanceMeters,
       arrival_range_m: arrivalRange,
       within_pickup_reach: withinPickupReach,
       target_cell_reached: targetCellReached,
       arrived,
+      ...(snappedFrom
+        ? {
+            snapped_from: { x: snappedFrom.x, y: snappedFrom.y, z: snappedFrom.z },
+            snapped_to: { x: cell.x, y: cell.y, z: cell.z },
+          }
+        : {}),
       ...(blockedReason ? { blocked_reason: blockedReason } : {}),
     },
   };

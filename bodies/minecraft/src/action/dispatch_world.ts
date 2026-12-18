@@ -45,6 +45,7 @@ import {
   dropInventoryItem,
   equipSpecificItem,
   giveItemToPlayer,
+  parseNumericInventorySlot,
   useEquippedItem,
 } from "./skills/logistics/inventory_ops.js";
 import {
@@ -82,7 +83,7 @@ export async function dispatchWorldAndInventoryAction(
         pos: params.pos,
         mode: params.mode,
         item: params.held_item,
-        slot: typeof params.slot === "number" ? params.slot : undefined,
+        slot: parseNumericInventorySlot(params.slot),
         signText: params.sign_text,
         sneak: params.sneak,
         onSubmitted: context.onSubmitted,
@@ -551,7 +552,7 @@ export async function dispatchWorldAndInventoryAction(
         markProgress,
         store,
         target: params.target,
-        slot: typeof params.slot === "number" ? params.slot : undefined,
+        slot: parseNumericInventorySlot(params.slot),
         pos: params.pos,
         isCancelled,
       });

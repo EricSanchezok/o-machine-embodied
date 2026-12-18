@@ -31,6 +31,7 @@ const AUTHME_SYSTEM_NOISE_PATTERN =
   /please,?\s*(register|login)|\/register|\/login|successfully\s+(registered|logged)|welcome\s+back/i;
 
 const NEARBY_RELEVANCE_RADIUS_M = 24;
+const RECENT_SPEAKER_RELEVANCE_MS = 15 * 60_000;
 const WHISPER_DEDUP_WINDOW_MS = 250;
 
 export interface ChatIngestCallbacks {
@@ -48,8 +49,10 @@ function computeDialogueRelevance(params: {
   text: string;
   bot: Bot | null;
   activePartner: string | null;
+  recentlyRelevantSpeaker: boolean;
 }): boolean {
   if (params.channel === "whisper") return true;
+  if (params.recentlyRelevantSpeaker) return true;
   if (
     params.activePartner &&
     params.speaker.toLowerCase() === params.activePartner.trim().toLowerCase()
@@ -69,6 +72,8 @@ function computeDialogueRelevance(params: {
     (name) => name.toLowerCase() !== (selfName ?? "").toLowerCase(),
   );
   // On an intimate 2-player session (just the user and the bot), every player line is relevant.
+  // On multi-player sessions, active partners, recent conversation speakers (15m window), direct
+  // mentions, and nearby players (<=24m) stay relevant while distant strangers never interrupt.
   if (otherPlayers.length <= 1) return true;
 
   const speakerEntity = bot.players[params.speaker]?.entity;
@@ -258,6 +263,11 @@ export class ChatIngest {
       text: scrubbedMessage,
       bot,
       activePartner: this.callbacks.getActivePartner?.() ?? null,
+      recentlyRelevantSpeaker: this.store.dialogue.wasRecentlyRelevantSpeaker(
+        username,
+        nowMs,
+        RECENT_SPEAKER_RELEVANCE_MS,
+      ),
     });
 
     if (wireChannel === "whisper") {

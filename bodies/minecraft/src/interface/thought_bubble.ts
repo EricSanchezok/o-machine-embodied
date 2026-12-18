@@ -19,6 +19,7 @@
 import type { BodyActivityEvent } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 
+import { trySendSidebandCommand } from "../action/skills/social/chat.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import type { BlueprintProgress } from "../shared/actions.js";
 
@@ -644,7 +645,20 @@ export class ThoughtBubbleController {
     if (!bot?.entity) return;
     if (!serverSupportsThoughtBubble(this.getStore())) return;
     try {
-      bot.chat(command);
+      const sent = trySendSidebandCommand(bot, command, {
+        nowMs: now,
+        isClear: command === "/om-bubble clear",
+      });
+      if (!sent) {
+        // Shared anti-spam bucket is busy serving real chat/commands; defer bubble cleanly.
+        if (command !== "/om-bubble clear" && !this.pendingFlushTimer) {
+          this.pendingFlushTimer = setTimeout(() => {
+            this.pendingFlushTimer = null;
+            this.flushDeferred();
+          }, this.minEmitIntervalMs);
+        }
+        return;
+      }
       this.lastSentCommand = command;
       this.lastSentAtMs = this.nowMs();
     } catch {

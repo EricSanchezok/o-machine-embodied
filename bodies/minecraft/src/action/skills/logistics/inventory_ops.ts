@@ -626,6 +626,18 @@ export async function emptyHandsSafe(
   };
 }
 
+export function parseNumericInventorySlot(raw: string | number | undefined): number | undefined {
+  if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 10);
+      if (Number.isInteger(parsed)) return parsed;
+    }
+  }
+  return undefined;
+}
+
 export async function equipSpecificItem(
   bot: Bot,
   options: {
@@ -636,8 +648,7 @@ export async function equipSpecificItem(
   },
 ): Promise<BlockActionOutcome> {
   const itemName = options.target?.trim();
-  const numericSlot =
-    typeof options.slot === "number" && Number.isInteger(options.slot) ? options.slot : undefined;
+  const numericSlot = parseNumericInventorySlot(options.slot);
 
   if (itemName?.toLowerCase() === "empty" || itemName?.toLowerCase() === "none") {
     const dest =

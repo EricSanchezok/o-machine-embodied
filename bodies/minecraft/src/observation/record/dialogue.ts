@@ -38,6 +38,7 @@ export class DialogueTracker {
   latestWhisperPeer: string | null = null;
   lastRepliedWhisperSeq = 0;
   private recentRelevant: Utterance[] = [];
+  private readonly lastRelevantSpeakerAtMs = new Map<string, number>();
 
   recordIncoming(input: IncomingUtteranceInput): Utterance {
     const seq = ++this.sequence;
@@ -62,6 +63,7 @@ export class DialogueTracker {
 
     if (input.relevant) {
       this.latestRelevantSeq = seq;
+      this.lastRelevantSpeakerAtMs.set(input.speaker.toLowerCase(), input.received_at_ms);
       this.recentRelevant.push(utterance);
       if (this.recentRelevant.length > MAX_RECENT_RELEVANT_UTTERANCES) {
         this.recentRelevant.splice(0, this.recentRelevant.length - MAX_RECENT_RELEVANT_UTTERANCES);
@@ -69,6 +71,11 @@ export class DialogueTracker {
     }
 
     return utterance;
+  }
+
+  wasRecentlyRelevantSpeaker(speaker: string, nowMs: number, windowMs: number): boolean {
+    const last = this.lastRelevantSpeakerAtMs.get(speaker.toLowerCase());
+    return last !== undefined && nowMs - last <= windowMs;
   }
 
   relevantSince(watermark: number): Utterance[] {
@@ -103,6 +110,7 @@ export class DialogueTracker {
     this.latestWhisperPeer = null;
     this.lastRepliedWhisperSeq = this.latestWhisperSeq;
     this.recentRelevant = [];
+    this.lastRelevantSpeakerAtMs.clear();
   }
 
   /**
@@ -118,5 +126,6 @@ export class DialogueTracker {
     this.latestWhisperPeer = null;
     this.lastRepliedWhisperSeq = 0;
     this.recentRelevant = [];
+    this.lastRelevantSpeakerAtMs.clear();
   }
 }
