@@ -165,8 +165,10 @@ apply_rcon_defaults() {
     "timingsystem.packs.racehoster" \
     "timingsystem.packs.trackbuilder" \
     "timingsystem.packs.eventhoster" \
+    "timingsystem.packs.eventadmin" \
     "timingsystem.event.delete" \
     "timingsystem.heat.set.pushtopass" \
+    "%permissionheat_set_pushtopass" \
     "timingsystem.heat.set.drs" \
     "timingsystem.heat.set.drsdowntime" \
     "timingsystem.heat.set.collision" \
