@@ -466,7 +466,7 @@ def _patch_yaml_paths(
                 continue
             skip_list_indent = None
 
-        if not stripped or stripped.startswith("#") or stripped.startswith("-"):
+        if not stripped or stripped.startswith(("#", "-")):
             out.append(line)
             continue
 
