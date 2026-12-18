@@ -805,7 +805,9 @@ def _patch_minechess(plugins_dir: Path) -> str:
 
     # Bump default 15-block piece selection reach to 35 so elevated diagonal viewing across
     # a 24x24 board never clips far-rank squares for players or companions.
-    m_dist = re.search(r"^(\s*select_piece_max_distance:\s*)(\d+)(\s*)$", updated, re.MULTILINE)
+    m_dist = re.search(
+        r"^(\s*select_piece_max_distance:\s*)(\d+)(\s*)$", updated, re.MULTILINE
+    )
     if m_dist and int(m_dist.group(2)) < 35:
         updated = (
             updated[: m_dist.start()]
