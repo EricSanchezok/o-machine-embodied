@@ -1,0 +1,21 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "cut_pumpkin"
+display_name: "切南瓜备料"
+input:
+  source: "minecraft-pumpkin"
+cuts_required: 3
+tool_damage: 1
+permission: "emakicooking.recipe.cut_pumpkin"
+result:
+  outputs:
+    - source: "minecraft-pumpkin_seeds"
+      amount: 4
+    - source: "minecraft-pumpkin_pie"
+      amount: 1
+  actions:
+    - 'sendmessage text="<gold>南瓜切配完成，备好南瓜派与南瓜籽！</gold>"'
+damage_override:
+  chance: 0
+  value: 0
+structured_presentation: {}

@@ -1,0 +1,11 @@
+# O-Machine Gourmet Journal (`om-gourmet-journal`)
+# Unified /food guidebook + cross-addon unique food/drink tasting milestones.
+
+enabled: true
+
+rewards:
+  # Grant +1 bonus heart (+2.0 max health) per `foods_per_heart` unique dishes/drinks tasted.
+  enabled: true
+  foods_per_heart: 10
+  max_bonus_hearts: 5
+  broadcast_milestones: true

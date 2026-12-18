@@ -297,6 +297,36 @@
       "category": "visuals"
     },
     {
+      "slug": "joshs-more-foods",
+      "version_id": "a0gD7W1b",
+      "version_number": "5.3.4",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "joshs-more-foods_5.3.4_data_pack.zip",
+      "url": "https://cdn.modrinth.com/data/3BlwZj8w/versions/a0gD7W1b/joshs-more-foods_5.3.4_data_pack.zip",
+      "sha512": "60d4594229f6f1797d734e604bf606ab68fa34a1c9aa74f7ecdf3855badded24d5f511e134063f8277cd1b77c92ef4b5c0c0106b4a5315b9422925e764f0094f",
+      "size": 130989,
+      "install_filename": "72_joshs-more-foods.zip",
+      "category": "cozy-life"
+    },
+    {
+      "slug": "silly-eatables",
+      "version_id": "anGbNGzD",
+      "version_number": "v2.0.0",
+      "version_type": "release",
+      "loaders": [
+        "datapack"
+      ],
+      "original_filename": "SillyEatables_v2.0.0_mc1.21.4.zip",
+      "url": "https://cdn.modrinth.com/data/AMZruzFM/versions/anGbNGzD/SillyEatables_v2.0.0_mc1.21.4.zip",
+      "sha512": "b60b71834ef43c9c97e4951f8d85d44186f48597ba870b5520d1a689145baacdfc83d6e956ac7c598e1124dc5fc79a24a6f83a2e1265fb81223edc0bcf0cc5c2",
+      "size": 17769,
+      "install_filename": "73_silly-eatables.zip",
+      "category": "cozy-life"
+    },
+    {
       "slug": "true-ending",
       "version_id": "MXuwvh7a",
       "version_number": "1.1.4d",

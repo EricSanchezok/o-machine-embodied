@@ -1,0 +1,15 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "steamed_potato"
+display_name: "粉糯蒸土豆"
+input:
+  source: "minecraft-potato"
+required_steam: 35
+permission: "emakicooking.recipe.steamed_potato"
+result:
+  output:
+    source: "minecraft-baked_potato"
+    amount: 2
+    actions:
+      - 'sendmessage text="<yellow>热腾腾的蒸土豆出笼（2 个）！</yellow>"'
+structured_presentation: {}

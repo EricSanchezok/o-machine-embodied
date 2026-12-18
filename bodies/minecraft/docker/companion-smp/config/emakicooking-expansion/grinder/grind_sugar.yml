@@ -1,0 +1,15 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "grind_sugar"
+display_name: "石磨精制白糖"
+input:
+  source: "minecraft-sugar_cane"
+grind_time_seconds: 5
+permission: "emakicooking.recipe.grind_sugar"
+result:
+  outputs:
+    - source: "minecraft-sugar"
+      amount: 3
+  actions:
+    - 'sendmessage text="<white>石磨出糖完成（3 份白糖）！</white>"'
+structured_presentation: {}

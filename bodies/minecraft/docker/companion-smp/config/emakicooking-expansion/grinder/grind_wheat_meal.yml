@@ -1,0 +1,15 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "grind_wheat_meal"
+display_name: "石磨全麦面饼"
+input:
+  source: "minecraft-wheat"
+grind_time_seconds: 5
+permission: "emakicooking.recipe.grind_wheat_meal"
+result:
+  outputs:
+    - source: "minecraft-bread"
+      amount: 1
+  actions:
+    - 'sendmessage text="<yellow>石磨小麦精研出香喷喷全麦面包！</yellow>"'
+structured_presentation: {}

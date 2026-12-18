@@ -1,0 +1,556 @@
+# O-Machine Companion SMP — Curated BreweryX Tavern & Cafe Expansion (24 Drinks)
+# Idempotently merged into `plugins/BreweryX/recipes.yml` by `apply-configs.py`
+# (preserves all 20 built-in BreweryX recipes and never overwrites operator edits).
+# Every entry automatically appears in the BreweryRecipes in-game Recipe Book (`Book + Paper`).
+
+  # ===== 实用功能系 (Practical Adventure & Life Drinks — 8) =====
+
+  espresso:
+    enabled: true
+    name: "淡浓缩咖啡/双倍浓缩咖啡 (Espresso)/大师双倍浓缩"
+    ingredients:
+      - COCOA_BEANS/4
+      - SUGAR/2
+    cookingtime: 2
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "3B2314"
+    difficulty: 2
+    alcohol: -15
+    lore:
+      - "&7烘焙可可香与提神微苦，挖矿盖房与醒酒首选"
+      - "+++ &6手冲油脂绵密，提神醒脑！"
+    effects:
+      - SPEED/1/60-90
+      - HASTE/1/60-90
+    drinkmessage: "&6[星野酒馆] &f浓郁咖啡因直冲天灵盖，挖矿与思考速度拉满！"
+
+  iced_americano:
+    enabled: true
+    name: "淡冰美式/冰美式 (Iced Americano)/特调冰美式"
+    ingredients:
+      - COCOA_BEANS/3
+      - ICE/2
+    cookingtime: 2
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "4A2F1D"
+    difficulty: 2
+    alcohol: -10
+    lore:
+      - "&7透心凉的冰爽美式，夜探矿洞提神神器"
+      - "+++ &b冰块清脆作响，清爽解腻！"
+    effects:
+      - HASTE/1/80-120
+      - NIGHT_VISION/1/60-90
+    drinkmessage: "&b[星野酒馆] &f透心凉！困意瞬间一扫而空。"
+
+  ginger_jujube_tea:
+    enabled: true
+    name: "淡姜茶/红糖姜枣茶 (Ginger Jujube Tea)/暖心姜枣茶"
+    ingredients:
+      - SWEET_BERRIES/3
+      - SUGAR_CANE/2
+      - APPLE/1
+      - WHEAT/1
+    cookingtime: 4
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "A8431A"
+    difficulty: 2
+    alcohol: 0
+    lore:
+      - "&7雪原与雨夜的暖身热饮，回血并提升抗性"
+      - "+++ &e温润甘甜，浑身暖洋洋！"
+    effects:
+      - REGENERATION/1/15-25
+      - RESISTANCE/1/40-60
+    drinkmessage: "&e[星野酒馆] &f一口暖流滑入胸口，风雨寒冷瞬间消散。"
+
+  ocean_chowder:
+    enabled: true
+    name: "清海带汤/深海海带鲜汤 (Ocean Chowder)/渔夫极鲜海味汤"
+    ingredients:
+      - DRIED_KELP/4
+      - COD/2
+      - POTATO/2
+    cookingtime: 5
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "2D7D8A"
+    difficulty: 3
+    alcohol: 0
+    lore:
+      - "&7鲜香浓厚的大海滋味，探索水下遗迹与海底神殿必备"
+      - "+++ &3仿佛听见海浪轻拍船舷！"
+    effects:
+      - WATER_BREATHING/1/120-180
+      - NIGHT_VISION/1/120-180
+    drinkmessage: "&3[星野酒馆] &f鲜掉眉毛！感觉在水下也能畅快呼吸了。"
+
+  nether_mulled_wine:
+    enabled: true
+    name: "微辣红酒/下界烈焰热红酒 (Nether Mulled Wine)/熔岩秘酿热红酒"
+    ingredients:
+      - SWEET_BERRIES/4
+      - BLAZE_POWDER/1
+      - NETHER_WART/2
+      - SUGAR/2
+    cookingtime: 6
+    distillruns: 1
+    distilltime: 30
+    wood: 7
+    age: 2
+    color: "B22222"
+    difficulty: 4
+    alcohol: 14
+    lore:
+      - "&7绯红木桶陈酿的香料热红酒，下界探险护身佳酿"
+      - "+++ &c炙热却柔顺，烈焰不侵！"
+    effects:
+      - FIRE_RESISTANCE/1/120-180
+    drinkmessage: "&c[星野酒馆] &f炽热辛香在喉间绽放，下界的滚烫热浪已不足为惧！"
+
+  honey_lemon_soda:
+    enabled: true
+    name: "淡蜂蜜水/蜂蜜青柠苏打 (Honey Lemon Soda)/气泡蜂蜜青柠"
+    ingredients:
+      - HONEY_BOTTLE/2
+      - SUGAR/2
+      - GLOW_BERRIES/2
+    cookingtime: 2
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "F7E359"
+    difficulty: 1
+    alcohol: 0
+    lore:
+      - "&7酸甜清爽的无酒精气泡饮，快速补充活力"
+      - "+++ &e气泡绵密细腻，满口蜂蜜清香！"
+    effects:
+      - REGENERATION/1/10-18
+      - SATURATION/1/1
+    drinkmessage: "&e[星野酒馆] &f滋啦——满口蜂蜜与微酸气泡，活力满满！"
+
+  matcha_latte:
+    enabled: true
+    name: "淡抹茶/宇治抹茶拿铁 (Matcha Latte)/手打宇治抹茶拿铁"
+    ingredients:
+      - BAMBOO/4
+      - OAK_LEAVES/2
+      - MILK_BUCKET/1
+      - SUGAR/2
+    cookingtime: 3
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "6BA353"
+    difficulty: 2
+    alcohol: 0
+    lore:
+      - "&7茶香与奶香交融，身轻如燕、缓降防摔"
+      - "+++ &a茶沫细腻绵长，清甜回甘！"
+    effects:
+      - JUMP_BOOST/1/60-90
+      - SLOW_FALLING/1/30-45
+    drinkmessage: "&a[星野酒馆] &f清雅茶香萦绕鼻尖，脚步轻盈了不少。"
+
+  sobering_tea:
+    enabled: true
+    name: "淡醒酒茶/醒酒蜂蜜浓茶 (Sobering Honey Tea)/极品清心醒酒茶"
+    ingredients:
+      - HONEY_BOTTLE/1
+      - OAK_LEAVES/4
+      - WHEAT/2
+      - SUGAR/1
+    cookingtime: 3
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "C8A951"
+    difficulty: 1
+    alcohol: -45
+    lore:
+      - "&7酒馆常备解酒神器，一口清零宿醉摇晃与大舌头"
+      - "+++ &a神清气爽，滴酒不沾般清醒！"
+    effects:
+      - SPEED/1/20-30
+    drinkmessage: "&a[星野酒馆] &f清冽茶汤下肚，醉意瞬间散去大半！"
+
+  # ===== 中式经典 & 世界风情 (Chinese Classics & World Favorites — 10) =====
+
+  osmanthus_wine:
+    enabled: true
+    name: "淡桂花酒/桂花酿 (Osmanthus Wine)/金秋陈年桂花酿"
+    ingredients:
+      - DANDELION/4
+      - HONEY_BOTTLE/2
+      - WHEAT/3
+    cookingtime: 5
+    distillruns: 0
+    wood: 2
+    age: 2
+    color: "F2C14E"
+    difficulty: 3
+    alcohol: 12
+    lore:
+      - "&7橡木桶静置酿就的金桂甜香，微醺惬意"
+      - "+++ &6开瓶满室金桂飘香，似有好运相伴！"
+    effects:
+      - LUCK/1/90-180
+      - REGENERATION/1/8-15
+    drinkmessage: "&6[星野酒馆] &f清甜桂花香在唇齿间化开，微醺得恰到好处。"
+
+  plum_wine:
+    enabled: true
+    name: "酸青梅酒/青梅酒 (Plum Wine)/冰镇陈年青梅酒"
+    ingredients:
+      - APPLE/4
+      - SWEET_BERRIES/3
+      - SUGAR/3
+    cookingtime: 4
+    distillruns: 0
+    wood: 1
+    age: 3
+    color: "B7D35B"
+    difficulty: 3
+    alcohol: 14
+    lore:
+      - "&7白桦木桶轻酿的酸甜果酒，配夜话正合适"
+      - "+++ &a青梅果香清透，入口生津！"
+    effects:
+      - SPEED/1/60-100
+    drinkmessage: "&a[星野酒馆] &f酸甜爽口，晚风配青梅酒再惬意不过。"
+
+  bamboo_liquor:
+    enabled: true
+    name: "青竹酒/竹叶青 (Bamboo Liquor)/陈酿竹叶青"
+    ingredients:
+      - BAMBOO/6
+      - SUGAR_CANE/3
+      - WHEAT/2
+    cookingtime: 6
+    distillruns: 1
+    distilltime: 35
+    wood: 11
+    age: 3
+    color: "4E9F3D"
+    difficulty: 4
+    alcohol: 22
+    lore:
+      - "&7竹木桶窖藏的清冽名酒，色如翡翠"
+      - "+++ &2竹影清风入杯，余韵悠长！"
+    effects:
+      - SPEED/1/60-90
+      - NIGHT_VISION/1/60-120
+    drinkmessage: "&2[星野酒馆] &f竹韵清冽绵长，眼前一片澄明！"
+
+  huadiao_aged:
+    enabled: true
+    name: "新黄酒/女儿红 (Aged Huadiao)/十年陈酿女儿红"
+    ingredients:
+      - WHEAT/6
+      - SWEET_BERRIES/2
+      - HONEY_BOTTLE/1
+      - SUGAR_CANE/2
+    cookingtime: 8
+    distillruns: 0
+    wood: 6
+    age: 5
+    color: "C66B27"
+    difficulty: 5
+    alcohol: 20
+    lore:
+      - "&7深色橡木桶久藏的琥珀黄酒，温饮最佳"
+      - "+++ &6十年启封，醇厚绵柔、豪气顿生！"
+    effects:
+      - REGENERATION/1/12-20
+      - STRENGTH/1/45-75
+    drinkmessage: "&6[星野酒馆] &f酒香沉厚醇和，好一坛十年佳酿！"
+
+  peach_blossom_wine:
+    enabled: true
+    name: "淡桃花酒/桃花醉 (Peach Blossom Wine)/十里春风桃花醉"
+    ingredients:
+      - CHERRY_LEAVES/5
+      - HONEY_BOTTLE/2
+      - SWEET_BERRIES/2
+    cookingtime: 4
+    distillruns: 0
+    wood: 10
+    age: 2
+    color: "F7A8B8"
+    difficulty: 3
+    alcohol: 11
+    lore:
+      - "&7樱花木桶酿出的淡粉芳醇，轻盈微醺"
+      - "+++ &d落英缤纷落满杯，如沐春风！"
+    effects:
+      - SLOW_FALLING/1/40-60
+      - REGENERATION/1/10-16
+    drinkmessage: "&d[星野酒馆] &f花香清雅悠然，仿佛置身春日樱林。"
+
+  boba_milk_tea:
+    enabled: true
+    name: "淡奶茶/黑糖珍珠奶茶 (Boba Milk Tea)/手作黑糖波霸奶茶"
+    ingredients:
+      - COCOA_BEANS/2
+      - SUGAR/4
+      - MILK_BUCKET/1
+      - SWEET_BERRIES/2
+    cookingtime: 3
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "C99A6B"
+    difficulty: 2
+    alcohol: 0
+    lore:
+      - "&7香浓奶香与焦糖珍珠，星野镇人气甜饮"
+      - "+++ &6珍珠Q弹软糯，幸福感爆棚！"
+    effects:
+      - SPEED/1/45-75
+      - SATURATION/1/1
+    drinkmessage: "&6[星野酒馆] &f吸溜一口Q弹珍珠，快乐就是这么简单！"
+
+  peach_oolong:
+    enabled: true
+    name: "淡果茶/蜜桃乌龙 (Peach Oolong Tea)/冷萃蜜桃乌龙"
+    ingredients:
+      - CHERRY_LEAVES/3
+      - APPLE/2
+      - HONEY_BOTTLE/1
+    cookingtime: 3
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "F4B68C"
+    difficulty: 2
+    alcohol: 0
+    lore:
+      - "&7果香与乌龙茶底的清爽结合，零酒精日常好茶"
+      - "+++ &d桃香四溢，回味甘甜！"
+    effects:
+      - HASTE/1/45-75
+    drinkmessage: "&d[星野酒馆] &f清甜桃香混合淡雅茶韵，干活更有劲了。"
+
+  mojito:
+    enabled: true
+    name: "淡莫吉托/莫吉托 (Mojito)/特调薄荷莫吉托"
+    ingredients:
+      - SUGAR_CANE/4
+      - SEAGRASS/2
+      - SUGAR/2
+      - ICE/2
+    cookingtime: 3
+    distillruns: 1
+    distilltime: 25
+    wood: 0
+    age: 0
+    color: "98FB98"
+    difficulty: 3
+    alcohol: 15
+    lore:
+      - "&7冰块、青柠与清凉叶香的夏日鸡尾酒"
+      - "+++ &a透凉清爽，海风扑面而来！"
+    effects:
+      - SPEED/1/45-75
+      - DOLPHINS_GRACE/1/30-45
+    drinkmessage: "&a[星野酒馆] &f冰爽青柠香气袭来，夏日度假模式开启！"
+
+  butterbeer:
+    enabled: true
+    name: "淡奶油啤/奶油啤酒 (Butterbeer)/三把扫帚奶油啤酒"
+    ingredients:
+      - WHEAT/4
+      - HONEY_BOTTLE/2
+      - MILK_BUCKET/1
+      - SUGAR/2
+    cookingtime: 5
+    distillruns: 0
+    wood: 2
+    age: 1
+    color: "E5AA46"
+    difficulty: 3
+    alcohol: 6
+    lore:
+      - "&7绵密焦糖奶泡与麦芽微甜，喝完自带临时护盾心"
+      - "+++ &e嘴唇沾上一圈绵密奶泡！"
+    effects:
+      - ABSORPTION/1/80-120
+    drinkmessage: "&e[星野酒馆] &f嘴边沾了一圈甜丝丝的奶油泡沫，心情瞬间晴朗！"
+
+  sangria:
+    enabled: true
+    name: "淡果酒/桑格利亚果酒 (Sangria)/夏日派对桑格利亚"
+    ingredients:
+      - APPLE/3
+      - MELON_SLICE/4
+      - SWEET_BERRIES/4
+      - SUGAR/2
+    cookingtime: 4
+    distillruns: 0
+    wood: 3
+    age: 2
+    color: "9E1B32"
+    difficulty: 2
+    alcohol: 13
+    lore:
+      - "&7丛林木桶果香四溢，最适合三五好友酒馆干杯"
+      - "+++ &c果味饱满热情，干杯！"
+    effects:
+      - LUCK/1/60-120
+      - SATURATION/1/1
+    drinkmessage: "&c[星野酒馆] &f果香扑鼻，敬星野镇的每一次相聚！"
+
+  # ===== 社交整活 & 趣味特调 (Social, Prank & Party Specials — 6) =====
+
+  stardust_fizz:
+    enabled: true
+    name: "微光饮/极光星尘特饮 (Stardust Fizz)/梦幻极光星尘特饮"
+    ingredients:
+      - CHORUS_FRUIT/2
+      - GLOW_BERRIES/3
+      - AMETHYST_SHARD/1
+      - SUGAR/2
+    cookingtime: 5
+    distillruns: 1
+    distilltime: 30
+    wood: 8
+    age: 2
+    color: "A855F7"
+    difficulty: 5
+    alcohol: 10
+    glint: true
+    lore:
+      - "&7诡异木桶发酵的星光气泡，喝完会浑身发光并轻轻飘起！"
+      - "+++ &d杯中仿佛流淌着整片末地银河！"
+    effects:
+      - GLOWING/1/40-60
+      - LEVITATION/1/2-3
+      - SLOW_FALLING/1/10-15
+    drinkmessage: "&d[星野酒馆] &f星尘在体内闪烁——你整个人发着光轻轻飘了起来！"
+
+  creeper_lime_pop:
+    enabled: true
+    name: "微气汽水/苦力怕青柠气泡 (Creeper Lime Pop)/超级滋滋青柠气泡"
+    ingredients:
+      - GUNPOWDER/1
+      - SUGAR/4
+      - CACTUS/1
+    cookingtime: 2
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "32CD32"
+    difficulty: 2
+    alcohol: 0
+    lore:
+      - "&7零伤害派对整活汽水，入口滋滋作响、原地弹跳起飞！"
+      - "+++ &aSssssss... 嘭！（放心，只是超猛气泡！）"
+    effects:
+      - JUMP_BOOST/3/8-12
+      - SLOW_FALLING/1/10-15
+    drinkmessage: "&a[星野酒馆] &fSssssss... 嘭！超强青柠气泡把你直接弹上天！"
+
+  obsidian_blackout:
+    enabled: true
+    name: "烈性黑酒/黑曜石一杯倒 (Obsidian Blackout)/深渊黑曜石烈酒"
+    ingredients:
+      - OBSIDIAN/1
+      - SUGAR_CANE/6
+      - BLAZE_POWDER/2
+    cookingtime: 10
+    distillruns: 3
+    distilltime: 40
+    wood: 6
+    age: 4
+    color: "1E102E"
+    difficulty: 7
+    alcohol: 85
+    glint: true
+    lore:
+      - "&5酒馆拼酒终极挑战！85 超高酒精度，一杯走路画龙大舌头"
+      - "+++ &5豪杰烈酒：力量大增，但记得备好醒酒茶！"
+    effects:
+      - STRENGTH/2/40-60
+      - RESISTANCE/1/40-60
+    drinkmessage: "&5[星野酒馆] &f哇——这杯黑曜石烈酒后劲太猛了，地板怎么在晃？！"
+
+  phantom_midnight:
+    enabled: true
+    name: "暗夜特调/幻翼午夜特调 (Phantom Midnight)/星夜幻翼特调"
+    ingredients:
+      - PHANTOM_MEMBRANE/1
+      - GLOW_INK_SAC/2
+      - COCOA_BEANS/3
+    cookingtime: 5
+    distillruns: 2
+    distilltime: 30
+    wood: 8
+    age: 2
+    color: "1E3A8A"
+    difficulty: 5
+    alcohol: 16
+    glint: true
+    lore:
+      - "&9夜猫子与鞘翅飞行员最爱的幽蓝鸡尾酒"
+      - "+++ &b午夜视界全开，如幻翼般御风滑翔！"
+    effects:
+      - NIGHT_VISION/1/120-180
+      - SLOW_FALLING/1/40-60
+      - GLOWING/1/20-30
+    drinkmessage: "&b[星野酒馆] &f幽蓝微光点亮夜色，御风而行的感觉来了！"
+
+  golden_champagne:
+    enabled: true
+    name: "气泡金酒/星野香槟 (Starfield Champagne)/典藏星野庆典香槟"
+    ingredients:
+      - GOLDEN_APPLE/1
+      - SWEET_BERRIES/4
+      - GLOW_BERRIES/3
+      - SUGAR/3
+    cookingtime: 6
+    distillruns: 1
+    distilltime: 30
+    wood: 1
+    age: 4
+    color: "FFD700"
+    difficulty: 5
+    alcohol: 15
+    glint: true
+    lore:
+      - "&6庆功宴与节日干杯的金色香槟，双层护盾与好运加持"
+      - "+++ &e砰！金色气泡升腾，敬星野镇！"
+    effects:
+      - ABSORPTION/2/60-90
+      - LUCK/1/90-150
+    drinkmessage: "&6[星野酒馆] &f砰！软木塞飞向夜空，金色香槟祝贺每一位旅人！"
+
+  slime_bounce_brew:
+    enabled: true
+    name: "绿果饮/史莱姆弹弹乐 (Slime Bounce Brew)/超级Q弹史莱姆特饮"
+    ingredients:
+      - SLIME_BALL/1
+      - HONEY_BOTTLE/1
+      - MELON_SLICE/3
+      - SUGAR/2
+    cookingtime: 3
+    distillruns: 0
+    wood: 0
+    age: 0
+    color: "7CFC00"
+    difficulty: 2
+    alcohol: 0
+    lore:
+      - "&aQ弹无比的派对蹦迪果饮，跳跃+缓降欢乐翻倍"
+      - "+++ &aBoing! Boing! 根本停不下来！"
+    effects:
+      - JUMP_BOOST/2/45-60
+      - SLOW_FALLING/1/45-60
+    drinkmessage: "&a[星野酒馆] &fBoing! 感觉鞋底装上了史莱姆弹簧！"

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "pack_version": "2.4.0",
+  "pack_version": "2.5.0",
   "name": "O-Machine Companion SMP 1.21.4",
-  "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), OpenBoatUtils F1 racing physics + 3D F1/MTVehicles packs, and a bytecode-verified zero-conflict keymap.",
+  "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), OpenBoatUtils F1 racing physics + 3D F1/MTVehicles packs, Josh's More Foods pixel kitchen & cookbook textures, and a bytecode-verified zero-conflict keymap.",
   "minecraft_version": "1.21.4",
   "fabric_loader": "0.20.1",
   "protocol_pins": {
@@ -1208,6 +1208,21 @@
         "https://cdn.modrinth.com/data/hbCigrLw/versions/8yWJtzCz/TheFormula_v1.8.0.zip"
       ],
       "fileSize": 6796305
+    },
+    {
+      "path": "resourcepacks/joshs-more-foods_5.3.4_resource_pack.zip",
+      "hashes": {
+        "sha1": "8348050976678d45716e14ad6bd080499fa137a9",
+        "sha512": "eab8b6b4942e2dbd14fb07d8c4b39d64b14abaac44c8bad7c7dcbefb784cd5d113a5bfa525adcc6629bffbaf031174ff98ba03e27b47d4c59989fdd7314bd12f"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/3BlwZj8w/versions/a0gD7W1b/joshs-more-foods_5.3.4_resource_pack.zip"
+      ],
+      "fileSize": 363817
     }
   ]
 }

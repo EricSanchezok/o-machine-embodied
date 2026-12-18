@@ -241,6 +241,37 @@ def verify(repo_root: Path) -> list[str]:
         if req_guard not in apply_txt:
             errors.append(f"apply-configs.py missing racing safety guard '{req_guard}'")
 
+    # Culinary, tavern & gourmet journal suite parity
+    server_datapacks = {item.get("slug"): item for item in server.get("datapacks", [])}
+    for req_dp in ("joshs-more-foods", "silly-eatables"):
+        if req_dp not in server_datapacks:
+            errors.append(f"server missing required culinary datapack '{req_dp}'")
+    for req_pl in ("breweryx", "emakicooking"):
+        if req_pl not in server_plugins:
+            errors.append(f"server missing required culinary plugin '{req_pl}'")
+    if not any(p.startswith("resourcepacks/joshs-more-foods_") for p in client_paths):
+        errors.append("client missing resourcepacks/joshs-more-foods_* resource pack")
+    bx_exp = server_dir / "config/breweryx-expansion-recipes.yml"
+    if not bx_exp.exists():
+        errors.append(f"missing {bx_exp}")
+    else:
+        bx_keys = re.findall(
+            r"^  ([a-zA-Z0-9_-]+):\s*$",
+            bx_exp.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        if len(bx_keys) < 20:
+            errors.append(
+                f"breweryx-expansion-recipes.yml expected >=20 drinks, found {len(bx_keys)}"
+            )
+        if len(bx_keys) != len(set(bx_keys)):
+            errors.append(
+                "breweryx-expansion-recipes.yml contains duplicate recipe keys"
+            )
+    gourmet_plugin = repo_root / "plugins/paper-gourmet-journal/build.gradle.kts"
+    if not gourmet_plugin.exists():
+        errors.append(f"missing first-party plugin {gourmet_plugin}")
+
     for slug, pattern, pin_key in [
         (
             "simple-voice-chat",
@@ -314,6 +345,10 @@ def verify(repo_root: Path) -> list[str]:
         if '"file/MTVehicles_Pack_v0.2.3_1.21.4.zip"' not in options_txt:
             errors.append(
                 "options.txt must enable file/MTVehicles_Pack_v0.2.3_1.21.4.zip by default"
+            )
+        if '"file/joshs-more-foods_5.3.4_resource_pack.zip"' not in options_txt:
+            errors.append(
+                "options.txt must enable file/joshs-more-foods_5.3.4_resource_pack.zip by default"
             )
 
     # 5. Public hygiene: no secrets, no private IPs, no locale lock, no committed JAR/ZIP binaries

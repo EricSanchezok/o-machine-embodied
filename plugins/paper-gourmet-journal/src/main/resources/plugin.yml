@@ -1,0 +1,35 @@
+name: om-gourmet-journal
+version: 0.1.0
+main: dev.omachine.gourmet.GourmetJournalPlugin
+api-version: "1.21.4"
+description: Unified /food Gourmet Journal, native Paper 1.21.4 /brewbook & /kitchenbook recipe GUIs, and cross-addon tasting milestones for O-Machine Companion SMP.
+authors:
+  - O-Machine Contributors
+softdepend:
+  - BreweryX
+  - EmakiCooking
+
+commands:
+  food:
+    description: 打开星野美食手账（/food text 文本总览 | /food brew 酒谱 | /food kitchen 厨具食谱 | /food reload）
+    usage: /food [text|brew|kitchen|reload]
+    aliases: [gourmet, feast]
+    permission: om.gourmet.use
+  brewbook:
+    description: 打开星野酒馆酒谱 GUI（/brewbook open | /brewbook give | /brewbook text [关键词]）
+    usage: /brewbook [open|give|givebook|text] [关键词]
+    aliases: [brecipes, breweryrecipes, brewrecipes]
+    permission: om.gourmet.use
+  kitchenbook:
+    description: 打开中式厨具食谱 GUI（/kitchenbook [text]）
+    usage: /kitchenbook [text]
+    aliases: [cookingbook]
+    permission: om.gourmet.use
+
+permissions:
+  om.gourmet.use:
+    description: 允许查看美食手账、酒馆酒谱与厨具食谱
+    default: true
+  om.gourmet.admin:
+    description: 允许重载美食手账与食谱目录配置
+    default: op

@@ -1,0 +1,19 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "cut_melon"
+display_name: "切西瓜块"
+input:
+  source: "minecraft-melon"
+cuts_required: 2
+tool_damage: 1
+permission: "emakicooking.recipe.cut_melon"
+result:
+  outputs:
+    - source: "minecraft-melon_slice"
+      amount: 9
+  actions:
+    - 'sendmessage text="<green>西瓜切块完成，得到 9 片清甜西瓜！</green>"'
+damage_override:
+  chance: 0
+  value: 0
+structured_presentation: {}

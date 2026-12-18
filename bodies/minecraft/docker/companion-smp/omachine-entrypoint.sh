@@ -2,7 +2,7 @@
 # Single-track entrypoint wrapper for O-Machine Companion SMP (Paper 1.21.4).
 #
 # Runs BEFORE upstream `itzg/minecraft-server` `/start` so that:
-# 1. Paper 1.21.4 + 22 ordered datapacks + 41 Paper plugins are fetched and verified
+# 1. Paper 1.21.4 + 24 ordered datapacks + 41 Paper plugins are fetched and verified
 #    by SHA-256 / SHA-512 into `/data/.omachine-cache` (subsequent restarts hit cache
 #    in <0.2 s with zero network traffic).
 # 2. All managed plugins (manifest plugins + pre-built first-party `om-*.jar` plugins)
@@ -65,11 +65,13 @@ sync_managed_dir() {
 build_apply_args() {
   APPLY_ARGS=(
     --data-dir "${DATA_DIR}"
+    --bundle-config-dir "${BUNDLE_DIR}/config"
     --authme-max-reg-per-ip "${MC_AUTHME_MAX_REG_PER_IP:-20}"
     --authme-max-login-per-ip "${MC_AUTHME_MAX_LOGIN_PER_IP:-20}"
     --bluemap-threads "${MC_BLUEMAP_RENDER_THREADS:-2}"
     --dhs-threads "${MC_DHS_THREADS:-2}"
     --imageframe-public-url "${MC_IMAGEFRAME_PUBLIC_URL:-}"
+    --brewery-lang "${MC_BREWERY_LANG:-zh_CN}"
   )
   if [[ "${MC_AUTHME_PRIVATE:-false}" == "true" || "${MC_AUTHME_PRIVATE:-false}" == "TRUE" ]]; then
     APPLY_ARGS+=(--authme-private)
@@ -116,6 +118,7 @@ apply_rcon_defaults() {
     "om.bubble.toggle" \
     "om.chat.self" \
     "om.voice.self" \
+    "om.gourmet.use" \
     "voicechat.listen" \
     "voicechat.speak" \
     "voicechat.groups" \
@@ -223,13 +226,16 @@ if [[ "${OMACHINE_AUTO_TUNE:-true}" == "true" ]]; then
   TUNED_DIGEST="$(
     {
       cat "${MANIFEST_PATH}" "${BUNDLE_DIR}/scripts/apply-configs.py"
-      printf '\n%s|%s|%s|%s|%s|%s\n' \
+      find "${BUNDLE_DIR}/config" -type f | sort | xargs -r cat 2>/dev/null || true
+      printf '\n%s|%s|%s|%s|%s|%s|%s|%s\n' \
         "${MC_AUTHME_MAX_REG_PER_IP:-20}" \
         "${MC_AUTHME_MAX_LOGIN_PER_IP:-20}" \
         "${MC_AUTHME_PRIVATE:-false}" \
         "${MC_BLUEMAP_RENDER_THREADS:-2}" \
         "${MC_DHS_THREADS:-2}" \
-        "${MC_WAYSTONES_ONLY:-false}"
+        "${MC_WAYSTONES_ONLY:-false}" \
+        "${MC_IMAGEFRAME_PUBLIC_URL:-}" \
+        "${MC_BREWERY_LANG:-zh_CN}"
     } | sha256sum | awk '{print $1}'
   )"
   STAMP_FILE="${DATA_DIR}/.omachine-tuned-digest"

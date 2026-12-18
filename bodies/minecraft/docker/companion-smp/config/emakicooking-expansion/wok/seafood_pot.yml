@@ -1,0 +1,33 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "seafood_pot"
+display_name: "铁锅海鲜鲜汤煲"
+ingredients:
+  - source: "minecraft-cooked_cod"
+    amount: 1
+    stir_rule: "1-3"
+  - source: "minecraft-cooked_salmon"
+    amount: 1
+    stir_rule: "2-4"
+heat_level: 1
+stir_total:
+  min: 2
+  max: 5
+fault_tolerance: 0
+permission: "emakicooking.recipe.seafood_pot"
+result:
+  success:
+    source: "minecraft-rabbit_stew"
+    amount: 2
+    actions:
+      - 'sendmessage text="<aqua>鲜掉眉毛的海鲜鲜汤煲出锅（2 碗）！</aqua>"'
+  undercooked:
+    source: "minecraft-mushroom_stew"
+    amount: 1
+  overcooked:
+    source: "minecraft-dried_kelp"
+    amount: 1
+  invalid:
+    source: "minecraft-bowl"
+    amount: 1
+structured_presentation: {}

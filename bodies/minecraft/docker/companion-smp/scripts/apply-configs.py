@@ -1118,6 +1118,99 @@ def _patch_imageframe(plugins_dir: Path, public_url: str) -> str:
     return "ImageFrame: UploadService already disabled"
 
 
+def _parse_breweryx_recipe_blocks(raw_text: str) -> list[tuple[str, str]]:
+    """Split top-level 2-space-indented recipe entries from breweryx-expansion-recipes.yml."""
+    blocks: list[tuple[str, str]] = []
+    current_key: str | None = None
+    current_lines: list[str] = []
+    for line in raw_text.splitlines(keepends=True):
+        m = re.match(r"^  ([a-zA-Z0-9_-]+):\s*$", line)
+        if m:
+            if current_key is not None:
+                blocks.append((current_key, "".join(current_lines).rstrip() + "\n"))
+            current_key = m.group(1)
+            current_lines = [line]
+        elif current_key is not None:
+            if line.strip().startswith("# ====="):
+                continue
+            current_lines.append(line)
+    if current_key is not None:
+        blocks.append((current_key, "".join(current_lines).rstrip() + "\n"))
+    return blocks
+
+
+def _patch_breweryx(
+    plugins_dir: Path, bundle_config_dir: Path, brewery_lang: str
+) -> str:
+    """Tune BreweryX language and idempotently merge curated tavern/cafe recipes."""
+    bx_dir = plugins_dir / "BreweryX"
+    if not bx_dir.exists():
+        return "BreweryX: directory not generated yet (skipped)"
+
+    changes: list[str] = []
+    lang_code = "zh" if brewery_lang.strip().lower().startswith("zh") else "en"
+    cfg = bx_dir / "config.yml"
+    if cfg.exists():
+        text = cfg.read_text(encoding="utf-8")
+        updated = re.sub(
+            r"^(language:\s*)\S+(\s*)$",
+            rf"\g<1>{lang_code}\g<2>",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if updated != text:
+            _write_changed(cfg, updated)
+            changes.append(f"config.yml (language={lang_code})")
+
+    recipes_file = bx_dir / "recipes.yml"
+    expansion_src = bundle_config_dir / "breweryx-expansion-recipes.yml"
+    if recipes_file.exists() and expansion_src.exists():
+        rtext = recipes_file.read_text(encoding="utf-8")
+        blocks = _parse_breweryx_recipe_blocks(
+            expansion_src.read_text(encoding="utf-8")
+        )
+        missing: list[tuple[str, str]] = [
+            (key, block)
+            for key, block in blocks
+            if not re.search(rf"^  {re.escape(key)}:\s*$", rtext, re.MULTILINE)
+        ]
+        if missing:
+            addition = "\n" + "\n".join(block for _, block in missing)
+            if not rtext.endswith("\n"):
+                rtext += "\n"
+            if re.search(r"^recipes:\s*$", rtext, re.MULTILINE):
+                rupdated = rtext + addition
+            else:
+                rupdated = rtext + "\nrecipes:\n" + addition
+            _write_changed(recipes_file, rupdated)
+            changes.append(f"recipes.yml (+{len(missing)} curated drinks)")
+
+    if changes:
+        return f"BreweryX: updated {', '.join(changes)}"
+    return f"BreweryX: already tuned (language={lang_code}, curated tavern recipes present)"
+
+
+def _patch_emakicooking_recipes(plugins_dir: Path, bundle_config_dir: Path) -> str:
+    """Idempotently install curated EmakiCooking 2.0 physical kitchen recipes without clobbering edits."""
+    ec_recipes = plugins_dir / "EmakiCooking" / "recipes"
+    src_root = bundle_config_dir / "emakicooking-expansion"
+    if not ec_recipes.exists() or not src_root.is_dir():
+        return "EmakiCooking: recipes directory not generated yet (skipped)"
+    added: list[str] = []
+    for src_file in sorted(src_root.rglob("*.yml")):
+        rel = src_file.relative_to(src_root)
+        dst = ec_recipes / rel
+        if dst.exists():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        _write_changed(dst, src_file.read_text(encoding="utf-8"), backup=False)
+        added.append(str(rel))
+    if added:
+        return f"EmakiCooking: added {len(added)} curated kitchen recipes"
+    return "EmakiCooking: all curated kitchen recipes already installed"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Apply safe, idempotent plugin configuration overrides after first boot."
@@ -1127,6 +1220,12 @@ def main() -> int:
         type=Path,
         default=Path("data"),
         help="Path to the mounted Minecraft /data directory",
+    )
+    parser.add_argument(
+        "--bundle-config-dir",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent / "config",
+        help="Path to bundled Companion SMP declarative config/recipe expansions",
     )
     parser.add_argument("--authme-max-reg-per-ip", type=int, default=20)
     parser.add_argument("--authme-max-login-per-ip", type=int, default=20)
@@ -1141,6 +1240,11 @@ def main() -> int:
         "--imageframe-public-url",
         default="",
         help="Public base URL for ImageFrame web upload service (e.g. http://<server-ip>:8517); empty disables UploadService",
+    )
+    parser.add_argument(
+        "--brewery-lang",
+        default="zh_CN",
+        help="Locale for BreweryX (`zh_CN` or `en_US`)",
     )
     parser.add_argument(
         "--waystones-only",
@@ -1169,8 +1273,10 @@ def main() -> int:
         ),
         _patch_axgraves(plugins_dir),
         _patch_bluemap(plugins_dir, args.bluemap_threads),
+        _patch_breweryx(plugins_dir, args.bundle_config_dir, args.brewery_lang),
         _patch_chunky(plugins_dir),
         _patch_dh_support(plugins_dir, args.dhs_threads),
+        _patch_emakicooking_recipes(plugins_dir, args.bundle_config_dir),
         _patch_essentials_protect(plugins_dir),
         _patch_excellent_enchants(plugins_dir),
         _patch_levelled_mobs(plugins_dir),

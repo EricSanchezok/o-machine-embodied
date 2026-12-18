@@ -2,7 +2,7 @@
 #
 # One-Click Public Quick Start:
 #   cp env.example .env       # Set MC_RCON_PASSWORD, MC_OPS, MC_WHITELIST
-#   docker compose up -d      # Pulls public GHCR light image, caches & verifies all 62 addons,
+#   docker compose up -d      # Pulls public GHCR light image, caches & verifies all 66 addons,
 #                             # and auto-applies conflict-free configs & LuckPerms permissions!
 #
 # Upgrading later:
@@ -68,6 +68,7 @@ services:
       MC_BLUEMAP_RENDER_THREADS: "${MC_BLUEMAP_RENDER_THREADS:-2}"
       MC_DHS_THREADS: "${MC_DHS_THREADS:-2}"
       MC_IMAGEFRAME_PUBLIC_URL: "${MC_IMAGEFRAME_PUBLIC_URL:-}"
+      MC_BREWERY_LANG: "${MC_BREWERY_LANG:-zh_CN}"
     volumes:
       - "${MC_DATA_DIR:-./data}:/data"
     healthcheck:

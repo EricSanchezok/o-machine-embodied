@@ -1,0 +1,15 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "grind_blaze_powder"
+display_name: "石磨烈焰粉"
+input:
+  source: "minecraft-blaze_rod"
+grind_time_seconds: 7
+permission: "emakicooking.recipe.grind_blaze_powder"
+result:
+  outputs:
+    - source: "minecraft-blaze_powder"
+      amount: 3
+  actions:
+    - 'sendmessage text="<gold>研磨烈焰棒完成（3 份烈焰粉）！</gold>"'
+structured_presentation: {}

@@ -2,14 +2,15 @@
 
 A **100% single-track, cloud-agnostic, zero-build** deployment stack for running a visually rich, long-term **Minecraft Java Edition 1.21.4** personal survival server tailored for co-op play with [`@omachine/body-minecraft`](../../README.md) — paired with an official zero-conflict Fabric 1.21.4 client pack in [`../../client-pack/`](../../client-pack/README.md).
 
-- **True one-click public image**: Pull `ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4` (`linux/amd64` & `linux/arm64`) — pre-compiles O-Machine's 3 zero-dependency first-party plugins (`om-thought-bubble`, `om-chat-style`, `om-voice-bridge`), caches and SHA-512-verifies Paper 1.21.4 + 22 datapacks + 41 Paper plugins into `/data/.omachine-cache` on first boot (subsequent restarts hit cache in `<0.2 s` with zero network I/O), and auto-applies conflict-free configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
-- **Java + Official Mobile Bedrock Cross-Play (iOS / iPadOS / Android)**: PC Vanilla 1.21.4 clients can join immediately (or import the matching `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases) for Distant Horizons LODs, shaders, Sound Physics cave reverb, Simple Voice Chat 3D audio, `mc-voice-input` (`V` push-to-talk), Emotecraft 3D emotes (`G`), and `OpenBoatUtils` + 3D F1/MTVehicles packs with **zero keybind conflicts**), while official mobile Bedrock Edition clients connect natively via **Geyser + Floodgate + ViaVersion** on `19132/UDP`.
-- **66 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) plus 3 first-party O-Machine plugins:
+- **True one-click public image**: Pull `ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4` (`linux/amd64` & `linux/arm64`) — pre-compiles O-Machine's 4 zero-dependency first-party plugins (`om-thought-bubble`, `om-chat-style`, `om-voice-bridge`, `om-gourmet-journal`), caches and SHA-512-verifies Paper 1.21.4 + 24 datapacks + 41 Paper plugins into `/data/.omachine-cache` on first boot (subsequent restarts hit cache in `<0.2 s` with zero network I/O), and auto-applies conflict-free configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
+- **Java + Official Mobile Bedrock Cross-Play (iOS / iPadOS / Android)**: PC Vanilla 1.21.4 clients can join immediately (or import the matching `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases) for Distant Horizons LODs, shaders, Sound Physics cave reverb, Simple Voice Chat 3D audio, `mc-voice-input` (`V` push-to-talk), Emotecraft 3D emotes (`G`), `OpenBoatUtils` + 3D F1/MTVehicles packs, and `Josh's More Foods` pixel kitchen textures with **zero keybind conflicts**), while official mobile Bedrock Edition clients connect natively via **Geyser + Floodgate + ViaVersion** on `19132/UDP`.
+- **69 curated, conflict-free addons pinned by SHA-256 / SHA-512** in [`addons.manifest.json`](addons.manifest.json) plus 4 first-party O-Machine plugins:
   - **World & Dimensions (9 Datapacks)**: `Terralith` + `Terratonic` + `Geophilic` + `Terraphilic` · `Incendium` + `Amplified Nether` · `Nullscape` + `Stellarity Lite` + `zz_stellarity-x-nullscape`.
   - **Structures, Taverns & Dungeons (8 Datapacks)**: `Dungeons and Taverns`, `Structory`, `Structory: Towers`, `Trek`, `Tidal Towns`, `Hopo Better Mineshaft`, `Hopo Better Underwater Ruins`, `Hopo Better Ruined Portals`.
   - **Visuals, Voice, Cross-Play & Social Atmosphere (2 Datapacks + 15 Plugins)**: `Spawn Animations`, `Gardener's Dream` · `Geyser-Spigot` + `Floodgate` + `ViaVersion` (iOS/iPadOS/Android Bedrock cross-play on `19132/UDP`), `Distant Horizons Support 0.14.0` (Protocol v15), `BlueMap`, `SkinsRestorer`, `GSit`, `Emotecraft 2.5.8`, `Simple Voice Chat 2.6.25` + `CDisc Music 2.2.7` + `om-voice-bridge`, `RealisticSeasons 1.1.0`, `MineChess 2.14.1`, `ArmorStandEditor-Reborn`, `ImageFrame`, `om-thought-bubble`, `om-chat-style`.
+  - **Culinary, Tavern & Gourmet Journal (2 Datapacks + 4 Plugins)**: `Josh's More Foods 5.3.4` (70+ pixel dishes, 13 herbal teas, cooking station, 52-page illustrated `Cookbook` via `Bread + Book & Quill` + `Nutrition Book`), `Silly Eatables 2.0.0` (16 novelty/prank edibles in the vanilla crafting book: Cotton Candy, Explosive Treat, Sugar-Coated Bedrock, Sugar Glass, etc.) · `BreweryX 3.7.1` (+ 24 curated practical, Chinese/world & party drinks merged idempotently), `EmakiCooking 2.0.0` (+ `EmakiCoreLib 3.2.0`, 14 physical chopping-board/wok/grinder/steamer recipes), `om-gourmet-journal` (`/food` unified guidebook, native Paper 1.21.4 `/brewbook` / `/brecipes` & `/kitchenbook` GUIs + craftable `Book + Paper` physical brewing book + plain-text recipe lookup + cross-addon unique dish tasting milestones granting `+1 ❤` per 10 unique foods, capped at `+5 ❤`), `EvenMoreFish`.
   - **Racing & Vehicles (4 Plugins)**: `TimingSystem 3.6` + `WorldEdit 7.3.19` (F1 time trials, multiplayer races, DRS, push-to-pass, ghosting, pit stops, and `OpenBoatUtils` non-ice road/ramp/boost physics; `WorldEdit` strictly OP-only), `HikariVehicle 1.1.2` (cross-platform Java + mobile Bedrock off-rail minecart karts with zero resource packs), `MTVehicles 2.5.8` (open-world 3D sports cars, F1, motorcycles, jeeps & helicopters with passenger seats; zero explosions/TNT/auto-update).
-  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 25 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `Lootin Remastered 14.0.2`, `BreweryX`, `EmakiCooking 2.0.0` (+ `EmakiCoreLib 3.2.0`), `EvenMoreFish`, `Click Villagers`, `CarryOnPaper 1.0.2` (animals-only), `Sleeper 1.10.8`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `EssentialsXProtect`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
+  - **Combat, RPG, Cozy Life & Infrastructure (3 Datapacks + 21 Plugins)**: `True Ending`, `Horde Nights (Blood Moon)`, `BACAP (900+ Advancements)` · `LevelledMobs`, `AuraSkills`, `ExcellentEnchants`, `Lootin Remastered 14.0.2`, `Click Villagers`, `CarryOnPaper 1.0.2` (animals-only), `Sleeper 1.10.8`, `AuthMeReloaded`, `Chunky`, `CoreProtect`, `AxGraves`, `EssentialsX`, `EssentialsXProtect`, `VeinMiner`, `TimberReplant`, `TeaWaystones`, `LuckPerms`, `NightCore`, `PacketEvents`.
 - **Cloud-agnostic & privacy-safe**: Zero secrets, IPs, domains, or personal saves live in the image or repo. Your server's private identity lives exclusively in `.env` (gitignored) and `./data/`.
 
 ---
@@ -18,13 +19,14 @@ A **100% single-track, cloud-agnostic, zero-build** deployment stack for running
 
 ```text
 Public GHCR Light Image (~230 MB, linux/amd64 + linux/arm64, zero third-party JAR redistribution)
-  ├── 3 Pre-Built First-Party Plugins  (/opt/omachine-mc/first-party-plugins/om-*.jar)
+  ├── 4 Pre-Built First-Party Plugins  (/opt/omachine-mc/first-party-plugins/om-*.jar)
   ├── Pinned SHA-256 / SHA-512 Manifest (/opt/omachine-mc/addons.manifest.json)
+  ├── Curated Recipe Expansions        (/opt/omachine-mc/config/)
   ├── Cache Fetcher & Auto-Tuner       (/opt/omachine-mc/scripts/{fetch-addons,apply-configs}.py)
   └── omachine-entrypoint.sh           (SHA-512 cache -> managed sync -> auto-tune -> Paper start)
 
 Host Persistent Volume (your private instance — survives every upgrade)
-  ├── ./data/.omachine-cache/          (SHA-512 verified Paper + 66 addons; excluded from backups)
+  ├── ./data/.omachine-cache/          (SHA-512 verified Paper + 65 addons; excluded from backups)
   ├── ./data/plugins/                  (managed plugins + any custom private plugins left untouched!)
   ├── ./data/world/                    (world saves, player data, ordered datapacks)
   └── ./backups/                       (rolling RCON-flushed .tar.gz archives via itzg/mc-backup)
@@ -52,8 +54,8 @@ docker compose logs -f minecraft
 ```
 
 On first boot, the container automatically:
-1. Downloads and cryptographically verifies Paper 1.21.4 + all 66 pinned addons into `./data/.omachine-cache/` (set `OMACHINE_MODRINTH_CDN` or `HTTPS_PROXY` in `.env` if hosting on a restricted network — SHA-512 verification is always enforced);
-2. Syncs all 22 ordered datapacks before chunk `(0, 0)` generates and all 44 plugins into `./data/plugins/`;
+1. Downloads and cryptographically verifies Paper 1.21.4 + all 65 pinned Modrinth/GitHub addons into `./data/.omachine-cache/` (set `OMACHINE_MODRINTH_CDN` or `HTTPS_PROXY` in `.env` if hosting on a restricted network — SHA-512 verification is always enforced);
+2. Syncs all 24 ordered datapacks before chunk `(0, 0)` generates and all 45 plugins (41 managed + 4 first-party) into `./data/plugins/`;
 3. Applies conflict-free plugin configs (`CarryOnPaper` animals-only, `/co` pinned to `CoreProtect`, `/t` pinned to `EssentialsX` `/msg`, gentle `RealisticSeasons`, `CDisc` wired to `Simple Voice Chat 48m`, `Simple Voice Chat` 72m smooth attenuation, safe `MTVehicles` / `HikariVehicle` / `WorldEdit` limits, update checkers disabled across all plugins), survival gamerules, and non-OP LuckPerms defaults, then restarts cleanly once.
 
 ### 3. Upgrade Anytime (One Command)

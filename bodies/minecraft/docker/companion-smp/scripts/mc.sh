@@ -175,11 +175,13 @@ case "${cmd}" in
     echo "[mc] applying idempotent plugin configs in ${DATA_DIR} ..."
     python3 "${SCRIPT_DIR}/apply-configs.py" \
       --data-dir "${DATA_DIR}" \
+      --bundle-config-dir "${SCRIPT_DIR}/../config" \
       --authme-max-reg-per-ip "${MC_AUTHME_MAX_REG_PER_IP:-20}" \
       --authme-max-login-per-ip "${MC_AUTHME_MAX_LOGIN_PER_IP:-20}" \
       --bluemap-threads "${MC_BLUEMAP_RENDER_THREADS:-2}" \
       --dhs-threads "${MC_DHS_THREADS:-2}" \
       --imageframe-public-url "${MC_IMAGEFRAME_PUBLIC_URL:-}" \
+      --brewery-lang "${MC_BREWERY_LANG:-zh_CN}" \
       "${extra_flags[@]}"
 
     echo "[mc] applying recommended survival gamerules and non-OP LuckPerms defaults ..."
@@ -218,6 +220,7 @@ case "${cmd}" in
       "om.bubble.toggle" \
       "om.chat.self" \
       "om.voice.self" \
+      "om.gourmet.use" \
       "voicechat.listen" \
       "voicechat.speak" \
       "voicechat.groups" \

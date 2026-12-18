@@ -1,0 +1,33 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "beef_stew"
+display_name: "铁锅土豆炖牛肉"
+ingredients:
+  - source: "minecraft-cooked_beef"
+    amount: 1
+    stir_rule: "1-3"
+  - source: "minecraft-baked_potato"
+    amount: 1
+    stir_rule: "2-4"
+heat_level: 1
+stir_total:
+  min: 2
+  max: 5
+fault_tolerance: 0
+permission: "emakicooking.recipe.beef_stew"
+result:
+  success:
+    source: "minecraft-rabbit_stew"
+    amount: 2
+    actions:
+      - 'sendmessage text="<green>铁锅土豆炖牛肉浓香出锅（2 碗）！</green>"'
+  undercooked:
+    source: "minecraft-beetroot_soup"
+    amount: 1
+  overcooked:
+    source: "minecraft-dried_kelp"
+    amount: 1
+  invalid:
+    source: "minecraft-bowl"
+    amount: 1
+structured_presentation: {}

@@ -1,0 +1,19 @@
+schema_version: "2.0.0"
+recipe_version: "2.0.0"
+id: "slice_bread"
+display_name: "法棍切片甜点"
+input:
+  source: "minecraft-bread"
+cuts_required: 2
+tool_damage: 1
+permission: "emakicooking.recipe.slice_bread"
+result:
+  outputs:
+    - source: "minecraft-cookie"
+      amount: 4
+  actions:
+    - 'sendmessage text="<yellow>面包切片烘脆完成，得到 4 块曲奇小点！</yellow>"'
+damage_override:
+  chance: 0
+  value: 0
+structured_presentation: {}
