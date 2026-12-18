@@ -156,31 +156,73 @@ function makeTestBot(options: {
 }
 
 describe("Raycast flush, hanging entity placement/interaction, turn wakeup & slot-exact give/drop", () => {
-  it("flushes >10deg across two physics ticks on raycast look even when repeating the same target", async () => {
+  it("flushes Paper PlayerMoveEvent with 0.00deg prevYaw & toYaw across all quadrants and repeated identical targets", async () => {
     const ctx = makeTestBot({ pos: new Vec3(0.5, 100, 0.5), yaw: 0, pitch: 0 });
-    try {
-      const target = new Vec3(5.5, 91.5, 5.5);
-      const first = await flushLookForServerRaycast(ctx.bot, target);
-      expect(ctx.lookHistory.length).toBe(2);
-      const hop1Delta = Math.abs(normalizeAngle(ctx.lookHistory[1]!.yaw - ctx.lookHistory[0]!.yaw));
-      // Paper/Spigot PlayerMoveEvent requires > 10° (0.1745 rad)
-      expect(hop1Delta).toBeGreaterThan((10 * Math.PI) / 180);
-      expect(ctx.lookHistory[1]!.tick).toBeGreaterThan(ctx.lookHistory[0]!.tick);
-      expect(Math.abs(normalizeAngle(ctx.bot.entity.yaw - first.yaw))).toBeLessThan(1e-6);
+    const wrapDeg = (d: number) => {
+      const m = ((d % 360) + 360) % 360;
+      return m >= 180 ? m - 360 : m;
+    };
+    // Exact Paper 1.21.4 ServerGamePacketListenerImpl.handleMovePlayer state machine:
+    // PlayerMoveEvent fires BEFORE absMoveTo(wrapDegrees(yRot)), so plugins calling
+    // player.getTargetBlock() inside PlayerMoveEvent read prevYaw/prevPitch!
+    let serverLastYaw = 0;
+    let serverLastPitch = 0;
+    let serverPlayerYaw = 0;
+    let serverPlayerPitch = 0;
+    const moveEvents: Array<{
+      seenPlayerYaw: number;
+      seenPlayerPitch: number;
+      toYaw: number;
+      toPitch: number;
+    }> = [];
+    const origWrite = ctx.bot._client.write.bind(ctx.bot._client);
+    ctx.bot._client.write = vi.fn((name: string, params: Record<string, unknown>) => {
+      origWrite(name, params);
+      if (name === "look" || name === "position" || name === "position_look") {
+        const hasRot = name === "look" || name === "position_look";
+        const toYaw = hasRot ? Number(params["yaw"]) : serverPlayerYaw;
+        const toPitch = hasRot ? Number(params["pitch"]) : serverPlayerPitch;
+        const deltaAngle =
+          Math.abs(serverLastYaw - toYaw) + Math.abs(serverLastPitch - toPitch);
+        if (deltaAngle > 10) {
+          serverLastYaw = toYaw;
+          serverLastPitch = toPitch;
+          moveEvents.push({
+            seenPlayerYaw: serverPlayerYaw,
+            seenPlayerPitch: serverPlayerPitch,
+            toYaw,
+            toPitch,
+          });
+        }
+        if (hasRot) {
+          serverPlayerYaw = Math.fround(wrapDeg(toYaw));
+          serverPlayerPitch = Math.fround(toPitch);
+        }
+      }
+    });
 
-      // Repeat the exact same target square: both hops MUST still exceed 10°!
-      const beforeSecondLen = ctx.lookHistory.length;
-      const startYaw = ctx.bot.entity.yaw;
-      await flushLookForServerRaycast(ctx.bot, target);
-      const secondHops = ctx.lookHistory.slice(beforeSecondLen);
-      expect(secondHops).toHaveLength(2);
-      expect(Math.abs(normalizeAngle(secondHops[0]!.yaw - startYaw))).toBeGreaterThan(
-        (10 * Math.PI) / 180,
-      );
-      expect(Math.abs(normalizeAngle(secondHops[1]!.yaw - secondHops[0]!.yaw))).toBeGreaterThan(
-        (10 * Math.PI) / 180,
-      );
-      expect(Math.abs(normalizeAngle(secondHops[1]!.yaw - first.yaw))).toBeLessThan(1e-6);
+    try {
+      // Test both negative wrappedYaw (E5-like north-east) and positive wrappedYaw (south-west),
+      // plus repeating the exact same target back-to-back!
+      const targets = [
+        new Vec3(2.0, 93.5, -7.0), // wrappedYaw < 0 (-168° / 191°)
+        new Vec3(2.0, 93.5, -7.0), // identical repeated target!
+        new Vec3(-5.5, 91.5, 5.5), // wrappedYaw > 0 (+45°)
+        new Vec3(-5.5, 91.5, 5.5), // identical repeated target!
+      ];
+      for (const target of targets) {
+        moveEvents.length = 0;
+        const res = await flushLookForServerRaycast(ctx.bot, target);
+        const expectedYaw = Math.fround(wrapDeg(180 - (res.yaw * 180) / Math.PI));
+        const expectedPitch = Math.fround(-(res.pitch * 180) / Math.PI);
+        expect(moveEvents.length).toBeGreaterThanOrEqual(1);
+        const lastEv = moveEvents[moveEvents.length - 1]!;
+        expect(Math.abs(lastEv.seenPlayerYaw - expectedYaw)).toBeLessThan(1e-3);
+        expect(Math.abs(lastEv.seenPlayerPitch - expectedPitch)).toBeLessThan(1e-3);
+        expect(Math.abs(lastEv.toYaw - expectedYaw)).toBeLessThan(1e-3);
+        expect(Math.abs(serverPlayerYaw - expectedYaw)).toBeLessThan(1e-3);
+        expect(Math.abs(normalizeAngle(ctx.bot.entity.yaw - res.yaw))).toBeLessThan(1e-6);
+      }
     } finally {
       ctx.cleanup();
     }

@@ -12,6 +12,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import { getRawClient } from "../shared/mineflayer_ext.js";
 import { delay } from "../shared/timing.js";
 
 export type HeadSpeed = "relaxed" | "purposeful" | "snappy";
@@ -291,16 +292,31 @@ export function getLiveEyeHeight(bot: Bot): number {
   return bot.controlState?.sneak ? 1.27 : 1.62;
 }
 
+function wrapNotchianDegrees(deg: number): number {
+  const mod = ((deg % 360) + 360) % 360;
+  return mod >= 180 ? mod - 360 : mod;
+}
+
 /**
- * Deterministic 2-tick server-raycast look flush exceeding Paper/Spigot's `10.0°` `PlayerMoveEvent`
- * throttle (`|Δyaw| + |Δpitch| > 10°`).
+ * Deterministic zero-error server-raycast look flush for Paper/Spigot/Vanilla `PlayerMoveEvent`.
  *
- * Step 1 rotates to `targetYaw ± 0.24 rad` (`±13.75°`, choosing the side farthest from current yaw)
- * and waits one physics tick so Paper fires `PlayerMoveEvent` and updates `lastYaw`.
- * Step 2 rotates `0.24 rad` (`13.75° > 10°`) to exact `(targetYaw, targetPitch)` and waits one
- * physics tick + 60ms so Paper fires `PlayerMoveEvent` at the exact final ray vector (`0.00°`
- * residual error) strictly before the subsequent click packet arrives — even when retrying the
- * identical target coordinate twice in a row.
+ * In CraftBukkit/Paper (`ServerGamePacketListenerImpl.handleMovePlayer`), `PlayerMoveEvent` fires
+ * ONLY when `|lastYaw - toYaw| + |lastPitch - toPitch| > 10°` (or `delta > 1/256`) — AND critically,
+ * it fires **before** `this.player.absMoveTo(..., Mth.wrapDegrees(yRot), xRot)` updates the entity.
+ * Consequently, any server plugin calling `player.getTargetBlock(...)` inside `PlayerMoveEvent`
+ * (such as MineChess) reads `player.getLocation()` from the *previous* tick's packet (`prevYaw`).
+ *
+ * This 2-packet flush guarantees BOTH `player.getLocation()` (inside `PlayerMoveEvent` and
+ * `PlayerInteractEvent`) AND `event.getTo()` equal exact `(wrappedYaw, notchPitch)` (`0.00°` error)
+ * across all 360°, with zero visual head wobble and zero position movement:
+ *   0. Sync Mineflayer's local `bot.entity.(yaw, pitch)` and let `physics.js` settle `lastSent`.
+ *   1. Emit `look(wrappedYaw ± 360°, notchPitch)` (picking `+360°` for `[0, 180)` and `-360°` for
+ *      `[-180, 0)` so it is always `>= 360°` away from both `wrappedYaw` and Mineflayer's `[0, 360)`
+ *      range). Paper sets `lastYaw = wrappedYaw ± 360°` and wraps `player.yRot = wrappedYaw` (`0.00°`).
+ *   2. One physics tick later, emit a zero-movement `position(x, y, z)` packet (`hasRot = false`).
+ *      Paper clones `to = player.getLocation()` (`wrappedYaw`), computes `|lastYaw - wrappedYaw| = 360° > 10°`,
+ *      updates `lastYaw = wrappedYaw`, and fires `PlayerMoveEvent` while `player.yRot` is already
+ *      exact `wrappedYaw` (`0.00°` error), then waits 75ms before the caller's click packet arrives.
  */
 export async function flushLookForServerRaycast(
   bot: Bot,
@@ -312,26 +328,41 @@ export async function flushLookForServerRaycast(
   if (!bot.entity || typeof bot.look !== "function" || isCancelled()) {
     return { yaw: targetYaw, pitch: targetPitch, eyePos };
   }
-  const currentYaw = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : 0;
-  // 0.24 rad = 13.75°, safely above Paper's 10.0° PlayerMoveEvent threshold on both hops.
-  const FLUSH_OFFSET_RAD = 0.24;
-  const plusYaw = normalizeAngle(targetYaw + FLUSH_OFFSET_RAD);
-  const minusYaw = normalizeAngle(targetYaw - FLUSH_OFFSET_RAD);
-  const preYaw =
-    Math.abs(normalizeAngle(plusYaw - currentYaw)) >=
-    Math.abs(normalizeAngle(minusYaw - currentYaw))
-      ? plusYaw
-      : minusYaw;
 
-  await aimAnglesImmediate(bot, preYaw, targetPitch);
-  if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
-  await waitOnePhysicsTick(bot);
-  if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
   await aimAnglesImmediate(bot, targetYaw, targetPitch);
   if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
   await waitOnePhysicsTick(bot);
   if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
-  await delay(60);
+
+  const client = getRawClient(bot);
+  if (client?.write && Number.isFinite(bot.entity.position?.x)) {
+    const wrappedYaw = Math.fround(wrapNotchianDegrees(180 - (targetYaw * 180) / Math.PI));
+    const notchPitch = Math.fround(-(targetPitch * 180) / Math.PI);
+    const flushYaw = Math.fround(wrappedYaw < 0 ? wrappedYaw - 360 : wrappedYaw + 360);
+    const onGround = Boolean(bot.entity.onGround);
+    const flags = { onGround, hasHorizontalCollision: false };
+
+    client.write("look", {
+      yaw: flushYaw,
+      pitch: notchPitch,
+      onGround,
+      flags,
+    });
+    await waitOnePhysicsTick(bot);
+    if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
+
+    const pos = bot.entity.position;
+    client.write("position", {
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      onGround,
+      flags,
+    });
+    await delay(75);
+  } else {
+    await delay(60);
+  }
   return { yaw: targetYaw, pitch: targetPitch, eyePos };
 }
 
