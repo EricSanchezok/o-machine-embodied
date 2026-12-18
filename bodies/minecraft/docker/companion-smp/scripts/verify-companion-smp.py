@@ -240,6 +240,19 @@ def verify(repo_root: Path) -> list[str]:
     ):
         if req_guard not in apply_txt:
             errors.append(f"apply-configs.py missing racing safety guard '{req_guard}'")
+    entry_txt = (server_dir / "omachine-entrypoint.sh").read_text(encoding="utf-8")
+    for req_perm_guard in (
+        '"mtvehicles.delete"',
+        '"mtvehicles.nolimit"',
+        '"imageframe.delete"',
+        '"imageframe.setaccess"',
+        '"timingsystem.packs.trackbuilder"',
+        'cat "$0" "${MANIFEST_PATH}"',
+    ):
+        if req_perm_guard not in entry_txt:
+            errors.append(
+                f"omachine-entrypoint.sh missing required permission/digest guard '{req_perm_guard}'"
+            )
 
     # Culinary, tavern & gourmet journal suite parity
     server_datapacks = {item.get("slug"): item for item in server.get("datapacks", [])}

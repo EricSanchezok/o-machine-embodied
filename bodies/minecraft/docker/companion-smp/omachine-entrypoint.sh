@@ -114,6 +114,13 @@ apply_rcon_defaults() {
     "imageframe.playback" \
     "imageframe.select" \
     "imageframe.marker" \
+    "imageframe.delete" \
+    "imageframe.get" \
+    "imageframe.rename" \
+    "imageframe.refresh" \
+    "imageframe.setaccess" \
+    "asedit.copy" \
+    "asedit.paste" \
     "om.bubble" \
     "om.bubble.toggle" \
     "om.chat.self" \
@@ -156,18 +163,32 @@ apply_rcon_defaults() {
     "lootin.autoreplenish" \
     "timingsystem.packs.default" \
     "timingsystem.packs.racehoster" \
+    "timingsystem.packs.trackbuilder" \
     "hikarivehicle.drive" \
     "hikarivehicle.place" \
     "mtvehicles.menu" \
-    "mtvehicles.limit.3" \
+    "mtvehicles.nolimit" \
     "mtvehicles.ride" \
     "mtvehicles.oppakken" \
     "mtvehicles.kofferbak" \
+    "mtvehicles.delete" \
+    "mtvehicles.setowner" \
+    "mtvehicles.anwb" \
+    "mtvehicles.repair" \
+    "mtvehicles.refill" \
+    "mtvehicles.benzine" \
+    "mtvehicles.edit" \
+    "mtvehicles.despawn"; do
+    rcon-cli "lp group default permission set ${perm} true" >/dev/null || true
+  done
+  # Remove superseded limit/ghost nodes cleanly on upgrades from earlier Companion SMP releases.
+  for obsolete_perm in \
+    "mtvehicles.limit.3" \
     "mtvehicles.public" \
     "mtvehicles.private" \
     "mtvehicles.addmember" \
     "mtvehicles.addrider"; do
-    rcon-cli "lp group default permission set ${perm} true" >/dev/null || true
+    rcon-cli "lp group default permission unset ${obsolete_perm}" >/dev/null || true
   done
   # Note: CarryOnPaper checks `carryon.carry.blocks` BEFORE `canCarryBlock()` and cancels every
   # empty-hand sneak-right-click on every block (blocking EmakiCooking stations) if denied.
@@ -225,7 +246,7 @@ if [[ "${OMACHINE_AUTO_TUNE:-true}" == "true" ]]; then
 
   TUNED_DIGEST="$(
     {
-      cat "${MANIFEST_PATH}" "${BUNDLE_DIR}/scripts/apply-configs.py"
+      cat "$0" "${MANIFEST_PATH}" "${BUNDLE_DIR}/scripts/apply-configs.py"
       find "${BUNDLE_DIR}/config" -type f | sort | xargs -r cat 2>/dev/null || true
       printf '\n%s|%s|%s|%s|%s|%s|%s|%s\n' \
         "${MC_AUTHME_MAX_REG_PER_IP:-20}" \
