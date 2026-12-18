@@ -454,6 +454,7 @@ class BodyAlertEvent(_BodyEventBase):
     code: str = Field(min_length=1)
     urgency: EscalationUrgency = EscalationUrgency.NORMAL
     halt_cerebellum: bool = False
+    cooldown_secs: int | None = Field(default=None, ge=0, le=3600)
     summary: str
     frame_id: str | None = None
     frame: MediaFrameRef | None = None

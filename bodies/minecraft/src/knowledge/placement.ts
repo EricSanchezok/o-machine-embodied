@@ -40,6 +40,33 @@ export interface SelectedPlacementFace extends PlacementFaceCandidate {
   half?: "top" | "bottom";
 }
 
+const WALL_PREFERRED_FACES: readonly PlacementFaceCandidate[] = [
+  { offset: [1, 0, 0], face: [-1, 0, 0] },
+  { offset: [-1, 0, 0], face: [1, 0, 0] },
+  { offset: [0, 0, 1], face: [0, 0, -1] },
+  { offset: [0, 0, -1], face: [0, 0, 1] },
+  { offset: [0, -1, 0], face: [0, 1, 0] },
+  { offset: [0, 1, 0], face: [0, -1, 0] },
+];
+
+const HANGING_ENTITY_ITEMS = new Set(["item_frame", "glow_item_frame", "painting"]);
+const PLACEABLE_ENTITY_ITEMS = new Set([
+  "item_frame",
+  "glow_item_frame",
+  "painting",
+  "armor_stand",
+]);
+
+/** True for items placed via `block_place` that spawn hanging entities instead of world blocks. */
+export function isHangingEntityItem(itemName: string): boolean {
+  return HANGING_ENTITY_ITEMS.has(itemName);
+}
+
+/** True for items placed via `block_place` that spawn an entity (`item_frame`, `glow_item_frame`, `painting`, `armor_stand`). */
+export function isPlaceableEntityItem(itemName: string): boolean {
+  return PLACEABLE_ENTITY_ITEMS.has(itemName);
+}
+
 const ALL_PLACEMENT_FACES: readonly PlacementFaceCandidate[] = [
   { offset: [0, -1, 0], face: [0, 1, 0] },
   { offset: [1, 0, 0], face: [-1, 0, 0] },
@@ -88,7 +115,10 @@ const WALL_ATTACHED_EXACT = new Set([
   "ladder",
   "tripwire_hook",
   "cocoa",
+  "painting",
 ]);
+
+const WALL_PREFERRED_EXACT = new Set(["item_frame", "glow_item_frame"]);
 
 const FLOOR_REQUIRED_EXACT = new Set([
   "torch",
@@ -118,6 +148,7 @@ const FLOOR_REQUIRED_EXACT = new Set([
   "nether_wart",
   "lectern",
   "stonecutter",
+  "armor_stand",
 ]);
 
 const GRAVITY_BLOCKS_EXACT = new Set([
@@ -161,6 +192,7 @@ const AXIS_ORIENTED_EXACT = new Set([
 
 export type PlacementFamily =
   | "wall_attached"
+  | "wall_preferred"
   | "ceiling_attached"
   | "floor_required"
   | "gravity"
@@ -269,6 +301,7 @@ export function classifyPlacementFamily(
   properties: BlockStateProperties = {},
 ): PlacementFamily {
   if (isWallAttachedBlock(blockName, properties)) return "wall_attached";
+  if (WALL_PREFERRED_EXACT.has(blockName)) return "wall_preferred";
   if (isCeilingAttachedBlock(blockName, properties)) return "ceiling_attached";
   if (isFloorRequiredBlock(blockName, properties)) return "floor_required";
   if (isGravityBlock(blockName)) return "gravity";
@@ -317,6 +350,31 @@ export function selectPlacementFace(
     }
     for (const candidate of ALL_PLACEMENT_FACES) {
       if (candidate.face[1] !== 0) continue;
+      if (isSupportAt(candidate.offset[0], candidate.offset[1], candidate.offset[2])) {
+        return { ...candidate };
+      }
+    }
+    return null;
+  }
+
+  // 1b. Wall-preferred entities (`item_frame`, `glow_item_frame`): honor explicit 6-way `facing`,
+  //     otherwise prefer horizontal wall backing before falling back to floor (+Y) or ceiling (-Y).
+  if (family === "wall_preferred") {
+    const rawFacing = typeof properties.facing === "string" ? properties.facing.toLowerCase() : undefined;
+    if (rawFacing === "up") {
+      return isSupportAt(0, -1, 0) ? { offset: [0, -1, 0], face: [0, 1, 0] } : null;
+    }
+    if (rawFacing === "down") {
+      return isSupportAt(0, 1, 0) ? { offset: [0, 1, 0], face: [0, -1, 0] } : null;
+    }
+    if (facingDir) {
+      const ox = facingDir.dx === 0 ? 0 : -facingDir.dx;
+      const oz = facingDir.dz === 0 ? 0 : -facingDir.dz;
+      return isSupportAt(ox, 0, oz)
+        ? { offset: [ox, 0, oz], face: [facingDir.dx, 0, facingDir.dz] }
+        : null;
+    }
+    for (const candidate of WALL_PREFERRED_FACES) {
       if (isSupportAt(candidate.offset[0], candidate.offset[1], candidate.offset[2])) {
         return { ...candidate };
       }
@@ -390,8 +448,8 @@ export function computePlacementLookAngles(
   if (properties.facing === undefined) return null;
   const facing = String(properties.facing);
 
-  // Wall-attached blocks derive facing strictly from clicked face normal.
-  if (isWallAttachedBlock(blockName, properties)) return null;
+  // Wall-attached & wall-preferred entities derive facing strictly from clicked face normal.
+  if (isWallAttachedBlock(blockName, properties) || WALL_PREFERRED_EXACT.has(blockName)) return null;
 
   // Trapdoor placed on a side face derives facing from clicked face normal; floor/ceiling uses yaw.
   if (blockName.endsWith("_trapdoor")) {

@@ -40,6 +40,8 @@ export class BodyReporter {
 
   private pendingSystemNotices: Array<{ kind: SystemMessageKind; text: string }> = [];
   private systemNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingTurnNotices: string[] = [];
+  private turnNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAuthBlockedAlertMs = 0;
 
   constructor(private readonly host: BodyReporterHost) {}
@@ -75,6 +77,11 @@ export class BodyReporter {
       this.systemNoticeTimer = null;
     }
     this.pendingSystemNotices = [];
+    if (this.turnNoticeTimer) {
+      clearTimeout(this.turnNoticeTimer);
+      this.turnNoticeTimer = null;
+    }
+    this.pendingTurnNotices = [];
   }
 
   queuePlayerChat(line: Utterance): void {
@@ -106,6 +113,16 @@ export class BodyReporter {
   }
 
   queueSystemNotice(kind: SystemMessageKind, text: string): void {
+    if (kind === "turn_or_match_event") {
+      if (!this.pendingTurnNotices.includes(text)) {
+        this.pendingTurnNotices.push(text);
+        if (this.pendingTurnNotices.length > MAX_PENDING_SYSTEM_NOTICES) {
+          this.pendingTurnNotices.shift();
+        }
+      }
+      this.scheduleTurnNoticeFlush(350);
+      return;
+    }
     const nowMs = unixNowMs();
     if (kind === "auth_or_blocked" && nowMs - this.lastAuthBlockedAlertMs < 8_000) {
       return;
@@ -117,6 +134,14 @@ export class BodyReporter {
       }
     }
     this.scheduleSystemNoticeFlush(800);
+  }
+
+  private scheduleTurnNoticeFlush(delayMs: number): void {
+    if (this.turnNoticeTimer) return;
+    this.turnNoticeTimer = setTimeout(() => {
+      this.turnNoticeTimer = null;
+      this.flushTurnNotices();
+    }, delayMs);
   }
 
   private scheduleSystemNoticeFlush(delayMs: number): void {
@@ -232,6 +257,24 @@ export class BodyReporter {
     }
   }
 
+  private flushTurnNotices(): void {
+    if (this.pendingTurnNotices.length === 0) return;
+    const batch = this.pendingTurnNotices.splice(0, 4);
+    const joinedText = batch.join(" | ");
+    this.host.log(`interactive turn event (${batch.length} line(s))`);
+    this.emitEventSafely({
+      event_kind: "alert",
+      code: "interactive_turn",
+      urgency: "high",
+      halt_cerebellum: false,
+      cooldown_secs: 1,
+      summary: `Interactive turn/match update: ${joinedText}`,
+    });
+    if (this.pendingTurnNotices.length > 0) {
+      this.scheduleTurnNoticeFlush(350);
+    }
+  }
+
   private flushSystemNotices(): void {
     if (this.pendingSystemNotices.length === 0) return;
     const batch = this.pendingSystemNotices.splice(0, 4);
@@ -246,6 +289,7 @@ export class BodyReporter {
       code: "server_notice",
       urgency: "high",
       halt_cerebellum: false,
+      cooldown_secs: 2,
       summary: `Server system notice: ${joinedText}`,
     });
     if (this.pendingSystemNotices.length > 0) {

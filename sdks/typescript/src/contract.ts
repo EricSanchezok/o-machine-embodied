@@ -455,6 +455,7 @@ export const BodyEventSchema = z.discriminatedUnion("event_kind", [
     code: z.string().min(1),
     urgency: EscalationUrgencySchema.default("normal"),
     halt_cerebellum: z.boolean().default(false),
+    cooldown_secs: z.number().int().min(0).max(3600).optional(),
     summary: z.string(),
     frame_id: z.string().optional(),
     frame: MediaFrameRefSchema.optional(),

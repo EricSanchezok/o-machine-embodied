@@ -356,6 +356,7 @@ export function reconcileServerSneakDesync(
 }
 
 export const DEFAULT_BLOCK_INTERACTION_RANGE = 4.5;
+export const DEFAULT_ENTITY_INTERACTION_RANGE = 3.0;
 export const DEFAULT_MAX_HEALTH = 20;
 
 interface RawEntityAttribute {
@@ -427,6 +428,147 @@ export function getBlockInteractionRange(bot: Bot | null | undefined): number {
     2.0,
     64.0,
   );
+}
+
+/**
+ * Reads the server-authoritative `minecraft:entity_interaction_range` player attribute
+ * (Java 1.20.5+ / 1.21.4 `player.entity_interaction_range`), falling back to vanilla `3.0` blocks.
+ */
+export function getEntityInteractionRange(bot: Bot | null | undefined): number {
+  return readEntityAttribute(
+    bot,
+    [
+      "player.entity_interaction_range",
+      "minecraft:player.entity_interaction_range",
+      "entity_interaction_range",
+      "minecraft:entity_interaction_range",
+      "generic.entity_interaction_range",
+    ],
+    "entity_interaction_range",
+    DEFAULT_ENTITY_INTERACTION_RANGE,
+    1.5,
+    64.0,
+  );
+}
+
+/** Maps a unit block-face normal `(fx, fy, fz)` to Minecraft protocol direction index (`0..5`). */
+export function faceVectorToDirection(face: { x: number; y: number; z: number }): number {
+  if (face.y < 0) return 0;
+  if (face.y > 0) return 1;
+  if (face.z < 0) return 2;
+  if (face.z > 0) return 3;
+  if (face.x < 0) return 4;
+  return 5;
+}
+
+/** Maps a Minecraft protocol face direction index (`0..5`) to a readable facing name. */
+export function directionToFaceName(
+  direction: number,
+): "down" | "up" | "north" | "south" | "west" | "east" {
+  switch (direction) {
+    case 0:
+      return "down";
+    case 1:
+      return "up";
+    case 2:
+      return "north";
+    case 3:
+      return "south";
+    case 4:
+      return "west";
+    default:
+      return "east";
+  }
+}
+
+/**
+ * Emits a version-accurate Java `block_place` packet directly without triggering Mineflayer's
+ * legacy `activateBlock` top-face default or async non-forced `lookAt(..., false)`.
+ */
+export function writeBlockPlacePacket(
+  bot: Bot | null | undefined,
+  location: { x: number; y: number; z: number },
+  direction: number,
+  cursor: { x: number; y: number; z: number },
+  options: { hand?: 0 | 1; insideBlock?: boolean; swingArm?: boolean } = {},
+): boolean {
+  if (!bot) return false;
+  const hand = options.hand ?? 0;
+  const cx = Math.max(0, Math.min(1, cursor.x));
+  const cy = Math.max(0, Math.min(1, cursor.y));
+  const cz = Math.max(0, Math.min(1, cursor.z));
+  const loc = { x: Math.floor(location.x), y: Math.floor(location.y), z: Math.floor(location.z) };
+  let wrote = false;
+  if (queryFeatureFlag(bot, "blockPlaceHasHandAndIntCursor") === true) {
+    wrote = writeRawPacket(bot, "block_place", {
+      location: loc,
+      direction,
+      hand,
+      cursorX: Math.floor(cx * 16),
+      cursorY: Math.floor(cy * 16),
+      cursorZ: Math.floor(cz * 16),
+    });
+  } else if (queryFeatureFlag(bot, "blockPlaceHasHandAndFloatCursor") === true) {
+    wrote = writeRawPacket(bot, "block_place", {
+      location: loc,
+      direction,
+      hand,
+      cursorX: cx,
+      cursorY: cy,
+      cursorZ: cz,
+    });
+  } else {
+    // Java 1.19+ / 1.21.4 (`blockPlaceHasInsideBlock`, also default for mocks without feature flags).
+    wrote = writeRawPacket(bot, "block_place", {
+      location: loc,
+      direction,
+      hand,
+      cursorX: cx,
+      cursorY: cy,
+      cursorZ: cz,
+      insideBlock: Boolean(options.insideBlock),
+      sequence: 0,
+      worldBorderHit: false,
+    });
+  }
+  if (wrote && options.swingArm !== false && typeof bot.swingArm === "function") {
+    bot.swingArm(hand === 1 ? "left" : "right");
+  }
+  return wrote;
+}
+
+/**
+ * Emits a Java 1.21.4 `use_entity` packet directly (`mouse: 0` interact, `1` attack, `2` interact_at)
+ * without Mineflayer's `activateEntity` hardcoded `entity.position.offset(0, 1, 0)` mis-aim.
+ */
+export function writeUseEntityPacket(
+  bot: Bot | null | undefined,
+  entityId: number,
+  options: {
+    mouse: 0 | 1 | 2;
+    sneaking?: boolean;
+    hand?: 0 | 1;
+    targetOffset?: { x: number; y: number; z: number };
+    swingArm?: boolean;
+  },
+): boolean {
+  if (!bot) return false;
+  const sneaking = Boolean(options.sneaking);
+  const hand = options.hand ?? 0;
+  let params: Record<string, unknown>;
+  if (options.mouse === 1) {
+    params = { target: entityId, mouse: 1, sneaking };
+  } else if (options.mouse === 2) {
+    const off = options.targetOffset ?? { x: 0, y: 1.0, z: 0 };
+    params = { target: entityId, mouse: 2, x: off.x, y: off.y, z: off.z, hand, sneaking };
+  } else {
+    params = { target: entityId, mouse: 0, hand, sneaking };
+  }
+  const wrote = writeRawPacket(bot, "use_entity", params);
+  if (wrote && options.swingArm !== false && typeof bot.swingArm === "function") {
+    bot.swingArm(hand === 1 ? "left" : "right");
+  }
+  return wrote;
 }
 
 /**

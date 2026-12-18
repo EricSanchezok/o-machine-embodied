@@ -24,6 +24,8 @@ import {
   blockToInventoryItemName,
   computePlacementLookAngles,
   HORIZONTAL_DIRECTIONS,
+  isHangingEntityItem,
+  isPlaceableEntityItem,
   matchesExpectedBlockState,
   selectPlacementFace,
 } from "../../../knowledge/placement.js";
@@ -35,8 +37,28 @@ import { readSight } from "../../../observation/read/sight.js";
 import { getBlockInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
-import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
+import {
+  aimAnglesImmediate,
+  getLiveEyeHeight,
+  waitOnePhysicsTick,
+} from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
+import {
+  findNearbyPlacement,
+  isReplaceableForPlacement,
+  placeEntityItemAtPosition,
+  resolveBedDirection,
+  type PlacedEntityInfo,
+  type PlacementFailureCode,
+  type PlacementOutcome,
+} from "./entity_placement.js";
+
+export {
+  findNearbyPlacement,
+  type PlacedEntityInfo,
+  type PlacementFailureCode,
+  type PlacementOutcome,
+} from "./entity_placement.js";
 import {
   ensureJava1214DigTimeCompat,
   estimateAccurateDigTimeMs,
@@ -121,25 +143,6 @@ const isThinOrInteractableSupport = (name: string): boolean =>
   name.includes("torch") ||
   name.includes("lantern");
 
-function isReplaceableForPlacement(blockName: string): boolean {
-  return isAirBlock(blockName) || REPLACEABLE_BLOCK_NAMES.has(blockName);
-}
-
-export type PlacementFailureCode =
-  | "cancelled"
-  | "unloaded"
-  | "invalid_part"
-  | "occupied"
-  | "no_support"
-  | "headroom_blocked"
-  | "out_of_reach"
-  | "no_item"
-  | "server_rejected";
-
-export type PlacementOutcome =
-  | { ok: true }
-  | { ok: false; code: PlacementFailureCode; detail: string };
-
 /**
  * Places `itemOrBlockName` cleanly at exact coordinate `targetPosition` and returns a structured
  * outcome with exact failure diagnostics (`no_support`, `out_of_reach`, `occupied`, etc.).
@@ -169,6 +172,9 @@ export async function placeBlockAtPositionDetailed(
   const bed = targetBlockName.endsWith("_bed");
   const door = targetBlockName.endsWith("_door");
   const isSlab = targetBlockName.endsWith("_slab");
+  const placeableEntity = !expectedBlockName && isPlaceableEntityItem(itemName);
+  const hangingEntity = placeableEntity && isHangingEntityItem(itemName);
+  const armorStand = placeableEntity && itemName === "armor_stand";
   if ((bed && properties.part === "head") || (door && properties.half === "upper")) {
     return fail("invalid_part", `Place bed at foot or door at lower half instead of ${coordStr}.`);
   }
@@ -177,7 +183,7 @@ export async function placeBlockAtPositionDetailed(
     existing.name === targetBlockName && bed ? existing.getProperties().facing : facing;
   const direction =
     bed && existing.name !== targetBlockName
-      ? bedDirection(bot, floored, facing)
+      ? resolveBedDirection(bot, floored, facing)
       : HORIZONTAL_DIRECTIONS.find((d) => d.name === observedFacing);
   if (bed && !direction) {
     return fail("occupied", `No clear adjacent cell for bed head at ${coordStr}.`);
@@ -185,11 +191,12 @@ export async function placeBlockAtPositionDetailed(
   const second =
     bed && direction
       ? floored.offset(direction.dx, 0, direction.dz)
-      : door
+      : door || armorStand
         ? floored.offset(0, 1, 0)
         : null;
 
   const matches = () => {
+    if (placeableEntity) return false;
     const block = bot.blockAt(floored);
     if (
       !matchesExpectedBlockState(
@@ -245,12 +252,19 @@ export async function placeBlockAtPositionDetailed(
     const existingType = existing.getProperties().type;
     placementFace = existingType === "top" ? new Vec3(0, -1, 0) : new Vec3(0, 1, 0);
   } else {
-    const eyeYNow = bot.entity.position.y + 1.62;
+    const eyePosNow = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
     const isVisibleFace = (face: readonly [number, number, number]): boolean => {
-      // Paper 1.21.4 rejects back-face clicks: top face (+Y) of (y-1) is hidden when eyeY < y,
-      // and bottom face (-Y) of (y+1) is hidden when eyeY > y + 1.
-      if (face[1] === 1 && eyeYNow < floored.y + 0.02) return false;
-      if (face[1] === -1 && eyeYNow > floored.y + 0.98) return false;
+      // Paper 1.21.4 rejects back-face clicks: verify the player's eye is on the front half-space
+      // of the clicked face (vertical for all blocks, and horizontal too for hanging entities so we
+      // pick the wall face facing the player rather than the back of an adjacent pillar).
+      if (face[1] === 1 && eyePosNow.y < floored.y + 0.02) return false;
+      if (face[1] === -1 && eyePosNow.y > floored.y + 0.98) return false;
+      if (hangingEntity) {
+        if (face[0] === 1 && eyePosNow.x < floored.x + 0.02) return false;
+        if (face[0] === -1 && eyePosNow.x > floored.x + 0.98) return false;
+        if (face[2] === 1 && eyePosNow.z < floored.z + 0.02) return false;
+        if (face[2] === -1 && eyePosNow.z > floored.z + 0.98) return false;
+      }
       return true;
     };
     const pickFace = (requireVisible: boolean, requireFullCube: boolean) =>
@@ -300,12 +314,14 @@ export async function placeBlockAtPositionDetailed(
   const targetCenter = floored.offset(0.5, 0.5, 0.5);
   const distanceToCenter = botPosition.distanceTo(targetCenter);
   const overlapsSelf =
+    !hangingEntity &&
     Math.abs(botPosition.x - targetCenter.x) < 0.85 &&
     Math.abs(botPosition.z - targetCenter.z) < 0.85 &&
     botPosition.y >= floored.y - 1.8 &&
     botPosition.y <= floored.y + 1.0;
 
   const underfoot =
+    !placeableEntity &&
     botPosition.floored().equals(floored) &&
     placementFace.y === 1 &&
     !upgradingDoubleSlab &&
@@ -371,10 +387,16 @@ export async function placeBlockAtPositionDetailed(
   // Refresh selected placement face using post-approach live eye height so Paper 1.21.4 never
   // rejects a back-face click after climbing stairs or stepping aside.
   if (!underfoot && !upgradingDoubleSlab) {
-    const liveEyeY = bot.entity.position.y + 1.62;
+    const liveEyePos = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
     const isVisibleNow = (face: readonly [number, number, number]): boolean => {
-      if (face[1] === 1 && liveEyeY < floored.y + 0.02) return false;
-      if (face[1] === -1 && liveEyeY > floored.y + 0.98) return false;
+      if (face[1] === 1 && liveEyePos.y < floored.y + 0.02) return false;
+      if (face[1] === -1 && liveEyePos.y > floored.y + 0.98) return false;
+      if (hangingEntity) {
+        if (face[0] === 1 && liveEyePos.x < floored.x + 0.02) return false;
+        if (face[0] === -1 && liveEyePos.x > floored.x + 0.98) return false;
+        if (face[2] === 1 && liveEyePos.z < floored.z + 0.02) return false;
+        if (face[2] === -1 && liveEyePos.z > floored.z + 0.98) return false;
+      }
       return true;
     };
     const pickNow = (requireVisible: boolean, requireFullCube: boolean) =>
@@ -475,6 +497,23 @@ export async function placeBlockAtPositionDetailed(
     }
   }
 
+  // Entity-placeable items (`item_frame`, `glow_item_frame`, `painting`, `armor_stand`) spawn a
+  // Minecraft entity rather than modifying the air block at `floored`.
+  if (placeableEntity) {
+    return placeEntityItemAtPosition({
+      bot,
+      itemName,
+      floored,
+      targetCenter,
+      referenceBlock,
+      placementFace,
+      requiresSneak,
+      isCancelled,
+      onSubmitted,
+      markProgress,
+    });
+  }
+
   // Fire `onSubmitted` outside the swallowed catch so callback bugs are never silently masked.
   onSubmitted?.();
   try {
@@ -530,46 +569,6 @@ export async function placeBlockAtPosition(
     expectedBlockName,
   );
   return res.ok;
-}
-
-/** Choose the site before sending any interaction. */
-export function findNearbyPlacement(bot: Bot, itemName: string, facing?: string): Vec3 | null {
-  const here = bot.entity.position.floored();
-  for (let radius = 1; radius <= 4; radius++) {
-    for (let x = -radius; x <= radius; x++) {
-      for (let z = -radius; z <= radius; z++) {
-        if (Math.max(Math.abs(x), Math.abs(z)) !== radius) continue;
-        for (const y of [0, 1, -1]) {
-          const site = here.offset(x, y, z);
-          if (!clearSite(bot, site)) continue;
-          if (itemName.endsWith("_bed") && !bedDirection(bot, site, facing)) continue;
-          const above = bot.blockAt(site.offset(0, 1, 0));
-          if (itemName.endsWith("_door") && (!above || !isReplaceableForPlacement(above.name))) {
-            continue;
-          }
-          return site;
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function clearSite(bot: Bot, site: Vec3) {
-  const support = bot.blockAt(site.offset(0, -1, 0));
-  const atSite = bot.blockAt(site);
-  return (
-    !site.equals(bot.entity.position.floored()) &&
-    Boolean(atSite && isReplaceableForPlacement(atSite.name)) &&
-    support?.boundingBox === "block" &&
-    support.name !== "farmland"
-  );
-}
-
-function bedDirection(bot: Bot, foot: Vec3, facing?: string) {
-  return HORIZONTAL_DIRECTIONS.find(
-    (d) => (facing === undefined || facing === d.name) && clearSite(bot, foot.offset(d.dx, 0, d.dz)),
-  );
 }
 
 export async function digBlockWithTimeout(

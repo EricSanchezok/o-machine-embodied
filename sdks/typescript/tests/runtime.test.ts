@@ -928,3 +928,32 @@ it("serializes mutating invoke_tool admission behind queued soft_pause without b
   );
   expect(afterPauseRes?.["is_error"]).toBe(false);
 });
+
+it("BodyEvent alert supports optional cooldown_secs override", async () => {
+  const { BodyEventSchema, toEventWire } = await import("../src/contract.js");
+  const wire = toEventWire({
+    event_kind: "alert",
+    code: "interactive_turn",
+    urgency: "high",
+    halt_cerebellum: false,
+    cooldown_secs: 1,
+    summary: "It's your turn.",
+  });
+  expect(wire["cooldown_secs"]).toBe(1);
+  const withoutOverride = toEventWire({
+    event_kind: "alert",
+    code: "low_health_danger",
+    urgency: "high",
+    halt_cerebellum: false,
+    summary: "Low HP",
+  });
+  expect("cooldown_secs" in withoutOverride).toBe(false);
+  expect(() =>
+    BodyEventSchema.parse({
+      event_kind: "alert",
+      code: "bad",
+      cooldown_secs: -1,
+      summary: "neg",
+    }),
+  ).toThrow();
+});

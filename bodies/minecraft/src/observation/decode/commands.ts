@@ -39,6 +39,7 @@ export type SystemMessageKind =
   | "respawn_set"
   | "auth_or_blocked"
   | "action_request"
+  | "turn_or_match_event"
   | "generic_system";
 
 export interface ClassifiedSystemMessage {
@@ -57,6 +58,28 @@ const AUTH_OR_BLOCKED_PATTERN =
   /must be authenticated|in order to chat|please,?\s*(?:register|login)|\/register\s*<|\/login\s*<|you do not have permission|don't have permission|no permission|not allowed to|can'?t use that command|cannot use that command|unknown or incomplete command|没有权限|无权(?:使用|执行)|请先(?:登录|注册)/i;
 const ACTION_REQUEST_PATTERN =
   /has requested (?:to |that you )|requested to teleport|invited you to|wants to trade|type\s+\/[a-z0-9_]+.*to accept|click.*to accept|请求传送|邀请你|输入\s*\/\S+.*(?:接受|同意)/i;
+const GENERIC_SELF_TURN_PATTERN =
+  /\byour\s+(?:turn|move)\b|\bit'?s\s+your\s+turn\b|轮到你|你的回合|请落子|该你了/i;
+const MATCH_LIFECYCLE_PATTERN =
+  /\b(?:the\s+)?(?:game|match|round|race|duel)\s+(?:has\s+)?(?:started|begun|ended|finished|over|cancelled|canceled|tied)\b|\b(?:checkmate|stalemate|in\s+check|won\s+the\s+(?:game|match|round|race|duel)|is\s+the\s+winner|winner\s*:|resigned|surrendered|forfeited|time'?s\s+up|promote(?:d)?\s+(?:your\s+)?pawn|choose\s+(?:a\s+)?promotion|ended\s+in\s+a\s+draw|it'?s\s+a\s+draw)\b|(?:对局|比赛|棋局|回合)(?:开始|结束|和棋|认输|超时|获胜)|将军|将死|升变/i;
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isTurnOrMatchEvent(cleanedText: string, botUsername?: string): boolean {
+  if (GENERIC_SELF_TURN_PATTERN.test(cleanedText) || MATCH_LIFECYCLE_PATTERN.test(cleanedText)) {
+    return true;
+  }
+  const name = botUsername?.trim();
+  if (!name) return false;
+  const escaped = escapeRegExp(name);
+  const namedTurnPattern = new RegExp(
+    `(?:it'?s\\s+${escaped}(?:'s)?\\s+turn|\\b${escaped}(?:'s)?\\s+turn\\b|轮到\\s*${escaped}|${escaped}\\s*的回合)`,
+    "i",
+  );
+  return namedTurnPattern.test(cleanedText);
+}
 
 function getCommandNodeType(node: RawCommandNode | undefined): number {
   if (!node?.flags) return -1;
@@ -157,6 +180,9 @@ export function classifySystemMessage(
   }
   if (ACTION_REQUEST_PATTERN.test(cleanedText)) {
     return { kind: "action_request", text: cleanedText };
+  }
+  if (isTurnOrMatchEvent(cleanedText, botUsername)) {
+    return { kind: "turn_or_match_event", text: cleanedText };
   }
   return { kind: "generic_system", text: cleanedText };
 }

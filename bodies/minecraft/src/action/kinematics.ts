@@ -276,9 +276,63 @@ export async function aimAnglesImmediate(
 /** Programmatic-precision 1-tick world aim toward `targetPos`. */
 export async function aimImmediate(bot: Bot, targetPos: Vec3): Promise<void> {
   if (!bot.entity || typeof bot.look !== "function") return;
-  const eyePos = bot.entity.position.offset(0, 1.62, 0);
+  const eyeHeight = getLiveEyeHeight(bot);
+  const eyePos = bot.entity.position.offset(0, eyeHeight, 0);
   const { yaw, pitch } = lookAnglesToward(eyePos, targetPos);
   await aimAnglesImmediate(bot, yaw, pitch);
+}
+
+/** Returns the bot's live eye height (`1.27` crouching, `1.62` standing, or live Mineflayer `eyeHeight`). */
+export function getLiveEyeHeight(bot: Bot): number {
+  const raw = (bot.entity as (Bot["entity"] & { eyeHeight?: number }) | undefined)?.eyeHeight;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0.2 && raw < 2.5) {
+    return raw;
+  }
+  return bot.controlState?.sneak ? 1.27 : 1.62;
+}
+
+/**
+ * Deterministic 2-tick server-raycast look flush exceeding Paper/Spigot's `10.0°` `PlayerMoveEvent`
+ * throttle (`|Δyaw| + |Δpitch| > 10°`).
+ *
+ * Step 1 rotates to `targetYaw ± 0.24 rad` (`±13.75°`, choosing the side farthest from current yaw)
+ * and waits one physics tick so Paper fires `PlayerMoveEvent` and updates `lastYaw`.
+ * Step 2 rotates `0.24 rad` (`13.75° > 10°`) to exact `(targetYaw, targetPitch)` and waits one
+ * physics tick + 60ms so Paper fires `PlayerMoveEvent` at the exact final ray vector (`0.00°`
+ * residual error) strictly before the subsequent click packet arrives — even when retrying the
+ * identical target coordinate twice in a row.
+ */
+export async function flushLookForServerRaycast(
+  bot: Bot,
+  targetPos: Vec3,
+  isCancelled: () => boolean = () => false,
+): Promise<{ yaw: number; pitch: number; eyePos: Vec3 }> {
+  const eyePos = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+  const { yaw: targetYaw, pitch: targetPitch } = lookAnglesToward(eyePos, targetPos);
+  if (!bot.entity || typeof bot.look !== "function" || isCancelled()) {
+    return { yaw: targetYaw, pitch: targetPitch, eyePos };
+  }
+  const currentYaw = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : 0;
+  // 0.24 rad = 13.75°, safely above Paper's 10.0° PlayerMoveEvent threshold on both hops.
+  const FLUSH_OFFSET_RAD = 0.24;
+  const plusYaw = normalizeAngle(targetYaw + FLUSH_OFFSET_RAD);
+  const minusYaw = normalizeAngle(targetYaw - FLUSH_OFFSET_RAD);
+  const preYaw =
+    Math.abs(normalizeAngle(plusYaw - currentYaw)) >=
+    Math.abs(normalizeAngle(minusYaw - currentYaw))
+      ? plusYaw
+      : minusYaw;
+
+  await aimAnglesImmediate(bot, preYaw, targetPitch);
+  if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
+  await waitOnePhysicsTick(bot);
+  if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
+  await aimAnglesImmediate(bot, targetYaw, targetPitch);
+  if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
+  await waitOnePhysicsTick(bot);
+  if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
+  await delay(60);
+  return { yaw: targetYaw, pitch: targetPitch, eyePos };
 }
 
 /** Waits for a single Minecraft physics tick (with 90ms fallback when running against mock bots). */

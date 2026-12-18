@@ -783,23 +783,41 @@ def _patch_minechess(plugins_dir: Path) -> str:
     if not cfg.exists():
         return "MineChess: config.yml not generated yet (skipped)"
     text = cfg.read_text(encoding="utf-8")
+    updated = text
+    changes: list[str] = []
+
     wanted = ('"/om-bubble"', '"/msg"')
     missing = [
         cmd
         for cmd in wanted
         if not re.search(
-            rf"^\s*-\s*['\"]?{re.escape(cmd.strip('"'))}['\"]?\s*$", text, re.MULTILINE
+            rf"^\s*-\s*['\"]?{re.escape(cmd.strip('"'))}['\"]?\s*$",
+            updated,
+            re.MULTILINE,
         )
     ]
-    if not missing:
-        return "MineChess: commands_whitelist already allows /om-bubble and /msg"
-    anchor = re.search(r"^(commands_whitelist:\s*\n)", text, re.MULTILINE)
-    if not anchor:
-        return "MineChess: commands_whitelist section not found (skipped)"
-    insert = "".join(f"  - {cmd}\n" for cmd in missing)
-    updated = text[: anchor.end()] + insert + text[anchor.end() :]
+    if missing:
+        anchor = re.search(r"^(commands_whitelist:\s*\n)", updated, re.MULTILINE)
+        if anchor:
+            insert = "".join(f"  - {cmd}\n" for cmd in missing)
+            updated = updated[: anchor.end()] + insert + updated[anchor.end() :]
+            changes.append(f"commands_whitelist += {', '.join(missing)}")
+
+    # Bump default 15-block piece selection reach to 35 so elevated diagonal viewing across
+    # a 24x24 board never clips far-rank squares for players or companions.
+    m_dist = re.search(r"^(\s*select_piece_max_distance:\s*)(\d+)(\s*)$", updated, re.MULTILINE)
+    if m_dist and int(m_dist.group(2)) < 35:
+        updated = (
+            updated[: m_dist.start()]
+            + f"{m_dist.group(1)}35{m_dist.group(3)}"
+            + updated[m_dist.end() :]
+        )
+        changes.append("select_piece_max_distance=35")
+
+    if not changes:
+        return "MineChess: already tuned (commands_whitelist allows /om-bubble+/msg, select_piece_max_distance>=35)"
     _write_changed(cfg, updated)
-    return f"MineChess: added {', '.join(missing)} to commands_whitelist"
+    return f"MineChess: tuned {'; '.join(changes)}"
 
 
 def _patch_emotecraft(data_dir: Path) -> str:

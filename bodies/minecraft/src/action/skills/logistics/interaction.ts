@@ -22,6 +22,9 @@ import {
   isSignBlock,
 } from "../../../knowledge/blocks.js";
 import { isVehicleOrMount } from "../../../knowledge/entities.js";
+import { isHangingEntityItem } from "../../../knowledge/placement.js";
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { decodeEntityDisplayedItem } from "../../../observation/decode/entities.js";
 import {
   collectRecentServerFeedback,
   formatServerFeedbackSuffix,
@@ -31,14 +34,24 @@ import { firstObstruction } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import {
+  directionToFaceName,
   forceReleaseSneak,
   getBlockInteractionRange,
   getBlockProperties,
+  getBlockShapes,
+  getEntityInteractionRange,
   getRawClient,
+  writeBlockPlacePacket,
+  writeUseEntityPacket,
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
-import { smoothLookAt, waitOnePhysicsTick } from "../../kinematics.js";
+import {
+  aimImmediate,
+  flushLookForServerRaycast,
+  getLiveEyeHeight,
+  waitOnePhysicsTick,
+} from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { mountVehicle } from "../mobility/vehicles.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
@@ -48,6 +61,161 @@ import { transferContainerItems } from "./containers.js";
 import { emptyHandsSafe, resolveCarriedItem } from "./inventory_ops.js";
 
 const { goals } = pathfinderPkg;
+
+/**
+ * Returns the true geometric aim center for an entity.
+ * Hanging entities (`item_frame`, `glow_item_frame`, `painting`) store center coordinates in
+ * `entity.position`, whereas standing mobs/vehicles store feet coordinates.
+ */
+export function getEntityAimPoint(entity: {
+  name?: string;
+  position: Vec3;
+  height?: number;
+}): Vec3 {
+  if (entity.name && isHangingEntityItem(entity.name)) {
+    return entity.position.clone();
+  }
+  const halfHeight = Math.min(1.6, Math.max(0.4, (entity.height ?? 1.0) * 0.5));
+  return entity.position.offset(0, halfHeight, 0);
+}
+
+export interface RayBlockFaceHit {
+  /** Minecraft protocol face direction (`0=-Y, 1=+Y, 2=-Z, 3=+Z, 4=-X, 5=+X`). */
+  direction: number;
+  faceName: "down" | "up" | "north" | "south" | "west" | "east";
+  /** Normalized cursor coordinates `[0..1]` on the struck block. */
+  cursor: { x: number; y: number; z: number };
+}
+
+/**
+ * Exact slab-method ray-AABB intersection against a block's world bounding box(es), returning the
+ * struck protocol face direction and normalized `[0..1]` cursor coordinates.
+ */
+export function intersectRayBlockFace(
+  eyePos: Vec3,
+  rayDir: Vec3,
+  block: { position: Vec3; shapes?: number[][] },
+): RayBlockFaceHit {
+  const bx = block.position.x;
+  const by = block.position.y;
+  const bz = block.position.z;
+  const rawShapes = getBlockShapes(block);
+  const boxes: number[][] =
+    rawShapes && rawShapes.length > 0 ? rawShapes : [[0, 0, 0, 1, 1, 1]];
+
+  const dx = rayDir.x;
+  const dy = rayDir.y;
+  const dz = rayDir.z;
+  let bestT = Number.POSITIVE_INFINITY;
+  let bestDir = -1;
+
+  for (const box of boxes) {
+    if (box.length < 6) continue;
+    const minX = bx + box[0]!;
+    const minY = by + box[1]!;
+    const minZ = bz + box[2]!;
+    const maxX = bx + box[3]!;
+    const maxY = by + box[4]!;
+    const maxZ = bz + box[5]!;
+
+    let tMin = 0;
+    let tMax = Number.POSITIVE_INFINITY;
+    let hitDir = -1;
+
+    const testAxis = (
+      origin: number,
+      dir: number,
+      lo: number,
+      hi: number,
+      loDir: number,
+      hiDir: number,
+    ): boolean => {
+      if (Math.abs(dir) < 1e-9) {
+        return origin >= lo && origin <= hi;
+      }
+      let t1 = (lo - origin) / dir;
+      let t2 = (hi - origin) / dir;
+      let enterDir = loDir;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        enterDir = hiDir;
+      }
+      if (t1 > tMin) {
+        tMin = t1;
+        hitDir = enterDir;
+      }
+      if (t2 < tMax) tMax = t2;
+      return tMin <= tMax;
+    };
+
+    if (
+      testAxis(eyePos.x, dx, minX, maxX, 4, 5) &&
+      testAxis(eyePos.y, dy, minY, maxY, 0, 1) &&
+      testAxis(eyePos.z, dz, minZ, maxZ, 2, 3) &&
+      tMax >= 0 &&
+      tMin < bestT
+    ) {
+      bestT = tMin;
+      bestDir = hitDir;
+    }
+  }
+
+  if (bestDir >= 0 && Number.isFinite(bestT)) {
+    const hitPoint = eyePos.plus(rayDir.scaled(bestT));
+    return {
+      direction: bestDir,
+      faceName: directionToFaceName(bestDir),
+      cursor: {
+        x: Math.max(0, Math.min(1, hitPoint.x - bx)),
+        y: Math.max(0, Math.min(1, hitPoint.y - by)),
+        z: Math.max(0, Math.min(1, hitPoint.z - bz)),
+      },
+    };
+  }
+
+  // Fallback when ray originates inside the block or grazes a corner: choose dominant eye-offset face.
+  const fromCenter = eyePos.minus(block.position.offset(0.5, 0.5, 0.5));
+  const ax = Math.abs(fromCenter.x);
+  const ay = Math.abs(fromCenter.y);
+  const az = Math.abs(fromCenter.z);
+  const direction =
+    ay >= ax && ay >= az
+      ? fromCenter.y >= 0
+        ? 1
+        : 0
+      : az >= ax
+        ? fromCenter.z >= 0
+          ? 3
+          : 2
+        : fromCenter.x >= 0
+          ? 5
+          : 4;
+  return {
+    direction,
+    faceName: directionToFaceName(direction),
+    cursor: {
+      x: direction === 4 ? 0 : direction === 5 ? 1 : 0.5,
+      y: direction === 0 ? 0 : direction === 1 ? 1 : 0.5,
+      z: direction === 2 ? 0 : direction === 3 ? 1 : 0.5,
+    },
+  };
+}
+
+function summarizeDisplayedFrameItem(bot: Bot, entity: unknown, store?: ObservationStore) {
+  const decoded = decodeEntityDisplayedItem(
+    entity,
+    getMinecraftRegistry(bot),
+    store?.getServerItemRegistries(),
+  );
+  if (!decoded) return null;
+  return {
+    name: decoded.name,
+    ...(decoded.custom_name ? { display_name: decoded.custom_name } : {}),
+    count: decoded.count,
+  };
+}
 
 async function prepareInteractionHands(
   bot: Bot,
@@ -115,10 +283,16 @@ export async function interactWithWorldTarget(
   // 0. Universal stationary remote raycast click (`raycast_right` | `raycast_left`).
   if (rawMode === "raycast_right" || rawMode === "raycast_left") {
     const targetEntity = options.entityId !== undefined ? bot.entities[options.entityId] : undefined;
+    if (options.entityId !== undefined && !targetEntity) {
+      return {
+        ok: false,
+        summary: `Entity id=${options.entityId} is no longer present.`,
+      };
+    }
     const aimVec = options.pos
       ? new Vec3(options.pos.x + 0.5, options.pos.y + 0.5, options.pos.z + 0.5)
       : targetEntity?.position
-        ? targetEntity.position.offset(0, (targetEntity.height ?? 1.0) * 0.5, 0)
+        ? getEntityAimPoint(targetEntity)
         : null;
     if (!aimVec) {
       return {
@@ -133,11 +307,85 @@ export async function interactWithWorldTarget(
     });
     if (handErr) return handErr;
 
-    await smoothLookAt(bot, aimVec, { speed: "purposeful", isCancelled });
-    // Flush orientation across two server ticks so Bukkit/Paper `PlayerMoveEvent` updates
-    // plugin raycast caches (e.g. elevated board-game cameras) before the click arrives.
-    await waitOnePhysicsTick(bot);
-    await delay(65);
+    const liveEyePos = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const entityReach = getEntityInteractionRange(bot);
+    // 0a. Direct stationary entity raycast (`entity_id` provided without `pos`): verify real entity
+    //     reach and emit `use_entity` directly instead of clicking the wall block behind the entity.
+    if (targetEntity && !options.pos) {
+      const entityDist = liveEyePos.distanceTo(aimVec);
+      if (entityDist > entityReach + 0.5) {
+        return {
+          ok: false,
+          summary: `Entity ${targetEntity.name ?? "target"} (id=${targetEntity.id}) is ${entityDist.toFixed(1)}m away (entity_interaction_range=${entityReach.toFixed(1)}m); move closer before clicking it.`,
+          data: {
+            mode: rawMode,
+            entity_id: targetEntity.id,
+            target: targetEntity.name,
+            distance_m: Number(entityDist.toFixed(2)),
+            entity_reach_m: Number(entityReach.toFixed(2)),
+          },
+        };
+      }
+      await flushLookForServerRaycast(bot, aimVec, isCancelled);
+      if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
+
+      const startedAtMs = Date.now();
+      const prevActionBar = store?.getLastActionBar()?.text ?? null;
+      const usesInteractAt =
+        targetEntity.name === "armor_stand" || targetEntity.name === "interaction";
+      options.onSubmitted?.();
+      const runEntityClick = async () => {
+        const mouse: 0 | 1 | 2 = rawMode === "raycast_left" ? 1 : usesInteractAt ? 2 : 0;
+        const wrote = writeUseEntityPacket(bot, targetEntity.id, {
+          mouse,
+          sneaking: Boolean(options.sneak),
+          hand: 0,
+        });
+        if (!wrote) {
+          if (rawMode === "raycast_left" && typeof bot.attack === "function") {
+            bot.attack(targetEntity);
+          } else {
+            await bot.activateEntity(targetEntity);
+          }
+        }
+        await delay(220);
+      };
+      if (options.sneak) {
+        try {
+          bot.setControlState("sneak", true);
+          await waitOnePhysicsTick(bot);
+          await runEntityClick();
+        } finally {
+          forceReleaseSneak(bot);
+        }
+      } else {
+        await runEntityClick();
+      }
+      if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
+      options.markProgress?.();
+      if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
+      const openWindow = summarizeOpenWindow(bot, { store });
+      const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+      const freshEntity = bot.entities[targetEntity.id] ?? targetEntity;
+      const displayedItem = summarizeDisplayedFrameItem(bot, freshEntity, store);
+      return {
+        ok: true,
+        summary: `Sent ${rawMode} on ${targetEntity.name ?? "entity"} (id=${targetEntity.id})${displayedItem ? ` [displaying ${displayedItem.display_name ?? displayedItem.name}]` : ""}.${formatServerFeedbackSuffix(feedback)}`,
+        data: {
+          mode: rawMode,
+          entity_id: targetEntity.id,
+          target: targetEntity.name,
+          entity_reach_m: Number(entityReach.toFixed(2)),
+          ...(displayedItem ? { displayed_item: displayedItem } : {}),
+          ...(openWindow ? { open_window: openWindow } : {}),
+          ...feedback,
+        },
+      };
+    }
+
+    // 0b. Block/remote raycast (`pos` provided): perform deterministic 2-tick >10° look flush so
+    //     Paper/Spigot ALWAYS fires `PlayerMoveEvent` at the exact final look vector before click.
+    const { eyePos } = await flushLookForServerRaycast(bot, aimVec, isCancelled);
     if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
 
     const startedAtMs = Date.now();
@@ -145,18 +393,16 @@ export async function interactWithWorldTarget(
     const blockPos = options.pos
       ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
       : null;
-    const eyePos = bot.entity.position.offset(0, 1.62, 0);
     // Align 1:1 with Paper 1.21.4 `ServerGamePacketListenerImpl.handleAnimate()` / `player.pick()`:
     // read the live server-authoritative `player.block_interaction_range` (default 4.5, up to 12+
-    // with server/plugin attributes) and raycast along the actual look vector so blocks in
-    // `(4.5m, blockReach]` always emit `block_dig` / `activateBlock` instead of air-only swings
-    // that Paper silently drops when the server ray hits a block within `blockInteractionRange`.
+    // with server/plugin attributes) and raycast along the actual look vector.
     const blockReach = getBlockInteractionRange(bot);
     const rayDelta = aimVec.minus(eyePos);
     const rayDist = rayDelta.norm();
+    const rayDir = rayDist > 1e-6 ? rayDelta.scaled(1 / rayDist) : new Vec3(0, -1, 0);
     let hitBlock: ReturnType<Bot["blockAt"]> = null;
     if (rayDist > 1e-4) {
-      const rayEnd = eyePos.plus(rayDelta.scaled(blockReach / rayDist));
+      const rayEnd = eyePos.plus(rayDir.scaled(blockReach));
       const obstruction = firstObstruction(bot, eyePos, rayEnd, false);
       if (obstruction.collision_blocked === true && obstruction.first_collision) {
         const struck = bot.blockAt(obstruction.first_collision.pos);
@@ -171,21 +417,34 @@ export async function interactWithWorldTarget(
         hitBlock = direct;
       }
     }
-    const computeHitFace = (targetBlockPos: Vec3): number => {
-      const fromCenter = eyePos.minus(targetBlockPos.offset(0.5, 0.5, 0.5));
-      const ax = Math.abs(fromCenter.x);
-      const ay = Math.abs(fromCenter.y);
-      const az = Math.abs(fromCenter.z);
-      if (ay >= ax && ay >= az) return fromCenter.y >= 0 ? 1 : 0;
-      if (az >= ax) return fromCenter.z >= 0 ? 3 : 2;
-      return fromCenter.x >= 0 ? 5 : 4;
-    };
+    const faceHit = hitBlock ? intersectRayBlockFace(eyePos, rayDir, hitBlock) : null;
+    const heldBeforeName = bot.heldItem?.name ?? null;
+    const trackSpawnedHanging =
+      rawMode === "raycast_right" &&
+      Boolean(heldBeforeName && isHangingEntityItem(heldBeforeName));
+    const existingEntityIds = trackSpawnedHanging
+      ? new Set(
+          Object.values(bot.entities ?? {})
+            .filter((e): e is NonNullable<typeof e> => Boolean(e))
+            .map((e) => e.id),
+        )
+      : null;
 
     options.onSubmitted?.();
     const runClick = async () => {
       if (rawMode === "raycast_right") {
-        if (hitBlock && !isAirBlock(hitBlock.name)) {
-          await bot.activateBlock(hitBlock);
+        if (hitBlock && !isAirBlock(hitBlock.name) && faceHit) {
+          // Emit exact hit-face Java 1.21.4 `block_place` directly without `bot.activateBlock`
+          // resetting direction to top (+Y) or overwriting the flushed look vector.
+          const wrote = writeBlockPlacePacket(
+            bot,
+            hitBlock.position,
+            faceHit.direction,
+            faceHit.cursor,
+          );
+          if (!wrote) {
+            await bot.activateBlock(hitBlock);
+          }
         } else {
           bot.activateItem();
           try {
@@ -200,11 +459,20 @@ export async function interactWithWorldTarget(
         }
       } else {
         const client = getRawClient(bot);
-        if (hitBlock && !isAirBlock(hitBlock.name) && client?.write) {
-          const face = computeHitFace(hitBlock.position);
-          client.write("block_dig", { status: 0, location: hitBlock.position, face, sequence: 0 });
+        if (hitBlock && !isAirBlock(hitBlock.name) && faceHit && client?.write) {
+          client.write("block_dig", {
+            status: 0,
+            location: hitBlock.position,
+            face: faceHit.direction,
+            sequence: 0,
+          });
           if (typeof bot.swingArm === "function") bot.swingArm("right");
-          client.write("block_dig", { status: 1, location: hitBlock.position, face, sequence: 0 });
+          client.write("block_dig", {
+            status: 1,
+            location: hitBlock.position,
+            face: faceHit.direction,
+            sequence: 0,
+          });
         } else if (typeof bot.swingArm === "function") {
           bot.swingArm("right");
         }
@@ -214,7 +482,7 @@ export async function interactWithWorldTarget(
     if (options.sneak) {
       try {
         bot.setControlState("sneak", true);
-        await delay(60);
+        await waitOnePhysicsTick(bot);
         await runClick();
       } finally {
         forceReleaseSneak(bot);
@@ -227,19 +495,42 @@ export async function interactWithWorldTarget(
     if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
     const openWindow = summarizeOpenWindow(bot, { store });
     const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+    const spawnedHanging =
+      existingEntityIds && hitBlock
+        ? Object.values(bot.entities ?? {})
+            .filter(
+              (e): e is NonNullable<typeof e> =>
+                Boolean(e?.position) &&
+                !existingEntityIds.has(e.id) &&
+                e.name === heldBeforeName &&
+                e.position.distanceTo(hitBlock.position.offset(0.5, 0.5, 0.5)) <= 3.5,
+            )
+            .sort(
+              (a, b) =>
+                a.position.distanceTo(hitBlock.position.offset(0.5, 0.5, 0.5)) -
+                b.position.distanceTo(hitBlock.position.offset(0.5, 0.5, 0.5)),
+            )[0] ?? null
+        : null;
     return {
       ok: true,
-      summary: `Sent ${rawMode} toward (${Number(aimVec.x.toFixed(1))}, ${Number(aimVec.y.toFixed(1))}, ${Number(aimVec.z.toFixed(1))}).${formatServerFeedbackSuffix(feedback)}`,
+      summary: `Sent ${rawMode} toward (${Number(aimVec.x.toFixed(1))}, ${Number(aimVec.y.toFixed(1))}, ${Number(aimVec.z.toFixed(1))})${faceHit ? ` [face=${faceHit.faceName}]` : ""}${spawnedHanging ? ` (placed ${spawnedHanging.name} entity_id=${spawnedHanging.id})` : ""}.${formatServerFeedbackSuffix(feedback)}`,
       data: {
         mode: rawMode,
         target_pos: { x: aimVec.x, y: aimVec.y, z: aimVec.z },
         block_reach_m: Number(blockReach.toFixed(2)),
-        ...(hitBlock
+        ...(hitBlock && faceHit
           ? {
               hit_block: {
                 name: hitBlock.name,
                 pos: { x: hitBlock.position.x, y: hitBlock.position.y, z: hitBlock.position.z },
+                face: faceHit.faceName,
               },
+            }
+          : {}),
+        ...(spawnedHanging
+          ? {
+              placed_entity_id: spawnedHanging.id,
+              entity_type: spawnedHanging.name,
             }
           : {}),
         ...(openWindow ? { open_window: openWindow } : {}),
@@ -279,19 +570,40 @@ export async function interactWithWorldTarget(
       !matchingBlock ||
       entityMatch.position.distanceTo(origin) <= matchingBlock.position.distanceTo(origin)
     ) {
-      if (entityMatch.position.distanceTo(origin) > 3.0) {
+      const entityReach = getEntityInteractionRange(bot);
+      const approachLimit = Math.max(1.8, Math.min(entityReach - 0.35, 2.7));
+      const aimCenter = getEntityAimPoint(entityMatch);
+      const initialEyeDist = bot.entity.position
+        .offset(0, getLiveEyeHeight(bot), 0)
+        .distanceTo(aimCenter);
+      if (initialEyeDist > approachLimit) {
         await navigateToGoal(
           bot,
           new goals.GoalNear(
             entityMatch.position.x,
             entityMatch.position.y,
             entityMatch.position.z,
-            2.4,
+            Math.max(1.5, approachLimit - 0.4),
           ),
           { timeoutMs: 8_000, isCancelled },
         );
       }
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
+      const postApproachDist = bot.entity.position
+        .offset(0, getLiveEyeHeight(bot), 0)
+        .distanceTo(getEntityAimPoint(entityMatch));
+      if (postApproachDist > entityReach + 0.5) {
+        return {
+          ok: false,
+          summary: `Could not get within entity_interaction_range (${entityReach.toFixed(1)}m) of ${entityMatch.name} (id=${entityMatch.id}; ${postApproachDist.toFixed(1)}m away).`,
+          data: {
+            entity_id: entityMatch.id,
+            target: entityMatch.name,
+            distance_m: Number(postApproachDist.toFixed(2)),
+            entity_reach_m: Number(entityReach.toFixed(2)),
+          },
+        };
+      }
       const handErr = await prepareInteractionHands(bot, store, {
         item: options.item,
         slot: options.slot,
@@ -307,59 +619,53 @@ export async function interactWithWorldTarget(
           markProgress: options.markProgress,
         });
       }
+      await aimImmediate(bot, getEntityAimPoint(entityMatch));
+      await waitOnePhysicsTick(bot);
+      if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
+
       const startedAtMs = Date.now();
       const prevActionBar = store?.getLastActionBar()?.text ?? null;
       const usesInteractAt =
         entityMatch.name === "armor_stand" || entityMatch.name === "interaction";
       options.onSubmitted?.();
+      const sendEntityInteract = async () => {
+        const wrote = writeUseEntityPacket(bot, entityMatch.id, {
+          mouse: usesInteractAt ? 2 : 0,
+          sneaking: Boolean(options.sneak),
+          hand: 0,
+        });
+        if (!wrote) {
+          await bot.activateEntity(entityMatch);
+        }
+        await delay(220);
+      };
       if (options.sneak) {
         try {
           bot.setControlState("sneak", true);
-          await delay(60);
-          const client = getRawClient(bot);
-          if (client?.write) {
-            if (usesInteractAt) {
-              client.write("use_entity", {
-                target: entityMatch.id,
-                mouse: 2,
-                x: 0,
-                y: 1.0,
-                z: 0,
-                hand: 0,
-                sneaking: true,
-              });
-            } else {
-              client.write("use_entity", {
-                target: entityMatch.id,
-                mouse: 0,
-                hand: 0,
-                sneaking: true,
-              });
-            }
-          } else {
-            await bot.activateEntity(entityMatch);
-          }
-          await delay(220);
+          await waitOnePhysicsTick(bot);
+          await sendEntityInteract();
         } finally {
           forceReleaseSneak(bot);
         }
       } else {
-        await bot.activateEntity(entityMatch);
-        await delay(220);
+        await sendEntityInteract();
       }
       if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
       options.markProgress?.();
       if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
       const openWindow = summarizeOpenWindow(bot, { store });
       const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+      const freshEntity = bot.entities[entityMatch.id] ?? entityMatch;
+      const displayedItem = summarizeDisplayedFrameItem(bot, freshEntity, store);
       return {
         ok: true,
         summary: openWindow
           ? `Interacted with ${entityMatch.name} and opened '${openWindow.title}'.${formatServerFeedbackSuffix(feedback)}`
-          : `Interacted with ${entityMatch.name} (id=${entityMatch.id}).${formatServerFeedbackSuffix(feedback)}`,
+          : `Interacted with ${entityMatch.name} (id=${entityMatch.id})${displayedItem ? ` [displaying ${displayedItem.display_name ?? displayedItem.name}]` : ""}.${formatServerFeedbackSuffix(feedback)}`,
         data: {
           entity_id: entityMatch.id,
           target: entityMatch.name,
+          ...(displayedItem ? { displayed_item: displayedItem } : {}),
           ...(openWindow ? { open_window: openWindow } : {}),
           ...feedback,
         },

@@ -271,7 +271,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           slot: {
             type: ["string", "integer"],
             description:
-              "For equip: destination ('hand'|'off-hand'|'both'|'head'|'torso'|'legs'|'feet') or an integer player inventory slot (9..45) to equip into hand. For interact/use: optional integer inventory slot (9..45) to hold exact custom/duplicate items. For window: integer container slot index.",
+              "For equip: destination ('hand'|'off-hand'|'both'|'head'|'torso'|'legs'|'feet') or an integer player inventory slot (9..45) to equip into hand. For interact/use/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For window: integer container slot index.",
           },
           fuel: {
             type: "string",

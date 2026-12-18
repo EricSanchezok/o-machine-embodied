@@ -385,7 +385,7 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
       expect(standPackets).toHaveLength(1);
       expect(standPackets[0]!.payload["mouse"]).toBe(2);
 
-      // chest_minecart is non-rideable and opens via activateEntity instead of mountVehicle.
+      // chest_minecart is non-rideable and interacts via direct use_entity (mouse=0) instead of mountVehicle.
       expect(isVehicleOrMount(ctx.bot, "chest_minecart")).toBe(false);
       const cartRes = await interactWithWorldTarget(ctx.bot, {
         entityId: 44,
@@ -395,7 +395,12 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
         isCancelled: () => false,
       });
       expect(cartRes.ok).toBe(true);
-      expect(ctx.activatedEntities.some((e) => e.id === 44)).toBe(true);
+      const cartPackets = ctx.writtenPackets.filter(
+        (p) => p.name === "use_entity" && p.payload["target"] === 44,
+      );
+      expect(cartPackets).toHaveLength(1);
+      expect(cartPackets[0]!.payload["mouse"]).toBe(0);
+      expect(cartPackets[0]!.payload["sneaking"]).toBe(false);
     } finally {
       ctx.cleanup();
     }

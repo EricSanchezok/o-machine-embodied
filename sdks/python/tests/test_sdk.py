@@ -569,6 +569,18 @@ def test_tool_blob_helpers_and_strict_event_urgency():
     with pytest.raises(ValidationError):
         BodyAlertEvent(code="x", urgency="low", summary="invalid")  # type: ignore[arg-type]
 
+    turn_alert = BodyAlertEvent(
+        code="interactive_turn",
+        urgency="high",
+        halt_cerebellum=False,
+        cooldown_secs=1,
+        summary="It's your turn.",
+    )
+    assert turn_alert.cooldown_secs == 1
+    assert turn_alert.model_dump(exclude_none=True)["cooldown_secs"] == 1
+    with pytest.raises(ValidationError):
+        BodyAlertEvent(code="x", cooldown_secs=-1, summary="neg")
+
     with pytest.raises(ValidationError):
         BodyEventAdapter.validate_python(
             {"event_kind": "dialogue", "batch_id": "b1", "lines": [], "pending": False}

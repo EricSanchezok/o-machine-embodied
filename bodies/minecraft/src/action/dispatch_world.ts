@@ -379,13 +379,26 @@ export async function dispatchWorldAndInventoryAction(
       context.onCue?.(
         `Placed ${itemName} at (${placedPosition.x},${placedPosition.y},${placedPosition.z})${signSummary}`,
       );
+      const placedEntity = placeOutcome.entity;
+      const entitySuffix = placedEntity
+        ? ` (entity_id=${placedEntity.id}, facing=${placedEntity.facing})`
+        : "";
       return {
         ok: true,
-        summary: `Placed ${itemName} at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z})${signSummary}.`,
+        summary: `Placed ${itemName}${entitySuffix} at (${placedPosition.x}, ${placedPosition.y}, ${placedPosition.z})${signSummary}.`,
         data: {
           item: itemName,
           pos: { x: placedPosition.x, y: placedPosition.y, z: placedPosition.z },
           remaining: countInventoryItem(bot, itemName),
+          ...(placedEntity
+            ? {
+                placed_entity_id: placedEntity.id,
+                entity_type: placedEntity.name,
+                entity_pos: placedEntity.pos,
+                facing: placedEntity.facing,
+                wall_pos: placedEntity.wall_pos,
+              }
+            : {}),
           ...(wantsSignWrite ? { sign_text: params.sign_text } : {}),
         },
       };
@@ -462,6 +475,7 @@ export async function dispatchWorldAndInventoryAction(
       return giveItemToPlayer(bot, {
         player: params.player,
         target: params.target,
+        slot: parseNumericInventorySlot(params.slot),
         count: params.count,
         store,
         isCancelled,
@@ -477,6 +491,7 @@ export async function dispatchWorldAndInventoryAction(
         markProgress,
         isCancelled,
         target: params.target,
+        slot: parseNumericInventorySlot(params.slot),
         count: params.count,
         store,
       });

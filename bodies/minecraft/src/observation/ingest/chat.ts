@@ -33,6 +33,7 @@ const AUTHME_SYSTEM_NOISE_PATTERN =
 const NEARBY_RELEVANCE_RADIUS_M = 24;
 const RECENT_SPEAKER_RELEVANCE_MS = 15 * 60_000;
 const WHISPER_DEDUP_WINDOW_MS = 250;
+const TURN_CONTEXT_PAIR_WINDOW_MS = 1_500;
 
 export interface ChatIngestCallbacks {
   isAuthHandshakeInProgress?: () => boolean;
@@ -87,6 +88,7 @@ export class ChatIngest {
   private readonly commandCaptures = new Map<number, (line: string) => void>();
   private nextCaptureId = 1;
   private lastWhisperDedup: { key: string; atMs: number } | null = null;
+  private lastGenericSystemLine: { text: string; atMs: number } | null = null;
 
   constructor(
     private readonly store: ObservationStore,
@@ -373,10 +375,35 @@ export class ChatIngest {
       return;
     }
 
+    if (classified.kind === "generic_system") {
+      this.lastGenericSystemLine = { text: classified.text, atMs: unixNowMs() };
+      return;
+    }
+
+    if (classified.kind === "turn_or_match_event") {
+      if (this.callbacks.isAuthHandshakeInProgress?.()) {
+        return;
+      }
+      const nowMs = unixNowMs();
+      const pairedContext =
+        this.lastGenericSystemLine &&
+        nowMs - this.lastGenericSystemLine.atMs <= TURN_CONTEXT_PAIR_WINDOW_MS &&
+        this.lastGenericSystemLine.text !== classified.text
+          ? this.lastGenericSystemLine.text
+          : null;
+      this.lastGenericSystemLine = null;
+      const combinedText = pairedContext ? `${pairedContext} | ${classified.text}` : classified.text;
+      this.store.eventLog.push(`[server] ${combinedText}`);
+      this.callbacks.onObservedChange?.();
+      this.callbacks.onSystemNotice?.({ kind: classified.kind, text: combinedText });
+      return;
+    }
+
     if (classified.kind === "auth_or_blocked" || classified.kind === "action_request") {
       if (suppressHandshakeAuthNoise) {
         return;
       }
+      this.lastGenericSystemLine = null;
       this.store.eventLog.push(`[server] ${classified.text}`);
       this.callbacks.onObservedChange?.();
       this.callbacks.onSystemNotice?.({ kind: classified.kind, text: classified.text });

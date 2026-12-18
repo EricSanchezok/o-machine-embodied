@@ -15,7 +15,6 @@ import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
 import { isEdibleItem } from "../../../knowledge/items.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { extractItemRichInfo } from "../../../observation/decode/items.js";
-import { countInventoryItem } from "../../../observation/read/inventory.js";
 import {
   collectRecentServerFeedback,
   summarizeOpenWindow,
@@ -27,6 +26,13 @@ import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_
 import { smoothLookAt, waitOnePhysicsTick } from "../../kinematics.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
+import {
+  countDroppableItem,
+  resolveExplicitDropSlot,
+  tossItemStacksSafe,
+} from "./slot_drop.js";
+
+export { tossItemStacksSafe } from "./slot_drop.js";
 
 const { goals } = pathfinderPkg;
 
@@ -95,167 +101,18 @@ async function waitForRecipientPickup(
   });
 }
 
-function countDroppableItem(bot: Bot, itemName: string): number {
-  const slots = (bot.inventory as { slots?: Array<{ name?: string; count: number } | null> })?.slots;
-  if (!Array.isArray(slots)) return countInventoryItem(bot, itemName);
-  let total = 0;
-  for (let i = 9; i < 45; i++) {
-    const it = slots[i];
-    if (it?.name === itemName && it.count > 0) total += it.count;
-  }
-  const offhand = slots[45];
-  if (offhand?.name === itemName && offhand.count > 0) total += offhand.count;
-  return total;
-}
-
 /**
- * Zero-cursor Java 1.21.4 native slot drop (`ClickType.THROW`, `mode = 4`) shared by `give` and
- * `drop`. Avoids Mineflayer's legacy cursor-based `bot.toss()` race where `selectedItem` leftovers
- * desync Paper 1.21.4 `stateId` and distort reported drop counts.
- */
-function reconcileStoreInventoryAfterDrop(bot: Bot, store?: ObservationStore): void {
-  if (!store) return;
-  const liveSlots = bot.inventory?.slots;
-  if (!Array.isArray(liveSlots)) return;
-  for (let s = 9; s <= 45; s++) {
-    const cached = store.inventory.player.get(s);
-    if (cached === undefined) continue;
-    const live = liveSlots[s];
-    if (!live) {
-      store.inventory.player.set(s, null);
-    } else if (!cached || live.name !== cached.name || live.count !== cached.count) {
-      store.inventory.player.delete(s);
-    }
-  }
-}
-
-export async function tossItemStacksSafe(
-  bot: Bot,
-  itemName: string,
-  requestedCount: number,
-  isCancelled: () => boolean,
-  store?: ObservationStore,
-): Promise<{ dropped: number; remaining: number }> {
-  if (bot.currentWindow) {
-    try {
-      bot.closeWindow(bot.currentWindow);
-    } catch {
-      // ignore stale open-window close error
-    }
-    await delay(80);
-  }
-
-  // `ClickType.THROW` (mode=4) requires an empty cursor; park any dirty `selectedItem` cleanly first.
-  const inv = bot.inventory as Bot["inventory"] & {
-    selectedItem?: { name?: string; count: number } | null;
-  };
-  if (inv?.selectedItem && typeof bot.clickWindow === "function" && Array.isArray(inv.slots)) {
-    let emptySlot = -1;
-    for (let i = 9; i < 45; i++) {
-      if (!inv.slots[i]) {
-        emptySlot = i;
-        break;
-      }
-    }
-    if (emptySlot >= 0) {
-      const sync = waitForWindowSlotSync(bot, 0, 180);
-      await bot.clickWindow(emptySlot, 0, 0);
-      await sync;
-    }
-  }
-
-  const slots = inv?.slots as Array<{ name?: string; count: number } | null> | undefined;
-  const countInDropSlots = (): number => countDroppableItem(bot, itemName);
-
-  const beforeTotal = countInDropSlots();
-  let remainingToDrop = Math.min(requestedCount, beforeTotal);
-  if (remainingToDrop <= 0 || isCancelled()) {
-    return { dropped: 0, remaining: beforeTotal };
-  }
-
-  const collectMatchingSlots = (): Array<{ slot: number; count: number }> => {
-    if (!Array.isArray(slots)) return [];
-    const carried: Array<{ slot: number; count: number }> = [];
-    for (let i = 9; i < 45; i++) {
-      const it = slots[i];
-      if (it?.name === itemName && it.count > 0) {
-        carried.push({ slot: i, count: it.count });
-      }
-    }
-    const carriedSum = carried.reduce((s, e) => s + e.count, 0);
-    if (carriedSum < remainingToDrop) {
-      const offhand = slots[45];
-      if (offhand?.name === itemName && offhand.count > 0) {
-        carried.push({ slot: 45, count: offhand.count });
-      }
-    }
-    return carried;
-  };
-
-  let singleClicksSincePause = 0;
-  for (let guard = 0; guard < 128 && remainingToDrop > 0 && !isCancelled(); guard++) {
-    const matches = collectMatchingSlots();
-    if (matches.length === 0) break;
-
-    // 1. Exact-fit or largest full stack `<= remainingToDrop`: Ctrl+Q (`button=1, mode=4`) drops
-    // the entire stack in 1 packet with zero cursor occupancy.
-    const fitting = matches
-      .filter((m) => m.count <= remainingToDrop)
-      .sort((a, b) => b.count - a.count);
-    if (fitting.length > 0) {
-      const pick = fitting[0]!;
-      const sync = waitForWindowSlotSync(bot, 0, 50);
-      await bot.clickWindow(pick.slot, 1, 4);
-      await sync;
-      remainingToDrop -= pick.count;
-      singleClicksSincePause = 0;
-      continue;
-    }
-
-    // 2. Final partial remainder (`0 < remainingToDrop < smallestSlot.count`): Q (`button=0, mode=4`)
-    // drops 1 item directly from the smallest stack with zero cursor occupancy.
-    const smallest = matches.slice().sort((a, b) => a.count - b.count)[0]!;
-    const clicks = Math.min(remainingToDrop, smallest.count);
-    for (let k = 0; k < clicks && !isCancelled(); k++) {
-      const live = slots?.[smallest.slot];
-      if (!live || live.name !== itemName || live.count <= 0) break;
-      await bot.clickWindow(smallest.slot, 0, 4);
-      remainingToDrop--;
-      singleClicksSincePause++;
-      if (singleClicksSincePause >= 4) {
-        singleClicksSincePause = 0;
-        await delay(45);
-      }
-    }
-  }
-
-  // Wait for any trailing Paper 1.21.4 slot sync / resync packet before computing final totals.
-  const settleDeadline = Date.now() + 350;
-  while (Date.now() < settleDeadline && !isCancelled()) {
-    const nowRemaining = countInDropSlots();
-    if (!inv?.selectedItem && beforeTotal - nowRemaining === requestedCount) {
-      break;
-    }
-    await syncInventoryWithServer(bot, Math.min(180, settleDeadline - Date.now()));
-  }
-
-  const finalRemaining = countInDropSlots();
-  const dropped = Math.max(0, beforeTotal - finalRemaining);
-  reconcileStoreInventoryAfterDrop(bot, store);
-  return { dropped, remaining: finalRemaining };
-}
-
-/**
- * Tosses `count` of `target` cleanly to `player`: approaches within <= 2.6m, verifies clear LOS
- * and absence of lava/fire between bot and recipient, flushes look orientation across 1 physics
- * tick before tossing via zero-cursor native `ClickType.THROW` (`mode = 4`), and watches
- * `playerCollect` to report `confirmed_received` vs `tossed_uncollected`.
+ * Tosses `count` of `target` (or exact `slot`) cleanly to `player`: approaches within <= 2.6m,
+ * verifies clear LOS and absence of lava/fire between bot and recipient, flushes look orientation
+ * across 1 physics tick before tossing via zero-cursor native `ClickType.THROW` (`mode = 4`), and
+ * watches `playerCollect` to report `confirmed_received` vs `tossed_uncollected`.
  */
 export async function giveItemToPlayer(
   bot: Bot,
   options: {
     player?: string;
     target?: string;
+    slot?: number;
     count?: number;
     store?: ObservationStore;
     isCancelled: () => boolean;
@@ -266,18 +123,30 @@ export async function giveItemToPlayer(
   },
 ): Promise<BlockActionOutcome & { deliveryStatus?: "confirmed_received" | "tossed_uncollected" }> {
   const username = options.player?.trim();
-  const itemName = options.target?.trim();
-  if (!username || !itemName) {
-    return { ok: false, summary: "give requires both 'player' and 'target' (item name)." };
+  const explicitSlot = options.slot;
+  let itemName = options.target?.trim();
+  let slotDisplayName: string | undefined;
+  if (!username || (!itemName && explicitSlot === undefined)) {
+    return {
+      ok: false,
+      summary: "give requires 'player' and either 'target' (item name) or 'slot' (9..45).",
+    };
   }
   checkInventoryOpActive(options.isCancelled);
   const playerEntity = bot.players[username]?.entity;
   if (!playerEntity) {
     return { ok: false, summary: `Player '${username}' is not visible nearby.` };
   }
-  const item = bot.inventory.items().find((entry) => entry.name === itemName);
-  if (!item) {
-    return { ok: false, summary: `No '${itemName}' in inventory.` };
+  if (explicitSlot !== undefined) {
+    const resolved = resolveExplicitDropSlot(bot, options.store, explicitSlot, itemName);
+    if (!resolved.ok) return resolved;
+    itemName = resolved.itemName;
+    slotDisplayName = resolved.displayName;
+  } else {
+    const item = bot.inventory.items().find((entry) => entry.name === itemName);
+    if (!item) {
+      return { ok: false, summary: `No '${itemName}' in inventory.` };
+    }
   }
 
   if (bot.entity.position.distanceTo(playerEntity.position) > 2.6) {
@@ -322,62 +191,84 @@ export async function giveItemToPlayer(
   await waitOnePhysicsTick(bot);
   if (options.isCancelled() || !bot.entity) return { ok: false, summary: "give cancelled." };
 
-  const totalAvailable = countDroppableItem(bot, itemName);
-  if (totalAvailable === 0) {
-    return {
-      ok: false,
-      summary: `No carried '${itemName}' in inventory (worn armor must be unequipped first).`,
-    };
+  let totalAvailable: number;
+  if (explicitSlot !== undefined) {
+    const freshSlot = resolveExplicitDropSlot(bot, options.store, explicitSlot, itemName);
+    if (!freshSlot.ok) return freshSlot;
+    totalAvailable = freshSlot.count;
+  } else {
+    totalAvailable = countDroppableItem(bot, itemName!);
+    if (totalAvailable === 0) {
+      return {
+        ok: false,
+        summary: `No carried '${itemName}' in inventory (worn armor must be unequipped first).`,
+      };
+    }
   }
+  const resolvedName = itemName!;
   const isSingleGear =
-    itemName.endsWith("_pickaxe") ||
-    itemName.endsWith("_sword") ||
-    itemName.endsWith("_axe") ||
-    itemName.endsWith("_shovel") ||
-    itemName.endsWith("_hoe") ||
-    itemName.endsWith("_helmet") ||
-    itemName.endsWith("_chestplate") ||
-    itemName.endsWith("_leggings") ||
-    itemName.endsWith("_boots") ||
-    itemName === "shield" ||
-    itemName === "bow" ||
-    itemName === "crossbow" ||
-    itemName === "trident" ||
-    itemName === "fishing_rod" ||
-    itemName === "elytra";
+    resolvedName.endsWith("_pickaxe") ||
+    resolvedName.endsWith("_sword") ||
+    resolvedName.endsWith("_axe") ||
+    resolvedName.endsWith("_shovel") ||
+    resolvedName.endsWith("_hoe") ||
+    resolvedName.endsWith("_helmet") ||
+    resolvedName.endsWith("_chestplate") ||
+    resolvedName.endsWith("_leggings") ||
+    resolvedName.endsWith("_boots") ||
+    resolvedName === "shield" ||
+    resolvedName === "bow" ||
+    resolvedName === "crossbow" ||
+    resolvedName === "trident" ||
+    resolvedName === "fishing_rod" ||
+    resolvedName === "elytra";
   const requestedCount =
     options.count !== undefined
       ? Math.round(options.count)
-      : isSingleGear
-        ? 1
-        : totalAvailable;
+      : explicitSlot !== undefined
+        ? totalAvailable
+        : isSingleGear
+          ? 1
+          : totalAvailable;
   if (totalAvailable < requestedCount || requestedCount < 1) {
-    return { ok: false, summary: `Only ${totalAvailable} ${itemName} available. Nothing tossed.` };
+    return {
+      ok: false,
+      summary:
+        explicitSlot !== undefined
+          ? `Slot ${explicitSlot} only holds ${totalAvailable}x ${resolvedName}. Nothing tossed.`
+          : `Only ${totalAvailable} ${resolvedName} available. Nothing tossed.`,
+    };
   }
   const amountToGive = requestedCount;
 
   const tossedAtMs = Date.now();
   checkInventoryOpActive(options.isCancelled);
   options.onSubmitted?.();
-  const { dropped: tossedDelta, remaining } = await tossItemStacksSafe(
+  const { dropped: tossedDelta, remaining: slotRemaining } = await tossItemStacksSafe(
     bot,
-    itemName,
+    resolvedName,
     amountToGive,
     options.isCancelled,
     options.store,
+    explicitSlot,
   );
+  const remaining =
+    explicitSlot !== undefined ? countDroppableItem(bot, resolvedName) : slotRemaining;
   if (tossedDelta > 0) {
     options.onGiftTossed?.();
     options.markProgress?.();
   }
   checkInventoryOpActive(options.isCancelled);
+  const label = slotDisplayName ? `${resolvedName} ("${slotDisplayName}")` : resolvedName;
   if (tossedDelta !== amountToGive) {
     return {
       ok: false,
-      summary: `Expected to toss ${amountToGive}x ${itemName} to ${username}, but inventory decreased by ${tossedDelta} (remaining=${remaining}).`,
+      summary: `Expected to toss ${amountToGive}x ${label} to ${username}, but inventory decreased by ${tossedDelta} (remaining=${remaining}).`,
       data: {
         player: username,
-        item: itemName,
+        item: resolvedName,
+        ...(explicitSlot !== undefined ? { slot: explicitSlot, slot_remaining: slotRemaining } : {}),
+        ...(slotDisplayName ? { display_name: slotDisplayName } : {}),
         requested: amountToGive,
         tossed: tossedDelta,
         remaining,
@@ -389,7 +280,7 @@ export async function giveItemToPlayer(
     bot,
     username,
     freshPlayerEntity.id,
-    itemName,
+    resolvedName,
     tossedAtMs,
     options.store,
     options.isCancelled,
@@ -401,19 +292,21 @@ export async function giveItemToPlayer(
 
   options.onCue?.(
     confirmedReceived
-      ? `Gave ${amountToGive}x ${itemName} to ${username} (picked up)`
-      : `Tossed ${amountToGive}x ${itemName} toward ${username} (on ground, not yet picked up)`,
+      ? `Gave ${amountToGive}x ${label} to ${username} (picked up)`
+      : `Tossed ${amountToGive}x ${label} toward ${username} (on ground, not yet picked up)`,
   );
 
   return {
     ok: true,
     deliveryStatus,
     summary: confirmedReceived
-      ? `Delivered ${amountToGive}x ${itemName} to ${username} (confirmed picked up; remaining=${remaining}).`
-      : `Tossed ${amountToGive}x ${itemName} toward ${username} (remaining=${remaining}; still on ground / uncollected so far).`,
+      ? `Delivered ${amountToGive}x ${label}${explicitSlot !== undefined ? ` from slot ${explicitSlot}` : ""} to ${username} (confirmed picked up; remaining=${remaining}).`
+      : `Tossed ${amountToGive}x ${label}${explicitSlot !== undefined ? ` from slot ${explicitSlot}` : ""} toward ${username} (remaining=${remaining}; still on ground / uncollected so far).`,
     data: {
       player: username,
-      item: itemName,
+      item: resolvedName,
+      ...(explicitSlot !== undefined ? { slot: explicitSlot, slot_remaining: slotRemaining } : {}),
+      ...(slotDisplayName ? { display_name: slotDisplayName } : {}),
       tossed: amountToGive,
       delivery_status: deliveryStatus,
       receipt_confirmed: confirmedReceived,
@@ -426,6 +319,7 @@ export async function dropInventoryItem(
   bot: Bot,
   options: {
     target?: string;
+    slot?: number;
     count?: number;
     store?: ObservationStore;
     isCancelled: () => boolean;
@@ -433,24 +327,42 @@ export async function dropInventoryItem(
     markProgress?: () => void;
   },
 ): Promise<BlockActionOutcome> {
-  const itemName = options.target?.trim();
-  if (!itemName) {
-    return { ok: false, summary: "drop requires 'target' (item name)." };
+  const explicitSlot = options.slot;
+  let itemName = options.target?.trim();
+  let slotDisplayName: string | undefined;
+  if (!itemName && explicitSlot === undefined) {
+    return { ok: false, summary: "drop requires 'target' (item name) or 'slot' (9..45)." };
   }
   checkInventoryOpActive(options.isCancelled);
-  const item = bot.inventory.items().find((entry) => entry.name === itemName);
-  if (!item) {
-    return { ok: false, summary: `No '${itemName}' in inventory to drop.` };
+  let totalAvailable: number;
+  if (explicitSlot !== undefined) {
+    const resolved = resolveExplicitDropSlot(bot, options.store, explicitSlot, itemName);
+    if (!resolved.ok) return resolved;
+    itemName = resolved.itemName;
+    slotDisplayName = resolved.displayName;
+    totalAvailable = resolved.count;
+  } else {
+    const item = bot.inventory.items().find((entry) => entry.name === itemName);
+    if (!item) {
+      return { ok: false, summary: `No '${itemName}' in inventory to drop.` };
+    }
+    totalAvailable = countDroppableItem(bot, itemName!);
+    if (totalAvailable === 0) {
+      return {
+        ok: false,
+        summary: `No carried '${itemName}' in inventory to drop (worn armor must be unequipped first).`,
+      };
+    }
   }
-  const totalAvailable = countDroppableItem(bot, itemName);
-  if (totalAvailable === 0) {
+  const resolvedName = itemName!;
+  if (options.count !== undefined && totalAvailable < options.count) {
     return {
       ok: false,
-      summary: `No carried '${itemName}' in inventory to drop (worn armor must be unequipped first).`,
+      summary:
+        explicitSlot !== undefined
+          ? `Slot ${explicitSlot} only holds ${totalAvailable}x ${resolvedName}. Nothing dropped.`
+          : "Insufficient items. Nothing dropped.",
     };
-  }
-  if (options.count !== undefined && totalAvailable < options.count) {
-    return { ok: false, summary: "Insufficient items. Nothing dropped." };
   }
   const amountToDrop = Math.max(
     1,
@@ -458,24 +370,35 @@ export async function dropInventoryItem(
   );
   checkInventoryOpActive(options.isCancelled);
   options.onSubmitted?.();
-  const { dropped, remaining } = await tossItemStacksSafe(
+  const { dropped, remaining: slotRemaining } = await tossItemStacksSafe(
     bot,
-    itemName,
+    resolvedName,
     amountToDrop,
     options.isCancelled,
     options.store,
+    explicitSlot,
   );
+  const remaining =
+    explicitSlot !== undefined ? countDroppableItem(bot, resolvedName) : slotRemaining;
   if (dropped > 0) {
     options.markProgress?.();
   }
   checkInventoryOpActive(options.isCancelled);
   const ok = dropped === amountToDrop;
+  const label = slotDisplayName ? `${resolvedName} ("${slotDisplayName}")` : resolvedName;
   return {
     ok,
     summary: ok
-      ? `Dropped ${dropped}x ${itemName} (remaining=${remaining}).`
-      : `Drop count mismatch: requested ${amountToDrop}x ${itemName}, inventory decreased by ${dropped} (remaining=${remaining}).`,
-    data: { item: itemName, dropped, requested: amountToDrop, remaining },
+      ? `Dropped ${dropped}x ${label}${explicitSlot !== undefined ? ` from slot ${explicitSlot}` : ""} (remaining=${remaining}).`
+      : `Drop count mismatch: requested ${amountToDrop}x ${label}, inventory decreased by ${dropped} (remaining=${remaining}).`,
+    data: {
+      item: resolvedName,
+      ...(explicitSlot !== undefined ? { slot: explicitSlot, slot_remaining: slotRemaining } : {}),
+      ...(slotDisplayName ? { display_name: slotDisplayName } : {}),
+      dropped,
+      requested: amountToDrop,
+      remaining,
+    },
   };
 }
 
