@@ -1,0 +1,8 @@
+name: om-race-defaults
+version: 0.1.0
+main: dev.omachine.race.RaceDefaultsPlugin
+api-version: '1.21'
+softdepend: [TimingSystem]
+description: Automatically enables TimingSystem QuickRace Push-to-Pass nitro defaults for O-Machine Companion SMP.
+authors:
+  - O-Machine

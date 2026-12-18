@@ -128,7 +128,7 @@ jobs:
           docker pull ${{ needs.verify.outputs.image_name }}:${{ needs.verify.outputs.mc_version }}
           \`\`\`
 
-          - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 4 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`, \`om-gourmet-journal\`).
+          - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 5 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`, \`om-gourmet-journal\`, \`om-race-defaults\`).
           - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 24 datapacks + 41 Paper plugins (including Geyser/Floodgate mobile Bedrock cross-play, F1 racing & 3D vehicles suite, and the full Culinary & Tavern suite: \`BreweryX\` + 24 curated drinks, \`Josh's More Foods\` 70+ dishes & 52-page Cookbook, \`Silly Eatables\`, expanded \`EmakiCooking\`, and \`om-gourmet-journal\` providing \`/food\`, native Paper 1.21.4 \`/brewbook\` & \`/kitchenbook\` recipe GUIs + craftable physical brew book + tasting milestones) into \`/data/.omachine-cache\` on first boot (subsequent restarts hit cache in \`<0.2 s\` with zero network I/O).
           - Zero-touch auto-tuning applies conflict-free plugin configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
           - Full quickstart: [\`bodies/minecraft/docker/companion-smp/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/docker/companion-smp/README.md)

@@ -1,0 +1,4 @@
+# O-Machine Race Defaults (`om-race-defaults`)
+# Automatically enables Push-to-Pass nitro whenever a player creates a TimingSystem QuickRace (`/race create ...`).
+default-quickrace-pushtopass: true
+announce-enabled: true

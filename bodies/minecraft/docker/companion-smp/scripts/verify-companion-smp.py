@@ -284,6 +284,9 @@ def verify(repo_root: Path) -> list[str]:
     gourmet_plugin = repo_root / "plugins/paper-gourmet-journal/build.gradle.kts"
     if not gourmet_plugin.exists():
         errors.append(f"missing first-party plugin {gourmet_plugin}")
+    race_defaults_plugin = repo_root / "plugins/paper-race-defaults/build.gradle.kts"
+    if not race_defaults_plugin.exists():
+        errors.append(f"missing first-party plugin {race_defaults_plugin}")
 
     for slug, pattern, pin_key in [
         (
