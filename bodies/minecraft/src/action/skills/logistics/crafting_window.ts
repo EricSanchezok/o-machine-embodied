@@ -100,6 +100,63 @@ function waitForWindowItemsSync(bot: Bot, windowId: number, timeoutMs = 260): Pr
   });
 }
 
+const cursorEchoSupportByBot = new WeakMap<Bot, "supported" | "silent">();
+
+/**
+ * Awaits the server's authoritative cursor echo (`set_cursor_item` in Java 1.21.4 or
+ * `set_slot(windowId=-1)` on older protocols) matching `expectedPresent` (`true` after a pickup,
+ * `false` after a whole-stack drop/putback). Ignores unrelated container `set_slot` packets that
+ * Paper 1.21.4 emits *before* `set_cursor_item(empty)`, preventing delayed empty-cursor echoes
+ * from wiping the next pickup across WAN.
+ */
+function waitForCursorEcho(
+  bot: Bot,
+  expectedPresent: boolean,
+  timeoutMs: number,
+): Promise<boolean> {
+  const client = bot._client;
+  if (!client?.on) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (matched: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.off("set_cursor_item", onCursorItem);
+      client.off("set_slot", onSetSlot);
+      client.off("window_items", onWindowItems);
+      for (const ev of ["close_window", "respawn", "end"]) {
+        client.off(ev, onCancel);
+      }
+      resolve(matched);
+    };
+    const onCancel = () => finish(false);
+    const onCursorItem = (pkt: {
+      contents?: { itemCount?: number };
+      item?: { itemCount?: number };
+    }) => {
+      cursorEchoSupportByBot.set(bot, "supported");
+      const count = pkt?.contents?.itemCount ?? pkt?.item?.itemCount ?? 0;
+      if (count > 0 === expectedPresent) finish(true);
+    };
+    const onSetSlot = (pkt: { windowId?: number; item?: { itemCount?: number } }) => {
+      if (pkt?.windowId !== -1) return;
+      cursorEchoSupportByBot.set(bot, "supported");
+      const present = (pkt?.item?.itemCount ?? 0) > 0;
+      if (present === expectedPresent) finish(true);
+    };
+    const onWindowItems = () => finish(true);
+
+    const timer = setTimeout(() => finish(false), Math.max(20, timeoutMs));
+    client.on("set_cursor_item", onCursorItem);
+    client.on("set_slot", onSetSlot);
+    client.on("window_items", onWindowItems);
+    for (const ev of ["close_window", "respawn", "end"]) {
+      client.once(ev, onCancel);
+    }
+  });
+}
+
 /**
  * Executes `batches` craft iterations inside ONE already-open window (`bot.inventory` or an open
  * `crafting_table`), filling full stacks into the crafting grid and Shift-Clicking result slot `0`
@@ -180,11 +237,20 @@ export async function assemblePlanBatchesInWindow(
       srcSlot: number,
       button: 0 | 1,
       expectedId: number,
-      drainSync: boolean,
-      syncTimeoutMs = 90,
+      slowMode: boolean,
     ): Promise<boolean> => {
-      if (drainSync) {
-        const pickupSync = waitForWindowSlotSync(bot, window.id, syncTimeoutMs);
+      const mode = cursorEchoSupportByBot.get(bot);
+      const shouldDrain = mode === "supported" || (mode === undefined && Boolean(bot._client?.on));
+      if (shouldDrain) {
+        const timeoutMs = mode === "supported" ? 240 : 120;
+        const echoPromise = waitForCursorEcho(bot, true, timeoutMs);
+        await clickFast(srcSlot, button, 0);
+        const gotEcho = await echoPromise;
+        if (!gotEcho && cursorEchoSupportByBot.get(bot) === undefined) {
+          cursorEchoSupportByBot.set(bot, "silent");
+        }
+      } else if (slowMode) {
+        const pickupSync = waitForWindowSlotSync(bot, window.id, 90);
         await clickFast(srcSlot, button, 0);
         await pickupSync;
       } else {
@@ -193,9 +259,14 @@ export async function assemblePlanBatchesInWindow(
       return ensureCursorMatches(expectedId);
     };
 
-    const depositWholeVerified = async (targetSlot: number, drainSync: boolean): Promise<void> => {
-      if (drainSync) {
-        // Drain server `set_cursor_item(empty)` so delayed WAN echoes cannot wipe the next pickup.
+    const depositWholeVerified = async (targetSlot: number, slowMode: boolean): Promise<void> => {
+      if (cursorEchoSupportByBot.get(bot) === "supported") {
+        // Wait specifically for Paper 1.21.4's `set_cursor_item(empty)` (NOT `set_slot(slot=1)`
+        // which arrives first!) so the empty-cursor packet is drained before the next pickup.
+        const dropEcho = waitForCursorEcho(bot, false, 240);
+        await clickFast(targetSlot, 0, 0);
+        await dropEcho;
+      } else if (slowMode) {
         const dropSync = waitForWindowSlotSync(bot, window.id, 80);
         await clickFast(targetSlot, 0, 0);
         await dropSync;
@@ -205,12 +276,16 @@ export async function assemblePlanBatchesInWindow(
     };
 
     const putbackCursorVerified = async (destSlot: number, slowMode: boolean): Promise<void> => {
+      if (cursorEchoSupportByBot.get(bot) === "supported") {
+        const putbackEcho = waitForCursorEcho(bot, false, 240);
+        await clickFast(destSlot, 0, 0);
+        await putbackEcho;
+        return;
+      }
       const timeoutMs = slowMode ? 120 : 100;
       const putbackSync = waitForWindowSlotSync(bot, window.id, timeoutMs);
       await clickFast(destSlot, 0, 0);
       await putbackSync;
-      // If a stale in-flight pickup echo satisfied `putbackSync` right before the empty-cursor echo,
-      // wait one extra sync cycle so the empty echo drains before the next ingredient pickup.
       if (cursor()) {
         await waitForWindowSlotSync(bot, window.id, timeoutMs);
       }
@@ -238,7 +313,7 @@ export async function assemblePlanBatchesInWindow(
               return false;
             }
             returnSlot = src.slot;
-            if (!(await pickupSlotVerified(src.slot, 0, itemId, true, slowMode ? 180 : 120))) {
+            if (!(await pickupSlotVerified(src.slot, 0, itemId, slowMode))) {
               lastDepositFail = `pickup_mismatch src=${src.slot} cursor=${cursor()?.type ?? "null"} expect=${itemId}`;
               return false;
             }

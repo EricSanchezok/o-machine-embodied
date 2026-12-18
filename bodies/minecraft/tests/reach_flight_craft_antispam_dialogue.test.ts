@@ -390,15 +390,38 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
         }
         recomputeOutput();
         syncTableToPlayer();
+        // Simulate real Paper 1.21.4 WAN packet order: container `set_slot` arrives FIRST (+12ms),
+        // followed by authoritative `set_cursor_item` (+25ms) which overwrites `selectedItem`!
+        const echoedCursor = w.selectedItem ? { ...w.selectedItem } : null;
+        setTimeout(() => {
+          client.emit("set_slot", { windowId: w.id, slot });
+        }, 12);
+        setTimeout(() => {
+          w.selectedItem = echoedCursor;
+          client.emit("set_cursor_item", {
+            contents: echoedCursor
+              ? { itemId: echoedCursor.type, itemCount: echoedCursor.count }
+              : { itemCount: 0 },
+          });
+        }, 25);
       },
     } as unknown as Bot;
 
-    const res = await craftRecipeBatches(bot, "bread", 53, () => false);
-    expect(res.crafted).toBe(53);
-    const breadTotal = invSlots.reduce((s, it) => s + (it?.name === "bread" ? it.count : 0), 0);
-    expect(breadTotal).toBe(53);
-    // Binary pre-split keeps per-slot 1-by-1 right-clicks tiny instead of 21x3 = 63!
-    expect(rightClickDeposits).toBeLessThanOrEqual(20);
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+    try {
+      const res = await craftRecipeBatches(bot, "bread", 53, () => false);
+      expect(res.crafted).toBe(53);
+      const breadTotal = invSlots.reduce((s, it) => s + (it?.name === "bread" ? it.count : 0), 0);
+      expect(breadTotal).toBe(53);
+      // Binary pre-split keeps per-slot 1-by-1 right-clicks tiny instead of 21x3 = 63!
+      expect(rightClickDeposits).toBeLessThanOrEqual(20);
+      // Zero WAN cursor-echo race retries when `set_slot` precedes `set_cursor_item(empty)`!
+      expect(warnings.filter((w) => w.includes("craft deposit retry"))).toEqual([]);
+    } finally {
+      console.warn = origWarn;
+    }
   });
 
   it("#4: shared per-bot token bucket throttles sideband /om-bubble cleanly when chat/command budget is low", () => {
