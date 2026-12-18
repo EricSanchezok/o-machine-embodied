@@ -1,97 +1,101 @@
-# o-machine-embodied
+<p align="center">
+  <picture>
+    <source media="(max-width: 620px)" srcset="docs/assets/home/banner-compact.svg">
+    <img src="docs/assets/home/banner.svg" width="100%" alt="O-Machine Embodied — Give your agent a body.">
+  </picture>
+</p>
 
-Official embodied ecosystem companion repository for [O-Machine](https://github.com/EricSanchezok/o-machine) (`om-ext-embodied`): language-agnostic `om-body/0-beta` and Cerebellum HTTP specifications, lightweight Python & TypeScript SDKs, blank starter templates, and flagship multi-domain Body Adapters & Cerebellum servers powered by dual-brain coordination (**System-2 Brain LLM** + **System-1 Cerebellum** + **System-0 Body Adapter**).
+<p align="center">
+  <a href="#get-started"><strong>Get Started</strong></a> ·
+  <a href="#choose-a-world">Worlds</a> ·
+  <a href="#bring-your-own-world">SDKs</a> ·
+  <a href="https://github.com/EricSanchezok/o-machine">O-Machine</a>
+</p>
 
-## Multi-Domain Catalog
+<picture>
+  <source media="(max-width: 620px)" srcset="docs/assets/home/principles-compact.svg">
+  <img src="docs/assets/home/principles.svg" width="100%" alt="See the World — Look through a wrist camera or check what’s inside a chest. Act in Real Time — A fast control loop reacts to changes while your agent plans ahead. Build Your Own — Connect a new environment or bring your own control policy.">
+</picture>
 
-| Category | Package / Path | Language | Action Mode & Typical Cerebellum | Status |
-| --- | --- | --- | --- | --- |
-| **Catalog Index** | [catalog.json](catalog.json) ([schema](protocol/schemas/catalog.schema.json)) | JSON | Client-ready Body & Cerebellum install presets mapped 1:1 to `embodied@1.0` RPCs | Active |
-| **Protocol** | [protocol/](protocol/om-body-0-beta.md) | JSON / Binary (`OMBF v1`) | `om-body/0-beta`, `cerebellum-http-v1`, JSON Schemas, golden vectors, [compatibility matrix](protocol/compatibility.md) | Active |
-| **Python SDK** | [sdks/python/](sdks/python/README.md) (`om-body-sdk`) | Python 3.10+ | Core `pydantic` + `websockets`; optional `[cerebellum]` & `[media]` extras | Active |
-| **TypeScript SDK** | [sdks/typescript/](sdks/typescript/README.md) (`@omachine/body-sdk`) | TypeScript / Node 20+ | Core `ws` + `zod`; `ReverseWsClient`, `StdioTransport`, `OMBF v1`, `om-body-check` | Active |
-| **Body — Robotics (3D)** | [bodies/libero-kitchen/](bodies/libero-kitchen/README.md) | Python (`MuJoCo` / `LIBERO`) | `action_chunk` + dual `OMBF` cameras (`cerebellums/smolvla`) | Flagship |
-| **Body — Games (Sandbox)** | [bodies/minecraft/](bodies/minecraft/README.md) (`@omachine/body-minecraft`) | TypeScript (`Mineflayer`) | `discrete_choice` + parallel decision protocols (`openrouter-decisions` / `typesafe-systemone` / `gemini-decisions` / `openai-decisions`) + AuthMe / Offline / MSA login | Flagship |
-| **Body — Template** | [bodies/template-python/](bodies/template-python/README.md) | Python | Canonical 5-file blank starter (`main.py`, `adapter.py`, `world.py`, `tools.py`, `SKILL.md`) | Starter |
-| **Cerebellum — VLA** | [cerebellums/smolvla/](cerebellums/smolvla/README.md) | Python (`450M SmolVLA`) | Remote `action_chunk` HTTP server (Apple Silicon MPS / CUDA / CPU) | Flagship |
-| **Cerebellum — Template** | [cerebellums/template-python/](cerebellums/template-python/README.md) | Python | Canonical 3-file blank `action_chunk` HTTP policy starter | Starter |
+## Choose a world
 
-See [docs/architecture.md](docs/architecture.md) for module boundaries and [docs/decisions/0004-isolated-multi-adapter-sdk-architecture.md](docs/decisions/0004-isolated-multi-adapter-sdk-architecture.md) for why every Body and Cerebellum maintains an isolated dependency manifest.
+A **Body** connects [O-Machine](https://github.com/EricSanchezok/o-machine) to a world. It defines what your agent can sense and do there.
 
-## Quick start A: 3D Household Robotics (LIBERO Kitchen + SmolVLA 450M)
+<p align="center">
+  <a href="bodies/minecraft/"><picture>
+    <source media="(max-width: 620px)" srcset="docs/assets/home/minecraft.svg" width="100%">
+    <img src="docs/assets/home/minecraft.svg" width="48%" align="top" alt="Minecraft — Join a Java server together. Gather wood, craft tools and build a cabin by the river.">
+  </picture></a> &nbsp;&nbsp;
+  <a href="bodies/libero-kitchen/"><picture>
+    <source media="(max-width: 620px)" srcset="docs/assets/home/libero-kitchen.svg" width="100%">
+    <img src="docs/assets/home/libero-kitchen.svg" width="48%" align="top" alt="LIBERO Kitchen — Guide a simulated Franka arm using a wrist camera and a view of the counter.">
+  </picture></a>
+</p>
 
-Prerequisites: running `oms` with `om-ext-embodied` installed (`ws_listen_addr` enabled, default `127.0.0.1:9470`), `uv` >= 0.6, Python 3.11, and optional `ffmpeg`.
+## “Can you pass me an apple?”
 
-```sh
-# 1. Start the remote SmolVLA 450M System-1 Cerebellum (auto-detects mps / cuda / cpu)
-UV_LINK_MODE=copy uv run --directory cerebellums/smolvla om-cerebellum-smolvla --host 127.0.0.1 --port 8765
+In Minecraft, your agent walks over, checks for obstacles and tosses you an apple.
 
-# 2. Register Cerebellum & Body in O-Machine
-om embodied cerebellum add smolvla_libero \
-  --protocol action-chunk --url http://127.0.0.1:8765 \
-  --model HuggingFaceVLA/smolvla_libero --vision --stateful \
-  --action-space-id libero_7dof_ee --timeout-ms 5000
-om embodied cerebellum test smolvla_libero
-om embodied body add libero_kitchen --cerebellum smolvla_libero --max-rate-hz 10
+<p align="center">
+  <img src="docs/assets/home/apple.svg" width="100%" alt="A capybara in a green scarf tosses a red apple to a player on a wooden bridge over a river.">
+</p>
 
-# 3. Mint token & launch LIBERO Kitchen Body (or use bodies/libero-kitchen/scripts/run-libero-smolvla.sh)
-export OMACHINE_BODY_TOKEN="$(om embodied body token-create libero_kitchen --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["bearer_token"], end="")')"
-UV_LINK_MODE=copy uv run --directory bodies/libero-kitchen om-body-libero-kitchen \
-  --transport reverse-ws --ws-url ws://127.0.0.1:9470/v1/body \
-  --body-id libero_kitchen --token-env OMACHINE_BODY_TOKEN --record-dir ./recordings
+If you step back, the apple might land on the bridge. **The handoff only counts when you pick it up.**
 
-# 4. Command via O-Machine Foreground
-om ask "Inspect the kitchen robot's cameras, pick up the black bowl between the plate and the ramekin and place it on the plate, confirm visually that it succeeded, and then tidy up."
-```
+<details>
+<summary>How does the agent know?</summary>
 
-## Quick start B: Game Embodiment (Minecraft + TypeSafe `Jev`, Managed `stdio`)
+The Minecraft Body checks for a pickup event from the intended player. If it can’t confirm the pickup in time, the [give action](bodies/minecraft/src/action/skills/logistics/inventory_ops.ts#L391-L419) reports `tossed_uncollected`. The agent can then check where the apple went.
 
-For pure-software game bodies, `oms-ext-embodied` auto-manages the Body subprocess over `stdio` just like an MCP server — no manual daemon or token required:
+</details>
 
-```sh
-# 1. Register TypeSafe AI SystemOne (`jev-latest`, endpoint & model default automatically)
-export TYPESAFE_API_KEY="<your-typesafe-api-key>"
-om embodied cerebellum add typesafe_jev \
-  --protocol typesafe-systemone \
-  --api-key-env TYPESAFE_API_KEY \
-  --timeout-ms 5000 \
-  --default-for-mode discrete-choice
-om embodied cerebellum test typesafe_jev
+## Get started
 
-# 2. Build and register the auto-managed `stdio` Minecraft Body (connects to servers dynamically via Brain tools)
-(cd bodies/minecraft && npm install && npm run build)
-om embodied body add minecraft \
-  --cerebellum typesafe_jev \
-  --max-rate-hz 5 \
-  --command node -- "$(pwd)/bodies/minecraft/dist/main.js" --transport stdio --body-id minecraft --viewer-port 3007
-```
-
-*(For cloud `oms` connecting to a Body on a separate machine or edge robot behind NAT, use `reverse-ws` as shown in Quick start A and [bodies/minecraft/README.md](bodies/minecraft/README.md#remote--cloud-to-edge-mode-reverse-ws).)*
-
-### One-Click Companion SMP Showcase (Public Server Image + Client `.mrpack`)
-
-Want to run the **exact Minecraft 1.21.4 survival world, 3D voice, thought bubbles, shaders, and mods** shown in O-Machine demos with zero compiling or manual setup?
-
-- **Public Server Image (GHCR, `amd64` + `arm64`)**: `ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4` — 3-step `docker compose up -d` auto-caches Paper 1.21.4 + 56 pinned addons and auto-applies conflict-free configs & permissions ([Server Guide](bodies/minecraft/docker/companion-smp/README.md)).
-- **Public Fabric 1.21.4 Client Pack (`.mrpack`)**: download the latest `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases) and drag into Prism Launcher, Modrinth App, HMCL, or PCL2 — ships with bytecode-verified zero keybind conflicts (`V` push-to-talk, `F8` voice input config, `F7` 3D voice volumes, `G` 3D emotes; [Client Guide](bodies/minecraft/client-pack/README.md)).
-
-## Building your own Body or Cerebellum
-
-- **Add a new simulator, game mod (Minecraft / Terraria), or real robot**: [docs/guide-new-body.md](docs/guide-new-body.md) and [bodies/template-python/](bodies/template-python/README.md).
-- **Wrap a new VLA, diffusion, RL, or heuristic motor policy**: [docs/guide-new-cerebellum.md](docs/guide-new-cerebellum.md) and [cerebellums/template-python/](cerebellums/template-python/README.md).
-- **Dual-Brain coordination patterns**: [docs/dual-brain-patterns.md](docs/dual-brain-patterns.md).
-- **Wire specifications & compatibility**: [protocol/om-body-0-beta.md](protocol/om-body-0-beta.md), [protocol/cerebellum-http-v1.md](protocol/cerebellum-http-v1.md), and [protocol/compatibility.md](protocol/compatibility.md).
-
-## Verification & quality gates
+Try the [starter Body](bodies/template-python/) with **uv** and **Python 3.10+**. This checks the adapter’s handshake locally, without a model or an O-Machine server.
 
 ```sh
-UV_LINK_MODE=copy uv run --directory sdks/python pytest -v
-UV_LINK_MODE=copy uv run --directory bodies/template-python om-body-check --module template_body.adapter
-UV_LINK_MODE=copy uvx ruff check sdks bodies cerebellums && UV_LINK_MODE=copy uvx ruff format --check sdks bodies cerebellums
-node scripts/run-gates.mjs
-node protocol/validate-catalog.mjs
+git clone https://github.com/EricSanchezok/o-machine-embodied.git
+cd o-machine-embodied/bodies/template-python
+uv run om-body-check --module template_body.adapter
 ```
 
-## License
+To enter a world, start [O-Machine](https://github.com/EricSanchezok/o-machine#get-started) with the [Embodied extension](https://github.com/EricSanchezok/o-machine/blob/main/deploy/README.md#installing--upgrading-extensions-at-runtime) and follow a setup guide.
 
-MIT — see [LICENSE](LICENSE).
+- **Minecraft** — [Connect to a server](bodies/minecraft/README.md) or host [Companion SMP](bodies/minecraft/docker/companion-smp/README.md) with the matching [client pack](bodies/minecraft/client-pack/README.md).
+- **LIBERO Kitchen** — Start [SmolVLA](cerebellums/smolvla/README.md) and connect the [simulated arm](bodies/libero-kitchen/README.md).
+
+## From words to motion
+
+**“Put the black bowl on the plate.”** In LIBERO Kitchen, three parts of the system work together to turn that request into a sequence of movements.
+
+<picture>
+  <source media="(max-width: 620px)" srcset="docs/assets/home/motion-compact.svg">
+  <img src="docs/assets/home/motion.svg" width="100%" alt="Brain — Looks at the scene and sets the goal for the arm. Cerebellum — SmolVLA reads both cameras and the arm’s state to predict the next moves. Body — Moves the arm in MuJoCo and sends back fresh images and sensor readings.">
+</picture>
+
+The loop continues as the bowl moves. When the simulator signals success, the Brain can check the camera view before moving on.
+
+[How the control loop works](docs/dual-brain-patterns.md) · [Architecture](docs/architecture.md)
+
+## Bring your own world
+
+In the [starter world](bodies/template-python/src/template_body/world.py), your agent can move forward or turn left. Imagine using those two actions to steer a rover through a maze.
+
+<picture>
+  <source media="(max-width: 620px)" srcset="docs/assets/home/rover-compact.svg" width="96%">
+  <img src="docs/assets/home/rover.svg" width="36%" align="left" alt="A sketch of a small camera rover with a green chassis and an apple flag.">
+</picture>
+
+**Give it a new sensor**<br>Expose distance readings in a [Body adapter](docs/guide-new-body.md) using the [Python](sdks/python/) or [TypeScript](sdks/typescript/) SDK.
+
+**Teach it to steer**<br>Use a [custom Cerebellum](docs/guide-new-cerebellum.md) to choose when to turn as the rover approaches a wall.
+
+<br clear="left">
+
+[Body protocol](protocol/om-body-0-beta.md) · [Cerebellum API](protocol/cerebellum-http-v1.md) · [Compatibility](protocol/compatibility.md) · [Catalog](catalog.json)
+
+## Community & license
+
+What world should we visit next? [Share an idea](https://github.com/EricSanchezok/o-machine-embodied/issues) or [contribute an adapter](CONTRIBUTING.md).
+
+[MIT license](LICENSE)&nbsp; · &nbsp;<a href="https://www.sii.edu.cn/"><img src="docs/assets/home/sii.png" width="84" align="absmiddle" alt="上海创智学院 · Shanghai Innovation Institute"></a>

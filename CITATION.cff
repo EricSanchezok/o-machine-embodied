@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use O-Machine Embodied in your research, please cite the software."
+type: software
+title: O-Machine Embodied
+authors:
+  - name: O-Machine Contributors
+date-released: 2026-12-09
+license: MIT
+repository-code: "https://github.com/EricSanchezok/o-machine-embodied"
+url: "https://github.com/EricSanchezok/o-machine-embodied"

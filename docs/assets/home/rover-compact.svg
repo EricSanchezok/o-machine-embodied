@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 376 190" role="img" aria-labelledby="title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+  <title id="title">A sketch of a little camera rover with a green chassis and an apple flag</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      [color="#edab42"] { color: #ffd57d; }
+      [fill="#dfebe7"] { fill: #243436; }
+      [fill="#fff2d6"] { fill: #263b3e; }
+      [stroke="#234940"] { stroke: #e0e4d4; }
+      [stroke="#287465"] { stroke: #92cfba; }
+      [stroke="#91b8a7"] { stroke: #639482; }
+    }
+  </style>
+  <defs>
+    <g id="wheel">
+      <path d="M-9-20q-21 2-14 27 4 18 18 16l14-3L3-21Z" fill="#37504f" stroke="#213e3d" stroke-width="2.5"/>
+      <path d="M-21-9l15-2m-17 13 11-2m-9 14 12-2" stroke="#547472" stroke-width="4"/>
+      <ellipse rx="17" ry="21" fill="#273e3e" stroke="#203c36" stroke-width="2.1"/>
+      <ellipse rx="10.5" ry="13" fill="#f1bb60" stroke="#152e30" stroke-width="2"/>
+      <ellipse rx="4.8" ry="6" fill="#328071" stroke="#244539" stroke-width="1.8"/>
+      <path d="M-5-7Q-1-12 4-8" stroke="#fff3c8" stroke-width="2.3" fill="none" stroke-linecap="round"/>
+    </g>
+    <linearGradient id="joint" x1=".1" x2=".97" y1=".1" y2=".86">
+      <stop stop-color="#578584"/>
+      <stop offset="1" stop-color="#153639"/>
+    </linearGradient>
+    <path id="sparkle" d="M0-9C1-2 2-1 8 0 2 1 1 2 0 9-1 2-2 1-8 0-2-1-1-2 0-9" fill="currentColor"/>
+  </defs>
+  <g transform="translate(69 3)">
+    <path d="M14 128Q3 82 43 67q34-47 75-22 47-27 80 1 46 16 36 70Z" fill="#fff2d6"/>
+    <path d="m16 128 91-28 127 16-98 43Z" fill="#dfebe7"/>
+    <g stroke="#91b8a7" stroke-width="1.6" stroke-linecap="round" fill="none">
+      <path d="m14 124 123 34 98-43m-209 22 92-35m-62 44 92-40m-65 48 92-44m-66 48 97-43M41 117l124 29m-94-37 119 26m-84-33 106 24"/>
+    </g>
+    <use href="#wheel" transform="translate(79 110) scale(.84)"/>
+    <g stroke="#244541" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M64 99V76l82-14 51 11v28l-79 25Z" fill="#307463"/>
+      <path d="M64 77l56 13 77-17-52-15Z" fill="#9fcaa0"/>
+      <path d="M120 90v36l77-23V73Z" fill="#56a488"/>
+      <path d="m85 66 62-11 20 6v9l-61 13-21-7Z" fill="#40816d"/>
+      <path d="m85 66 20 7 62-12-20-6Z" fill="#d6eaaa"/>
+      <path d="M81 72 77 18" stroke="#234940" stroke-width="3.5"/>
+      <path d="M78 20 42 23l9 8-7 11 36-4Z" fill="#e9633f" stroke="#943d30" stroke-width="2"/>
+      <path d="M62 28q-7-3-5 3 1 6 6 3 5 2 6-4 1-5-5-2Z" fill="#fff5d5" stroke="none"/>
+      <path d="M62 28q0-4 5-4" stroke="#fff5d5" stroke-width="1.8"/>
+      <path d="M124 64V41h16v22q-10 5-16 1Z" fill="#46766e"/>
+      <path d="M107 47V23l37-7 18 7v27l-41 7Z" fill="#fcf5d9"/>
+      <path d="M107 23l14 7 41-7m-41 7v27" fill="none"/>
+      <path d="M131 34l22-4q5 0 5 5v8q0 4-4 5l-24 4q-4 0-4-6v-7q0-5 5-5Z" fill="url(#joint)"/>
+      <g fill="#a0eed6" stroke="none">
+        <ellipse cx="134" cy="43" rx="2.6" ry="4.8"/>
+        <ellipse cx="149" cy="40" rx="2.6" ry="4.8"/>
+      </g>
+      <path d="M77 87v9m8-7v10m9-7v10" stroke="#9bc9a3"/>
+      <path d="M184 85l7-2v8l-7 2Z" fill="#ffe67a"/>
+    </g>
+    <use href="#wheel" transform="translate(101 124) rotate(-7) scale(1.05)"/>
+    <use href="#wheel" transform="translate(174 112) rotate(-7)"/>
+    <g fill="none" stroke="#287465" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M170 33q11 2 12 12m-8-20q15 5 16 17"/>
+      <path d="m32 105 16-3m-21-8 22-2m-8-8 6-1"/>
+    </g>
+    <use href="#sparkle" color="#edab42" transform="translate(212 69) scale(.94)"/>
+    <use href="#sparkle" color="#edab42" transform="translate(42 63) scale(.77)"/>
+  </g>
+</svg>
