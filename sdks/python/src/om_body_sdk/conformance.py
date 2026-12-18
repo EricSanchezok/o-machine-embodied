@@ -48,12 +48,7 @@ def is_valid_skill_file_path(file_path: str) -> bool:
     ):
         return False
     for segment in file_path.split("/"):
-        if (
-            not segment
-            or segment in (".", "..")
-            or segment.endswith(" ")
-            or segment.endswith(".")
-        ):
+        if not segment or segment in (".", "..") or segment.endswith(" ") or segment.endswith("."):
             return False
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in ':*?"<>|' for ch in segment):
             return False
