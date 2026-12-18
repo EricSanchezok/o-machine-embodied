@@ -2,7 +2,7 @@
 # Single-track entrypoint wrapper for O-Machine Companion SMP (Paper 1.21.4).
 #
 # Runs BEFORE upstream `itzg/minecraft-server` `/start` so that:
-# 1. Paper 1.21.4 + 24 ordered datapacks + 41 Paper plugins are fetched and verified
+# 1. Paper 1.21.4 + 24 ordered datapacks + 42 Paper plugins are fetched and verified
 #    by SHA-256 / SHA-512 into `/data/.omachine-cache` (subsequent restarts hit cache
 #    in <0.2 s with zero network traffic).
 # 2. All managed plugins (manifest plugins + pre-built first-party `om-*.jar` plugins)
@@ -297,7 +297,7 @@ if [[ "${OMACHINE_AUTO_TUNE:-true}" == "true" ]]; then
       rc=0
       python3 "${BUNDLE_DIR}/scripts/apply-configs.py" "${APPLY_ARGS[@]}" --exit-code-on-change || rc=$?
       if [[ "$(id -u)" == "0" ]]; then
-        chown -R "${MC_UID}:${MC_GID}" "${DATA_DIR}/plugins" "${DATA_DIR}/config" "${DATA_DIR}/commands.yml" 2>/dev/null || true
+        chown -R "${MC_UID}:${MC_GID}" "${DATA_DIR}/plugins" "${DATA_DIR}/config" "${DATA_DIR}/commands.yml" "${DATA_DIR}/spigot.yml" 2>/dev/null || true
       fi
 
       echo "[omachine-mc] auto-tune: applying survival gamerules and non-OP LuckPerms defaults ..."

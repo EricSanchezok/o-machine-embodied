@@ -254,6 +254,24 @@ def verify(repo_root: Path) -> list[str]:
                 f"omachine-entrypoint.sh missing required permission/digest guard '{req_perm_guard}'"
             )
 
+    # Farm & server runtime optimization parity (StackMob livestock-only + Paper/Spigot tuning)
+    if "stackmob" not in server_plugins:
+        errors.append("server missing required farm-optimization plugin 'stackmob'")
+    for req_opt_guard in (
+        '"types-blacklist": "[CHICKEN, SHEEP, COW, PIG]"',
+        '"types-blacklist-invert": "true"',
+        '"stack.line-of-sight": "true"',
+        '"death.SINGLE.priority": "1"',
+        '"events.nametag.mode": "SLICE"',
+        '"events.dye.mode": "SPLIT"',
+        '"collisions.max-entity-collisions": "2"',
+        '"world-settings.default.entity-tracking-range.animals": "48"',
+    ):
+        if req_opt_guard not in apply_txt:
+            errors.append(
+                f"apply-configs.py missing server optimization guard '{req_opt_guard}'"
+            )
+
     # Culinary, tavern & gourmet journal suite parity
     server_datapacks = {item.get("slug"): item for item in server.get("datapacks", [])}
     for req_dp in ("joshs-more-foods", "silly-eatables"):

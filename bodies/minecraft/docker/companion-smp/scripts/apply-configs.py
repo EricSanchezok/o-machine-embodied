@@ -441,6 +441,59 @@ def _patch_chunky(plugins_dir: Path) -> str:
     return "Chunky: set continue-on-restart=true and update-interval=15"
 
 
+def _patch_yaml_paths(
+    text: str,
+    path_values: dict[str, str],
+    *,
+    replace_block_list_paths: set[str] | None = None,
+) -> str:
+    """Linear O(n) nested YAML scalar/inline-list updater preserving comments and order."""
+    list_paths = replace_block_list_paths or set()
+    lines = text.splitlines(keepends=True)
+    stack: list[tuple[int, str]] = []
+    out: list[str] = []
+    skip_list_indent: int | None = None
+
+    for line in lines:
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+
+        if skip_list_indent is not None:
+            if not stripped or stripped.startswith("#"):
+                out.append(line)
+                continue
+            if indent > skip_list_indent and stripped.startswith("-"):
+                continue
+            skip_list_indent = None
+
+        if not stripped or stripped.startswith("#") or stripped.startswith("-"):
+            out.append(line)
+            continue
+
+        m = re.match(r"^([A-Za-z0-9_.-]+):(?:\s*(.*))?$", stripped)
+        if not m:
+            out.append(line)
+            continue
+
+        key, rest = m.group(1), (m.group(2) or "").strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        dotted = ".".join([k for _, k in stack] + [key])
+        newline = "\n" if line.endswith("\n") else ""
+
+        if dotted in path_values:
+            out.append(f"{' ' * indent}{key}: {path_values[dotted]}{newline}")
+            if dotted in list_paths and (not rest or rest.startswith("#")):
+                skip_list_indent = indent
+            continue
+
+        if not rest or rest.startswith("#"):
+            stack.append((indent, key))
+        out.append(line)
+
+    return "".join(out)
+
+
 def _patch_paper_runtime(data_dir: Path) -> str:
     changes: list[str] = []
     pg = data_dir / "config" / "paper-global.yml"
@@ -465,37 +518,125 @@ def _patch_paper_runtime(data_dir: Path) -> str:
     pw = data_dir / "config" / "paper-world-defaults.yml"
     if pw.exists():
         text = pw.read_text(encoding="utf-8")
-        updated = re.sub(
-            r"^(\s*max-auto-save-chunks-per-tick:\s*)\d+\s*$",
-            r"\g<1>8",
+        updated = _patch_yaml_paths(
             text,
-            flags=re.MULTILINE,
-        )
-        updated = re.sub(
-            r"^(\s*prevent-moving-into-unloaded-chunks:\s*)(?:true|false)\s*$",
-            r"\g<1>true",
-            updated,
-            flags=re.MULTILINE,
-        )
-        updated = re.sub(
-            r"^(\s*optimize-explosions:\s*)(?:true|false)\s*$",
-            r"\g<1>true",
-            updated,
-            flags=re.MULTILINE,
-        )
-        updated = re.sub(
-            r"^(\s*redstone-implementation:\s*)\S+\s*$",
-            r"\g<1>ALTERNATE_CURRENT",
-            updated,
-            flags=re.MULTILINE,
+            {
+                "chunks.max-auto-save-chunks-per-tick": "8",
+                "chunks.prevent-moving-into-unloaded-chunks": "true",
+                "chunks.entity-per-chunk-save-limit.arrow": "16",
+                "chunks.entity-per-chunk-save-limit.ender_pearl": "16",
+                "chunks.entity-per-chunk-save-limit.experience_orb": "32",
+                "chunks.entity-per-chunk-save-limit.fireball": "8",
+                "chunks.entity-per-chunk-save-limit.small_fireball": "8",
+                "chunks.entity-per-chunk-save-limit.snowball": "16",
+                "collisions.max-entity-collisions": "2",
+                "entities.armor-stands.do-collision-entity-lookups": "false",
+                "environment.optimize-explosions": "true",
+                "hopper.ignore-occluding-blocks": "true",
+                "misc.redstone-implementation": "ALTERNATE_CURRENT",
+                "misc.update-pathfinding-on-block-update": "false",
+            },
         )
         if updated != text:
             _write_changed(pw, updated)
-            changes.append("paper-world-defaults.yml (smooth autosave/elytra/redstone)")
+            changes.append(
+                "paper-world-defaults.yml (autosave/collisions/hopper/pathfinding/save-limits)"
+            )
 
     if changes:
         return f"Paper: tuned {', '.join(changes)}"
-    return "Paper: runtime smoothness tuning already applied"
+    return "Paper: runtime smoothness & entity tuning already applied"
+
+
+def _patch_spigot_runtime(data_dir: Path) -> str:
+    """Tune Spigot entity merge radii, activation/tracking ranges, and idle hopper scan cadence."""
+    cfg = data_dir / "spigot.yml"
+    if not cfg.exists():
+        return "Spigot: spigot.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = _patch_yaml_paths(
+        text,
+        {
+            "world-settings.default.merge-radius.item": "3.5",
+            "world-settings.default.merge-radius.exp": "4.0",
+            "world-settings.default.entity-activation-range.animals": "18",
+            "world-settings.default.entity-activation-range.misc": "12",
+            "world-settings.default.entity-activation-range.water": "12",
+            "world-settings.default.entity-tracking-range.animals": "48",
+            "world-settings.default.entity-tracking-range.monsters": "64",
+            "world-settings.default.entity-tracking-range.misc": "48",
+            "world-settings.default.ticks-per.hopper-check": "3",
+        },
+    )
+    if updated == text:
+        return (
+            "Spigot: already tuned "
+            "(merge item=3.5/exp=4.0, activation animals=18, tracking animals=48, hopper-check=3)"
+        )
+    _write_changed(cfg, updated)
+    return (
+        "Spigot: tuned merge-radius (item=3.5, exp=4.0), entity-activation-range "
+        "(animals=18, misc/water=12), entity-tracking-range (animals/misc=48, monsters=64), hopper-check=3"
+    )
+
+
+def _patch_stackmob(plugins_dir: Path) -> str:
+    """Tune StackMob 5.10.4 for farm-livestock-only stacking with vanilla pen aesthetics & companion parity.
+
+    Key safety guarantees verified against StackMob 5.10.4 bytecode:
+    - Whitelist strictly `[CHICKEN, SHEEP, COW, PIG]` via `types-blacklist-invert: true`.
+    - `stack.threshold.amount: 8` preserves casual wild/yard animals completely unstacked.
+    - `stack.line-of-sight: true` isolates separate pens AND avoids 5.10.4's `line-of-sight: false` bug.
+    - `display-name.visibility: NEARBY` + `armorstand.enabled: true` uses native 1.21.4 TextDisplay,
+      leaving `entity.customName` null so companion pet-protection & LevelledMobs stay unaffected.
+    - `death.SINGLE.priority: 1` ensures exactly 1 animal dies per kill; nametag/breed/dye slice cleanly.
+    """
+    cfg = plugins_dir / "StackMob" / "config.yml"
+    if not cfg.exists():
+        return "StackMob: config.yml not generated yet (skipped)"
+    text = cfg.read_text(encoding="utf-8")
+    updated = _patch_yaml_paths(
+        text,
+        {
+            "stack.max-size": "24",
+            "stack.interval": "100",
+            "stack.merge-range": "[7, 4, 7]",
+            "stack.threshold.enabled": "true",
+            "stack.threshold.amount": "8",
+            "stack.on-spawn": "false",
+            "stack.line-of-sight": "true",
+            "types-blacklist": "[CHICKEN, SHEEP, COW, PIG]",
+            "types-blacklist-invert": "true",
+            "reason-blacklist": "[SHOULDER_ENTITY]",
+            "reason-blacklist-invert": "false",
+            "display-name.format": "'&#F5D76E%type% &7×%size%'",
+            "display-name.visibility": "NEARBY",
+            "display-name.nearby.radius": "20",
+            "display-name.nearby.armorstand.enabled": "true",
+            "display-name.threshold": "1",
+            "events.nametag.mode": "SLICE",
+            "events.breed.mode": "SPLIT",
+            "events.dye.mode": "SPLIT",
+            "events.shear.mode": "MULTIPLY",
+            "events.multiply.drops": "true",
+            "death.skip-animation": "false",
+            "death.SINGLE.priority": "1",
+            "death.STEP.priority": "2",
+            "death.ALL.priority": "3",
+            "death.STEP_DAMAGE.priority": "4",
+        },
+        replace_block_list_paths={"types-blacklist", "reason-blacklist"},
+    )
+    if updated == text:
+        return (
+            "StackMob: already tuned "
+            "(livestock-only threshold=8 max=24, TextDisplay NEARBY, death=SINGLE, nametag/breed/dye=SPLIT)"
+        )
+    _write_changed(cfg, updated)
+    return (
+        "StackMob: tuned livestock-only [CHICKEN, SHEEP, COW, PIG] "
+        "(threshold=8, max-size=24, merge-range=[7,4,7], line-of-sight=true, death=SINGLE, nametag/breed/dye=SPLIT)"
+    )
 
 
 def _patch_voicechat(plugins_dir: Path) -> str:
@@ -1313,10 +1454,12 @@ def main() -> int:
         _patch_worldedit(plugins_dir),
         _patch_hikarivehicle(plugins_dir),
         _patch_mtvehicles(plugins_dir),
+        _patch_stackmob(plugins_dir),
         _patch_imageframe(plugins_dir, args.imageframe_public_url),
         _patch_disable_update_checks(plugins_dir),
         _patch_commands_yml(args.data_dir),
         _patch_paper_runtime(args.data_dir),
+        _patch_spigot_runtime(args.data_dir),
     ]
     if args.waystones_only:
         results.append(_patch_essentials_waystones_only(plugins_dir))

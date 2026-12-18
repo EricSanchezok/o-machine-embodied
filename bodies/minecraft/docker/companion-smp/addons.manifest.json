@@ -1089,6 +1089,21 @@
       "size": 1724592,
       "install_filename": "mtvehicles.jar",
       "category": "racing"
+    },
+    {
+      "slug": "stackmob",
+      "version_id": "263bCaW0",
+      "version_number": "5.10.4",
+      "version_type": "release",
+      "loaders": [
+        "paper"
+      ],
+      "original_filename": "StackMob-5.10.4.jar",
+      "url": "https://cdn.modrinth.com/data/EqaioisK/versions/263bCaW0/StackMob-5.10.4.jar",
+      "sha512": "530815afd5773cf266d2f034556bfba743d3bdf9760e279a3cd19408e5c6f2efc6fe1272b28775cc8849cfecc294b4555875f8e14c343053c06e92d32bd0f191",
+      "size": 228669,
+      "install_filename": "stackmob.jar",
+      "category": "infrastructure"
     }
   ],
   "server_assets": [
