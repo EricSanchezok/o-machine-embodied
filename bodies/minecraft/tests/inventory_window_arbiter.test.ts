@@ -335,14 +335,15 @@ describe("Post-chest-close inventory sync, window arbiter preservation, explicit
         bot.controlState[k] = v;
       }),
       activateEntity: vi.fn(async () => {}),
-      activateBlock: vi.fn(async () => {
-        throw new Error("boom");
-      }),
       blockAt: (p: Vec3) => ({ name: "lever", position: p.floored(), boundingBox: "empty" }),
       inventory: { items: () => [] },
       _client: {
         write: (name: string, params: Record<string, unknown>) => {
           writes.push({ name, params });
+          if (name === "block_place") {
+            expect(bot.controlState.sneak).toBe(true);
+            throw new Error("boom");
+          }
         },
       },
     } as unknown as Bot;

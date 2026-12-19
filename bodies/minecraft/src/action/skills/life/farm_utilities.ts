@@ -441,7 +441,7 @@ export async function harvestBeehiveSafely(
     if (isCancelled() || !bot.entity) break;
     let smoke = hasSafeCampfireUnderBeehive(bot, hivePos);
 
-    if (!smoke.safe && options.autoCampfire !== false) {
+    if (!smoke.safe && options.autoCampfire === true) {
       const campfireItem = bot.inventory
         .items()
         .find((i) => i.name === "campfire" || i.name === "soul_campfire");

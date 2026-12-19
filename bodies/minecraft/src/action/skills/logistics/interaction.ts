@@ -35,11 +35,9 @@ import { firstObstruction } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
 import {
-  directionToFaceName,
   forceReleaseSneak,
   getBlockInteractionRange,
   getBlockProperties,
-  getBlockShapes,
   getEntityInteractionRange,
   getRawClient,
   writeBlockPlacePacket,
@@ -51,11 +49,14 @@ import {
   aimImmediate,
   flushLookForServerRaycast,
   getLiveEyeHeight,
+  smoothLookAt,
   waitOnePhysicsTick,
 } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { mountVehicle } from "../mobility/vehicles.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
+import { intersectRayBlockFace } from "../primitives/block_face.js";
+import { prepareStationHand } from "../primitives/loadout.js";
 import { writeSignText } from "../primitives/fluids_and_signs.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { transferContainerItems } from "./containers.js";
@@ -78,130 +79,6 @@ export function getEntityAimPoint(entity: {
   }
   const halfHeight = Math.min(1.6, Math.max(0.4, (entity.height ?? 1.0) * 0.5));
   return entity.position.offset(0, halfHeight, 0);
-}
-
-export interface RayBlockFaceHit {
-  /** Minecraft protocol face direction (`0=-Y, 1=+Y, 2=-Z, 3=+Z, 4=-X, 5=+X`). */
-  direction: number;
-  faceName: "down" | "up" | "north" | "south" | "west" | "east";
-  /** Normalized cursor coordinates `[0..1]` on the struck block. */
-  cursor: { x: number; y: number; z: number };
-}
-
-/**
- * Exact slab-method ray-AABB intersection against a block's world bounding box(es), returning the
- * struck protocol face direction and normalized `[0..1]` cursor coordinates.
- */
-export function intersectRayBlockFace(
-  eyePos: Vec3,
-  rayDir: Vec3,
-  block: { position: Vec3; shapes?: number[][] },
-): RayBlockFaceHit {
-  const bx = block.position.x;
-  const by = block.position.y;
-  const bz = block.position.z;
-  const rawShapes = getBlockShapes(block);
-  const boxes: number[][] =
-    rawShapes && rawShapes.length > 0 ? rawShapes : [[0, 0, 0, 1, 1, 1]];
-
-  const dx = rayDir.x;
-  const dy = rayDir.y;
-  const dz = rayDir.z;
-  let bestT = Number.POSITIVE_INFINITY;
-  let bestDir = -1;
-
-  for (const box of boxes) {
-    if (box.length < 6) continue;
-    const minX = bx + box[0]!;
-    const minY = by + box[1]!;
-    const minZ = bz + box[2]!;
-    const maxX = bx + box[3]!;
-    const maxY = by + box[4]!;
-    const maxZ = bz + box[5]!;
-
-    let tMin = 0;
-    let tMax = Number.POSITIVE_INFINITY;
-    let hitDir = -1;
-
-    const testAxis = (
-      origin: number,
-      dir: number,
-      lo: number,
-      hi: number,
-      loDir: number,
-      hiDir: number,
-    ): boolean => {
-      if (Math.abs(dir) < 1e-9) {
-        return origin >= lo && origin <= hi;
-      }
-      let t1 = (lo - origin) / dir;
-      let t2 = (hi - origin) / dir;
-      let enterDir = loDir;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-        enterDir = hiDir;
-      }
-      if (t1 > tMin) {
-        tMin = t1;
-        hitDir = enterDir;
-      }
-      if (t2 < tMax) tMax = t2;
-      return tMin <= tMax;
-    };
-
-    if (
-      testAxis(eyePos.x, dx, minX, maxX, 4, 5) &&
-      testAxis(eyePos.y, dy, minY, maxY, 0, 1) &&
-      testAxis(eyePos.z, dz, minZ, maxZ, 2, 3) &&
-      tMax >= 0 &&
-      tMin < bestT
-    ) {
-      bestT = tMin;
-      bestDir = hitDir;
-    }
-  }
-
-  if (bestDir >= 0 && Number.isFinite(bestT)) {
-    const hitPoint = eyePos.plus(rayDir.scaled(bestT));
-    return {
-      direction: bestDir,
-      faceName: directionToFaceName(bestDir),
-      cursor: {
-        x: Math.max(0, Math.min(1, hitPoint.x - bx)),
-        y: Math.max(0, Math.min(1, hitPoint.y - by)),
-        z: Math.max(0, Math.min(1, hitPoint.z - bz)),
-      },
-    };
-  }
-
-  // Fallback when ray originates inside the block or grazes a corner: choose dominant eye-offset face.
-  const fromCenter = eyePos.minus(block.position.offset(0.5, 0.5, 0.5));
-  const ax = Math.abs(fromCenter.x);
-  const ay = Math.abs(fromCenter.y);
-  const az = Math.abs(fromCenter.z);
-  const direction =
-    ay >= ax && ay >= az
-      ? fromCenter.y >= 0
-        ? 1
-        : 0
-      : az >= ax
-        ? fromCenter.z >= 0
-          ? 3
-          : 2
-        : fromCenter.x >= 0
-          ? 5
-          : 4;
-  return {
-    direction,
-    faceName: directionToFaceName(direction),
-    cursor: {
-      x: direction === 4 ? 0 : direction === 5 ? 1 : 0.5,
-      y: direction === 0 ? 0 : direction === 1 ? 1 : 0.5,
-      z: direction === 2 ? 0 : direction === 3 ? 1 : 0.5,
-    },
-  };
 }
 
 function summarizeDisplayedFrameItem(bot: Bot, entity: unknown, store?: ObservationStore) {
@@ -345,8 +222,9 @@ export async function interactWithWorldTarget(
         targetEntity,
         rawMode !== "raycast_left" && (!!options.item || options.slot !== undefined),
       );
-      options.onSubmitted?.();
       const runEntityClick = async () => {
+        if (isCancelled() || !bot.entity) return;
+        options.onSubmitted?.();
         const mouse: 0 | 1 | 2 = rawMode === "raycast_left" ? 1 : usesInteractAt ? 2 : 0;
         const wrote = writeUseEntityPacket(bot, targetEntity.id, {
           mouse,
@@ -449,8 +327,9 @@ export async function interactWithWorldTarget(
         )
       : null;
 
-    options.onSubmitted?.();
     const runClick = async () => {
+      if (isCancelled() || !bot.entity) return;
+      options.onSubmitted?.();
       if (rawMode === "raycast_right") {
         if (hitBlock && !isAirBlock(hitBlock.name) && faceHit) {
           // Emit exact hit-face Java 1.21.4 `block_place` directly without `bot.activateBlock`
@@ -651,8 +530,9 @@ export async function interactWithWorldTarget(
         entityMatch,
         !!options.item || options.slot !== undefined,
       );
-      options.onSubmitted?.();
       const sendEntityInteract = async () => {
+        if (isCancelled() || !bot.entity) return;
+        options.onSubmitted?.();
         const wrote = writeUseEntityPacket(bot, entityMatch.id, {
           mouse: usesInteractAt ? 2 : 0,
           sneaking: Boolean(options.sneak),
@@ -796,6 +676,28 @@ export async function interactWithWorldTarget(
     });
   }
 
+  // Own the turn separately from the click. Mineflayer's activateBlock awaits
+  // a walking update internally, so cancellation there can otherwise leave an
+  // unobservable click pending until a later owner turns the head.
+  const activateTarget = async () => {
+    if (isCancelled() || !bot.entity) throw new Error("Interaction interrupted before aiming.");
+    if (!hasExplicitHandControl) prepareStationHand(bot);
+    const pos = freshBlock.position;
+    const center = pos.offset(0.5, 0.5, 0.5);
+    await smoothLookAt(bot, center, { speed: "snappy", isCancelled });
+    if (isCancelled() || !bot.entity) throw new Error("Interaction interrupted before clicking.");
+    const live = bot.blockAt(pos);
+    if (!live || live.name !== freshBlock.name) throw new Error("Target block changed while aiming.");
+    const eye = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const hit = intersectRayBlockFace(eye, center.minus(eye).normalize(), live);
+    const point = pos.offset(hit.cursor.x, hit.cursor.y, hit.cursor.z);
+    if (eye.distanceTo(point) > getBlockInteractionRange(bot)) {
+      throw new Error("Target moved out of reach while aiming. Check the current position.");
+    }
+    options.onSubmitted?.();
+    if (!writeBlockPlacePacket(bot, pos, hit.direction, hit.cursor)) await bot.activateBlock(live);
+  };
+
   // 2b. Bed -> refuse in Nether/End to prevent catastrophic explosion; honest ok on sleep failure.
   if (isBedBlock(freshBlock.name)) {
     const dimension = String(bot.game?.dimension ?? "").toLowerCase();
@@ -831,8 +733,7 @@ export async function interactWithWorldTarget(
         };
       }
     }
-    options.onSubmitted?.();
-    await bot.activateBlock(freshBlock);
+    await activateTarget();
     options.markProgress?.();
     return {
       ok: true,
@@ -867,8 +768,7 @@ export async function interactWithWorldTarget(
         data: { block: freshBlock.name, open: false, changed: false, pos: freshBlock.position },
       };
     }
-    options.onSubmitted?.();
-    await bot.activateBlock(freshBlock);
+    await activateTarget();
     await delay(160);
     options.markProgress?.();
     const updatedBlock = bot.blockAt(freshBlock.position);
@@ -901,20 +801,20 @@ export async function interactWithWorldTarget(
     isCancelled,
   });
   if (handErr) return handErr;
+  const poweredBefore = getBlockProperties(freshBlock)["powered"];
   const startedAtMs = Date.now();
   const prevActionBar = store?.getLastActionBar()?.text ?? null;
-  options.onSubmitted?.();
   if (options.sneak) {
     try {
       bot.setControlState("sneak", true);
       await delay(60);
-      await bot.activateBlock(freshBlock);
+      await activateTarget();
       await delay(220);
     } finally {
       forceReleaseSneak(bot);
     }
   } else {
-    await bot.activateBlock(freshBlock);
+    await activateTarget();
     await delay(220);
   }
   if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
@@ -922,13 +822,22 @@ export async function interactWithWorldTarget(
   if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
   const openWindow = summarizeOpenWindow(bot, { store });
   const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+  const current = bot.blockAt(freshBlock.position);
+  const powered = current?.name === freshBlock.name ? getBlockProperties(current)["powered"] : undefined;
+  const powerObserved = typeof poweredBefore === "boolean" && typeof powered === "boolean";
+  const state = powerObserved ? ` Power ${poweredBefore} -> ${powered}.` : "";
+  const unconfirmed = rawMode === "toggle" && !hasExplicitHandControl && !openWindow &&
+    typeof poweredBefore === "boolean" && (!powerObserved || powered === poweredBefore);
   return {
-    ok: true,
-    summary: openWindow
+    ok: !unconfirmed,
+    summary: unconfirmed
+      ? `Clicked ${freshBlock.name}. No power change was confirmed.${state}`
+      : openWindow
       ? `Interacted with ${freshBlock.name} at (${freshBlock.position.x},${freshBlock.position.y},${freshBlock.position.z}) and opened '${openWindow.title}'.${formatServerFeedbackSuffix(feedback)}`
-      : `Activated ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).${formatServerFeedbackSuffix(feedback)}`,
+      : `Clicked ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).${state}${formatServerFeedbackSuffix(feedback)}`,
     data: {
       block: freshBlock.name,
+      ...(powerObserved ? { powered_before: poweredBefore, powered } : {}),
       pos: { x: freshBlock.position.x, y: freshBlock.position.y, z: freshBlock.position.z },
       ...(openWindow ? { open_window: openWindow } : {}),
       ...feedback,

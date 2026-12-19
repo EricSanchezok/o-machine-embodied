@@ -26,7 +26,6 @@ export interface AtomicActionContext {
     from: { x: number; y: number; z: number },
     to: { x: number; y: number; z: number },
   ) => void;
-  onTemporaryBlockPlaced?: (pos: Vec3) => void;
   allowContainerDemolition?: boolean;
   reserve?: Record<string, number>;
   blueprintMissing?: Record<string, number>;

@@ -222,7 +222,7 @@ export async function farmRegeneratingCell(
       });
       if (crafted) {
         craftedBackupTools++;
-        // Step back to vantage if crafting table placement shifted position slightly.
+        // Return to the cell after visiting a workstation.
         if (bot.entity.position.distanceTo(vantage.offset(0.5, 0, 0.5)) > 1.35) {
           await navigateToGoal(bot, new goals.GoalBlock(vantage.x, vantage.y, vantage.z), {
             timeoutMs: 6_000,

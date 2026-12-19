@@ -121,7 +121,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
             enum: [...DIRECTIVE_ALLOWED_VERBS],
           },
           description:
-            "Optional allowlist to restrict actions (e.g. ['hold'] to stand still, or ['follow','approach','away','nod'] for a pure walk). Omit allowed for normal building, gathering, or exploration. Survival actions always remain active.",
+            "Optional allowlist to restrict actions (e.g. ['hold'] to stand still, or ['follow','approach','away','nod'] for a pure walk). Free placement needs allowed containing place and a named material. Omit allowed for blueprints, gathering or exploration. Survival actions always remain active.",
         },
         quiet: {
           type: "boolean",

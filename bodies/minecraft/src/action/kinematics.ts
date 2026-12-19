@@ -12,7 +12,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import { getRawClient } from "../shared/mineflayer_ext.js";
+import { getMountedVehicle, getRawClient } from "../shared/mineflayer_ext.js";
 import { delay } from "../shared/timing.js";
 
 export type HeadSpeed = "relaxed" | "purposeful" | "snappy";
@@ -334,6 +334,9 @@ export async function flushLookForServerRaycast(
   await waitOnePhysicsTick(bot);
   if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
 
+  // A passenger already sent the rotation in bot.look. Never publish a walking
+  // position for a seat, even during a precise server-side raycast.
+  if (getMountedVehicle(bot)) return { yaw: targetYaw, pitch: targetPitch, eyePos };
   const client = getRawClient(bot);
   if (client?.write && Number.isFinite(bot.entity.position?.x)) {
     const wrappedYaw = Math.fround(wrapNotchianDegrees(180 - (targetYaw * 180) / Math.PI));
@@ -351,6 +354,7 @@ export async function flushLookForServerRaycast(
     await waitOnePhysicsTick(bot);
     if (isCancelled() || !bot.entity) return { yaw: targetYaw, pitch: targetPitch, eyePos };
 
+    if (getMountedVehicle(bot)) return { yaw: targetYaw, pitch: targetPitch, eyePos };
     const pos = bot.entity.position;
     client.write("position", {
       x: pos.x,

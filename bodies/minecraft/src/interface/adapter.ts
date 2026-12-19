@@ -91,7 +91,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly bodyId: string;
   private readonly redactor = new SecretRedactor();
   private readonly observationStore: ObservationStore;
-  private readonly arbiter = new BodyArbiter(this.control);
+  private readonly arbiter = new BodyArbiter(this.control, (bot) => this.session.retireStalledDriver(bot));
   private readonly attention = new AttentionController();
   private readonly ambient = new AmbientPresenceController();
   private assignment?: BodyProjectionContext;

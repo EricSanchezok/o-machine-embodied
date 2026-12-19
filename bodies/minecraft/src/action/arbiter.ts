@@ -8,6 +8,8 @@ import {
 } from "../shared/actions.js";
 import { getPathfinderEx } from "../shared/mineflayer_ext.js";
 
+const CANCEL_CLEANUP_MS = 1_500;
+
 interface Execution {
   owner: "reflex" | "brain" | "cerebellum";
   actionId: string;
@@ -68,6 +70,8 @@ export class BodyArbiter {
   private current: Execution | null = null;
   private activeReflexRelease: (() => void) | null = null;
   private brainLockHeld = false;
+  private stopGeneration = 0;
+  private readonly retired = new WeakSet<Bot>();
   private readonly brainQueue: Array<() => void> = [];
   lastInterruption: {
     control_revision: number;
@@ -77,7 +81,10 @@ export class BodyArbiter {
     outcome: string;
   } | null = null;
 
-  constructor(readonly control = new BodyControl()) {}
+  constructor(
+    readonly control = new BodyControl(),
+    private readonly retireDriver: (bot: Bot) => void = (bot) => bot.quit?.("stalled action"),
+  ) {}
 
   isReflexActive(): boolean {
     return this.current?.owner === "reflex";
@@ -133,7 +140,7 @@ export class BodyArbiter {
     // Close any orphaned GUI window (chest, furnace, crafting, villager, enchanting, anvil, etc.)
     // when preempting unless the incoming action is explicitly operating on that open window.
     const closeWindow = Boolean(bot.currentWindow) && !continuingExplicitWindowClick;
-    this.stopAll(bot, { closeWindow });
+    this.clearCurrent(bot, closeWindow);
     // `control.revision` tracks safety/authority boundary transitions (remote control, disconnect,
     // interlock, and reflex preemption) — NEVER Brain's own tool invocations, so same-turn
     // parallel Brain calls never self-sabotage with `Control changed`.
@@ -150,6 +157,13 @@ export class BodyArbiter {
   }
 
   stopAll(bot: Bot | null, options: { closeWindow?: boolean } = {}): void {
+    // A stop also invalidates pending callers, including those that never
+    // acquired the lock. Normal ownership handoffs preserve the FIFO.
+    this.stopGeneration++;
+    this.clearCurrent(bot, options.closeWindow === true);
+  }
+
+  private clearCurrent(bot: Bot | null, closeWindow: boolean): void {
     const wasReflex = this.isReflexActive();
     const previousId = this.current?.actionId ?? null;
     if (wasReflex && this.lastInterruption) this.lastInterruption.outcome = "cancelled";
@@ -167,7 +181,7 @@ export class BodyArbiter {
     }
 
     const shouldCloseWindow =
-      options.closeWindow === true ||
+      closeWindow ||
       (Boolean(bot?.currentWindow) && previousId !== null && !isExplicitWindowAction(previousId));
     clearActuators(bot, shouldCloseWindow);
   }
@@ -177,7 +191,7 @@ export class BodyArbiter {
     reason: string,
     start: () => () => void,
   ): ((outcome: string) => void) | null {
-    if (this.isReflexActive() || !this.control.allowsLocalProtection || !bot.entity) return null;
+    if (this.retired.has(bot) || this.isReflexActive() || !this.control.allowsLocalProtection || !bot.entity) return null;
     const interrupted = this.getActiveOptionId();
     const action = this.begin(bot, "reflex", reason);
     this.lastInterruption = {
@@ -252,8 +266,13 @@ export class BodyArbiter {
     action: (isCancelled: () => boolean, markProgress: () => void) => Promise<T>,
     externalCancelReason?: () => string | null,
   ): Promise<T> {
+    const generation = this.stopGeneration;
     const isBlocked = () =>
-      this.control.held || this.isReflexActive() || Boolean(externalCancelReason?.());
+      generation !== this.stopGeneration ||
+      this.retired.has(bot) ||
+      this.control.held ||
+      this.isReflexActive() ||
+      Boolean(externalCancelReason?.());
     if (isBlocked()) {
       throw new Error(
         this.describeBlockOrInterruptReason(bot, null, externalCancelReason, "start"),
@@ -299,15 +318,40 @@ export class BodyArbiter {
         );
       }
       const execution = this.begin(bot, "brain", `brain:${label}`);
-      const isCancelled = () =>
-        this.current !== execution || !bot.entity || Boolean(externalCancelReason?.());
+      let cancelledAt: number | undefined;
+      const isCancelled = () => {
+        if (cancelledAt === undefined && (this.current !== execution || !bot.entity || isBlocked())) {
+          cancelledAt = performance.now();
+        }
+        return cancelledAt !== undefined;
+      };
       const markProgress = () => {
         if (this.current === execution) {
           execution.lastProgressAtMs = unixNowMs();
         }
       };
+      // Cancellation is normally cooperative. A driver waiting on an event
+      // that will never arrive must not keep the FIFO locked across reconnect.
+      // Keep ownership through cleanup. Fence the old socket before handing off
+      // if the driver ignores cancellation, never race two writers on it.
+      let monitor: ReturnType<typeof setInterval> | undefined;
+      const stalled = new Promise<never>((_, reject) => {
+        monitor = setInterval(() => {
+          if (!isCancelled() || cancelledAt === undefined || performance.now() - cancelledAt < CANCEL_CLEANUP_MS) return;
+          this.retired.add(bot);
+          try {
+            this.retireDriver(bot);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          reject(new Error(
+            "Action interrupted. The previous connection stopped responding during cancellation. Check the connection and verify effects before retrying.",
+          ));
+        }, 50);
+      });
       try {
-        const result = await action(isCancelled, markProgress);
+        const result = await Promise.race([action(isCancelled, markProgress), stalled]);
         if (isCancelled()) {
           throw new Error(
             this.describeBlockOrInterruptReason(bot, execution, externalCancelReason, "interrupt"),
@@ -315,6 +359,7 @@ export class BodyArbiter {
         }
         return result;
       } finally {
+        clearInterval(monitor);
         if (this.current === execution) {
           const cancelled = Boolean(externalCancelReason?.());
           this.current = null;
@@ -345,7 +390,7 @@ export class BodyArbiter {
       onFinished: (ok: boolean, detail: string, disposition: ActionOutcomeDisposition) => void;
     },
   ): "executed" | "deferred" {
-    if (this.control.held || this.isReflexActive() || this.isBrainActionActive()) return "deferred";
+    if (this.retired.has(bot) || this.control.held || this.isReflexActive() || this.isBrainActionActive()) return "deferred";
     const action = this.begin(bot, "cerebellum", optionId);
     const isCancelled = () => this.current !== action || !bot.entity;
     const markProgress = () => {

@@ -587,7 +587,28 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
     expect(hungry.allowSprinting).toBe(false);
   });
 
-  it("exposes 3x3 craft recipes in the wild when carrying a crafting_table outside active builds", () => {
+  it.each(["anvil", "crafting_table", "barrel", "torch", "birch_planks"])(
+    "offers placement of %s only with delegated intent and the requested material",
+    (material) => {
+      const cell = new Vec3(11, 64, 10);
+      const view = makeMinimalView({
+        inventoryCounts: { [material]: 1 },
+        placeable: [material],
+        airSpaces: [{ pos: cell, ref: "spot" }],
+      });
+      const offered = (params: Record<string, unknown>) => [...buildDecisionMenu(view, {
+        directive_revision: 1, intent: "Work nearby", rules: [], params, created_at_ms: 9000,
+      }).actions.keys()].some(id => id.startsWith("place:"));
+      expect(offered({})).toBe(false);
+      expect(offered({ material, target: cell })).toBe(false);
+      expect(offered({ allowed: ["place"] })).toBe(false);
+      expect(offered({ allowed: ["place"], material, target: cell })).toBe(true);
+      expect(offered({ allowed: ["place"], material, protected: [cell] })).toBe(false);
+      expect(offered({ allowed: ["place"], material, target: cell.offset(1, 0, 0) })).toBe(false);
+    },
+  );
+
+  it("offers 3x3 craft only with an existing nearby station even if a carried table is available", () => {
     const view = makeMinimalView({
       nearbyCraftingTable: false,
       inventoryCounts: { crafting_table: 1, oak_planks: 6, stick: 4 },
@@ -609,6 +630,8 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
       params: {},
       created_at_ms: 9_000,
     });
-    expect(menu.options.some((o) => o.id === "craft:wooden_pickaxe")).toBe(true);
+    expect(menu.actions.has("craft:wooden_pickaxe")).toBe(false);
+    const ready = buildDecisionMenu({ ...view, nearbyCraftingTable: true });
+    expect(ready.actions.has("craft:wooden_pickaxe")).toBe(true);
   });
 });

@@ -76,3 +76,44 @@ describe("interrupted motor work", () => {
     expect(controls).not.toHaveBeenCalled();
   });
 });
+
+describe("Brain motor queue cancellation", () => {
+  it.each(["stop", "timeout"])("fences a wedged driver on %s before handing off", async reason => {
+    vi.useFakeTimers();
+    try {
+      const bot = { entity: { position: new Vec3(0, 70, 0) } } as Bot;
+      const replacement = { entity: { position: new Vec3(1, 70, 1) } } as Bot;
+      const retire = vi.fn();
+      const arbiter = new BodyArbiter(undefined, retire);
+      let finish!: () => void;
+      let deadline = false;
+      const active = arbiter.runBrainAction(bot, "old",
+        () => new Promise<void>(resolve => { finish = resolve; }),
+        () => deadline ? "caller cancelled" : null,
+      );
+      const failed = expect(active).rejects.toThrow(/connection/);
+      const stale = vi.fn(async () => "stale");
+      const skipped = expect(arbiter.runBrainAction(bot, "queued", stale)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(retire).not.toHaveBeenCalled();
+      if (reason === "stop") arbiter.stopAll(bot);
+      else deadline = true;
+      let release!: () => void;
+      const fresh = arbiter.runBrainAction(replacement, "new", async () => {
+        expect(retire).toHaveBeenCalledWith(bot);
+        await new Promise<void>(resolve => { release = resolve; });
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await Promise.all([failed, skipped]);
+      expect(stale).not.toHaveBeenCalled();
+      expect(retire).toHaveBeenCalledTimes(1);
+      finish();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(arbiter.getActiveOptionId()).toBe("brain:new");
+      release();
+      await fresh;
+      expect(arbiter.isBrainActionActive()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});

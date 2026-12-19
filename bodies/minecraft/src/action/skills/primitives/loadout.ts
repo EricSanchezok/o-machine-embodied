@@ -15,7 +15,7 @@ import {
   scoreRangedWeapon,
   type ArmorSlotKind,
 } from "../../../knowledge/combat.js";
-import { ARROW_ITEM_NAMES } from "../../../knowledge/items.js";
+import { ARROW_ITEM_NAMES, isPlaceableItem } from "../../../knowledge/items.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import {
   isCheapBulkDigBlock,
@@ -32,6 +32,18 @@ import {
   type ServerItemRegistries,
 } from "../../../observation/decode/items.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
+
+/** Opening a UI does not authorize use of a carried block on the clicked face. */
+export function prepareStationHand(bot: Bot): void {
+  if (!bot.heldItem || !isPlaceableItem(bot, bot.heldItem.name)) return;
+  const hotbar = bot.inventory.slots.slice(36, 45);
+  const empty = hotbar.findIndex((item) => !item);
+  const slot = empty >= 0 ? empty : hotbar.findIndex((item) => item && !isPlaceableItem(bot, item.name));
+  if (slot >= 0) bot.setQuickBarSlot(slot);
+  if (bot.heldItem && isPlaceableItem(bot, bot.heldItem.name)) {
+    throw new Error("Holding a placeable item. Free a hotbar slot or equip a non-block before opening the station.");
+  }
+}
 
 /**
  * Valuable tools (diamond, netherite, or any enchanted tool) are never auto-equipped once

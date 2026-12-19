@@ -410,7 +410,6 @@ export async function dispatchWorldAndInventoryAction(
           isCancelled,
           onSubmitted: context.onSubmitted,
           markProgress,
-          onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
         });
       }
       if (params.items && Object.keys(params.items).length > 0) {
@@ -420,8 +419,6 @@ export async function dispatchWorldAndInventoryAction(
           markProgress,
           serverRecipes: store?.serverRecipes.list(),
           itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
-          allowPlaceTable: true,
-          onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
         });
         if (batchResult.ok) context.onCue?.(batchResult.summary);
         return batchResult;
@@ -443,8 +440,6 @@ export async function dispatchWorldAndInventoryAction(
           itemTags: store?.getItemTags(getMinecraftRegistry(bot)),
           markProgress,
           recursive: params.recursive ?? !params.ingredients,
-          allowPlaceTable: true,
-          onTemporaryBlockPlaced: context.onTemporaryBlockPlaced,
         },
       );
       context.onCue?.(`Crafted ${itemName} (+${result.delta}, total=${result.total})`);

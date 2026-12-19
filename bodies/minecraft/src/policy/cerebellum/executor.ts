@@ -462,10 +462,6 @@ export class CerebellumExecutor {
                     isCancelled: params.action === "chest" ? isCancelled : changed,
                     targetChanged: changed,
                     allowContainerDemolition: runtime.allowContainerDemolition,
-                    onTemporaryBlockPlaced: (tempPos) => {
-                      runtime.blueprints?.recordScaffoldCell(tempPos);
-                      runtime.saveDesign?.();
-                    },
                     onSubmitted: () => {
                       markProgress();
                       receipt ??= runtime.submit?.(params, step.id);

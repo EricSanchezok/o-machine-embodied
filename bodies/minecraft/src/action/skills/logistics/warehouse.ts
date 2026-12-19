@@ -12,6 +12,7 @@
  * Non-responsibility: Does NOT guess storage semantics from player signs (the Brain owns sorting).
  */
 
+import { prepareStationHand } from "../primitives/loadout.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
@@ -115,6 +116,7 @@ async function openWarehouseBay(
     }
     await delay(100);
   }
+  prepareStationHand(bot);
   const container = await bot.openContainer(blk);
   await waitForWindowSlotSync(bot, container.id, 220);
   if (options.isCancelled() || bot.currentWindow !== container) {

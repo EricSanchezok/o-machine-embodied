@@ -111,7 +111,7 @@ function expandTagSlots(
 }
 
 /** Match one unit to each ingredient slot, moving an earlier choice if a later slot needs it. */
-function matchIngredients(slots: string[][], inventory: Record<string, number>) {
+export function matchIngredients(slots: string[][], inventory: Record<string, number>) {
   const assigned = new Map<string, number[]>();
   function assign(slot: number, seen: Set<string>): boolean {
     for (const name of slots[slot]!) {
@@ -190,9 +190,7 @@ export function searchAllRecipes(
     }
   }
 
-  const canUseCraftingTable = Boolean(
-    options.hasNearbyCraftingTable || (inventoryCounts["crafting_table"] ?? 0) > 0,
-  );
+  const canUseCraftingTable = options.hasNearbyCraftingTable === true;
 
   const cacheKey = [
     bot?.version || "1.21.4",

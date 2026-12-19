@@ -22,7 +22,7 @@ Eliminate Minecraft 1.21.4 block-placement physics bugs, multi-sector blueprint 
    - Render a zero-dependency 960x640 4-panel PNG preview (`3D ISO SW`, `3D ISO NE`, `Front Elevation`, `Top Plan`) via `observation/view/blueprint_preview.ts` and attach it natively via `@omachine/body-sdk` `mediaPart(...)` plus ASCII summary.
 4. **Unbounded multi-sector construction, automatic scaffolding, menu de-noising, and container-safe demolition**:
    - Evaluate full blueprints across arbitrary sizes without 16m truncation; emit `build_move` when local sectors are complete, `scaffold_up` / `scaffold_clear` with persistent `scaffoldCells` tracking, and require `scaffoldCount === 0` before `until.built` finishes.
-   - Support recursive crafting + temporary crafting-table auto-placement (recorded in `scaffoldCells`), smart batch chest restock (`allow_chest_restock`, default `true`), XYZ 16-block `offerRuns`, and non-empty/uninspected container protection during `mine(mode="clear")` and demolition (`allow_container_demolition`, default `false`).
+   - Support recursive crafting using existing stations under [0018](0018-minecraft-placement-ownership.md), smart batch chest restock (`allow_chest_restock`, default `true`), XYZ 16-block `offerRuns`, and non-empty/uninspected container protection during `mine(mode="clear")` and demolition (`allow_container_demolition`, default `false`).
    - De-noise Cerebellum menus during active construction by pruning irrelevant `store:*`, plain-block `equip:*`, and off-goal recipes.
 
 ## Plan

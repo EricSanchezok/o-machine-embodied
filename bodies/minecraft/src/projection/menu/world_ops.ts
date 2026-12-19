@@ -15,23 +15,6 @@ import {
 import { formatHealthValue } from "../../shared/mineflayer_ext.js";
 import { blockCenter, coordinate, makeTopic, point, type MenuBuilderContext, type Target } from "./context.js";
 
-const UTILITY_PLACEABLE_ITEMS = new Set([
-  "torch",
-  "soul_torch",
-  "lantern",
-  "soul_lantern",
-  "crafting_table",
-  "furnace",
-  "blast_furnace",
-  "smoker",
-  "chest",
-  "barrel",
-]);
-
-function isUtilityPlaceable(name: string): boolean {
-  return UTILITY_PLACEABLE_ITEMS.has(name) || name.endsWith("_bed");
-}
-
 const HELD_USABLE_ITEMS = new Set([
   "water_bucket",
   "lava_bucket",
@@ -411,14 +394,11 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   const deepVeinBlocksOffered = new Set<string>();
   const carriedPickaxeTier = view.bestPickaxe ? parseToolTier(view.bestPickaxe.name) : "none";
   const carriedPickaxeRank = TOOL_TIER_RANK[carriedPickaxeTier];
-  const hasPlanksForTableAndSticks =
-    Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 6) ||
-    Object.keys(view.inventoryCounts).some((n) => n.endsWith("_log") && available(n) >= 2);
   const canAutoCraftStonePickaxe =
     (available("cobblestone") >= 3 || available("cobbled_deepslate") >= 3) &&
     (available("stick") >= 2 ||
       Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 2)) &&
-    (view.nearbyCraftingTable || available("crafting_table") > 0 || hasPlanksForTableAndSticks);
+    view.nearbyCraftingTable;
   const effectivePickaxeRank = Math.max(carriedPickaxeRank, canAutoCraftStonePickaxe ? TOOL_TIER_RANK.stone : 0);
   let missingVeinToolNotice: { block: string; required: string } | null = null;
   const canHarvestOreVeinNow = (oreBlock: string): boolean => {
@@ -677,36 +657,18 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     if (params.discard === true && item === name && available(name) >= count) {
       act("drop:" + name, `Discard ${count} ${name}`, { action: "drop", target: name, count });
     }
+    // A resource goal or destination alone never authorizes a world edit.
+    // Direct placement and blueprint execution have their own explicit intent.
     if (
+      !allowed?.has("place") ||
+      item !== name ||
       params.build_revision !== undefined ||
       (building && !site) ||
-      !view.placeable.includes(name) ||
-      (item && name !== item)
+      !view.placeable.includes(name)
     ) {
       continue;
     }
-    // Avoid O(placeable_items x airSpaces) Cartesian menu explosion when carrying bulk mined blocks:
-    // outside explicit `material`/`site` directives, only offer free-form placement for utility
-    // stations, lighting, and beds (capped to the closest clear cells).
-    const explicitFreePlace = Boolean(item) || Boolean(site);
-    if (!explicitFreePlace && !isUtilityPlaceable(name)) {
-      continue;
-    }
-    const isLightingItem =
-      name === "torch" ||
-      name === "soul_torch" ||
-      name === "lantern" ||
-      name === "soul_lantern";
-    if (
-      !explicitFreePlace &&
-      isLightingItem &&
-      ((view.lightLevel ?? 15) >= 6 || view.nearbyLightFixture)
-    ) {
-      continue;
-    }
-    let offeredFreePlaces = 0;
     for (const { pos, ref } of view.airSpaces) {
-      if (!explicitFreePlace && offeredFreePlaces >= 2) break;
       const center = blockCenter(pos);
       if (
         !mutable(pos) ||
@@ -716,7 +678,6 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
       ) {
         continue;
       }
-      offeredFreePlaces++;
       act(
         `place:${name}:${coordinate(pos)}`,
         pos.equals(view.position.floored())
@@ -728,20 +689,9 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     }
   }
 
-  const hasCarriedTable = available("crafting_table") > 0;
-  const canAutoPlaceTable =
-    hasCarriedTable ||
-    Object.keys(view.inventoryCounts).some((n) => n.endsWith("_planks") && available(n) >= 4);
   for (const recipe of view.craftableRecipes) {
     if (!recipe.craftable_now || recipe.unresolved) continue;
-    if (
-      recipe.needs_table &&
-      !view.nearbyCraftingTable &&
-      !hasCarriedTable &&
-      !(isActiveBuild && canAutoPlaceTable)
-    ) {
-      continue;
-    }
+    if (recipe.needs_table && !view.nearbyCraftingTable) continue;
     if (params.strict_count && recipe.item === item && recipe.result_count > count) continue;
     // A planned intermediate can only spend stock left after allocating direct
     // components. Otherwise one bulk craft can consume the beams for the walls.
@@ -799,7 +749,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
   // Offer 9->1 / 4->1 field inventory compression when slots are nearly full.
   if (view.freeSlots <= 3) {
     const hasCompressible = COMPRESSIBLE_STORAGE_RECIPES.some(
-      (pair) => available(pair.input) >= pair.ratio,
+      (pair) => (pair.ratio <= 4 || view.nearbyCraftingTable) && available(pair.input) >= pair.ratio,
     );
     if (hasCompressible) {
       act(

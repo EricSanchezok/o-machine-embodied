@@ -6,7 +6,7 @@
   - `mode="harvest"` (with `replant=true` or omitted `target`/`pos` to harvest and replant all nearby mature crops — wheat, carrots, potatoes, beetroot, nether wart, cocoa, sweet berries, pumpkins, melons, sugar cane, bamboo, kelp, cactus, torchflower, pitcher crop).
   - `mode="till"` (moist farmland near water), `mode="till_dry"`, `mode="plant"`, `mode="bonemeal"`, `mode="compost"`.
 - **Beekeeping**:
-  - `mode="campfire"` — places a campfire safely beneath a beehive/bee nest (or pass `properties: { auto_campfire: true }` on `mode="beehive"`) so harvesting honeycomb (`shears`) or honey bottles (`glass_bottle`) never angers bees.
+  - `mode="campfire"` cooks on an existing campfire. Hive harvesting skips hives without safe smoke. To authorize a new campfire beneath a hive, pass `properties: { auto_campfire: true }` on `mode="beehive"`.
   - `mode="beehive"` — collects honeycomb or honey bottles when honey level is full (`5`).
 - **Livestock, pets & fishing**:
   - `mode="breed"` — omit `target` to breed all nearby ready livestock (cows, sheep, pigs, chickens, rabbits, horses, llamas, turtles, frogs, sniffers, etc.) right over fences using appropriate food.

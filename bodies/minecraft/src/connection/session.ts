@@ -18,6 +18,7 @@ import {
   installJava1214InventoryProtocolCompat,
   installSneakProtocolCompat,
 } from "../shared/mineflayer_ext.js";
+import { installPassengerLook } from "../shared/passenger_look.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import { type AuthMeResult, isAuthMeSystemMessage, performAuthMeHandshake } from "./authme.js";
 import { type AuthMode, ProfileStore, type ServerProfile } from "./profiles.js";
@@ -192,6 +193,7 @@ export class MinecraftSession {
 
     bot.loadPlugin(pathfinderPkg.pathfinder);
     bot.loadPlugin(toolPkg.plugin);
+    bot.loadPlugin(installPassengerLook);
     bot.loadPlugin(installSneakProtocolCompat);
     bot.loadPlugin(installJava1214InventoryProtocolCompat);
     bot.loadPlugin(installJava1214LightProtocolCompat);
@@ -352,6 +354,11 @@ export class MinecraftSession {
       authMe,
       viewerUrl: afterAuth.viewerUrl,
     };
+  }
+
+  /** Fence a cancelled driver that did not yield. Never close a replacement connection. */
+  retireStalledDriver(bot: Bot): void {
+    forceCloseBotSocket(bot, "cancelled action did not stop");
   }
 
   async disconnect(reason = "requested by Brain"): Promise<string> {

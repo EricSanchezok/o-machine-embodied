@@ -38,38 +38,6 @@ import {
 const ANVIL_BLOCK_NAMES = new Set(["anvil", "chipped_anvil", "damaged_anvil"]);
 
 /**
- * Selects an empty or non-block hotbar slot when currently holding a placeable block so right-clicking
- * a workstation can never be intercepted by block placement on edge/latency hiccups.
- */
-function selectNonPlaceableHotbarSlot(bot: Bot): void {
-  const held = bot.heldItem;
-  const registry = getMinecraftRegistry(bot);
-  if (!held || !registry.blocksByName[held.name]) return;
-  const slots = bot.inventory?.slots;
-  if (!Array.isArray(slots) || typeof bot.setQuickBarSlot !== "function") return;
-  let emptyIdx = -1;
-  let nonBlockIdx = -1;
-  for (let i = 0; i < 9; i++) {
-    const it = slots[36 + i];
-    if (!it) {
-      emptyIdx = i;
-      break;
-    }
-    if (nonBlockIdx < 0 && !registry.blocksByName[it.name]) {
-      nonBlockIdx = i;
-    }
-  }
-  const pick = emptyIdx >= 0 ? emptyIdx : nonBlockIdx;
-  if (pick >= 0) {
-    try {
-      bot.setQuickBarSlot(pick);
-    } catch {
-      // ignore on minimal test stubs
-    }
-  }
-}
-
-/**
  * If an adjacent workstation or corner blocks line-of-sight to the anvil center, steps onto the
  * nearest walkable adjacent cell within 2.4m so `activateBlock` hits the anvil cleanly.
  */
@@ -186,7 +154,6 @@ export async function useAnvil(
       // ignore
     }
   }
-  selectNonPlaceableHotbarSlot(bot);
   await ensureClearAnvilSight(bot, anvilPos, isCancelled);
 
   const aimOffsets = [
@@ -197,7 +164,6 @@ export async function useAnvil(
   for (let attempt = 0; attempt < aimOffsets.length && !session && !isCancelled(); attempt++) {
     if (attempt > 0) {
       await delay(180);
-      selectNonPlaceableHotbarSlot(bot);
     }
     const aimOffset = aimOffsets[attempt]!;
     session = await openStationWindow(

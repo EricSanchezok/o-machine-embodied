@@ -13,8 +13,8 @@ import { UnreachableBlocks } from "../src/action/reachability.js";
 import {
   getEntityAimPoint,
   interactWithWorldTarget,
-  intersectRayBlockFace,
 } from "../src/action/skills/logistics/interaction.js";
+import { intersectRayBlockFace } from "../src/action/skills/primitives/block_face.js";
 import {
   dropInventoryItem,
   giveItemToPlayer,

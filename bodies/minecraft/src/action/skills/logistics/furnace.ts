@@ -14,6 +14,7 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
+import { prepareStationHand } from "../primitives/loadout.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
@@ -76,6 +77,7 @@ async function openFurnaceWithSync(
 
   let furnace: Awaited<ReturnType<Bot["openFurnace"]>>;
   try {
+    prepareStationHand(bot);
     furnace = await bot.openFurnace(station);
     targetWindowId = furnace.id;
     await waitForWindowSlotSync(bot, furnace.id, Math.min(180, timeoutMs));

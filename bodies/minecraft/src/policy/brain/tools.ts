@@ -479,13 +479,6 @@ async function handleAtomicActTool(
               },
               isCancelled,
               shouldYieldForDialogue,
-              onTemporaryBlockPlaced: (tempPos) => {
-                const bp = host.getBlueprints();
-                if (bp.getActive()) {
-                  bp.recordScaffoldCell(tempPos);
-                  host.project.saveDesign(bp);
-                }
-              },
               onCue: (text) => host.pushCue(text),
               onGiftTossed: () => host.notifyGiftTossed(),
             }),

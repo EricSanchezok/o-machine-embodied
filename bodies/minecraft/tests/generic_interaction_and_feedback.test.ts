@@ -292,8 +292,14 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
     });
     try {
       const store = new ObservationStore();
-      (ctx.bot as unknown as { activateBlock: (b: { name: string; position: Vec3 }) => Promise<void> }).activateBlock = async (b) => {
-        ctx.activatedBlocks.push({ name: b.name, pos: b.position.clone() });
+      const send = ctx.bot._client.write.bind(ctx.bot._client);
+      ctx.bot._client.write = (name, packet) => {
+        send(name, packet);
+        if (name !== "block_place") return;
+        expect(ctx.bot.controlState.sneak).toBe(true);
+        const pos = packet.location;
+        expect(pos).toEqual({ x: 2, y: 64, z: 0 });
+        ctx.activatedBlocks.push({ name: "barrel", pos: new Vec3(pos.x, pos.y, pos.z) });
         store.recordSystemMessage("generic_system", "已加入燃料 煤炭，预计持续 80 秒。");
         ctx.bot.currentWindow = {
           id: 7,

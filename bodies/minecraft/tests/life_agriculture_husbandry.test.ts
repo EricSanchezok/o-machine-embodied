@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import type { Bot } from "mineflayer";
+import { describe, expect, it, vi } from "vitest";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 
@@ -18,7 +19,7 @@ import {
   decodeVillagerMetadata,
 } from "../src/observation/decode/entities.js";
 import { extractItemRichInfo } from "../src/observation/decode/items.js";
-import { hasSafeCampfireUnderBeehive } from "../src/action/skills/life/farm_utilities.js";
+import { harvestBeehiveSafely, hasSafeCampfireUnderBeehive } from "../src/action/skills/life/farm_utilities.js";
 import { isSoilHydrated } from "../src/action/skills/life/farming.js";
 import { isOpenWaterTreasureSpot } from "../src/action/skills/life/fishing.js";
 import { buildDecisionMenu, type ProjectedWorldView } from "../src/projection/cerebellum_menu.js";
@@ -122,6 +123,29 @@ describe("Substrate D1 — Java 1.21.4 Agriculture, Husbandry, Beekeeping & Fish
       registry,
     );
     expect(rich?.repair_cost).toBe(7);
+  });
+
+  it("skips an unsmoked hive without installing a carried campfire", async () => {
+    const grid = makeBlockGridBot(new Map([
+      ["1,67,1", { name: "bee_nest", props: { honey_level: 5 } }],
+      ["1,64,1", { name: "stone" }],
+    ]));
+    const items = ["campfire", "shears"].map((name, i) => ({
+      name, type: registry.itemsByName[name]!.id, slot: i + 9, count: 1,
+    }));
+    const bot = Object.assign(grid, {
+      registry, entity: { position: new Vec3(1, 65, 2) },
+      inventory: { items: () => items, slots: Array(9).fill(null).concat(items) },
+      placeBlock: vi.fn(), equip: vi.fn(), activateBlock: vi.fn(),
+    }) as Bot;
+    const result = await harvestBeehiveSafely(bot, {
+      target: "shears", pos: new Vec3(1, 67, 1), isCancelled: () => false,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.data).toMatchObject({ placed_campfires: 0, harvested: 0 });
+    expect(bot.placeBlock).not.toHaveBeenCalled();
+    expect(bot.equip).not.toHaveBeenCalled();
+    expect(bot.activateBlock).not.toHaveBeenCalled();
   });
 
   it("enforces lit unobstructed campfire smoke check under beehives", () => {

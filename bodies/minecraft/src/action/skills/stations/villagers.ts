@@ -199,6 +199,7 @@ async function openMerchantSession(
       await bot.activateEntity(merchant);
     },
     {
+      target: "entity",
       expectedTypes: [STATION_WINDOW_TYPE_IDS.merchant],
       containerSlotCountOverride: 3,
       serverRegistries,

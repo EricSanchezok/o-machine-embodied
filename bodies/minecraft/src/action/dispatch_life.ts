@@ -130,7 +130,7 @@ export async function dispatchLifeAndStationAction(
         return harvestBeehiveSafely(bot, {
           target: params.target,
           pos: params.pos,
-          autoCampfire: params.properties?.auto_campfire !== false,
+          autoCampfire: params.properties?.auto_campfire === true,
           isCancelled,
           onSubmitted,
           markProgress,

@@ -34,7 +34,7 @@ Gathering in Minecraft spans **underground veins, forests, fluid sources (water/
 Always prefer **single-call batches** over opening chests or crafting one item at a time:
 
 1. **Batch crafting** (`act(action="craft", ...)`):
-   - Pass `items: { oak_stairs: 48, oak_slab: 32, glass_pane: 24 }` to craft an entire bill of materials in **one** topologically ordered call (automatically crafts intermediate planks/sticks and places a carried crafting table if none is within reach).
+   - Pass `items: { oak_stairs: 48, oak_slab: 32, glass_pane: 24 }` to craft an entire bill of materials in **one** topologically ordered call with automatic intermediates. Use an existing station for larger recipes. If a new station is appropriate, choose the site and issue `place` separately. To delegate free placement, specify both `allowed` containing `place` and the intended `material`. Use `target` to constrain the cell.
    - Pass `mode="compress"` to pack ingots/coal/redstone/wheat into storage blocks for long expeditions.
 2. **Batch container transfers** (`act(action="chest", ...)`):
    - Always verify no hostile mob is in melee range before opening a container.

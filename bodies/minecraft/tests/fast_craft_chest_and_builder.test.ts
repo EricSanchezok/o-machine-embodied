@@ -5,6 +5,8 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
+import { searchAllRecipes } from "../src/knowledge/recipes.js";
+import { prepareStationHand } from "../src/action/skills/primitives/loadout.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { executeBlueprintAdvance } from "../src/action/skills/building/builder_runner.js";
@@ -408,6 +410,62 @@ function createCraftingSimBot(
 }
 
 describe("Fast stack-batch crafting, multi-item chest transfers, focused builder & bug closures", () => {
+  it("distinguishes a carried station from a usable one in recipe search and execution", async () => {
+    const sim = createCraftingSimBot([
+      { name: "acacia_planks", count: 12 }, { name: "crafting_table", count: 1 },
+    ]);
+    sim.bot.findBlock = vi.fn(() => null);
+    sim.bot.placeBlock = vi.fn();
+    const ready = (nearby: boolean) => searchAllRecipes(sim.bot, [], {
+      query: "acacia_stairs", craftableOnly: true, hasNearbyCraftingTable: nearby,
+    }).totalMatched;
+    expect(ready(false)).toBe(0);
+    expect(ready(true)).toBeGreaterThan(0);
+    const submitted = vi.fn();
+    await expect(craftRecipeBatches(sim.bot, "acacia_stairs", 1, () => false, submitted))
+      .rejects.toThrow(/reachable crafting_table/);
+    expect(submitted).not.toHaveBeenCalled();
+    expect(sim.bot.placeBlock).not.toHaveBeenCalled();
+    expect(sim.countItem("crafting_table")).toBe(1);
+    expect(sim.countItem("acacia_planks")).toBe(12);
+  });
+
+  it("checks recursive station prerequisites before converting logs", async () => {
+    const sim = createCraftingSimBot([{ name: "acacia_log", count: 4 }]);
+    sim.bot.findBlock = vi.fn(() => null);
+    await expect(craftRecipeBatches(sim.bot, "acacia_stairs", 1, () => false, undefined, undefined,
+      { recursive: true })).rejects.toThrow(/crafting_table/);
+    expect(sim.countItem("acacia_log")).toBe(4);
+    expect(sim.getClickCount()).toBe(0);
+  });
+
+  it("keeps evidence of an inventory batch completed before a station-dependent step", async () => {
+    const sim = createCraftingSimBot([{ name: "acacia_log", count: 6 }]);
+    sim.bot.findBlock = vi.fn(() => null);
+    const result = await craftBatchPlan(sim.bot, { acacia_planks: 4, acacia_stairs: 4 },
+      { isCancelled: () => false });
+    expect(result.ok).toBe(false);
+    expect(result.summary).toMatch(/Partially crafted.*crafting_table/);
+    expect(result.data.steps_executed.length).toBeGreaterThan(0);
+    expect(sim.countItem("acacia_stairs")).toBe(0);
+    expect(sim.countItem("crafting_table")).toBe(0);
+  });
+
+  it("uses a safe hotbar slot for UI opens and refuses when every slot can place", () => {
+    const slots = Array.from({ length: 46 }, (_, i) => makeItem("anvil", 1, i));
+    let held = 36;
+    const bot = {
+      registry: mcData, inventory: { slots },
+      get heldItem() { return slots[held]; },
+      setQuickBarSlot(slot: number) { held = slot + 36; },
+    } as unknown as Bot;
+    expect(() => prepareStationHand(bot)).toThrow(/hotbar/);
+    slots[39] = makeItem("stick", 1, 39);
+    prepareStationHand(bot);
+    expect(held).toBe(39);
+    expect(slots[36]!.name).toBe("anvil");
+  });
+
   it("does not credit missing batches or take output again when the grid empties", async () => {
     const sim = createCraftingSimBot([{ name: "acacia_log", count: 4 }], 4);
     const firstWrites: number[] = [];

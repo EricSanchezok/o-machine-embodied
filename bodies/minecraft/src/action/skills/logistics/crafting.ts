@@ -8,16 +8,15 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
+import { prepareStationHand } from "../primitives/loadout.js";
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
 
 import { estimateMaterials } from "../../../knowledge/materials.js";
-import { searchAllRecipes, type ServerRecipeRecord } from "../../../knowledge/recipes.js";
+import { matchIngredients, searchAllRecipes, type ServerRecipeRecord } from "../../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { COMPRESSIBLE_STORAGE_RECIPES } from "../../../knowledge/resources.js";
 import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
-import { findNearbyPlacement, placeBlockAtPosition } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
 import {
   assemblePlanBatchesInWindow,
@@ -58,7 +57,8 @@ function buildPlanFromMineflayerRecipe(
 function buildPlanFromServerRecipe(
   bot: Bot,
   recipe: ServerRecipeRecord,
-  itemTags?: ReadonlyMap<string, readonly string[]>,
+  itemTags: ReadonlyMap<string, readonly string[]> | undefined,
+  stock: Record<string, number>,
 ): ResolvedCraftPlan | null {
   const registry = getMinecraftRegistry(bot);
   const resultDef = registry.itemsByName[recipe.resultItem];
@@ -99,7 +99,11 @@ function buildPlanFromServerRecipe(
       slotCandidates.push({ slot, acceptableIds: ids });
     }
   });
-  if (slotCandidates.length === 0) return null;
+  if (slotCandidates.length === 0 || slotCandidates.length !== rawSlots.filter(s => s.length > 0).length) {
+    return null;
+  }
+  const choices = slotCandidates.map(slot => slot.acceptableIds.map(id => registry.items[id]!.name));
+  if (Object.keys(matchIngredients(choices, stock).missing).length) return null;
 
   return {
     resultId: resultDef.id,
@@ -113,8 +117,7 @@ function buildPlanFromServerRecipe(
 /**
  * Crafts ANY valid Minecraft recipe (`batches` iterations) using 2x2 inventory or a single open
  * `crafting_table` window, supporting vanilla, mixed-wood/tag, server-declared recipes, optional
- * topological recursive crafting of missing intermediate ingredients, and optional automatic
- * placement of a carried/craftable `crafting_table` when needed for 3x3 recipes.
+ * topological recursive crafting of intermediate ingredients and existing workstations.
  */
 export async function craftRecipeBatches(
   bot: Bot,
@@ -128,8 +131,6 @@ export async function craftRecipeBatches(
     itemTags?: ReadonlyMap<string, readonly string[]>;
     markProgress?: () => void;
     recursive?: boolean;
-    allowPlaceTable?: boolean;
-    onTemporaryBlockPlaced?: (pos: Vec3) => void;
   } = {},
 ): Promise<{ crafted: number; delta: number; total: number; steps_executed?: string[] }> {
   const registry = getMinecraftRegistry(bot);
@@ -182,6 +183,10 @@ export async function craftRecipeBatches(
       plan.steps.length <= 10 &&
       plan.steps.every((s) => s.station !== "furnace");
     if (allStepsCraftable) {
+      // A missing station should not consume inputs for an unusable intermediate.
+      if (plan.steps.some((step) => step.station === "crafting_table")) {
+        await requireCraftingTable(bot, itemName, isCancelled);
+      }
       const executed: string[] = [];
       for (let i = 0; i < plan.steps.length - 1; i++) {
         const step = plan.steps[i]!;
@@ -223,67 +228,39 @@ export async function craftRecipeBatches(
       );
     });
 
-  let craftingTableBlock: ReturnType<Bot["blockAt"]> = null;
-  let plan: ResolvedCraftPlan | null = null;
-
-  // 1. Try 2x2 Mineflayer recipes first.
-  const invRecipes = bot.recipesFor(itemDefinition.id, null, 1, null);
-  const chosenInv = matchMineflayerRecipe(invRecipes);
-  if (chosenInv) {
-    plan = buildPlanFromMineflayerRecipe(chosenInv, 2);
-  }
-
-  // 2. Try 3x3 crafting table Mineflayer recipes if not craftable in 2x2.
+  // Mineflayer accepts a boolean table capability for recipe lookup. Resolve
+  // the recipe first, so a missing ingredient cannot cause travel or placement.
+  const inventory = matchMineflayerRecipe(bot.recipesFor(itemDefinition.id, null, 1, null));
+  let plan = inventory ? buildPlanFromMineflayerRecipe(inventory, 2) : null;
   if (!plan) {
-    craftingTableBlock = await ensureCraftingTableAvailable(bot, isCancelled, {
-      allowPlaceTable: options.allowPlaceTable && itemName !== "crafting_table",
-      onSubmitted,
-      markProgress: options.markProgress,
-      onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
-    });
-    if (craftingTableBlock) {
-      const tableRecipes = bot.recipesFor(itemDefinition.id, null, 1, craftingTableBlock);
-      const chosenTable = matchMineflayerRecipe(tableRecipes);
-      if (chosenTable) {
-        plan = buildPlanFromMineflayerRecipe(chosenTable, 3);
-      }
-    }
+    const table = matchMineflayerRecipe(bot.recipesFor(itemDefinition.id, null, 1, true));
+    if (table) plan = buildPlanFromMineflayerRecipe(table, 3);
   }
-
-  // 3. Fallback to server-declared recipes (supports custom/plugin/tag/mixed-wood recipes).
-  if (!plan && options.serverRecipes?.length) {
-    for (const serverRecipe of options.serverRecipes) {
-      if (serverRecipe.resultItem !== itemName) continue;
-      if (serverRecipe.category !== "crafting") continue;
-      const built = buildPlanFromServerRecipe(bot, serverRecipe, options.itemTags);
+  // Prefer a valid inventory alternative over a trip to a workstation.
+  if ((!plan || plan.requiresTable) && options.serverRecipes?.length) {
+    const stock: Record<string, number> = {};
+    for (const item of readCarriedItems(bot)) stock[item.name] = (stock[item.name] ?? 0) + item.count;
+    for (const recipe of options.serverRecipes) {
+      if (recipe.resultItem !== itemName || recipe.category !== "crafting") continue;
+      const built = buildPlanFromServerRecipe(bot, recipe, options.itemTags, stock);
       if (!built) continue;
-      if (built.requiresTable && !craftingTableBlock) {
-        craftingTableBlock = await ensureCraftingTableAvailable(bot, isCancelled, {
-          allowPlaceTable: options.allowPlaceTable && itemName !== "crafting_table",
-          onSubmitted,
-          markProgress: options.markProgress,
-          onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
-        });
-        if (!craftingTableBlock) continue;
-      }
-      plan = built;
-      break;
+      if (!plan || !built.requiresTable) plan = built;
+      if (!plan.requiresTable) break;
     }
   }
-
   if (!plan) {
-    throw new Error(
-      `No craftable recipe for '${itemName}' with current inventory${craftingTableBlock ? " (even with crafting_table)" : " (check ingredients or place a crafting_table)"}.`,
-    );
+    throw new Error(`No craftable recipe for '${itemName}' with current inventory. Check ingredients and available recipes.`);
   }
-
+  const useTable = plan.requiresTable ? await requireCraftingTable(bot, itemName, isCancelled) : null;
   const countBefore = countInventoryItem(bot, itemName);
   const targetBatches = Math.max(1, batches);
-  const useTable = plan.requiresTable ? craftingTableBlock : null;
   const width = useTable ? 3 : 2;
 
   checkCraftingActive(isCancelled);
-  if (useTable) bot.clearControlStates();
+  if (useTable) {
+    bot.clearControlStates();
+    prepareStationHand(bot);
+  }
   const window = useTable ? await bot.openBlock(useTable) : bot.inventory;
   if (useTable) {
     if (window.type !== "minecraft:crafting") {
@@ -344,8 +321,6 @@ export async function craftBatchPlan(
     markProgress?: () => void;
     serverRecipes?: readonly ServerRecipeRecord[];
     itemTags?: ReadonlyMap<string, readonly string[]>;
-    allowPlaceTable?: boolean;
-    onTemporaryBlockPlaced?: (pos: Vec3) => void;
   },
 ): Promise<{
   ok: boolean;
@@ -397,8 +372,6 @@ export async function craftBatchPlan(
         itemTags: options.itemTags,
         markProgress: options.markProgress,
         recursive: false,
-        allowPlaceTable: options.allowPlaceTable ?? true,
-        onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
       });
       if (res.delta > 0) stepsExecuted.push(`${step.item}×${res.delta}`);
     } catch (err) {
@@ -425,48 +398,16 @@ export async function craftBatchPlan(
   };
 }
 
-async function ensureCraftingTableAvailable(
-  bot: Bot,
-  isCancelled: () => boolean,
-  options: {
-    allowPlaceTable?: boolean;
-    onSubmitted?: () => void;
-    markProgress?: () => void;
-    onTemporaryBlockPlaced?: (pos: Vec3) => void;
-  },
-) {
-  const existing = await approachCraftingTable(bot, isCancelled);
-  if (existing || !options.allowPlaceTable || isCancelled() || !bot.entity) {
-    return existing;
+async function requireCraftingTable(bot: Bot, itemName: string, isCancelled: () => boolean) {
+  checkCraftingActive(isCancelled);
+  const table = await approachCraftingTable(bot, isCancelled);
+  checkCraftingActive(isCancelled);
+  if (!table) {
+    throw new Error(
+      `'${itemName}' requires a reachable crafting_table. Move to an existing one or use place at a chosen site before crafting.`,
+    );
   }
-  const hasTableItem = readCarriedItems(bot).some((item) => item.name === "crafting_table");
-  if (!hasTableItem) {
-    // Attempt to craft a crafting_table in 2x2 if we carry >= 4 planks.
-    try {
-      await craftRecipeBatches(bot, "crafting_table", 1, isCancelled, options.onSubmitted, undefined, {
-        recursive: false,
-        allowPlaceTable: false,
-        markProgress: options.markProgress,
-      });
-    } catch {
-      return null;
-    }
-  }
-  const site = findNearbyPlacement(bot, "crafting_table");
-  if (!site) return null;
-  const placed = await placeBlockAtPosition(
-    bot,
-    site,
-    "crafting_table",
-    isCancelled,
-    options.onSubmitted,
-    {},
-    options.markProgress,
-  );
-  if (!placed) return null;
-  options.onTemporaryBlockPlaced?.(site);
-  const current = bot.blockAt(site);
-  return current?.name === "crafting_table" ? current : null;
+  return table;
 }
 
 async function approachCraftingTable(bot: Bot, isCancelled: () => boolean) {
@@ -502,7 +443,6 @@ export async function ensureExpendableTool(
     isCancelled: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
-    onTemporaryBlockPlaced?: (pos: Vec3) => void;
   },
 ): Promise<string | null> {
   if (options.isCancelled() || !bot.entity) return null;
@@ -518,9 +458,7 @@ export async function ensureExpendableTool(
         undefined,
         {
           recursive: true,
-          allowPlaceTable: true,
           markProgress: options.markProgress,
-          onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
         },
       );
       if (res.delta > 0) return toolName;
@@ -542,11 +480,11 @@ export async function compressCarryInventory(
     isCancelled: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
-    onTemporaryBlockPlaced?: (pos: Vec3) => void;
   },
 ): Promise<{ ok: boolean; summary: string; data: { compressed: Record<string, number>; slots_freed: number } }> {
   const beforeUsed = readCarriedItems(bot).length;
   const compressed: Record<string, number> = {};
+  let blocked: string | undefined;
 
   for (const pair of COMPRESSIBLE_STORAGE_RECIPES) {
     if (options.isCancelled()) break;
@@ -565,16 +503,15 @@ export async function compressCarryInventory(
         undefined,
         {
           recursive: false,
-          allowPlaceTable: pair.ratio === 9,
           markProgress: options.markProgress,
-          onTemporaryBlockPlaced: options.onTemporaryBlockPlaced,
         },
       );
       if (res.delta > 0) {
         compressed[pair.block] = (compressed[pair.block] ?? 0) + res.delta;
       }
-    } catch {
-      // Skip items that cannot be compressed (e.g., no crafting table available for 3x3).
+    } catch (error) {
+      checkCraftingActive(options.isCancelled);
+      if (error instanceof Error) blocked ??= error.message;
     }
   }
 
@@ -586,7 +523,7 @@ export async function compressCarryInventory(
     summary:
       entries.length > 0
         ? `Compressed carried stock into ${entries.map(([k, v]) => `${k}×${v}`).join(", ")} (freed ${slotsFreed} slot(s)).`
-        : "No compressible 9->1 or 4->1 material stacks available (or no crafting table reachable).",
+        : blocked ?? "No compressible 9->1 or 4->1 material stacks available.",
     data: { compressed, slots_freed: slotsFreed },
   };
 }

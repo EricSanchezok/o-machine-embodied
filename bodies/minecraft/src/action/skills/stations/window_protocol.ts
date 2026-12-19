@@ -10,6 +10,7 @@
  *    endgame gear is never dropped on the floor.
  */
 
+import { prepareStationHand } from "../primitives/loadout.js";
 import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
@@ -126,6 +127,7 @@ export async function openStationWindow(
   trigger: () => Promise<void>,
   options: {
     expectedTypes?: readonly number[];
+    target?: "block" | "entity";
     containerSlotCountOverride?: number;
     serverRegistries?: ServerItemRegistries;
     timeoutMs?: number;
@@ -156,6 +158,9 @@ export async function openStationWindow(
     }
     if (wasSneaking) await delay(50);
   }
+
+  if (options.isCancelled?.()) return null;
+  if (options.target !== "entity") prepareStationHand(bot);
 
   let openedWindowId: number | null = null;
   let openedInventoryType = -1;

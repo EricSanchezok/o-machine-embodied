@@ -307,7 +307,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           recursive: {
             type: "boolean",
             description:
-              "For action='craft': recursively craft intermediate ingredients (e.g. logs -> planks -> stairs) and auto-place a carried crafting table if needed. Defaults to true when ingredients is omitted.",
+              "For craft, make missing intermediates (default true without ingredients). Craft uses inventory or an existing table. To install a station, choose its location and use place separately.",
           },
           expected_block: {
             type: "string",
@@ -341,7 +341,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
             type: "object",
             additionalProperties: { type: ["string", "boolean", "integer"] },
             description:
-              "Block states for place. For mine at an exact pos, reviewed_impact accepts a current server_status.pending_impacts id only when the task authorizes the listed changes. Use target and right_item for anvil repair. Options for trade/station/farm (e.g. enchant, right_item, new_name, tier, template, addition, input, container, wait, secondary_effect, title, profession, trade_index, max_price, max_attempts, lock_trade, auto_campfire).",
+              "Block states for place. For mine at an exact pos, reviewed_impact accepts a current server_status.pending_impacts id only when the task authorizes the listed changes. Use target and right_item for anvil repair. Options for trade/station/farm (e.g. enchant, right_item, new_name, tier, template, addition, input, container, wait, secondary_effect, title, profession, trade_index, max_price, max_attempts, lock_trade). Only auto_campfire=true permits installing a campfire under a hive.",
           },
           held_item: {
             type: "string",

@@ -8,6 +8,7 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
+import { prepareStationHand } from "../primitives/loadout.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
@@ -343,6 +344,7 @@ export async function transferContainerItems(
 
   const startedAtMs = Date.now();
   const prevActionBar = store?.getLastActionBar()?.text ?? null;
+  prepareStationHand(bot);
   const openContainer = await bot.openContainer(containerBlock);
   try {
     await waitForWindowSlotSync(bot, openContainer.id, 220);
