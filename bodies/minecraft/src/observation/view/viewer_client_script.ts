@@ -29,6 +29,52 @@ export function buildCustomIndexHtml(): string {
         window.__omClientId = params.get('clientId');
       })();
 
+      // A connected socket alone does not guarantee a drawn scene.
+      if (window.__omClientId === 'vision_cdp') {
+        const NativeWorker = window.Worker;
+        const columns = new Set();
+        const pending = new Set();
+        const meshed = new Set();
+        window.Worker = class extends NativeWorker {
+          constructor(...args) {
+            super(...args);
+            this.addEventListener('message', ({data}) => {
+              if (data.type === 'sectionFinished') pending.delete(data.key);
+              if (data.type === 'geometry') {
+                if (data.geometry.positions.length) meshed.add(data.key);
+                else meshed.delete(data.key);
+              }
+            });
+          }
+          postMessage(data, ...rest) {
+            if (data.type === 'chunk') columns.add(data.x + ',' + data.z);
+            if (data.type === 'unloadChunk') columns.delete(data.x + ',' + data.z);
+            if (data.type === 'reset') { columns.clear(); pending.clear(); meshed.clear(); }
+            if (data.type === 'dirty') {
+              const key = [data.x, data.y, data.z].map(n => Math.floor(n / 16) * 16).join(',');
+              if (data.value) pending.add(key);
+              else { pending.delete(key); meshed.delete(key); }
+            }
+            return super.postMessage(data, ...rest);
+          }
+        };
+        window.__omReady = id => {
+          const camera = window.__omCamera;
+          const scene = window.__omScene;
+          if (!scene || !camera || camera.captureId !== id || !meshed.size) return false;
+          const p = camera.eyePos;
+          if (!columns.has(Math.floor(p.x/16)*16 + ',' + Math.floor(p.z/16)*16)) return false;
+          const local = k => {
+            const [x,y,z] = k.split(',').map(Number);
+            return Math.abs(x + 8 - p.x) <= 24 && Math.abs(z + 8 - p.z) <= 24 &&
+              Math.abs(y + 8 - p.y) <= 24;
+          };
+          if ([...pending].some(local)) return false;
+          if (!scene.children.some(obj => obj.material?.map?.image?.src?.includes('/textures/'))) return false;
+          return camera;
+        };
+      }
+
       // Hook WebGL clearColor/clear before prismarine-viewer boots so hardcoded 'lightblue' sky
       // reflects true Minecraft dawn / day / sunset / night / storm atmosphere.
       window.__omSkyRgb = [0.53, 0.78, 0.98];
@@ -138,6 +184,10 @@ export function buildCustomIndexHtml(): string {
           var dt = gimbal.lastRenderMs > 0 ? Math.min(0.1, Math.max(0.001, (now - gimbal.lastRenderMs) / 1000)) : 0.016;
           gimbal.lastRenderMs = now;
 
+          if (f.captureId && window.__omCamera?.captureId !== f.captureId) {
+            const info = { captureId: f.captureId, eyePos: f.eyePos, aspect: camera.aspect, verticalFov: camera.fov };
+            requestAnimationFrame(() => { window.__omCamera = info; });
+          }
           if (f.instant || !gimbal.hasState) {
             gimbal.curEye = { x: f.eyePos.x, y: f.eyePos.y, z: f.eyePos.z };
             if (f.lookAt) {
@@ -1033,6 +1083,48 @@ export function buildCustomIndexHtml(): string {
             }
           });
 
+          var surfaces = s.surfaces || [];
+          var pool = fx.surfacePool || (fx.surfacePool = new Map());
+          var live = new Set();
+          surfaces.forEach(function(face) {
+            var signature = JSON.stringify(face);
+            live.add(signature);
+            if (pool.has(signature)) return;
+            var canvas = document.createElement('canvas');
+            canvas.width = face.pixels ? 128 : 512;
+            canvas.height = face.pixels ? 128 : 256;
+            var ctx = canvas.getContext('2d');
+            if (face.pixels) {
+              var rgba = Uint8ClampedArray.from(atob(face.pixels), function(c) { return c.charCodeAt(0); });
+              ctx.putImageData(new ImageData(rgba,128,128),0,0);
+            } else {
+              ctx.fillStyle = face.color;
+              ctx.fillRect(0,0,512,256);
+              ctx.fillStyle = '#20180e';
+              ctx.font = 'bold 48px sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              (face.lines || []).forEach(function(line,i) {
+                ctx.fillText(line,256,38 + 60*i,484);
+              });
+            }
+            var texture = new T.CanvasTexture(canvas);
+            texture.magFilter = T.NearestFilter;
+            var board = new T.Mesh(new T.PlaneGeometry(face.width, face.height),
+              new T.MeshBasicMaterial({map:texture,alphaTest:0.1}));
+            board.position.set(face.x,face.y,face.z);
+            board.rotation.set(face.pitch,face.yaw,face.rotation || 0,'YXZ');
+            scene.add(board);
+            pool.set(signature,board);
+          });
+          pool.forEach(function(board,signature) {
+            if (!live.has(signature)) {
+              scene.remove(board);
+              disposeObject3D(board);
+              pool.delete(signature);
+            }
+          });
+
           var activeBeds = {};
           var beds = Array.isArray(s.beds) ? s.beds : [];
           for (var bi = 0; bi < beds.length; bi++) {
@@ -1132,6 +1224,7 @@ export function buildCustomIndexHtml(): string {
         function connectCameraStream() {
           var cid = encodeURIComponent(window.__omClientId || 'default');
           var es = new EventSource('/api/camera-stream?clientId=' + cid);
+          es.onopen = function() { window.__omStreamReady = true; };
           es.onmessage = function(ev) {
             try {
               gimbal.frame = JSON.parse(ev.data);
@@ -1139,6 +1232,7 @@ export function buildCustomIndexHtml(): string {
             } catch (e) {}
           };
           es.onerror = function() {
+            window.__omStreamReady = false;
             try { es.close(); } catch (e) {}
             setTimeout(connectCameraStream, 1000);
           };

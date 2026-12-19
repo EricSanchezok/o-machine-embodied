@@ -22,6 +22,7 @@ import {
   type ToolCancelToken,
 } from "@omachine/body-sdk";
 
+import { handleVisualQuery } from "./tool_vision.js";
 import { parseNumericInventorySlot } from "../../action/skills/logistics/inventory_ops.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
 import { actionEffect, rejectAction } from "../../action/evidence.js";
@@ -155,6 +156,9 @@ export async function dispatchMinecraftTool(
       case "command":
       case "chat":
       case "query":
+        if (command.tool_name === "query" && args.kind === "vision") {
+          return await handleVisualQuery(command, host, cancelToken);
+        }
         return await handleCommunicationTool(command, args, host);
 
       case "act":

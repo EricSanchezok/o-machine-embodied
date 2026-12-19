@@ -89,6 +89,7 @@ function backupCorruptFile(file: string): void {
 export class WorldProject {
   private static readonly dirtyByFile = new Map<string, WorldProject>();
   private file?: string;
+  get viewDirectory() { return this.file && this.file + ".views"; }
   private data: RecordData = { pending: [], recent: [] };
   private commitTimer: ReturnType<typeof setTimeout> | null = null;
   private writeChain: Promise<void> = Promise.resolve();

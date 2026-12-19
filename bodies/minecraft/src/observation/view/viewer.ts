@@ -19,7 +19,9 @@ import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { eyeHeight } from "../read/self.js";
 import { sampleAvatarBlockLight } from "../read/sensors.js";
 import { PlayerSkinCache } from "./player_skins.js";
-import { encodeViewerWorker } from "./viewer_worker.js";
+import { surfaceSampler, type SceneSurface, type MapCache } from "./scene_surfaces.js";
+import { ViewerRegistry } from "./viewer_registry.js";
+import { encodeViewerWorker, viewerEntry } from "./viewer_worker.js";
 import { buildCustomIndexHtml } from "./viewer_client_script.js";
 
 const require = createRequire(import.meta.url);
@@ -34,6 +36,7 @@ export interface VirtualCameraPose {
   pitch: number;
   /** Whether to render the companion's own player avatar mesh (false in first-person). */
   showSelf: boolean;
+  captureId?: number;
 }
 
 export interface OrbitCenter {
@@ -97,6 +100,7 @@ export interface ViewerHandle {
   getAtmosphere(): AtmosphereState;
   /** Returns true if a client with `clientId` is currently connected via Socket.IO. */
   hasClient(clientId: string): boolean;
+  coverage?(): ReturnType<ViewerRegistry["coverage"]>;
   /** Returns true if the 20 Hz interactive push loop is actively running. */
   isPollingActive(): boolean;
   close(): void;
@@ -139,9 +143,11 @@ export interface SelfAvatarFxState {
   mobs: SceneMobFx[];
   players: ScenePlayerTagFx[];
   beds: SceneBedFx[];
+  surfaces?: SceneSurface[];
 }
 
 interface CinemaTelemetryFrame {
+  captureId?: number;
   mode: ViewerCameraMode | "override";
   instant: boolean;
   eyePos: { x: number; y: number; z: number };
@@ -456,6 +462,7 @@ export async function startPrismarineViewer(
   port: number,
   defaultCamera: ViewerCameraMode | boolean = "first_person",
   viewDistance = 6,
+  maps?: MapCache,
 ): Promise<ViewerHandle> {
   const resolvedDefaultMode: ViewerCameraMode =
     typeof defaultCamera === "boolean"
@@ -530,6 +537,7 @@ export async function startPrismarineViewer(
     return computeAtmosphereState(timeOfDay, weather, sampleAvatarBlockLight(bot));
   };
 
+  const registry = new ViewerRegistry(bot.version);
   const clients = new Map<string, ClientEntry>();
   const sseStreams = new Map<string, Set<http.ServerResponse>>();
   const skinCache = new PlayerSkinCache();
@@ -694,6 +702,15 @@ export async function startPrismarineViewer(
     return cachedBeds;
   };
 
+  const sampleSurfaces = surfaceSampler(bot, maps);
+  const readSurfaces = () => {
+    try {
+      return sampleSurfaces();
+    } catch {
+      registry.noteSkipped();
+      return [];
+    }
+  };
   const buildSelfFx = (showSelf: boolean): SelfAvatarFxState | undefined => {
     if (!bot.entity) return undefined;
     const pos = bot.entity.position;
@@ -754,6 +771,7 @@ export async function startPrismarineViewer(
       mobs,
       players,
       beds: scanNearbyBeds(),
+      surfaces: readSurfaces(),
     };
   };
 
@@ -963,10 +981,21 @@ export async function startPrismarineViewer(
     });
   });
 
+  const game = bot.game as { minY?: number; height?: number } | undefined;
+  app.get("/index.js", async (_req, res) => {
+    try {
+      const script = await viewerEntry(game?.minY, game?.height);
+      res.writeHead(200, { "Content-Type": "application/javascript", "Cache-Control": "no-store" });
+      res.end(script);
+    } catch {
+      res.writeHead(500, { "Content-Type": "text/plain" });
+      res.end("Could not prepare the dimension renderer.");
+    }
+  });
   let worker: Promise<Buffer> | undefined;
   app.get("/worker.js", async (_req, res) => {
     try {
-      worker ??= encodeViewerWorker();
+      worker ??= encodeViewerWorker(game?.minY);
       const body = await worker;
       res.writeHead(200, {
         "Content-Type": "application/javascript",
@@ -1014,9 +1043,22 @@ export async function startPrismarineViewer(
     }
 
     const interactive = clientId !== "vision_cdp";
-    socket.emit("version", bot.version);
+    socket.emit("version", registry.version);
     const suppressedEntityIds = new Set<number | string>();
     const filteredEmit = (event: string, data: unknown) => {
+      if ((event === "loadChunk" || event === "blockUpdate") && data && typeof data === "object") {
+        const message = data as Record<string, unknown>;
+        try {
+          if (event === "loadChunk") {
+            data = { ...message, chunk: registry.column(String(message.chunk)) };
+          } else {
+            data = { ...message, stateId: registry.block(Number(message.stateId)) };
+          }
+        } catch {
+          registry.noteSkipped();
+          return;
+        }
+      }
       if (event === "entity" && data && typeof data === "object") {
         const rec = data as Record<string, unknown>;
         const id = rec["id"] as number | string | undefined;
@@ -1044,7 +1086,8 @@ export async function startPrismarineViewer(
         return typeof val === "function" ? val.bind(target) : val;
       },
     });
-    const worldView = new WorldView(bot.world, viewDistance, bot.entity.position, worldViewSocket);
+    const range = interactive ? viewDistance : Math.min(3, viewDistance);
+    const worldView = new WorldView(bot.world, range, bot.entity.position, worldViewSocket);
     void worldView.init(bot.entity.position);
 
     let cleanedUp = false;
@@ -1116,6 +1159,7 @@ export async function startPrismarineViewer(
         syncSelfAvatar(entry.override.showSelf);
         const frame: CinemaTelemetryFrame = {
           mode: "override",
+          captureId: entry.override.captureId,
           instant: true,
           eyePos: entry.override.eyePos,
           yaw: entry.override.yaw,
@@ -1273,6 +1317,7 @@ export async function startPrismarineViewer(
     notifyCombatSwing,
     notifyArrowShot,
     getAtmosphere,
+    coverage: () => registry.coverage(),
     hasClient(clientId: string): boolean {
       return clients.has(clientId);
     },

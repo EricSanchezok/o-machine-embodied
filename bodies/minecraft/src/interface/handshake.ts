@@ -58,7 +58,7 @@ function loadSkillFiles(skillName: string, fallbackEntry: string): BodySkillFile
   return collected.length > 0 ? collected : [{ path: "SKILL.md", content: fallbackEntry }];
 }
 
-export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
+export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = true): BodyHandshake {
   return {
     protocol_version: "om-body/0-beta",
     body_id: bodyId,
@@ -70,7 +70,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     requires: [{ interface: "workspace@1.0", operations: ["exec"] }],
     supported_action_modes: ["discrete_choice"],
     supports_projection_context: true,
-    media_streams: [
+    media_streams: !vision ? [] : ([
       {
         stream_id: "pov_first_person",
         media_kind: "image",
@@ -95,7 +95,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
         height: 540,
         max_rate_hz: 1,
       },
-    ],
+    ] satisfies BodyHandshake["media_streams"]).slice(0, auxiliary ? 3 : 1),
     default_activity:
       "Enjoy life here freely, alone or with friends. Explore, rest, take care of yourself or pursue something interesting. Be considerate and ask about unclear consequences.",
     cerebellum_guidance: MINECRAFT_CEREBELLUM_GUIDANCE,
@@ -218,7 +218,7 @@ export function buildHandshake(bodyId = "minecraft"): BodyHandshake {
     },
     decision_axes: [],
     escalation_codes: [],
-    domain_tools: buildMinecraftDomainTools(),
+    domain_tools: buildMinecraftDomainTools(vision),
     non_actuating_tools: [
       "chat",
       "pin_waypoint",

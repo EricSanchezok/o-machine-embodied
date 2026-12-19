@@ -18,6 +18,7 @@ import type { SecretRedactor } from "../../shared/redaction.js";
 import type { SystemMessageKind } from "../decode/commands.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ServerItemRegistries } from "../decode/items.js";
+import { VisualMemory } from "./visual_memory.js";
 import { ChangeHistory } from "./changes.js";
 import {
   CombatTelemetryRecord,
@@ -163,6 +164,7 @@ export class ObservationStore {
   sidebar: string | null = null;
   readonly pages = new QueryPages();
   readonly history = new ChangeHistory();
+  readonly views = new VisualMemory();
   readonly inventory = new InventoryRecord();
   readonly maps = new Map<string, (number | null)[]>();
   readonly channels = new Map<string, { observedAtMs: number; revision: number }>();
@@ -459,6 +461,7 @@ export class ObservationStore {
   ) {
     this.resetBody();
     this.pages.clear();
+    this.views.reset();
     this.world++;
     this.mobility.resetForWorld();
     this.combat.resetForWorld();

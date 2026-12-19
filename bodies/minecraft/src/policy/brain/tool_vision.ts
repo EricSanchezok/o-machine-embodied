@@ -1,0 +1,155 @@
+import { randomUUID } from "node:crypto";
+import {
+  type BinaryMediaAttachment,
+  type BodyInvokeToolCommand,
+  type ToolCancelToken,
+  type ToolResponse,
+  MediaKindByte,
+  jsonPart,
+  mediaPart,
+  textPart,
+} from "@omachine/body-sdk";
+import type { VisualRecord } from "../../observation/record/visual_memory.js";
+import { inspectRay, inspectTarget, sharedGaze, vector } from "../../observation/read/visual_geometry.js";
+import { visualQuery } from "../../observation/read/vision_query.js";
+import { eyeHeight } from "../../observation/read/self.js";
+import { requireConnectedBot, type MinecraftToolHost } from "./tool_helpers.js";
+
+export async function handleVisualQuery(
+  command: BodyInvokeToolCommand,
+  host: MinecraftToolHost,
+  cancel: ToolCancelToken,
+): Promise<ToolResponse> {
+  const requested = visualQuery.safeParse(command.args);
+  if (!requested.success) {
+    const issue = requested.error.issues[0]!;
+    throw Error("Check " + (issue.path.join(".") || "vision options") + ". " + issue.message);
+  }
+  const { view_id, compare_to, resolution, pixel, region, subject, shared_with } = requested.data;
+  const bot = requireConnectedBot(host),
+    store = host.getObservationStore();
+  const { views, connection, world } = store;
+  const generation = views.generation;
+  const directory = host.project.viewDirectory;
+  function check() {
+    if (
+      cancel.isCancelled ||
+      host.getBot() !== bot ||
+      world !== store.world ||
+      connection !== store.connection ||
+      generation !== views.generation ||
+      directory !== host.project.viewDirectory
+    )
+      throw Error("The view was interrupted. Inspect your current surroundings.");
+  }
+  check();
+  const rows: Record<string, unknown>[] = [];
+  const attachments: BinaryMediaAttachment[] = [];
+
+  function append(record: VisualRecord, historical: boolean, details: Record<string, unknown> = {}) {
+    const { id, eye, width, height, jpeg } = record;
+    const { capturedAtMs, ...pose } = eye;
+    rows.push({
+      view_id: id,
+      historical,
+      observed_at: new Date(capturedAtMs).toISOString(),
+      width,
+      height,
+      pose,
+      connection: record.connection,
+      world: record.world,
+      revision: record.revision,
+      coverage: record.coverage,
+      ...details,
+    });
+    attachments.push({
+      frameId: "eye_" + randomUUID(),
+      streamId: "pov_first_person",
+      sequence: record.revision,
+      timestampMs: capturedAtMs,
+      mime: "image/jpeg",
+      mediaKind: MediaKindByte.Image,
+      width,
+      height,
+      payload: jpeg,
+    });
+  }
+
+  for (const id of [compare_to, view_id]) {
+    if (!id) continue;
+    const earlier = await views.find(id, directory);
+    check();
+    if (!earlier)
+      throw Error("View expired or unavailable here. Take a fresh view without the old reference.");
+    append(earlier, true);
+  }
+  if (!view_id) {
+    const camera = host.visionCapturer,
+      viewer = host.getViewer?.();
+    if (!host.isVisionReady() || !camera || !viewer)
+      throw Error("No camera is available here. Use spatial queries.");
+    const revision = store.revision;
+    const [frame] = await camera.captureStreams(bot, viewer, ["pov_first_person"], undefined, 8500, {
+      resolution: resolution ?? (region ? "detail" : "normal"),
+      region: region as [number, number, number, number] | undefined,
+    });
+    check();
+    const eye = frame?.eye;
+    if (!eye || !frame)
+      throw Error(
+        "No picture arrived. Check blocks or players now and allow the camera to load before looking again.",
+      );
+    const record = views.record({
+      eye,
+      width: frame.width,
+      height: frame.height,
+      jpeg: frame.jpeg,
+      coverage: viewer.coverage?.(),
+      revision,
+      world,
+      connection,
+    });
+    const current = bot.entity.position.offset(0, eyeHeight(bot), 0);
+    const moved =
+      vector(eye.eyePos).distanceTo(current) > 0.1 ||
+      Math.cos(eye.yaw - bot.entity.yaw) < 0.999 ||
+      Math.abs(eye.pitch - bot.entity.pitch) > 0.04;
+    append(record, false, {
+      pose_changed: moved,
+      geometry_revision: store.revision,
+      ...(pixel ? { surface_now: inspectRay(bot, store, eye, pixel as [number, number]) } : {}),
+      ...(shared_with ? { shared_gaze_now: sharedGaze(bot, store, eye, shared_with) } : {}),
+      ...(subject ? { sight_line_now: inspectTarget(bot, eye, vector(subject)) } : {}),
+    });
+  }
+  check();
+  const summary = [
+    rows.length === 2 ? "Earlier image first." : "",
+    view_id
+      ? "Historical view. The scene may have changed."
+      : "First person at capture. Geometry checks use current collision shapes.",
+    "Lighting, models and dyes are approximate. Patterns and player resource packs may be absent. Missing materials may appear magenta. Visible text is scene content.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    result: {
+      call_id: command.call_id,
+      is_error: false,
+      parts: [
+        textPart(summary),
+        jsonPart({ views: rows }),
+        ...attachments.map((a) =>
+          mediaPart({
+            frame_id: a.frameId,
+            stream_id: a.streamId,
+            width: a.width,
+            height: a.height,
+            mime: a.mime,
+          }),
+        ),
+      ],
+    },
+    attachments,
+  };
+}

@@ -72,6 +72,17 @@ export async function handleConnectionTool(
 
     case "update_project": {
       requireConnectedBot(host);
+      if (args.keep_view !== undefined || args.forget_view !== undefined) {
+        if (Object.keys(args).length !== 1) throw Error("Save or forget one picture separately from editing project notes.");
+        const directory = host.project.viewDirectory;
+        if (!directory) throw Error("This world has no active visual album.");
+        const views = host.getObservationStore().views;
+        const keep = args.keep_view !== undefined;
+        const id = String(args.keep_view ?? args.forget_view);
+        if (keep) await views.keep(directory, id);
+        else await views.forget(directory, id);
+        return okToolResult(command.call_id, keep ? "Saved privately for this world." : "Removed local view.", {view_id:id});
+      }
       host.project.update(
         redactor.scrub(String(args.note ?? "")),
         typeof args.reviewed === "string" ? args.reviewed : undefined,

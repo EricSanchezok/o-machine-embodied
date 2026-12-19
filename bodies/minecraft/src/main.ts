@@ -33,6 +33,8 @@ function parseCliArgs(argv: string[]): {
   viewerPort?: number;
   defaultCamera: ViewerCameraMode;
   enableVision: boolean;
+  auxiliaryViews: boolean;
+  s1Vision: boolean;
   chromeBin?: string;
 } {
   let transport: "reverse-ws" | "stdio" = "reverse-ws";
@@ -43,6 +45,8 @@ function parseCliArgs(argv: string[]): {
   let viewerPort: number | undefined;
   let defaultCamera: ViewerCameraMode = "first_person";
   let enableVision = true;
+  let auxiliaryViews = false;
+  let s1Vision = false;
   let chromeBin: string | undefined;
 
   for (let index = 0; index < argv.length; index++) {
@@ -111,6 +115,12 @@ function parseCliArgs(argv: string[]): {
       case "--first-person":
         defaultCamera = "first_person";
         break;
+      case "--auxiliary-views":
+        auxiliaryViews = true;
+        break;
+      case "--s1-vision":
+        s1Vision = true;
+        break;
       case "--no-vision":
         enableVision = false;
         break;
@@ -123,7 +133,7 @@ function parseCliArgs(argv: string[]): {
       case "--help":
       case "-h":
         console.error(
-          "Usage: om-body-minecraft [--transport reverse-ws|stdio] [--ws-url URL] [--body-id ID] [--token-env ENV] [--profiles-file PATH] [--viewer-port PORT] [--camera first_person|overview|third_person|orbit_overview] [--first-person] [--no-vision] [--chrome-bin PATH]",
+          "Usage: om-body-minecraft [--transport reverse-ws|stdio] [--ws-url URL] [--body-id ID] [--token-env ENV] [--profiles-file PATH] [--viewer-port PORT] [--camera first_person|overview|third_person|orbit_overview] [--first-person] [--no-vision] [--auxiliary-views] [--s1-vision] [--chrome-bin PATH]",
         );
         process.exit(0);
     }
@@ -137,7 +147,7 @@ function parseCliArgs(argv: string[]): {
     profilesFile,
     viewerPort,
     defaultCamera,
-    enableVision,
+    enableVision, auxiliaryViews, s1Vision,
     chromeBin,
   };
 }
@@ -150,6 +160,8 @@ async function main(): Promise<void> {
     viewerPort: options.viewerPort,
     defaultCamera: options.defaultCamera,
     enableVision: options.enableVision,
+    auxiliaryViews: options.auxiliaryViews,
+    s1Vision: options.s1Vision,
     chromeBin: options.chromeBin,
   });
 

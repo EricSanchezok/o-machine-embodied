@@ -12,7 +12,6 @@
 
 import { bindRemovalRules, removalScope } from "../action/removal.js";
 import {
-  type BinaryMediaAttachment,
   type BodyActivityEvent,
   BodyAdapter,
   type BodyControlCommand,
@@ -47,8 +46,8 @@ import { attachWorldEventIngest } from "../observation/ingest/world_events.js";
 import { listedPlayerNames } from "../observation/read/entities.js";
 import { evaluateActiveDanger, readWorldSnapshot } from "../observation/read/snapshot.js";
 import { ObservationStore } from "../observation/record/store.js";
-import type { ViewerCameraMode, ViewerHandle } from "../observation/view/viewer.js";
-import { MinecraftVisionCapturer } from "../observation/view/vision.js";
+import type { ViewerHandle } from "../observation/view/viewer.js";
+import { BodyCamera, type CameraOptions } from "./camera.js";
 import {
   dispatchMinecraftTool,
   type JoinServerParams,
@@ -71,11 +70,9 @@ import { buildHandshake } from "./handshake.js";
 import {
   attachRespawnHandler,
   buildJoinServerSummary,
-  captureSenseMedia,
   evaluateActiveBlueprintProgress,
   IdleGlanceStepper,
   isPinnedHoldAssignment,
-  startViewerIfEnabled,
 } from "./lifecycle.js";
 import { WorldProject } from "./project.js";
 import { BodyReporter } from "./reporting.js";
@@ -83,16 +80,10 @@ import { ThoughtBubbleController } from "./thought_bubble.js";
 
 const MENU_TTL_MS = 8_000;
 
-export interface MinecraftAdapterOptions {
+export interface MinecraftAdapterOptions extends CameraOptions {
   bodyId?: string;
   profilesFile?: string;
-  viewerPort?: number;
-  firstPerson?: boolean;
-  defaultCamera?: ViewerCameraMode;
-  enableVision?: boolean;
-  chromeBin?: string;
   watchdogMs?: number;
-  povCaptureFn?: () => Promise<Buffer | null>;
   logger?: (message: string) => void;
 }
 
@@ -115,15 +106,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly thoughtBubble: ThoughtBubbleController;
   private readonly chatIngest: ChatIngest;
   private readonly session: MinecraftSession;
-  private readonly viewerPort?: number;
-  private readonly defaultCamera: ViewerCameraMode;
-  private readonly enableVision: boolean;
-  private readonly visionCapturer: MinecraftVisionCapturer;
+  private readonly camera: BodyCamera;
   private readonly watchdogMs: number;
-  private readonly povCaptureFn?: () => Promise<Buffer | null>;
   private readonly log: (message: string) => void;
 
-  private viewer: ViewerHandle | null = null;
   private detachPacketIngest: (() => void) | null = null;
   private detachBotHooks: Array<() => void> = [];
   private readonly idleGlance = new IdleGlanceStepper();
@@ -145,19 +131,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.attention,
       this.ambient,
     );
-    this.viewerPort = options.viewerPort;
-    this.defaultCamera =
-      options.defaultCamera ?? (options.firstPerson ? "first_person" : "overview");
-    this.enableVision = options.enableVision ?? true;
     this.watchdogMs = options.watchdogMs ?? 20_000;
-    this.povCaptureFn = options.povCaptureFn;
     this.log =
       options.logger ??
       ((message) => console.error(`[om-body-minecraft] ${this.redactor.scrub(message)}`));
-    this.visionCapturer = new MinecraftVisionCapturer({
-      chromeBin: options.chromeBin,
-      logger: (message) => this.log(`vision: ${message}`),
-    });
+    this.camera = new BodyCamera(options, this.log);
     this.reporter = new BodyReporter({
       getBot: () => this.session.getBot(),
       getActiveSession: () => this.activeSession,
@@ -227,7 +205,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.reporter.clearSystemNoticeTimer();
         this.thoughtBubble.markConnected();
       },
-      onAfterAuth: async (bot) => ({ viewerUrl: await this.ensureViewerStarted(bot) }),
+      onAfterAuth: async (bot) => ({ viewerUrl: await this.camera.start(bot, this.observationStore.maps) }),
       onWillDisconnect: (bot) => {
         this.thoughtBubble.reset();
         this.project.flushSync();
@@ -237,11 +215,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.reporter.clearPendingTimers();
         this.observationStore.clearConnectionState();
         this.detachAllHooks(true);
-        this.visionCapturer.close();
-        if (this.viewer) {
-          this.viewer.close();
-          this.viewer = null;
-        }
+        this.camera.close();
       },
       onUnexpectedDisconnect: (previousServer, detail) => {
         this.reporter.reportUnexpectedDisconnect(previousServer, detail);
@@ -251,15 +225,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   getViewer(): ViewerHandle | null {
-    return this.viewer;
+    return this.camera.viewer;
   }
+
+  get visionCapturer() { return this.camera.capturer; }
 
   getSession(): MinecraftSession {
     return this.session;
   }
 
   buildHandshake(): BodyHandshake {
-    return buildHandshake(this.bodyId);
+    return buildHandshake(this.bodyId, this.isVisionReady(), this.camera.auxiliary);
   }
 
   getBot(): Bot | null {
@@ -300,7 +276,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   isVisionReady(): boolean {
-    return this.enableVision && this.visionCapturer.isAvailable();
+    return this.camera.enabled;
   }
 
   getLastDisconnectReason(): string | null {
@@ -504,10 +480,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           this.lastGiftTossAtMs = unixNowMs();
         },
         onCombatSwing: (targetPos) => {
-          this.viewer?.notifyCombatSwing(targetPos);
+          this.camera.viewer?.notifyCombatSwing(targetPos);
         },
         onArrowShot: (from, to) => {
-          this.viewer?.notifyArrowShot(from, to);
+          this.camera.viewer?.notifyArrowShot(from, to);
         },
       },
       menu.gaze.get(axes.gaze ?? ""),
@@ -524,6 +500,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onControl(command: BodyControlCommand): Promise<void> {
+    this.observationStore.views.reset();
+    this.camera.attention.reset();
     this.menus.clear();
     this.cerebellum.updateDirectiveRevisionOnStop(command.directive_revision);
     this.cerebellum.stop(this.session.getBot());
@@ -532,28 +510,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   async onSense(request: BodySenseRequest): Promise<SenseResponse> {
-    const bot = this.session.getBot();
     const store = this.observationStore;
-    const attachments: BinaryMediaAttachment[] = [];
-    let mediaInfo: Record<string, unknown> | undefined;
-
-    // Capture media FIRST so the snapshot sequence & state reflect the exact post-capture world instant.
-    if (request.include_media && bot && bot.entity) {
-      const captured = await captureSenseMedia({
-        bot,
-        getLiveBot: () => this.session.getBot(),
-        store,
-        streamIds: request.stream_ids,
-        provisionalSeq: this.sequence + 1,
-        enableVision: this.enableVision,
-        viewer: this.viewer,
-        visionCapturer: this.visionCapturer,
-        povCaptureFn: this.povCaptureFn,
-      });
-      attachments.push(...captured.attachments);
-      mediaInfo = captured.mediaInfo;
-    }
-
+    const { attachments, mediaInfo } = await this.camera.sense(request, () => this.getBot(), store, this.sequence + 1);
     const sequence = ++this.sequence;
     for (const attachment of attachments) {
       attachment.sequence = sequence;
@@ -590,6 +548,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       },
       store.lastDeath,
     );
+    const cue = this.camera.attention.recent(unixNowMs());
+    if (cue) (perception.state as Record<string, unknown>).visual_change = cue;
     if (mediaInfo) {
       (perception.state as Record<string, unknown>).media = mediaInfo;
     }
@@ -650,6 +610,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     if (!this.arbiter.isReflexActive() || !this.control.allowsLocalProtection) {
       this.cerebellum.stop(this.session.getBot());
     }
+    this.observationStore.views.reset();
+    this.camera.attention.reset();
     this.visionCapturer.close();
     this.log(`O-Machine transport disconnected (${reason}). Remote actions stopped.`);
   }
@@ -700,9 +662,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
     this.lastPerceptionEmitMs = nowMs;
 
-    const frame = this.buildCurrentPerceptionFrame(++this.sequence);
+    const { frame, attachments } = this.buildCurrentPerceptionFrame(++this.sequence, session);
     try {
-      await session.emitPerception(frame);
+      await session.emitPerception(frame, attachments);
       return true;
     } catch (error) {
       this.log(
@@ -732,6 +694,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private handleWorldTransition(bot: Bot | null): void {
     if (this.projectedWorld === this.observationStore.world) return;
     if (this.projectedWorld !== undefined) {
+      this.camera.close();
+      if (bot?.entity) void this.camera.start(bot, this.observationStore.maps);
       const server = this.session.getServerLabel();
       if (bot?.entity && server) {
         this.project.open(bot, server, this.observationStore, this.blueprints);
@@ -747,7 +711,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.projectedWorld = this.observationStore.world;
   }
 
-  private buildCurrentPerceptionFrame(sequence: number) {
+  private buildCurrentPerceptionFrame(sequence: number, session: BodySessionHandle) {
     const bot = this.session.getBot();
     let blueprintProgress =
       bot && bot.entity
@@ -800,7 +764,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       }
       this.thoughtBubble.onAmbientUpdate(this.arbiter.getActiveOptionId(), blueprintProgress);
     }
-    return projectPerceptionFrame({
+    const attachments = snapshot.connected && bot?.entity && this.camera.enabled && this.camera.viewer
+      ? this.camera.attention.update(snapshot, bot, this.observationStore, this.visionCapturer,
+          this.camera.viewer, session, hasDanger || this.control.held || this.arbiter.isReflexActive())
+      : [];
+    const frame = projectPerceptionFrame({
       assignment: this.assignment,
       movement: this.cerebellum.getMovement(),
       pendingEffects: this.optionHistory.pendingEffects(),
@@ -828,19 +796,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           (option) => !this.optionHistory.blocks(option.id) || option.id === this.arbiter.getActiveOptionId(),
         ),
     });
-  }
-
-  private async ensureViewerStarted(bot: Bot): Promise<string | null> {
-    this.viewer = await startViewerIfEnabled({
-      bot,
-      currentViewer: this.viewer,
-      viewerPort: this.viewerPort,
-      defaultCamera: this.defaultCamera,
-      enableVision: this.enableVision,
-      visionCapturer: this.visionCapturer,
-      log: (message) => this.log(message),
-    });
-    return this.viewer?.url ?? null;
+    const cue = this.camera.attention.recent(snapshot.nowMs);
+    if (cue && snapshot.connected) (frame.state as Record<string, unknown>).visual_change = cue;
+    return { frame, attachments };
   }
 
   private detachAllHooks(includePacketIngest: boolean): void {

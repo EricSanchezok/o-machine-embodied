@@ -35,6 +35,7 @@ export async function captureSenseMedia(options: {
   getLiveBot: () => Bot | null;
   store: ObservationStore;
   streamIds: readonly string[] | undefined;
+  auxiliary?: boolean;
   provisionalSeq: number;
   enableVision: boolean;
   viewer: ViewerHandle | null;
@@ -53,7 +54,10 @@ export async function captureSenseMedia(options: {
     povCaptureFn,
   } = options;
   const attachments: BinaryMediaAttachment[] = [];
-  const requestedStreams = resolveRequestedStreams(streamIds ?? []);
+  const requestedStreams = resolveRequestedStreams(streamIds ?? [])
+    .filter(id => options.auxiliary || id === "pov_first_person");
+  const generation = store.views.generation;
+  const cameras: Record<string, unknown> = {};
   const { connection, world, revision: startRevision } = store;
   const started = unixNowMs();
 
@@ -63,11 +67,12 @@ export async function captureSenseMedia(options: {
       .captureStreams(bot, viewer, requestedStreams, biome)
       .catch(() => []);
     for (const frame of capturedFrames) {
+      cameras[frame.streamId] = frame.eye ?? { auxiliary: true };
       attachments.push({
         frameId: `mc_${frame.streamId}_${provisionalSeq}_${unixNowMs()}`,
         streamId: frame.streamId,
         sequence: provisionalSeq,
-        timestampMs: unixNowMs(),
+        timestampMs: frame.eye?.capturedAtMs ?? unixNowMs(),
         mime: "image/jpeg",
         payload: frame.jpeg,
         width: frame.width,
@@ -92,13 +97,15 @@ export async function captureSenseMedia(options: {
     }
   }
 
-  const changed = bot !== getLiveBot() || connection !== store.connection || world !== store.world;
+  const changed = generation !== store.views.generation || bot !== getLiveBot() || connection !== store.connection || world !== store.world;
   if (changed) attachments.length = 0;
 
   return {
     attachments,
     mediaInfo: {
       requested: requestedStreams,
+      cameras: changed ? {} : cameras,
+      coverage: !changed && attachments.length ? viewer?.coverage?.() : undefined,
       captured: attachments.map((frame) => frame.streamId),
       started_at_ms: started,
       ended_at_ms: unixNowMs(),
@@ -145,6 +152,7 @@ export function reconcileKeepInventoryAfterRespawn(
 export async function startViewerIfEnabled(options: {
   bot: Bot;
   currentViewer: ViewerHandle | null;
+  maps?: ObservationStore["maps"];
   viewerPort?: number;
   defaultCamera: ViewerCameraMode;
   enableVision: boolean;
@@ -159,13 +167,10 @@ export async function startViewerIfEnabled(options: {
     return currentViewer;
   }
   try {
-    const viewer = await startPrismarineViewer(bot, viewerPort ?? 0, defaultCamera, 6);
+    const viewer = await startPrismarineViewer(bot, viewerPort ?? 0, defaultCamera, 6, options.maps);
     log(
       `3D prismarine-viewer active at ${viewer.url} (default=${defaultCamera}, vision=${enableVision && visionCapturer.isAvailable() ? "ready" : "off"})`,
     );
-    if (enableVision && visionCapturer.isAvailable()) {
-      visionCapturer.warmUp(viewer);
-    }
     return viewer;
   } catch (error) {
     log(

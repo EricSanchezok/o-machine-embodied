@@ -4,6 +4,7 @@
  */
 
 import type { CapabilitySpec } from "@omachine/body-sdk";
+import { withVision } from "../observation/read/vision_query.js";
 import { querySchema } from "../observation/read/query_params.js";
 import { ATOMIC_ACTION_NAMES } from "../shared/actions.js";
 
@@ -49,7 +50,7 @@ const blockFields = {
   phase: phaseField,
   sign_text: signTextField,
 };
-export function buildMinecraftDomainTools(): CapabilitySpec[] {
+export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
   return [
     {
       name: "join_server",
@@ -167,13 +168,23 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             description:
               "Concise notes for this world: current agreement, boundaries, key coordinates, verified evidence, and open questions.",
           },
+          ...(vision ? {
+            keep_view: { type: "string", description: "Save just this recent view_id privately for later recall here. Keep its reference in your own notes. Omit note and reviewed." },
+            forget_view: { type: "string", description: "Remove this view_id from the local album. Omit note and reviewed. Existing conversations keep their copies." },
+          } : {}),
           reviewed: {
             type: "string",
             description:
               "Pending attempt_id or key from server_status. Check the outcome and record the evidence before clearing it.",
           },
         },
-        required: ["note"],
+        ...(vision ? {
+          oneOf: [
+            { required: ["note"], not: { anyOf: [{ required: ["keep_view"] }, { required: ["forget_view"] }] } },
+            { required: ["keep_view"], maxProperties: 1 },
+            { required: ["forget_view"], maxProperties: 1 },
+          ],
+        } : { required: ["note"] }),
         additionalProperties: false,
       },
       interrupt_policy: "cancel",
@@ -213,8 +224,9 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "query",
       effect: { type: "read_only" },
       description:
+        (vision ? "Use kind=vision to see from your own eyes, focus on detail or compare pictures without moving. " : "") +
         "Read-only world inspection (all coordinates use { x, y, z }). Spatial kinds (resources, blocks, containers, entities, players, villagers) include 8-way compass bearing and vertical delta dy. Use kind='terrain' (format='summary' for ASCII heightmap + flat pads, or format='grid' for numeric 2D heights/surface_blocks JSON — automatically exported as a JSON attachment above 256 KiB), 'volume' for a lossless 3D voxel + blockstate + light + biome + sign/container snapshot (auto-exported as a JSON attachment above 128 KiB), 'slice' for 2D ASCII sections, 'resources' for loaded veins/trees/fluids/prey, 'villagers' for trades, or inventory/recipes/commands/server/hud/changes. Recent open_book events in changes include visible pages and missing or truncated flags. Follow pagination with next_cursor.",
-      params_schema: querySchema,
+      params_schema: vision ? withVision : querySchema,
       interrupt_policy: "cancel",
     },
     {

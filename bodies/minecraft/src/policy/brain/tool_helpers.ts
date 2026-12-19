@@ -25,7 +25,10 @@ export interface JoinServerParams {
 }
 
 export interface MinecraftToolHost {
+  readonly visionCapturer?: import("../../observation/view/vision.js").MinecraftVisionCapturer;
+  getViewer?(): import("../../observation/view/viewer.js").ViewerHandle | null;
   project: {
+    readonly viewDirectory?: string;
     summary(): unknown;
     update(note: string, reviewed?: string): void;
     duplicateReason?(params: AtomicActionParams): string | undefined;

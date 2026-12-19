@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -17,7 +16,12 @@ it("renders solid stair geometry in an otherwise empty real viewer chunk", async
   const data = require("minecraft-data")(version);
   const states = require("prismarine-viewer/public/blocksStates/1.21.4.json");
   const chunk = new Chunk();
-  chunk.setBlockStateId(new Vec3(3, 4, 5), data.blocksByName.oak_stairs.defaultState);
+  const levels = [-64, 0, 304];
+  for (const y of levels)
+    chunk.setBlockStateId(
+      new Vec3(3, y + 4, 5),
+      data.blocksByName[y < 0 ? "stone" : "oak_stairs"].defaultState,
+    );
   const dir = await mkdtemp(path.join(os.tmpdir(), "mc-viewer-"));
   let worker: Worker | undefined;
   try {
@@ -25,12 +29,18 @@ it("renders solid stair geometry in an otherwise empty real viewer chunk", async
     await writeFile(entry, gunzipSync(await encodeViewerWorker()));
     worker = new Worker(entry);
     worker.postMessage({ type: "version", version });
-    worker.postMessage({ type: "blockStates", json: { oak_stairs: states.oak_stairs } });
+    worker.postMessage({ type: "blockStates", json: { oak_stairs: states.oak_stairs, stone: states.stone } });
     worker.postMessage({ type: "chunk", x: 0, z: 0, chunk: chunk.toJson() });
-    worker.postMessage({ type: "dirty", x: 0, y: 0, z: 0 });
-    const [event] = await once(worker, "message", { signal: AbortSignal.timeout(8000) });
-    expect(event.type).toBe("geometry");
-    expect(event.geometry.positions.length).toBeGreaterThan(0);
+    const geometry = new Map<string, number>();
+    const done = new Promise<void>((resolve) => {
+      worker!.on("message", (event) => {
+        if (event.type === "geometry") geometry.set(event.key, event.geometry.positions.length);
+        if (event.type === "sectionFinished" && event.key === "0,304,0") resolve();
+      });
+    });
+    for (const y of levels) worker.postMessage({ type: "dirty", x: 0, y, z: 0 });
+    await done;
+    for (const y of levels) expect(geometry.get("0," + y + ",0")).toBeGreaterThan(0);
   } finally {
     await worker?.terminate();
     await rm(dir, { recursive: true, force: true });
