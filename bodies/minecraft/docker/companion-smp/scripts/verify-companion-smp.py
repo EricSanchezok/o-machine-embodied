@@ -404,7 +404,99 @@ def verify(repo_root: Path) -> list[str]:
                         f"public hygiene violation ({label}) in {p.relative_to(repo_root)}"
                     )
 
-    # 6. Auto-updater suppression check on client overrides
+    # 6. Dynamic Daily BGM (Reactive Music) & One-Click Cross-Version Client Updater parity
+    pack_ver = str(client.get("pack_version", ""))
+    for req_client_prefix in (
+        "mods/reactivemusic-",
+        "mods/modpack-update-checker-",
+    ):
+        if not any(p.startswith(req_client_prefix) for p in client_paths):
+            errors.append(
+                f"client missing required v2.6+ mod matching '{req_client_prefix}'"
+            )
+
+    rm_cfg_path = client_dir / "overrides/config/ReactiveMusic.json5"
+    if not rm_cfg_path.exists():
+        errors.append(f"missing {rm_cfg_path}")
+    else:
+        rm_txt = rm_cfg_path.read_text(encoding="utf-8")
+        for req in (
+            'musicDelayLength2: "SHORT"',
+            'musicSwitchSpeed2: "SHORT"',
+            "hasForcedInitialVolume: true",
+        ):
+            if req not in rm_txt:
+                errors.append(f"ReactiveMusic.json5 missing '{req}'")
+
+    mpuc_cfg_path = client_dir / "overrides/config/modpack-update-checker/config.json"
+    if not mpuc_cfg_path.exists():
+        errors.append(f"missing {mpuc_cfg_path}")
+    else:
+        mpuc_cfg = json.loads(mpuc_cfg_path.read_text(encoding="utf-8"))
+        if mpuc_cfg.get("schemaVersion") != 9:
+            errors.append("modpack-update-checker/config.json schemaVersion must be 9")
+        if mpuc_cfg.get("currentVersion") != pack_ver:
+            errors.append(
+                f"modpack-update-checker currentVersion ({mpuc_cfg.get('currentVersion')}) != pack_version ({pack_ver})"
+            )
+        adv = mpuc_cfg.get("advanced", {})
+        if adv.get("updateCheckerType") != 2:
+            errors.append("modpack-update-checker updateCheckerType must be 2")
+        if adv.get("markdownRenderer") != "builtin:mpuc_lavendermd":
+            errors.append(
+                "modpack-update-checker markdownRenderer must be builtin:mpuc_lavendermd"
+            )
+    if not (
+        client_dir / "overrides/config/modpack-update-checker/modpack-info.txt"
+    ).exists():
+        errors.append(
+            "missing overrides/config/modpack-update-checker/modpack-info.txt"
+        )
+
+    meta_path = client_dir / "update-feed/meta.json"
+    if not meta_path.exists():
+        errors.append(f"missing {meta_path}")
+    else:
+        meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta_obj.get("latestVersion") != pack_ver:
+            errors.append(
+                f"update-feed/meta.json latestVersion ({meta_obj.get('latestVersion')}) != pack_version ({pack_ver})"
+            )
+    changelog_path = client_dir / f"update-feed/versions/{pack_ver}/changelog.txt"
+    if not changelog_path.exists():
+        errors.append(f"missing {changelog_path}")
+
+    idx_path = client_dir / "update-feed/latest-index.json"
+    if not idx_path.exists():
+        errors.append(f"missing {idx_path}")
+    else:
+        idx_obj = json.loads(idx_path.read_text(encoding="utf-8"))
+        if idx_obj.get("pack_version") != pack_ver:
+            errors.append(
+                f"update-feed/latest-index.json pack_version ({idx_obj.get('pack_version')}) != pack_version ({pack_ver})"
+            )
+        idx_hashes = {item["path"]: item["hash"] for item in idx_obj.get("files", [])}
+        for item in client.get("modrinth_files", []):
+            if idx_hashes.get(item["path"]) != item["hashes"]["sha512"]:
+                errors.append(
+                    f"update-feed/latest-index.json missing or drifted modrinth entry '{item['path']}'"
+                )
+        for mod in client.get("first_party_mods", []):
+            fp_rel = f"mods/{mod['filename']}"
+            if idx_hashes.get(fp_rel) != mod["sha256"]:
+                errors.append(
+                    f"update-feed/latest-index.json missing or drifted first-party entry '{fp_rel}'"
+                )
+
+    for req_updater in (
+        repo_root / "plugins/client-updater/build.gradle.kts",
+        client_dir / "updater/Update-Companion-SMP.bat",
+        client_dir / "updater/Update-Companion-SMP.command",
+    ):
+        if not req_updater.exists():
+            errors.append(f"missing required client updater file {req_updater}")
+
+    # 7. Auto-updater suppression check on client overrides
     dh_toml = (client_dir / "overrides/config/DistantHorizons.toml").read_text(
         encoding="utf-8"
     )

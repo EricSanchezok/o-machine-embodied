@@ -1,0 +1,9 @@
+{
+  musicDelayLength2: "SHORT",
+  musicSwitchSpeed2: "SHORT",
+  debugModeEnabled: false,
+  loadedUserSongpack: "",
+  blacklistedDimensions: [],
+  savedHomePositions: {},
+  hasForcedInitialVolume: true
+}

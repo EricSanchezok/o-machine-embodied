@@ -1,0 +1,22 @@
+# O-Machine Companion SMP (1.21.4)
+
+> 官方 Fabric 1.21.4 客户端整合包 · 配套动态音乐、3D 空间语音与 AI 伙伴同行体验
+
+---
+
+### 一键跨版本更新 / One-Click Updater
+当主界面提示有新版本时：
+1. 先关闭 Minecraft 游戏窗口；
+2. 双击实例目录中的 **`Update-Companion-SMP.bat`**（Windows）或 **`Update-Companion-SMP.command`**（macOS）；
+3. 点击 **「立即一键更新」** —— 自动断点续传 + SHA-512 校验，**绝不覆盖按键设置、地图、DH 远景缓存与语音 API Key**！
+
+[打开 GitHub Releases 下载页](https://github.com/EricSanchezok/o-machine-embodied/releases)
+
+---
+
+### 常用快捷键速查
+- **`V`（按住）** 语音直接输入聊天 · **`F8`** 语音输入配置
+- **`F7`** 3D 空间语音与音量混音（Emily / CDisc / 玩家）
+- **`G`** 3D 动作表情轮盘 · **`O` / `K`** 光影菜单 / 开关
+- **`M` / `B`** 世界大地图 / 新增路径点 · **`C`** 望远镜缩放
+- **音乐调节**：`ESC → 音乐和声音 → 音乐`（动态 BGM 由 **Reactive Music** 驱动，可在 Mod 菜单随时切换曲包）

@@ -2,7 +2,9 @@
 
 The companion Minecraft Java **1.21.4 (Fabric 0.20.1)** client modpack built to pair 1:1 with the public [`ghcr.io/ericsanchezok/omachine-mc-companion-smp:1.21.4`](../docker/companion-smp/README.md) server image and [`@omachine/body-minecraft`](../README.md).
 
-- **Zero binary blobs in Git**: All 80 Modrinth mods, shaders, and resource packs are pinned by SHA-1 / SHA-512 in [`client.manifest.json`](client.manifest.json); our MIT-licensed push-to-talk mod [`mc-voice-input`](https://github.com/EricSanchezok/mc-voice-input) is fetched by SHA-256 during release builds.
+- **Zero binary blobs in Git**: All 82 Modrinth mods, shaders, and resource packs are pinned by SHA-1 / SHA-512 in [`client.manifest.json`](client.manifest.json); our MIT-licensed push-to-talk mod [`mc-voice-input`](https://github.com/EricSanchezok/mc-voice-input) is fetched by SHA-256 during release builds, and our MIT desktop updater (`om-client-updater.jar`) is compiled from [`plugins/client-updater`](../../../plugins/client-updater).
+- **Dynamic Daily BGM (`Reactive Music 1.0.3+1.21.4`)**: Replaces repetitive biome-locked vanilla loops and 15-minute silent gaps with 61 curated dynamic fantasy, celtic, home, rain, cave, sunrise/sunset, and boss tracks (`Adventure Redefined`), pre-tuned to comfortable 12.5 s transitions and Master Volume protection (`hasForcedInitialVolume: true`) so Emily's 3D voice stays clear. Adjust volume anytime via *Options -> Music & Sounds -> Music*, or switch community songpacks via *Mods -> Reactive Music*.
+- **One-Click Cross-Version Updates (`O-Machine Companion Updater` + `Modpack Update Checker`)**: In-game Title Screen notifications alert you with styled Lavender Markdown release notes when a newer pack drops; closing Minecraft and double-clicking `Update-Companion-SMP.bat` (Windows) or `Update-Companion-SMP.command` (macOS) upgrades **any** historical version (`v2.0`–`v2.5+`) straight to latest with 4-thread Range-resumable downloads, SHA-512 verification, automatic duplicate-mod cleanup, GitHub mirror switching, and a hardcoded user-data shield (`options.txt` settings, `servers.dat`, Xaero maps, Distant Horizons cache, Voice API key, and personal mods are never overwritten).
 - **Zero red keybind conflicts**: Every keybinding across Vanilla 1.21.4 and all 69 mods (including `OpenBoatUtils` for non-ice F1/ramp physics) is audited at bytecode level and enforced automatically in CI.
 - **Racing, 3D vehicles & culinary packs ready**: `MTVehicles_Pack_v0.2.3_1.21.4.zip` (open-world 3D cars/bikes/helicopters via `/mtv menu`) and `joshs-more-foods_5.3.4_resource_pack.zip` (70+ pixel dishes, 13 teas, and 52-page illustrated `Cookbook` textures with zero vanilla overrides) are enabled by default; `TheFormula_v1.8.0.zip` is pre-installed in `resourcepacks/` (toggle ON under *Options -> Resource Packs* anytime for 3D F1 cars via bundled `EMF + ETF`).
 - **Zero update-nag popups**: Auto-updaters and update notifications are pre-disabled for Distant Horizons, Iris, Xaero's Minimap/World Map, and Mod Menu.
@@ -11,9 +13,16 @@ The companion Minecraft Java **1.21.4 (Fabric 0.20.1)** client modpack built to 
 
 ---
 
-## Quick Start (1-Click Import)
+## Quick Start (1-Click Import or 1-Click Cross-Version Upgrade)
 
-1. Download the latest `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` (~100 KB) from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases). *(Already have an older instance? Grab the thin `patch-vOLD-to-vNEW.zip` from the same Release and extract it into your instance folder — preserves `options.txt`, `servers.dat`, and Xaero maps!)*
+### Upgrading an Existing Instance (from ANY Older Version `v2.0`–`v2.5+`)
+1. Close Minecraft if it is currently running.
+2. If you already have `v2.6.0+`, simply double-click **`Update-Companion-SMP.bat`** (Windows) or **`Update-Companion-SMP.command`** (macOS) inside your instance folder.
+   *(Upgrading from `v2.0`–`v2.5`? Download the tiny ~70 KB `OMachine-Companion-SMP-Updater.zip` from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases), extract it anywhere, and double-click `Update-Companion-SMP` — it automatically finds your Prism / Modrinth App / HMCL / PCL2 instance!)*
+3. Click **Update Now / 立即一键更新** (optional **Mirror / 网络源** toggle in the top-right for mainland China GitHub acceleration). All personal settings, maps, DH cache, Voice API key, and custom mods are preserved automatically.
+
+### Fresh Install (1-Click `.mrpack` Import)
+1. Download the latest `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` (~180 KB) from [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases).
 2. Import the `.mrpack` into your launcher:
    - **Prism Launcher**: *Add Instance -> Import -> Browse* -> select `.mrpack`.
    - **Modrinth App**: *Create new instance -> Import from file* -> select `.mrpack`.

@@ -1,0 +1,13 @@
+# O-Machine Companion SMP 1.21.4 — v2.6.0
+
+> 动态日常 BGM + 全新「一键跨版本客户端更新器」
+
+### 新特性 / What's New
+- **动态日常 BGM（Reactive Music 1.0.3）**：内置 61 首奇幻/凯尔特/居家/雨夜/洞穴/日出日落/Boss 战配乐，按当前情境平滑淡入淡出切歌，彻底告别原版循环 3 首歌和 15 分钟冷场静音；已预设保护主音量（不影响 Emily 3D 语音）与 12.5 秒舒适节奏。
+- **一键跨版本客户端更新器（O-Machine Companion Updater）**：暗黑高分屏桌面界面，支持从任意历史版本（v2.0 ~ v2.5）直接跨版本增量升级至最新；4 线程并行下载 + `.part` 断点续传 + SHA-512 强校验 + 自动清理旧版同名 Mod 防止重复冲突；严格保护个人按键、地图、DH 远景缓存与语音 API Key。
+- **游戏内更新提醒（Modpack Update Checker）**：后续有新版本时将在标题页自动展示更新提示与完整更新日志。
+
+### 如何一键更新 / How to Update
+1. 关闭 Minecraft 游戏窗口；
+2. 双击实例文件夹中的 **`Update-Companion-SMP.bat`**（Windows）或 **`Update-Companion-SMP.command`**（macOS）；
+3. 老版本（v2.0 ~ v2.5）玩家可先从 [GitHub Releases](https://github.com/EricSanchezok/o-machine-embodied/releases/tag/smp-v2.6.0) 下载 70 KB 的 `OMachine-Companion-SMP-Updater.zip` 解压后双击运行即可一步直达最新！

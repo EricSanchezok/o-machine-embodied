@@ -4,8 +4,9 @@ name: Release Companion SMP (Server GHCR + Client .mrpack)
 # (or manual `workflow_dispatch`):
 #   1. Multi-arch (`linux/amd64`, `linux/arm64`) public light server image to GHCR:
 #      `ghcr.io/<owner>/omachine-mc-companion-smp:1.21.4`, `:v<X.Y.Z>`, `:latest`
-#   2. Verified Fabric 1.21.4 client pack `.mrpack` (plus optional upgrade patch `.zip`
-#      and `SHA256SUMS.txt`) attached directly to the GitHub Release.
+#   2. Verified Fabric 1.21.4 client pack `.mrpack` + universal 1-click cross-version
+#      desktop updater (`OMachine-Companion-SMP-Updater.zip`, `om-client-updater.jar`),
+#      `latest-index.json`, and `SHA256SUMS.txt` attached directly to the GitHub Release.
 
 on:
   push:
@@ -14,13 +15,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. smp-v2.2.0)'
+        description: 'Release tag name (e.g. smp-v2.6.0)'
         required: true
-        type: string
-      previous_manifest_ref:
-        description: 'Optional git ref of previous release to also emit a thin client upgrade patch .zip (e.g. smp-v2.2.0)'
-        required: false
-        default: ''
         type: string
 
 permissions: {}
@@ -93,27 +89,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Build verified client .mrpack (and optional diff upgrade patch)
+      - name: Set up Java 21 & Gradle to compile and unit-test first-party Client Updater
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build & test om-client-updater.jar
+        working-directory: plugins/client-updater
+        run: gradle --no-daemon clean test jar
+      - name: Build verified client .mrpack, universal 1-click updater bundle & release index
         run: |
           mkdir -p dist-release
-          DIFF_ARGS=()
-          PREV_REF="${{ inputs.previous_manifest_ref }}"
-          if [[ -z "${PREV_REF}" ]]; then
-            # Auto-detect the immediately preceding smp-v* tag if one exists with client.manifest.json.
-            CURR_TAG="${{ needs.verify.outputs.release_tag }}"
-            PREV_TAG="$(git tag --list 'smp-v*' --sort=-v:refname | grep -Fxv "${CURR_TAG}" | head -n 1 || true)"
-            if [[ -n "${PREV_TAG}" ]] && git cat-file -e "${PREV_TAG}:bodies/minecraft/client-pack/client.manifest.json" 2>/dev/null; then
-              PREV_REF="${PREV_TAG}"
-            fi
-          fi
-          if [[ -n "${PREV_REF}" ]]; then
-            git show "${PREV_REF}:bodies/minecraft/client-pack/client.manifest.json" > /tmp/prev-client.manifest.json
-            DIFF_ARGS=(--diff-from /tmp/prev-client.manifest.json)
-          fi
           python3 bodies/minecraft/client-pack/scripts/build-pack.py \
             --output dist-release \
             --version "${{ needs.verify.outputs.pack_version }}" \
-            "${DIFF_ARGS[@]}"
+            --updater-jar plugins/client-updater/build/libs/om-client-updater.jar
           ls -lh dist-release/
       - name: Generate Release Notes
         run: |
@@ -129,20 +122,27 @@ jobs:
           \`\`\`
 
           - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 5 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`, \`om-gourmet-journal\`, \`om-race-defaults\`).
-          - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 24 datapacks + 41 Paper plugins (including Geyser/Floodgate mobile Bedrock cross-play, F1 racing & 3D vehicles suite, and the full Culinary & Tavern suite: \`BreweryX\` + 24 curated drinks, \`Josh's More Foods\` 70+ dishes & 52-page Cookbook, \`Silly Eatables\`, expanded \`EmakiCooking\`, and \`om-gourmet-journal\` providing \`/food\`, native Paper 1.21.4 \`/brewbook\` & \`/kitchenbook\` recipe GUIs + craftable physical brew book + tasting milestones) into \`/data/.omachine-cache\` on first boot (subsequent restarts hit cache in \`<0.2 s\` with zero network I/O).
-          - Zero-touch auto-tuning applies conflict-free plugin configs, update-check suppression, survival gamerules, and non-OP LuckPerms defaults automatically.
+          - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 24 datapacks + 42 Paper plugins (including Geyser/Floodgate mobile Bedrock cross-play, F1 racing & 3D vehicles suite, `StackMob` livestock-only farm optimization, and the full Culinary & Tavern suite) into \`/data/.omachine-cache\` on first boot.
           - Full quickstart: [\`bodies/minecraft/docker/companion-smp/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/docker/companion-smp/README.md)
 
-          ## 2. One-Click Client Modpack (\`.mrpack\`)
+          ## 2. One-Click Cross-Version Client Updater (Upgrading from ANY Old Version!)
 
-          Download \`OMachine-Companion-SMP-${{ needs.verify.outputs.mc_version }}-v${{ needs.verify.outputs.pack_version }}.mrpack\` below and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2**.
+          Already have an older Companion SMP instance (**v2.0 – v2.5+** on Prism Launcher, Modrinth App, HMCL, or PCL2)?
+          1. Download **`OMachine-Companion-SMP-Updater.zip`** (~70 KB) below and extract it anywhere (or inside your instance folder);
+          2. Close Minecraft, then double-click **`Update-Companion-SMP.bat`** (Windows) or **`Update-Companion-SMP.command`** (macOS);
+          3. Click **Update Now / 立即一键更新** — jumps straight from ANY older version to **v${{ needs.verify.outputs.pack_version }}** with 4-thread parallel Range-resumable downloads, SHA-512 verification, automatic duplicate-mod cleanup, and **zero loss** of your \`options.txt\` preferences, \`servers.dat\`, Xaero maps, Distant Horizons cache, Voice API key, or personal mods!
 
-          - **Zero keybind conflicts** (bytecode-verified across Vanilla + all 69 mods, including \`OpenBoatUtils\`, \`MTVehicles\` 3D cars, toggleable \`The Formula\` 3D F1 pack, and \`Josh's More Foods\` 1.21.4 pixel kitchen & illustrated cookbook textures):
+          ## 3. Fresh Client Modpack (\`.mrpack\`)
+
+          New install? Download \`OMachine-Companion-SMP-${{ needs.verify.outputs.mc_version }}-v${{ needs.verify.outputs.pack_version }}.mrpack\` below and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2** (comes pre-bundled with \`om-client-updater.jar\` + 1-click OS launchers inside the instance folder!).
+
+          - **Dynamic Daily BGM (\`Reactive Music 1.0.3\`)**: 61 curated dynamic fantasy/celtic/home/cave/rain/sunset/boss tracks with smooth 12.5s pacing and Master Volume protection so Emily's 3D voice stays crystal clear.
+          - **In-Game Update Notifications (\`Modpack Update Checker 0.15.6\`)**: Styled Lavender Markdown release notes and gentle Title Screen update badge whenever a new pack version releases.
+          - **Zero keybind conflicts** (bytecode-verified across Vanilla + all mods):
             - **\`V\`** *(hold)*: Push-to-talk directly into chat (\`MC Voice Input\`) · **\`F8\`**: Voice Input config (API key / ASR model)
             - **\`F7\`**: Simple Voice Chat menu & volume mixer (Emily / CDisc / players)
             - **\`G\`**: Emotecraft 3D emote wheel · **\`F6\`**: First-Person body · **\`F9\`**: Physics Mod menu
             - **\`O\` / \`K\` / \`R\`**: Shaders menu / toggle / reload · **\`C\`**: Zoomify telescope · **\`M\` / \`B\` / \`U\` / \`Z\` / \`Y\`**: Xaero maps & waypoints
-          - **Zero update-nag popups** and **no \`🔌\` disconnected plug icon** beside AI companions' nameplates.
           - Full guide: [\`bodies/minecraft/client-pack/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/client-pack/README.md)
           EOF
       - name: Publish GitHub Release
