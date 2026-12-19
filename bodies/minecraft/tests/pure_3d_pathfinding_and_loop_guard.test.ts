@@ -11,7 +11,7 @@ import {
   approachUpperTread,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
-import { hasClearance } from "../src/action/skills/primitives/clearance.js";
+import { hasClearance, resolveStride } from "../src/action/skills/primitives/clearance.js";
 import { buildDoorAwareMovements } from "../src/action/skills/primitives/navigation.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
@@ -726,4 +726,23 @@ it("accounts for shallow support without stepping through a low ceiling", async 
   expect(hasClearance(bot, from, to)).toBe(true);
   ceiling = true;
   expect(hasClearance(bot, from, to)).toBe(false);
+});
+
+it("walks out from under a low beam before ascending, without walking through barriers", () => {
+  const from = new Vec3(1.2, 60, 2.5);
+  const step = new Vec3(1.3, 1, 0);
+  let obstacle = false;
+  const bot = makeVoxelBot({
+    pos: from,
+    blockAtName: (x, y) => y < 60 || (x === 0 && y === 62) || (x === 2 && y === 60) ||
+      (obstacle && x === 2 && y === 61) ? "stone" : "air",
+  });
+  expect(hasClearance(bot, from, from.plus(step))).toBe(false);
+  const approach = resolveStride(bot, from, step, true)!;
+  expect(approach.x).toBeGreaterThan(0);
+  expect(approach.y).toBe(0);
+  expect(hasClearance(bot, from, from.plus(approach))).toBe(true);
+  expect(resolveStride(bot, from, step, false)).toBeNull();
+  obstacle = true;
+  expect(resolveStride(bot, from, step, true)).toBeNull();
 });

@@ -85,3 +85,22 @@ export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false):
     return true;
   }
 }
+
+/** Validate one movement tick along an existing route. At a ceiling boundary,
+ * move out from under the beam before jumping or off the high tread before falling. */
+export function resolveStride(bot: Bot, here: Vec3, step: Vec3, onPath: boolean): Vec3 | null {
+  const flat = Math.hypot(step.x, step.z);
+  const stride = step.scaled(Math.min(1, 1.25 / Math.max(0.01, flat)));
+  if (step.y > 0 && step.y <= 1.25) stride.y = step.y;
+  const end = here.plus(stride);
+  if (hasClearance(bot, here, end)) return step;
+  if (!onPath || Math.abs(step.y) <= 0.35 || flat < 0.05) return null;
+  if (step.y < 0) {
+    const next = stride.scaled(Math.min(1, 0.12 / stride.norm()));
+    return hasClearance(bot, here, here.plus(next)) ? next : null;
+  }
+  const radius = (bot.entity.width || 0.6) / 2;
+  const approach = new Vec3(step.x, 0, step.z).scaled(Math.min(1, radius / flat));
+  const edge = here.plus(approach);
+  return hasClearance(bot, here, edge) && hasClearance(bot, edge, end) ? approach : null;
+}

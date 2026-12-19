@@ -14,7 +14,7 @@
 
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import type { Bot } from "mineflayer";
-import { hasClearance } from "../primitives/clearance.js";
+import { resolveStride } from "../primitives/clearance.js";
 import { Vec3 } from "vec3";
 
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
@@ -892,20 +892,10 @@ export async function moveContinuously(
       }
 
       if (step && !inWater && mode !== "surface" && mode !== "exit") {
-        const stride = step.scaled(Math.min(1, 1.25 / Math.max(0.01, Math.hypot(step.x, step.z))));
-        // Sweep a full stair transition even when its diagonal exceeds one stride.
-        if (step.y > 0 && Math.abs(step.y) <= 1.25) stride.y = step.y;
-        // Descend far enough to leave the upper tread before requiring full
-        // standing height beneath the lower ceiling. Recheck on each physics tick.
-        const descending = step.y < -0.35 && activePath.length > 0;
-        const nextStep = descending ? stride.scaled(Math.min(1, 0.12 / stride.norm())) : null;
-        if (!hasClearance(bot, here, here.plus(stride)) &&
-            !(nextStep && hasClearance(bot, here, here.plus(nextStep)))) {
-          step = null;
-          if (!doorOpenState.openingInFlight) {
-            activePath = [];
-            planner.reset();
-          }
+        step = resolveStride(bot, here, step, activePath.length > 0);
+        if (!step && !doorOpenState.openingInFlight) {
+          activePath = [];
+          planner.reset();
         }
       }
       const swimming = mode === "surface" || mode === "exit" || (!!step && inWater);
