@@ -28,7 +28,8 @@ import type { AtomicActionParams } from "../shared/actions.js";
 import { getBlockProperties } from "../shared/mineflayer_ext.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
-import { smoothLookAngles, smoothLookAt } from "./kinematics.js";
+import { relativeOrientation } from "../observation/read/visual_geometry.js";
+import { clampPitch, normalizeAngle, smoothLookAngles, smoothLookAt } from "./kinematics.js";
 import { meleeHostileBurst } from "./skills/combat/combat.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
 import { consumeSurvivalItem } from "./skills/combat/consume.js";
@@ -237,11 +238,31 @@ async function executeLookAction(
   if (typeof params.yaw === "number" && Number.isFinite(params.yaw)) {
     const pitch =
       typeof params.pitch === "number" && Number.isFinite(params.pitch) ? params.pitch : 0;
+    const entity = bot.entity;
+    if (!entity) return { ok: false, summary: "No current viewpoint." };
+    const start = { yaw: entity.yaw, pitch: entity.pitch };
     await smoothLookAngles(bot, params.yaw, pitch, { speed: "purposeful", isCancelled });
+    if (isCancelled() || bot.entity !== entity)
+      return { ok: false, summary: "View interrupted. Check the current direction." };
+    const { yaw, pitch: elevation } = entity;
+    if (![yaw, elevation, start.yaw, start.pitch].every(Number.isFinite))
+      return { ok: false, summary: "Could not measure the current direction." };
+    const data = { yaw, pitch: elevation };
+    const { right_degrees: right, up_degrees: up } = relativeOrientation(start, data);
+    const turn = [
+      right && `${Math.abs(right)}° ${right > 0 ? "right" : "left"}`,
+      up && `${Math.abs(up)}° ${up > 0 ? "up" : "down"}`,
+    ].filter(Boolean).join(", ");
+    const reached = Math.abs(normalizeAngle(params.yaw - yaw)) <= Math.PI / 180 &&
+      Math.abs(clampPitch(pitch) - elevation) <= Math.PI / 180;
     return {
-      ok: true,
-      summary: `Looked to yaw=${params.yaw.toFixed(2)}, pitch=${pitch.toFixed(2)}.`,
-      data: { yaw: params.yaw, pitch },
+      ok: reached,
+      summary: [
+        reached ? "" : "Target direction not reached.",
+        turn ? `Turned ${turn}.` : "",
+        `Facing yaw=${yaw.toFixed(3)}, pitch=${elevation.toFixed(3)} rad.`,
+      ].filter(Boolean).join(" "),
+      data,
     };
   }
   if (params.player) {

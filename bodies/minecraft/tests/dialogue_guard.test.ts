@@ -51,7 +51,10 @@ function makeFakeBot(options: {
     inventory: { items: () => [], slots: [] },
     game: { dimension: "overworld", time: { timeOfDay: 1000 } },
     chat,
-    look: vi.fn(async () => {}),
+    look: vi.fn(async function (this: Bot, yaw: number, pitch: number) {
+      this.entity.yaw = yaw;
+      this.entity.pitch = pitch;
+    }),
     setControlState: vi.fn(),
     clearControlStates: vi.fn(),
     blockAt: vi.fn(() => null),
@@ -543,6 +546,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
       dummyCancel,
     );
     expect(lookAllowed.is_error).toBe(false);
+    expect(bot.entity.yaw).toBeCloseTo(0.5);
 
     const { result: meleeAllowed } = await dispatchMinecraftTool(
       {

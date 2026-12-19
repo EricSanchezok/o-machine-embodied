@@ -561,6 +561,27 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
     }
   });
 
+  it("reports actual left and right turns across the yaw wrap and detects an ignored look", async () => {
+    const ctx = makeMockBot();
+    try {
+      const store = new ObservationStore();
+      const turn = (yaw: number) => executeAtomicAction(ctx.bot, { action: "look", yaw, pitch: 0 }, {
+        worldRecord: store.worldRecord, unreachable: new UnreachableBlocks(), store, isCancelled: () => false,
+      });
+      ctx.bot.entity.yaw = -Math.PI + Math.PI / 12;
+      const right = await turn(Math.PI - Math.PI / 12);
+      expect(right.ok).toBe(true);
+      expect(right.summary).toContain("30° right");
+      expect((await turn(-Math.PI + Math.PI / 12)).summary).toContain("30° left");
+      ctx.bot.look = async () => {};
+      const missed = await turn(-Math.PI);
+      expect(missed.ok).toBe(false);
+      expect(missed.data?.["yaw"]).toBeCloseTo(ctx.bot.entity.yaw);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it("propagates server feedback across executeAtomicAction (ok, fail, and thrown error) without ambient HUD spam on look", async () => {
     const ctx = makeMockBot();
     try {

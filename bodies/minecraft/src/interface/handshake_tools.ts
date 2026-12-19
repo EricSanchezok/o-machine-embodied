@@ -350,11 +350,11 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           },
           yaw: {
             type: "number",
-            description: "Target horizontal look yaw in radians for action='look'.",
+            description: "Absolute yaw in radians for look. Zero faces north. Subtract to turn right, add to turn left.",
           },
           pitch: {
             type: "number",
-            description: "Target vertical look pitch in radians for action='look'.",
+            description: "Absolute pitch in radians for look. Zero is level (default), positive looks up, negative down.",
           },
         },
         additionalProperties: false,

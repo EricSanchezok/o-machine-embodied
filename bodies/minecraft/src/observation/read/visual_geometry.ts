@@ -10,6 +10,18 @@ import { isStandableCell } from "./terrain_graph.js";
 type Point = Pick<Vec3, "x" | "y" | "z">;
 export const vector = (p: Point) => new Vec3(p.x, p.y, p.z);
 
+type Orientation = Pick<EyeView, "yaw" | "pitch">;
+
+// Mineflayer yaw increases to the left. Report the shortest relative change
+// in the image's frame of reference, independent of the yaw wrap.
+export function relativeOrientation(first: Orientation, next: Orientation) {
+  const yaw = first.yaw - next.yaw;
+  return {
+    right_degrees: Math.round((Math.atan2(Math.sin(yaw), Math.cos(yaw)) * 180) / Math.PI),
+    up_degrees: Math.round(((next.pitch - first.pitch) * 180) / Math.PI),
+  };
+}
+
 function basis(view: EyeView) {
   const { yaw, pitch, verticalFov } = view;
   const sy = Math.sin(yaw),
