@@ -415,6 +415,12 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
       expect(res.crafted).toBe(53);
       const breadTotal = invSlots.reduce((s, it) => s + (it?.name === "bread" ? it.count : 0), 0);
       expect(breadTotal).toBe(53);
+      const wheatLeft = invSlots.reduce(
+        (s, it) => s + (it?.type === wheatDef.id ? it.count : 0),
+        0,
+      );
+      expect(wheatLeft).toBe(counts.reduce((s, n) => s + n, 0) - 53 * 3);
+      expect(tableWindow.selectedItem).toBeNull();
       // Binary pre-split keeps per-slot 1-by-1 right-clicks tiny instead of 21x3 = 63!
       expect(rightClickDeposits).toBeLessThanOrEqual(20);
       // Zero WAN cursor-echo race retries when `set_slot` precedes `set_cursor_item(empty)`!

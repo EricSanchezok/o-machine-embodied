@@ -6,6 +6,7 @@
  * and replant mature crops when requested.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or manage landmarks.
  */
+import { guardedDig, protectedCellsFor } from "../../removal.js";
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
@@ -166,6 +167,8 @@ export async function placeBlockAtPositionDetailed(
   const targetBlockName = expectedBlockName ?? itemOrBlockName;
   const itemName = blockToInventoryItemName(itemOrBlockName);
   const floored = targetPosition.floored();
+  if (protectedCellsFor(bot)?.has([floored.x, floored.y, floored.z].join(",")))
+    return fail("cancelled", "That position is protected by the current task.");
   const coordStr = `(${floored.x}, ${floored.y}, ${floored.z})`;
   const existing = bot.blockAt(floored);
   if (!existing) return fail("unloaded", `Chunk at ${coordStr} is not loaded.`);
@@ -484,6 +487,8 @@ export async function placeBlockAtPositionDetailed(
     const secondBlockNow = second ? bot.blockAt(second) : null;
     if (
       isCancelled() ||
+      protectedCellsFor(bot)?.has([floored.x, floored.y, floored.z].join(",")) ||
+      (second && protectedCellsFor(bot)?.has([second.x, second.y, second.z].join(","))) ||
       (second && (!secondBlockNow || !isReplaceableForPlacement(secondBlockNow.name))) ||
       bot.blockAt(floored)?.stateId !== existing.stateId ||
       bot.blockAt(referenceBlock.position)?.stateId !== referenceBlock.stateId
@@ -576,6 +581,8 @@ export async function digBlockWithTimeout(
   block: NonNullable<ReturnType<Bot["blockAt"]>>,
   isCancelled: () => boolean,
   serverRegistries?: ServerItemRegistries,
+  manageFalls = false,
+  beforeWrite?: () => void,
 ): Promise<boolean> {
   // Always ensure `bot.digTime` is 1.21.4 Data-Component-safe BEFORE `bot.dig(block)` invokes it!
   if (typeof (block as unknown as { digTime?: unknown }).digTime === "function") {
@@ -589,7 +596,7 @@ export async function digBlockWithTimeout(
   const waterMultiplier = waterAdjacent ? 6 : 3;
   const timeoutMs = Math.max(12_000, Math.min(65_000, estimatedMs * waterMultiplier + 6_000));
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise<boolean>((resolve, reject) => {
     let settled = false;
     const finish = (ok: boolean) => {
       if (settled) return;
@@ -611,9 +618,18 @@ export async function digBlockWithTimeout(
       if (isCancelled() || !bot.entity) abortDig();
     }, 60);
 
-    bot.dig(block).then(
+    let submitted = false;
+    guardedDig(bot, block, isCancelled, undefined, manageFalls, () => {
+      beforeWrite?.();
+      submitted = true;
+    }).then(
       () => finish(!isCancelled()),
       (err: unknown) => {
+        if (!submitted && !settled) {
+          reject(err);
+          finish(false);
+          return;
+        }
         if (process.env["OMACHINE_DEBUG_DIG"] === "1") {
           console.error("[digBlockWithTimeout error]", block.name, err);
         }
@@ -858,8 +874,14 @@ export async function mineTargetBlock(
     };
   }
 
-  options.onSubmitted?.();
-  const dug = await digBlockWithTimeout(bot, freshBlock, isCancelled, options.serverRegistries);
+  const dug = await digBlockWithTimeout(
+    bot,
+    freshBlock,
+    isCancelled,
+    options.serverRegistries,
+    false,
+    options.onSubmitted,
+  );
   if (!dug) return missing;
   options.markProgress?.();
 

@@ -10,6 +10,7 @@
  * to surface (`excavateToSurface`).
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or build S1 menus.
  */
+import { protectedCellsFor, reportImpact } from "../../removal.js";
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
@@ -175,7 +176,13 @@ async function clearGravityColumnAtCell(
       serverRegistries: options.serverRegistries,
     });
     if (!toolPick.ok) break;
-    const dug = await digBlockWithTimeout(bot, fallen, options.isCancelled, options.serverRegistries);
+    const dug = await digBlockWithTimeout(
+      bot,
+      fallen,
+      options.isCancelled,
+      options.serverRegistries,
+      true,
+    );
     if (!dug) break;
     cleared++;
     options.markProgress?.();
@@ -352,6 +359,7 @@ export async function excavateToTarget(
   let bridgesPlaced = 0;
   let replans = 0;
   const dynamicProtected = new Set<string>(options.protectedCells ?? []);
+  for (const cell of protectedCellsFor(bot) ?? []) dynamicProtected.add(cell);
 
   // Light dark starting spot immediately.
   if (await maybePlaceMineTorch(bot, lightingState, options.isCancelled, options.markProgress)) {
@@ -391,6 +399,7 @@ export async function excavateToTarget(
     });
 
     if (!plan.reachable) {
+      if (plan.impact) reportImpact(bot, plan.impact);
       return {
         reached: false,
         stepsExecuted,
@@ -539,16 +548,29 @@ export async function excavateToTarget(
         const hasGravityOverhead = Boolean(
           aboveBeforeDig && FALLING_GRAVITY_BLOCKS.has(aboveBeforeDig.name),
         );
-        options.onSubmitted?.();
-        let dug = await digBlockWithTimeout(bot, live, options.isCancelled, serverRegistries);
+        let dug = await digBlockWithTimeout(
+          bot,
+          live,
+          options.isCancelled,
+          serverRegistries,
+          true,
+          options.onSubmitted,
+        );
         if (!dug && !options.isCancelled() && bot.entity) {
           // Wait briefly for ground settle and retry once before burning a full replan.
           await delay(180);
           const retryBlk = bot.blockAt(cell);
-          if (!retryBlk || isAirBlock(retryBlk.name) || retryBlk.boundingBox !== "block") {
+          if (retryBlk && isAirBlock(retryBlk.name)) {
             dug = true;
-          } else {
-            dug = await digBlockWithTimeout(bot, retryBlk, options.isCancelled, serverRegistries);
+          } else if (retryBlk && retryBlk.stateId === live.stateId && retryBlk.name === live.name) {
+            dug = await digBlockWithTimeout(
+              bot,
+              live,
+              options.isCancelled,
+              serverRegistries,
+              true,
+              options.onSubmitted,
+            );
           }
         }
         if (!dug) {

@@ -11,6 +11,8 @@ import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
+import { connectionEncoding } from "./packet_encoding.js";
+
 const moduleRequire = createRequire(import.meta.url);
 
 export interface RawMinecraftClient {
@@ -601,7 +603,7 @@ export function formatHealthValue(value: number | null | undefined): string {
 const inventoryCompatInstalled = new WeakSet<Bot>();
 const inventoryCompatDeferred = new WeakSet<Bot>();
 
-function decodeNotchSlot(bot: Bot, rawSlot: unknown): Bot["inventory"]["selectedItem"] {
+export function decodeNotchSlot(bot: Bot, rawSlot: unknown): Bot["inventory"]["selectedItem"] {
   if (!rawSlot || typeof rawSlot !== "object") return null;
   const slotObj = rawSlot as {
     itemCount?: number;
@@ -702,25 +704,56 @@ export function installJava1214InventoryProtocolCompat(bot: Bot): void {
     if (active) active.selectedItem = decoded;
     if (decoded === null && bot.inventory) bot.inventory.selectedItem = null;
   });
-  client.on("set_player_inventory", (packet: unknown) => {
+  // Both close directions can copy container slots over the player grid.
+  // Forward later window-zero updates to the active instance as they arrive.
+  const filled = new WeakSet<object>();
+  const mirrorPlayerSlot = (slot: number, raw: unknown) => {
     const win = bot.currentWindow;
-    if (!win || !bot.inventory || !packet || typeof packet !== "object") return;
-    const { slotId, contents } = packet as { slotId?: unknown; contents?: unknown };
-    if (typeof slotId !== "number" || slotId < 0 || slotId > 35) return;
-    const invWindowSlot = slotId <= 8 ? slotId + 36 : slotId;
-    const invStart = bot.inventory.inventoryStart ?? 9;
-    const winStart = win.inventoryStart;
-    const winEnd = win.inventoryEnd;
-    if (typeof winStart !== "number" || typeof winEnd !== "number") return;
-    const containerSlot = winStart + (invWindowSlot - invStart);
-    if (containerSlot >= winStart && containerSlot < winEnd) {
-      const decoded = decodeNotchSlot(bot, contents);
-      if (typeof win.updateSlot === "function") {
-        win.updateSlot(containerSlot, decoded as Parameters<typeof win.updateSlot>[1]);
-      } else {
-        win.slots[containerSlot] = decoded;
-      }
+    if (!win || !bot.inventory || slot < 9 || slot > 44 || !Number.isInteger(slot)) return;
+    const local = win.inventoryStart + slot - (bot.inventory.inventoryStart ?? 9);
+    if (local < win.inventoryStart || local >= win.inventoryEnd) return;
+    const decoded = decodeNotchSlot(bot, raw);
+    if (typeof win.updateSlot === "function") {
+      win.updateSlot(local, decoded as Parameters<typeof win.updateSlot>[1]);
+    } else win.slots[local] = decoded;
+  };
+  const mirrorIndex = (index: number, raw: unknown) => {
+    if (index >= 0 && index <= 35) mirrorPlayerSlot(index < 9 ? index + 36 : index, raw);
+  };
+  client.on("set_player_inventory", (packet: unknown) => {
+    const data = packet as { slotId: number; contents: unknown };
+    if (data) mirrorIndex(data.slotId, data.contents);
+  });
+  client.on("set_slot", (packet: unknown) => {
+    const data = packet as { windowId: number; slot: number; item: unknown };
+    if (data?.windowId === 0) mirrorPlayerSlot(data.slot, data.item);
+    if (data?.windowId === -2) mirrorIndex(data.slot, data.item);
+  });
+  client.on("window_items", (packet: unknown) => {
+    const win = bot.currentWindow;
+    const data = packet as { windowId: number; items?: unknown[]; carriedItem?: unknown };
+    if (!win || !data?.items) return;
+    if (data.windowId === 0) {
+      data.items.forEach((item, index) => mirrorPlayerSlot(index, item));
+    } else if (win.id === data.windowId && data.items.length === win.slots.length) {
+      filled.add(win);
+    } else return;
+    if ("carriedItem" in data) win.selectedItem = decodeNotchSlot(bot, data.carriedItem);
+  });
+  // Mineflayer drops currentWindow before notifying observers on server close.
+  bot._client.prependListener?.("close_window", (packet: { windowId: number }) => {
+    const win = bot.currentWindow;
+    if (!win || win.id !== packet.windowId || !filled.has(win) || !bot.inventory?.updateSlot)
+      return;
+    const start = win.inventoryStart;
+    for (let i = 0; i < 36 && start + i < win.inventoryEnd; i++) {
+      const item = win.slots[start + i];
+      const slot = bot.inventory.inventoryStart + i;
+      if (item === undefined || bot.inventory.slots[slot] === item) continue;
+      if (item) item.slot = slot;
+      bot.inventory.updateSlot(slot, item as Parameters<typeof bot.inventory.updateSlot>[1]);
     }
+    bot.inventory.selectedItem = win.selectedItem;
   });
   client.on("close_window", (packet: unknown) => {
     const windowId = (packet as { windowId?: unknown } | null)?.windowId;
@@ -734,10 +767,15 @@ export function installJava1214InventoryProtocolCompat(bot: Bot): void {
   client.on("login", resetStateIds);
   client.on("respawn", resetStateIds);
 
+  const encode = connectionEncoding(bot);
   const originalWrite = client.write.bind(client);
   client.write = (name: string, params: Record<string, unknown>) => {
     if (name === "close_window") {
       const windowId = params?.windowId;
+      const win = bot.currentWindow;
+      if (win && win.id === windowId && filled.has(win) && bot.inventory) {
+        bot.inventory.selectedItem = win.selectedItem;
+      }
       if (typeof windowId === "number" && windowId > 0) {
         stateIds.delete(windowId);
       }
@@ -746,11 +784,10 @@ export function installJava1214InventoryProtocolCompat(bot: Bot): void {
       if (params.stateId !== -1) {
         const tracked = stateIds.get(params.windowId);
         if (tracked !== undefined && tracked !== params.stateId) {
-          originalWrite(name, { ...params, stateId: tracked });
-          return;
+          params = { ...params, stateId: tracked };
         }
       }
     }
-    originalWrite(name, params);
+    encode(name, params, originalWrite);
   };
 }

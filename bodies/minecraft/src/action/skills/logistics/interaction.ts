@@ -24,6 +24,7 @@ import {
 import { isVehicleOrMount } from "../../../knowledge/entities.js";
 import { isHangingEntityItem } from "../../../knowledge/placement.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { frameTransfer, selectDeliveryStack } from "./delivery.js";
 import { decodeEntityDisplayedItem } from "../../../observation/decode/entities.js";
 import {
   collectRecentServerFeedback,
@@ -243,7 +244,13 @@ async function prepareInteractionHands(
             : "The requested item is unavailable.",
       };
     }
+    if (options.slot !== undefined && requested && requested !== found.name)
+      return { ok: false, summary: "Selected slot no longer matches the requested item." };
+    const selected = selectDeliveryStack(bot, found.name, options.slot);
+    if (!selected.ok) return selected;
     await bot.equip(found, "hand");
+    if (!selected.matches(bot.heldItem))
+      return { ok: false, summary: "The selected item changed during equip. Check the held item." };
     if (options.isCancelled()) return { ok: false, summary: "Interaction interrupted." };
   }
   return null;
@@ -333,6 +340,11 @@ export async function interactWithWorldTarget(
       const prevActionBar = store?.getLastActionBar()?.text ?? null;
       const usesInteractAt =
         targetEntity.name === "armor_stand" || targetEntity.name === "interaction";
+      const transfer = frameTransfer(
+        bot,
+        targetEntity,
+        rawMode !== "raycast_left" && (!!options.item || options.slot !== undefined),
+      );
       options.onSubmitted?.();
       const runEntityClick = async () => {
         const mouse: 0 | 1 | 2 = rawMode === "raycast_left" ? 1 : usesInteractAt ? 2 : 0;
@@ -368,6 +380,13 @@ export async function interactWithWorldTarget(
       const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
       const freshEntity = bot.entities[targetEntity.id] ?? targetEntity;
       const displayedItem = summarizeDisplayedFrameItem(bot, freshEntity, store);
+      if (transfer && !transfer()) {
+        return {
+          ok: false,
+          summary: "Frame transfer unconfirmed. Inspect the frame and held stack before retrying.",
+          data: { entity_id: freshEntity.id, displayed_item: displayedItem },
+        };
+      }
       return {
         ok: true,
         summary: `Sent ${rawMode} on ${targetEntity.name ?? "entity"} (id=${targetEntity.id})${displayedItem ? ` [displaying ${displayedItem.display_name ?? displayedItem.name}]` : ""}.${formatServerFeedbackSuffix(feedback)}`,
@@ -627,6 +646,11 @@ export async function interactWithWorldTarget(
       const prevActionBar = store?.getLastActionBar()?.text ?? null;
       const usesInteractAt =
         entityMatch.name === "armor_stand" || entityMatch.name === "interaction";
+      const transfer = frameTransfer(
+        bot,
+        entityMatch,
+        !!options.item || options.slot !== undefined,
+      );
       options.onSubmitted?.();
       const sendEntityInteract = async () => {
         const wrote = writeUseEntityPacket(bot, entityMatch.id, {
@@ -657,6 +681,13 @@ export async function interactWithWorldTarget(
       const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
       const freshEntity = bot.entities[entityMatch.id] ?? entityMatch;
       const displayedItem = summarizeDisplayedFrameItem(bot, freshEntity, store);
+      if (transfer && !transfer()) {
+        return {
+          ok: false,
+          summary: "Frame transfer unconfirmed. Inspect the frame and held stack before retrying.",
+          data: { entity_id: freshEntity.id, displayed_item: displayedItem },
+        };
+      }
       return {
         ok: true,
         summary: openWindow

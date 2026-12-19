@@ -340,6 +340,22 @@ export function selectPlacementFace(
 
   // 1. Wall-attached blocks MUST click the exact face matching `facing` (neighbor at `-facing`).
   if (family === "wall_attached") {
+    // Double wall mounts can retain the opposite anchor. Wall hanging signs
+    // hang along the axis perpendicular to their display direction.
+    if (
+      facingDir &&
+      (properties.attachment === "double_wall" || blockName.endsWith("_wall_hanging_sign"))
+    ) {
+      const perpendicular = blockName.endsWith("_wall_hanging_sign");
+      const dx = perpendicular ? facingDir.dz : facingDir.dx;
+      const dz = perpendicular ? facingDir.dx : facingDir.dz;
+      for (const sign of [-1, 1]) {
+        const x = sign * dx || 0;
+        const z = sign * dz || 0;
+        if (isSupportAt(x, 0, z)) return { offset: [x, 0, z], face: [-x || 0, 0, -z || 0] };
+      }
+      return null;
+    }
     if (facingDir) {
       const ox = facingDir.dx === 0 ? 0 : -facingDir.dx;
       const oz = facingDir.dz === 0 ? 0 : -facingDir.dz;

@@ -125,6 +125,7 @@ export class WorldRecord {
     position: Vec3,
     kind: LandmarkRecord["kind"],
     note?: string,
+    observedAtMs = unixNowMs(),
   ): LandmarkRecord {
     const key = normalizeLandmarkKey(name);
     const record: LandmarkRecord = {
@@ -132,7 +133,7 @@ export class WorldRecord {
       pos: position.floored(),
       kind,
       note,
-      updatedAtMs: unixNowMs(),
+      updatedAtMs: Number.isFinite(observedAtMs) && observedAtMs > 0 ? observedAtMs : 0,
     };
     this.landmarks.delete(key);
     this.landmarks.set(key, record);

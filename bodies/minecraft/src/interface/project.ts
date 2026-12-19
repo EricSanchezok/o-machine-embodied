@@ -1,7 +1,6 @@
 /**
  * Interface (`interface/project.ts`) — World-scoped work record with unique `attempt_id`,
- * bounded 15s reconciliation window (never permanently self-locking repeated `give`, interrupted
- * `eat`, or bricking at 32 entries), corrupt-JSON recovery, and debounced atomic persistence.
+ * bounded reconciliation history, corrupt-JSON recovery, and debounced atomic persistence.
  *
  * Responsibility: Persist waypoints, death markers, active design snapshots, and short-lived
  * reconciliation records per `(bodyId, server, username, uuid, dimension, worldIdentity)`.
@@ -19,6 +18,7 @@ import {
 } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { ActionEffect, SettleAttempt } from "../action/evidence.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { getRawClient } from "../shared/mineflayer_ext.js";
@@ -42,6 +42,7 @@ interface Effect {
   before: Record<string, number>;
   after?: Record<string, number>;
   outcome?: string;
+  effect?: ActionEffect;
 }
 
 interface RecordData {
@@ -50,7 +51,7 @@ interface RecordData {
   pending: Effect[];
   recent: Effect[];
   death?: ObservationStore["lastDeath"];
-  waypoints?: Array<{ name: string; pos: Vec3; note?: string }>;
+  waypoints?: Array<{ name: string; pos: Vec3; note?: string; updatedAtMs?: number }>;
 }
 
 function inventory(bot: Bot): Record<string, number> {
@@ -133,6 +134,7 @@ export class WorldProject {
               new Vec3(saved.pos.x, saved.pos.y, saved.pos.z),
               "waypoint",
               saved.note,
+              saved.updatedAtMs ?? 0,
             );
           }
         }
@@ -145,6 +147,7 @@ export class WorldProject {
           ? record.pending.map((entry) => ({
               ...entry,
               attempt_id: entry.attempt_id || randomUUID().slice(0, 8),
+              effect: entry.inFlight ? ("unknown" as const) : entry.effect,
               inFlight: false,
             }))
           : [];
@@ -271,8 +274,8 @@ export class WorldProject {
   }
 
   /**
-   * Moves completed-but-expired reconciliation items out of `pending` into `recent` so stale
-   * unconfirmed records NEVER permanently lock out future actions or hit a global brick ceiling.
+   * Move expired entries to bounded history. An explicit partial or unknown effect
+   * remains reviewable there until resolved or evicted.
    */
   reconcileAndExpire(nowMs = Date.now()): void {
     if (this.data.pending.length === 0) return;
@@ -308,13 +311,20 @@ export class WorldProject {
     return {
       ...this.data,
       pending: this.data.pending.map(({ inFlight: _omit, ...rest }) => rest),
-      recent: this.data.recent.slice(-4).map(({ inFlight: _omit, ...rest }) => rest),
+      recent: this.data.recent
+        .filter(
+          (entry, index) =>
+            index >= this.data.recent.length - 4 ||
+            (entry.status !== "reconciled" &&
+              (entry.effect === "unknown" || entry.effect === "partial")),
+        )
+        .map(({ inFlight: _omit, ...rest }) => rest),
     };
   }
 
   pendingOption(keyOrAttemptId: string): string | undefined {
     this.reconcileAndExpire();
-    return this.data.pending.find(
+    return [...this.data.pending, ...this.data.recent].find(
       (effect) => effect.key === keyOrAttemptId || effect.attempt_id === keyOrAttemptId,
     )?.optionId;
   }
@@ -325,13 +335,17 @@ export class WorldProject {
       throw new Error("Give a short record of the agreement, evidence and remaining work.");
     }
     if (reviewed) {
-      const match = this.data.pending.find(
-        (effect) => effect.key === reviewed || effect.attempt_id === reviewed,
-      );
-      if (!match) {
+      const match = [
+        ...this.data.pending,
+        ...this.data.recent.filter(
+          (e) => e.status === "uncertain_expired" || e.status === "unconfirmed",
+        ),
+      ].find((effect) => effect.key === reviewed || effect.attempt_id === reviewed);
+      if (!match || match.inFlight) {
         throw new Error("That operation is no longer pending.");
       }
       this.data.pending = this.data.pending.filter((effect) => effect !== match);
+      this.data.recent = this.data.recent.filter((effect) => effect !== match);
       match.inFlight = false;
       match.status = "reconciled";
       this.data.recent = [...this.data.recent.slice(-(MAX_RECENT_ENTRIES - 1)), match];
@@ -340,15 +354,7 @@ export class WorldProject {
     this.scheduleCommit();
   }
 
-  /**
-   * Reserves an attempt with a unique `attempt_id`. Only blocks concurrent duplicate in-flight
-   * submissions to the exact same target (or non-reconciled mutating actions inside the short
-   * 15s reconciliation window) — never permanently locking `give`, interrupted `eat`, or the bot.
-   */
-  submit(bot: Bot, operation: AtomicActionParams, optionId?: string) {
-    const now = Date.now();
-    this.reconcileAndExpire(now);
-
+  private operationKey(operation: AtomicActionParams) {
     const p = operation.pos;
     const itemsKey = operation.items
       ? Object.entries(operation.items)
@@ -356,7 +362,7 @@ export class WorldProject {
           .map(([k, v]) => `${k}=${v}`)
           .join(",")
       : "";
-    const key = [
+    return [
       operation.action,
       operation.target || itemsKey,
       operation.player,
@@ -370,20 +376,36 @@ export class WorldProject {
       .map((v) => v ?? "")
       .join(":");
 
+  }
+
+  duplicateReason(operation: AtomicActionParams) {
+    const now = Date.now();
+    this.reconcileAndExpire(now);
+    const key = this.operationKey(operation);
     const isNonLocking = NON_LOCKING_ACTION_SET.has(operation.action);
-    const blockingEntry = this.data.pending.find((entry) => {
-      if (entry.key !== key) return false;
-      if (entry.inFlight) return true;
-      if (isNonLocking) return false;
-      return now - entry.at < RECONCILE_WINDOW_MS;
-    });
+    const unresolved = (entry: Effect) =>
+      entry.status !== "reconciled" && (entry.effect === "unknown" || entry.effect === "partial");
+    const blockingEntry =
+      this.data.pending.find((entry) => {
+        if (entry.key !== key) return false;
+        if (entry.inFlight || unresolved(entry)) return true;
+        if (isNonLocking) return false;
+        return now - entry.at < RECONCILE_WINDOW_MS;
+      }) ?? this.data.recent.find((entry) => entry.key === key && unresolved(entry));
 
     if (blockingEntry) {
-      throw new Error(
-        `Action '${key}' (attempt ${blockingEntry.attempt_id}) remains uncertain or in progress. Check current evidence before repeating.`,
-      );
+      return `Action '${key}' (attempt ${blockingEntry.attempt_id}) remains uncertain or in progress. Check current evidence before repeating.`;
     }
+  }
 
+  /** Recheck at the first side effect, since an earlier attempt can settle while queued. */
+  submit(bot: Bot, operation: AtomicActionParams, optionId?: string) {
+    const rejection = this.duplicateReason(operation);
+    if (rejection) throw new Error(rejection);
+    const now = Date.now();
+    const key = this.operationKey(operation);
+    const p = operation.pos;
+    const isNonLocking = NON_LOCKING_ACTION_SET.has(operation.action);
     const beforeBlockPos =
       (operation.action === "place" || operation.action === "mine") && p
         ? new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))
@@ -397,15 +419,16 @@ export class WorldProject {
       at: now,
       inFlight: true,
       status: "in_flight",
-      operation,
+      operation: { ...operation, pages: undefined, sign_text: undefined },
       before: inventory(bot),
     };
     const record = this.data;
     record.pending.push(effect);
     this.scheduleCommit();
 
-    return (confirmed: boolean, summary: string) => {
-      if (record !== this.data) return;
+    const settle: SettleAttempt = (confirmed, summary, result) => {
+      if (record !== this.data || !effect.inFlight) return;
+      effect.effect = result;
       effect.inFlight = false;
       effect.after = inventory(bot);
       effect.outcome = summary.slice(0, 340);
@@ -417,7 +440,13 @@ export class WorldProject {
         beforeBlockPos !== null &&
         beforeBlockStateId !== undefined &&
         bot.blockAt(beforeBlockPos)?.stateId === beforeBlockStateId;
-      if (confirmed || isNonLocking || verifiedUnchangedAfterInterrupt) {
+      const needsReview = result === "unknown" || result === "partial";
+      if (
+        confirmed ||
+        result === "no_effect" ||
+        result === "not_submitted" ||
+        (!needsReview && (isNonLocking || verifiedUnchangedAfterInterrupt))
+      ) {
         effect.status = confirmed ? "reconciled" : "unconfirmed";
         record.pending = record.pending.filter((current) => current !== effect);
         record.recent = [...record.recent.slice(-(MAX_RECENT_ENTRIES - 1)), effect];
@@ -427,5 +456,7 @@ export class WorldProject {
       }
       this.scheduleCommit();
     };
+    settle.attemptId = effect.attempt_id;
+    return settle;
   }
 }

@@ -302,7 +302,15 @@ export class MinecraftSession {
       if (isBenignSocketClose && (this.intentionalDisconnect || this.lastKickReason || this.bot !== bot)) {
         return;
       }
-      this.hooks.log?.(`Mineflayer error: ${msg}`);
+      const writer = (
+        bot._client as unknown as { serializer?: { destroyed?: boolean; writable?: boolean } }
+      ).serializer;
+      if (this.bot === bot && (writer?.destroyed || writer?.writable === false)) {
+        this.hooks.log?.("Minecraft send stream stopped. Closing the affected session.");
+        forceCloseBotSocket(bot, "Minecraft send stream stopped");
+        return;
+      }
+      this.hooks.log?.(`Mineflayer error: ${this.redactor.scrub(msg)}`);
     });
 
     this.hooks.onSpawned?.(bot, serverLabel);

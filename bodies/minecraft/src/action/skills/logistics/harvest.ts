@@ -595,8 +595,14 @@ export async function mineOreVein(
         }
       }
 
-      options.onSubmitted?.();
-      const dug = await digBlockWithTimeout(bot, fresh, options.isCancelled, serverRegistries);
+      const dug = await digBlockWithTimeout(
+        bot,
+        fresh,
+        options.isCancelled,
+        serverRegistries,
+        false,
+        options.onSubmitted,
+      );
       if (dug) {
         minedCount++;
         sinceLastSweep++;
@@ -840,8 +846,14 @@ export async function chopWildTree(
         await digBlockWithTimeout(bot, midBlk, options.isCancelled, serverRegistries).catch(() => {});
       }
       await equipBestToolForBlock(bot, fresh, { serverRegistries });
-      options.onSubmitted?.();
-      const dug = await digBlockWithTimeout(bot, fresh, options.isCancelled, serverRegistries);
+      const dug = await digBlockWithTimeout(
+        bot,
+        fresh,
+        options.isCancelled,
+        serverRegistries,
+        false,
+        options.onSubmitted,
+      );
       if (dug) {
         mined++;
         options.markProgress?.();

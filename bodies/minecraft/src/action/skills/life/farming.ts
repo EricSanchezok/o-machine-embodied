@@ -543,8 +543,14 @@ export async function harvestFarmArea(
     if (isCancelled() || !bot.entity) break;
     await aimImmediate(bot, entry.pos.offset(0.5, 0.5, 0.5));
     await waitOnePhysicsTick(bot);
-    options.onSubmitted?.();
-    const dug = await digBlockWithTimeout(bot, fresh, isCancelled, serverRegistries);
+    const dug = await digBlockWithTimeout(
+      bot,
+      fresh,
+      isCancelled,
+      serverRegistries,
+      false,
+      options.onSubmitted,
+    );
     if (!dug) {
       if (skippedReasons.length < 8) skippedReasons.push(`dig_fail:${entry.name}@${entry.pos.x},${entry.pos.y},${entry.pos.z}`);
       continue;

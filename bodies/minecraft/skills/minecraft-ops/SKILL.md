@@ -16,6 +16,14 @@ Choose travel and recovery methods from actual abilities, costs, permissions, th
    - **Scripting & verification**: combine `om-call -o json minecraft ...` with Python in your workspace for terrain surveys, 3D volume snapshots, parametric blueprint generators, multi-chest warehouse inventory math, and post-build diffs.
    - **Zero-turn background watchers**: for *"watch while we walk / smelt / wait"* requests, spawn a lightweight `exec(background=true)` script polling read-only `om-call` calls and waking you via `om-call notify "<finding>"` — never block a foreground turn in a `sleep` loop!
 
+## Checking an action
+
+- Advance dependent steps on `effect=confirmed`. For `not_submitted` or `no_effect`, correct the reported condition. For `partial` or `unknown`, inspect the relevant inventory, entities or blocks and `server_status`. Record the evidence with `update_project(note=..., reviewed=attempt_id)` before repeating the same change. Never clear an attempt solely because time passed.
+- For an unavoidable removal, check `server_status.pending_impacts`. Prefer a safe route or another target. Only when the task authorizes the listed effects, request one direct `mine` at that position with `properties.reviewed_impact` set to its current id. Protection and unknown surroundings still block the action. A change to the task or target requires a new assessment.
+- Select a specific `slot` when similar items have different components. Check the displayed item on the intended frame or the recipient's confirmed pickup. An inventory decrease alone leaves delivery unresolved.
+- Smelt one input type at a time using `target` and `count`. For anvil repair use `target` for the gear and `properties.right_item` for the material. After opening a book, inspect recent `open_book` events in `query(kind="changes")`. Keep page contents private. Report missing or truncated pages.
+- Prefer a visible player to an old last-seen location. Check `last_observed_ms` before using a landmark as evidence of a player's whereabouts.
+
 ## Load Detailed Handbooks On Demand
 
 Before tackling a specialized workflow, read the matching reference chapter with `read_skill(name="minecraft-ops", path="...")`:

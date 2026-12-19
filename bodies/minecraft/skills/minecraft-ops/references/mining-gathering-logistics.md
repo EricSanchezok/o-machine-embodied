@@ -22,7 +22,7 @@ Gathering in Minecraft spans **underground veins, forests, fluid sources (water/
     - `vein`: mines a contiguous ore vein cleanly and sweeps drops.
     - `tree`: fells a full tree trunk/canopy and sweeps saplings/logs.
     - `recover_drops`: sweeps nearby loose ground drops cleanly.
-    - `tunnel_to`: carves a safe walkable 3D 1:1 stepped tunnel directly to an underground target `pos` (avoiding lava, bridging gaps, and lighting dark shafts).
+    - `tunnel_to`: plans a walkable stepped route to an underground target `pos`, checks support loss and can stop for [impact review](../SKILL.md#checking-an-action).
     - `tunnel_surface`: digs a safe walkable stepped tunnel back up toward daylight.
     - `farm_cell`: harvests a cobblestone/stone/basalt generator cell cleanly without breaking containment.
   - `act(action="use", mode="scoop", target="water"|"lava", pos?)` — fills an empty bucket from a stationary level-0 fluid source.

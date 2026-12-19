@@ -6,6 +6,7 @@
  * Boundary: STRICT Tier-0 — may ONLY import sibling `primitives/*`, `action/kinematics`,
  * `observation/*`, `knowledge/*`, and `shared/*`. NEVER imports Tier-1/Tier-2 skill directories.
  */
+import { guardedDig } from "../../removal.js";
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
@@ -387,7 +388,13 @@ export async function bridgeGap(
 export async function reclaimTemporaryTraversalBlocks(
   bot: Bot,
   cells: readonly Vec3[],
-  options: { isCancelled: () => boolean; markProgress?: () => void; store?: ObservationStore },
+  options: {
+    isCancelled: () => boolean;
+    markProgress?: () => void;
+    store?: ObservationStore;
+    material: string;
+    placedRefs: ReadonlyMap<string, string | null>;
+  },
 ): Promise<number> {
   if (!bot.entity || options.isCancelled() || cells.length === 0) return 0;
   let reclaimed = 0;
@@ -400,11 +407,14 @@ export async function reclaimTemporaryTraversalBlocks(
     if (pos.distanceTo(bot.entity.position) > 4.4) continue;
     const blk = bot.blockAt(pos);
     if (!blk || isAirBlock(blk.name) || blk.name === "water" || blk.name === "lava") continue;
-    if (!canHarvestBlockDynamic(bot, blk.name)) continue;
+    const original = options.placedRefs.get(formatBlockKey(pos));
+    const owns = () => !!original && original === options.store?.blockRef(pos);
+    if (blk.name !== options.material || !owns() || !canHarvestBlockDynamic(bot, blk.name))
+      continue;
     try {
       await equipBestToolForBlock(bot, blk);
       await aimImmediate(bot, pos.offset(0.5, 0.5, 0.5));
-      await bot.dig(blk, true);
+      await guardedDig(bot, blk, () => options.isCancelled() || !owns(), true);
       options.store?.mobility.temporaryTraversalCells.delete(formatBlockKey(pos));
       reclaimed++;
       options.markProgress?.();

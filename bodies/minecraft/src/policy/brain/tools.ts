@@ -8,6 +8,7 @@
  * Non-responsibility: Does NOT import `connection/`, `interface/`, `policy/reflex`, or
  * `policy/cerebellum`.
  */
+import { withReviewedImpact } from "../../action/removal.js";
 
 import {
   type BodyInvokeToolCommand,
@@ -23,6 +24,7 @@ import {
 
 import { parseNumericInventorySlot } from "../../action/skills/logistics/inventory_ops.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
+import { actionEffect, rejectAction } from "../../action/evidence.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
 import {
@@ -356,6 +358,30 @@ async function handleAtomicActTool(
     return errorToolResult(command.call_id, "'pitch' must be a finite number (radians).");
   }
 
+  if (args.count !== undefined && typeof args.count !== "number") {
+    return errorToolResult(command.call_id, "Use a positive integer for count.");
+  }
+  if (action === "station" || action === "smelt") {
+    const known = new Set([
+      "action",
+      "target",
+      "count",
+      "pos",
+      "mode",
+      "slot",
+      "held_item",
+      "fuel",
+      "items",
+      "ingredients",
+      "properties",
+      "pages",
+    ]);
+    if (Object.keys(args).some((key) => !known.has(key)))
+      return errorToolResult(
+        command.call_id,
+        "Unknown station or furnace argument. Set target and mode. Put station options inside properties.",
+      );
+  }
   const actionParams: AtomicActionParams = {
     action,
     target: typeof args["target"] === "string" ? args["target"] : undefined,
@@ -364,7 +390,7 @@ async function handleAtomicActTool(
     player: typeof args["player"] === "string" ? args["player"] : undefined,
     pos: parseCoordinateArgument(args["pos"]),
     entity_id: typeof args["entity_id"] === "number" ? args["entity_id"] : undefined,
-    count: typeof args["count"] === "number" ? Math.round(args["count"]) : undefined,
+    count: typeof args["count"] === "number" ? args["count"] : undefined,
     mode: typeof args["mode"] === "string" ? args["mode"] : undefined,
     slot:
       typeof args["slot"] === "string" || typeof args["slot"] === "number"
@@ -389,6 +415,8 @@ async function handleAtomicActTool(
     pitch: typeof args["pitch"] === "number" ? args["pitch"] : undefined,
   };
 
+  const rejected = rejectAction(bot, actionParams) ?? host.project.duplicateReason?.(actionParams);
+  if (rejected) return errorToolResult(command.call_id, rejected, { effect: "not_submitted" });
   if (DIALOGUE_GATED_ACTION_SET.has(action)) {
     const interrupted = await checkActionDialogueGate(command, `Action '${action}'`, host);
     if (interrupted) return interrupted;
@@ -412,30 +440,36 @@ async function handleAtomicActTool(
       bot,
       `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
       async (isCancelled, markProgress) =>
-        executeAtomicAction(bot, actionParams, {
-          worldRecord: observed.worldRecord,
-          unreachable: host.getUnreachableBlocks(),
-          store: observed,
-          blueprintMissing:
-            action === "chest" && actionParams.mode === "restock" && !actionParams.items
-              ? host.getBlueprints().evaluateProgress(bot, observed)?.missing
-              : undefined,
-          markProgress,
-          onSubmitted: () => {
-            receipt ??= host.project.submit(bot, actionParams);
-          },
-          isCancelled,
-          shouldYieldForDialogue,
-          onTemporaryBlockPlaced: (tempPos) => {
-            const bp = host.getBlueprints();
-            if (bp.getActive()) {
-              bp.recordScaffoldCell(tempPos);
-              host.project.saveDesign(bp);
-            }
-          },
-          onCue: (text) => host.pushCue(text),
-          onGiftTossed: () => host.notifyGiftTossed(),
-        }),
+        withReviewedImpact(
+          bot,
+          action === "mine" ? actionParams.properties?.reviewed_impact : undefined,
+          actionParams.pos,
+          () =>
+            executeAtomicAction(bot, actionParams, {
+              worldRecord: observed.worldRecord,
+              unreachable: host.getUnreachableBlocks(),
+              store: observed,
+              blueprintMissing:
+                action === "chest" && actionParams.mode === "restock" && !actionParams.items
+                  ? host.getBlueprints().evaluateProgress(bot, observed)?.missing
+                  : undefined,
+              markProgress,
+              onSubmitted: () => {
+                receipt ??= host.project.submit(bot, actionParams);
+              },
+              isCancelled,
+              shouldYieldForDialogue,
+              onTemporaryBlockPlaced: (tempPos) => {
+                const bp = host.getBlueprints();
+                if (bp.getActive()) {
+                  bp.recordScaffoldCell(tempPos);
+                  host.project.saveDesign(bp);
+                }
+              },
+              onCue: (text) => host.pushCue(text),
+              onGiftTossed: () => host.notifyGiftTossed(),
+            }),
+        ),
       () => {
         if (cancelToken.isCancelled) {
           const reason = cancelToken.reason?.trim() || "stopped by caller or timeout";
@@ -459,7 +493,15 @@ async function handleAtomicActTool(
   } catch (error) {
     if (receipt && !receiptSettled) {
       receiptSettled = true;
-      receipt(false, redactor.scrub(error instanceof Error ? error.message : String(error)));
+      const message = redactor.scrub(error instanceof Error ? error.message : String(error));
+      receipt(false, message, "unknown");
+      if (receipt.attemptId) {
+        return errorToolResult(
+          command.call_id,
+          `Attempt ${receipt.attemptId} is unresolved. Check the project before retrying. ${message}`,
+          { effect: "unknown", attempt_id: receipt.attemptId },
+        );
+      }
     }
     throw error;
   }
@@ -475,18 +517,17 @@ async function handleAtomicActTool(
     yieldWatermark = latestRelevantSeq;
     cleanSummary = `${cleanSummary}\nNew player dialogue arrived:${detail}Reply promptly before deciding whether to continue or hand off ongoing work via set_directive.${privacyReminder}`;
   }
-  const confirmed =
-    action === "give"
-      ? outcome.ok && outcome.deliveryStatus === "confirmed_received"
-      : outcome.ok;
+  const effect = actionEffect(actionParams, outcome, !!receipt);
   if (receipt && !receiptSettled) {
     receiptSettled = true;
-    receipt(confirmed, cleanSummary);
+    receipt(effect === "confirmed", cleanSummary, effect);
   }
-  if (!outcome.ok) {
-    return errorToolResult(command.call_id, cleanSummary);
+  if (receipt?.attemptId && (effect === "partial" || effect === "unknown")) {
+    cleanSummary += ` Check attempt ${receipt.attemptId} before repeating (${effect}).`;
   }
-  const result = okToolResult(command.call_id, cleanSummary, outcome.data);
+  const evidence = { effect, ...(receipt?.attemptId ? { attempt_id: receipt.attemptId } : {}) };
+  if (!outcome.ok) return errorToolResult(command.call_id, cleanSummary, evidence);
+  const result = okToolResult(command.call_id, cleanSummary, { ...outcome.data, ...evidence });
   if (yieldWatermark !== undefined) {
     result.dialogue_watermark = yieldWatermark;
   }

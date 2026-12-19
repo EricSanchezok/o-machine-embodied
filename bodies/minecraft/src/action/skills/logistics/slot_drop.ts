@@ -99,6 +99,8 @@ export async function tossItemStacksSafe(
   isCancelled: () => boolean,
   store?: ObservationStore,
   onlySlot?: number,
+  sameStack?: (item: unknown) => boolean,
+  beforeThrow?: () => void,
 ): Promise<{ dropped: number; remaining: number }> {
   if (bot.currentWindow) {
     try {
@@ -128,6 +130,7 @@ export async function tossItemStacksSafe(
     }
   }
 
+  if (inv.selectedItem) throw new Error("Clear the inventory cursor before throwing.");
   const slots = inv?.slots as Array<{ name?: string; count: number } | null> | undefined;
   const restrictedSlot =
     typeof onlySlot === "number" && Number.isInteger(onlySlot) && onlySlot >= 9 && onlySlot <= 45
@@ -182,6 +185,8 @@ export async function tossItemStacksSafe(
       .sort((a, b) => b.count - a.count);
     if (fitting.length > 0) {
       const pick = fitting[0]!;
+      if (sameStack && !sameStack(slots?.[pick.slot])) break;
+      beforeThrow?.();
       const sync = waitForWindowSlotSync(bot, 0, 50);
       await bot.clickWindow(pick.slot, 1, 4);
       await sync;
@@ -191,10 +196,13 @@ export async function tossItemStacksSafe(
     }
 
     const smallest = matches.slice().sort((a, b) => a.count - b.count)[0]!;
+    if (sameStack && !sameStack(slots?.[smallest.slot])) break;
     const clicks = Math.min(remainingToDrop, smallest.count);
     for (let k = 0; k < clicks && !isCancelled(); k++) {
       const live = slots?.[smallest.slot];
       if (!live || live.name !== itemName || live.count <= 0) break;
+      if (sameStack && !sameStack(live)) break;
+      beforeThrow?.();
       await bot.clickWindow(smallest.slot, 0, 4);
       remainingToDrop--;
       singleClicksSincePause++;
@@ -215,7 +223,10 @@ export async function tossItemStacksSafe(
   }
 
   const finalRemaining = countInDropSlots();
-  const dropped = Math.max(0, beforeTotal - finalRemaining);
+  const dropped = Math.min(
+    requestedCount - remainingToDrop,
+    Math.max(0, beforeTotal - finalRemaining),
+  );
   reconcileStoreInventoryAfterDrop(bot, store);
   return { dropped, remaining: finalRemaining };
 }

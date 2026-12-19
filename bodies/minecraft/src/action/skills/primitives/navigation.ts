@@ -9,6 +9,7 @@
  */
 
 import type { Bot } from "mineflayer";
+import { hasClearance } from "./clearance.js";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -88,6 +89,7 @@ export function buildDoorAwareMovements(
   const allowDig = options.allowDig ?? false;
 
   const movements = new Movements(bot) as unknown as DoorAwareMovementInstance & {
+    getNeighbors: (node: PathNodeLike) => PathNodeLike[];
     getBlock: (pos: Vec3, dx: number, dy: number, dz: number) => PathfinderBlockLike;
   };
   movements.canDig = allowDig;
@@ -157,6 +159,14 @@ export function buildDoorAwareMovements(
     return block;
   };
 
+  const neighbors = movements.getNeighbors.bind(movements);
+  const center = (node: PathNodeLike) => new Vec3(node.x + 0.5, node.y, node.z + 0.5);
+  movements.getNeighbors = (node) => {
+    const from = center(node);
+    return neighbors(node).filter((next) =>
+      hasClearance(bot, from, center(next), allowOpenClosedDoors),
+    );
+  };
   return movements;
 }
 

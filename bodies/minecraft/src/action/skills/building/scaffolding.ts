@@ -14,6 +14,7 @@
  * Non-responsibility: Does NOT hold arbiter locks or mutate `WorldRecord`.
  */
 
+import { guardedDig } from "../../removal.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -363,7 +364,7 @@ export async function executeScaffoldClear(
         await toolPlugin?.equipForBlock(live).catch(() => {});
         if (options.isCancelled()) break;
         try {
-          await bot.dig(live);
+          await guardedDig(bot, live, options.isCancelled);
           options.markProgress?.();
           const after = bot.blockAt(entry.pos);
           if (after && isAirBlock(after.name)) {

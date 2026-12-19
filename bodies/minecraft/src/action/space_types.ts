@@ -35,6 +35,7 @@ export interface AtomicActionContext {
 }
 
 export interface AtomicActionOutcome {
+  effect?: import("./evidence.js").ActionEffect;
   ok: boolean;
   summary: string;
   data?: Record<string, unknown>;

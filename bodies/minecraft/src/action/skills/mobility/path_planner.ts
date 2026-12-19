@@ -15,6 +15,7 @@
 
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
+import { hasClearance } from "../primitives/clearance.js";
 import { Vec3 } from "vec3";
 
 import {
@@ -40,7 +41,9 @@ export function clearStep(bot: Bot, delta: Vec3): boolean {
   const standY = Math.floor(feet.y + 0.15);
   const length = Math.hypot(delta.x, delta.z);
   if (length < 0.05) return false;
-  for (const distance of [0.45, 1, 1.7]) {
+  const end = feet.plus(delta.scaled(Math.min(length, 3.2) / length));
+  if (!hasClearance(bot, feet, end)) return false;
+  for (const distance of [0.45, 1, 1.7, 2.5, 3.2]) {
     const scale = Math.min(length, distance) / length;
     const cell = new Vec3(
       Math.floor(feet.x + delta.x * scale),
@@ -140,6 +143,8 @@ export function isPathAheadBlocked(
   const end = Math.min(activePath.length, pathIndex + 2);
   for (let i = pathIndex; i < end; i++) {
     const node = activePath[i]!;
+    if (!hasClearance(bot, i === pathIndex ? bot.entity.position : activePath[i - 1]!, node, true))
+      return true;
     const cell = new Vec3(Math.floor(node.x), Math.floor(node.y + 0.15), Math.floor(node.z));
     const body = bot.blockAt(cell);
     const head = bot.blockAt(cell.offset(0, 1, 0));
@@ -494,4 +499,47 @@ export class GoalProgressGuard {
     }
     return { blocked: false };
   }
+}
+
+/**
+ * Checks whether direct swimming toward `delta` is safe (clear at head height `y = 1` and
+ * climb headroom `y = 1..climb` when ascending toward a bank; stepping onto a solid shoreline
+ * bank requires at least 2 empty cells above the bank block).
+ */
+export function canSwimToward(bot: Bot, delta: Vec3): boolean {
+  const distance = Math.hypot(delta.x, delta.z);
+  if (distance < 0.05) return false;
+  for (const reach of [0.45, 0.9]) {
+    const scale = Math.min(distance, reach) / distance;
+    const next = bot.entity.position.offset(delta.x * scale, 0, delta.z * scale).floored();
+    const feet = bot.blockAt(next);
+    const below = bot.blockAt(next.offset(0, -1, 0));
+    if (
+      !feet ||
+      !below ||
+      PATH_MOVEMENT_HAZARDS.has(feet.name) ||
+      PATH_MOVEMENT_HAZARDS.has(below.name)
+    ) {
+      return false;
+    }
+    const minHeadroom = feet.boundingBox !== "empty" ? 2 : 1;
+    const climb = Math.max(
+      minHeadroom,
+      Math.min(4, Math.floor(bot.entity.position.y + delta.y) - next.y),
+    );
+    for (let y = 1; y <= climb; y++) {
+      const cell = bot.blockAt(next.offset(0, y, 0));
+      if (!cell || PATH_MOVEMENT_HAZARDS.has(cell.name)) return false;
+      if (cell.boundingBox !== "empty") return false;
+    }
+    if (
+      feet.name !== "water" &&
+      feet.boundingBox === "empty" &&
+      below.name !== "water" &&
+      below.boundingBox === "empty"
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

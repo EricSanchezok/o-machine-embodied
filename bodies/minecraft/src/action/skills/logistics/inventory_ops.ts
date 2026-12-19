@@ -32,6 +32,8 @@ import {
   tossItemStacksSafe,
 } from "./slot_drop.js";
 
+import { observeDelivery, selectDeliveryStack } from "./delivery.js";
+
 export { tossItemStacksSafe } from "./slot_drop.js";
 
 const { goals } = pathfinderPkg;
@@ -49,56 +51,6 @@ function hasTossPathHazard(bot: Bot, from: Vec3, to: Vec3): boolean {
     return true;
   }
   return false;
-}
-
-async function waitForRecipientPickup(
-  bot: Bot,
-  recipientUsername: string,
-  recipientEntityId: number | undefined,
-  itemName: string,
-  sinceMs: number,
-  store: ObservationStore | undefined,
-  isCancelled: () => boolean,
-  timeoutMs = 3_200,
-): Promise<boolean> {
-  const alreadyCollected = () =>
-    store?.recentCollects.some(
-      (c) =>
-        c.at_ms >= sinceMs &&
-        (c.collector_name === recipientUsername ||
-          (recipientEntityId !== undefined && c.collector_id === recipientEntityId)) &&
-        (!c.item_name || c.item_name === itemName),
-    ) ?? false;
-
-  if (alreadyCollected()) return true;
-
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    const finish = (collected: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearInterval(poll);
-      bot.off?.("playerCollect", onCollect as (...args: unknown[]) => void);
-      resolve(collected);
-    };
-    const onCollect = (
-      collector: { id?: number; username?: string; name?: string } | undefined,
-    ) => {
-      if (!collector) return;
-      const matchesRecipient =
-        collector.username === recipientUsername ||
-        collector.name === recipientUsername ||
-        (recipientEntityId !== undefined && collector.id === recipientEntityId);
-      if (matchesRecipient) finish(true);
-    };
-    const poll = setInterval(() => {
-      if (isCancelled() || !bot.entity) finish(false);
-      else if (alreadyCollected()) finish(true);
-    }, 80);
-    const timer = setTimeout(() => finish(alreadyCollected()), timeoutMs);
-    bot.on?.("playerCollect", onCollect as (...args: unknown[]) => void);
-  });
 }
 
 /**
@@ -149,6 +101,8 @@ export async function giveItemToPlayer(
     }
   }
 
+  const selection = selectDeliveryStack(bot, itemName!, explicitSlot);
+  if (!selection.ok) return selection;
   if (bot.entity.position.distanceTo(playerEntity.position) > 2.6) {
     await navigateToGoal(
       bot,
@@ -167,7 +121,7 @@ export async function giveItemToPlayer(
   if (!freshPlayerEntity || bot.entity.position.distanceTo(freshPlayerEntity.position) > 3.2) {
     return {
       ok: false,
-      summary: `Could not get within 2.6m of ${username} to hand over ${itemName}.`,
+      summary: `Could not get within 3.2m of ${username} to hand over ${itemName}.`,
     };
   }
 
@@ -206,28 +160,13 @@ export async function giveItemToPlayer(
     }
   }
   const resolvedName = itemName!;
-  const isSingleGear =
-    resolvedName.endsWith("_pickaxe") ||
-    resolvedName.endsWith("_sword") ||
-    resolvedName.endsWith("_axe") ||
-    resolvedName.endsWith("_shovel") ||
-    resolvedName.endsWith("_hoe") ||
-    resolvedName.endsWith("_helmet") ||
-    resolvedName.endsWith("_chestplate") ||
-    resolvedName.endsWith("_leggings") ||
-    resolvedName.endsWith("_boots") ||
-    resolvedName === "shield" ||
-    resolvedName === "bow" ||
-    resolvedName === "crossbow" ||
-    resolvedName === "trident" ||
-    resolvedName === "fishing_rod" ||
-    resolvedName === "elytra";
+  const singleItem = getMinecraftRegistry(bot).itemsByName[resolvedName]?.stackSize === 1;
   const requestedCount =
     options.count !== undefined
       ? Math.round(options.count)
       : explicitSlot !== undefined
         ? totalAvailable
-        : isSingleGear
+        : singleItem
           ? 1
           : totalAvailable;
   if (totalAvailable < requestedCount || requestedCount < 1) {
@@ -241,51 +180,60 @@ export async function giveItemToPlayer(
   }
   const amountToGive = requestedCount;
 
-  const tossedAtMs = Date.now();
   checkInventoryOpActive(options.isCancelled);
-  options.onSubmitted?.();
-  const { dropped: tossedDelta, remaining: slotRemaining } = await tossItemStacksSafe(
-    bot,
-    resolvedName,
-    amountToGive,
-    options.isCancelled,
-    options.store,
-    explicitSlot,
-  );
+  const receipt = observeDelivery(bot, freshPlayerEntity, selection.matches, amountToGive);
+  let tossedDelta: number, slotRemaining: number, received: number;
+  try {
+    ({ dropped: tossedDelta, remaining: slotRemaining } = await tossItemStacksSafe(
+      bot,
+      resolvedName,
+      amountToGive,
+      options.isCancelled,
+      options.store,
+      explicitSlot,
+      selection.matches,
+      () => {
+        if (
+          bot.players[username]?.entity !== freshPlayerEntity ||
+          bot.entity.position.distanceTo(freshPlayerEntity.position) > 3.2 ||
+          readSight(bot, freshPlayerEntity.position.offset(0, 1.35, 0), false).collision_blocked ||
+          hasTossPathHazard(bot, bot.entity.position, freshPlayerEntity.position)
+        ) {
+          throw new Error(
+            "Recipient moved or the toss path changed. Inspect inventory and recipient.",
+          );
+        }
+        receipt.arm();
+        options.onSubmitted?.();
+      },
+    ));
+    if (tossedDelta > 0) {
+      options.onGiftTossed?.();
+      options.markProgress?.();
+    }
+    received = await receipt.wait(options.isCancelled, tossedDelta === amountToGive ? 3200 : 0);
+  } finally {
+    receipt.dispose();
+  }
   const remaining =
     explicitSlot !== undefined ? countDroppableItem(bot, resolvedName) : slotRemaining;
-  if (tossedDelta > 0) {
-    options.onGiftTossed?.();
-    options.markProgress?.();
-  }
-  checkInventoryOpActive(options.isCancelled);
   const label = slotDisplayName ? `${resolvedName} ("${slotDisplayName}")` : resolvedName;
   if (tossedDelta !== amountToGive) {
     return {
       ok: false,
-      summary: `Expected to toss ${amountToGive}x ${label} to ${username}, but inventory decreased by ${tossedDelta} (remaining=${remaining}).`,
+      summary: `Requested ${amountToGive}x ${label}. Inventory decreased by ${tossedDelta}. Check inventory and recipient before continuing.`,
       data: {
         player: username,
         item: resolvedName,
-        ...(explicitSlot !== undefined ? { slot: explicitSlot, slot_remaining: slotRemaining } : {}),
-        ...(slotDisplayName ? { display_name: slotDisplayName } : {}),
+        slot: explicitSlot,
         requested: amountToGive,
         tossed: tossedDelta,
+        received,
         remaining,
       },
     };
   }
-
-  const confirmedReceived = await waitForRecipientPickup(
-    bot,
-    username,
-    freshPlayerEntity.id,
-    resolvedName,
-    tossedAtMs,
-    options.store,
-    options.isCancelled,
-    3_200,
-  );
+  const confirmedReceived = received === amountToGive;
   const deliveryStatus: "confirmed_received" | "tossed_uncollected" = confirmedReceived
     ? "confirmed_received"
     : "tossed_uncollected";
@@ -293,7 +241,7 @@ export async function giveItemToPlayer(
   options.onCue?.(
     confirmedReceived
       ? `Gave ${amountToGive}x ${label} to ${username} (picked up)`
-      : `Tossed ${amountToGive}x ${label} toward ${username} (on ground, not yet picked up)`,
+      : `Tossed ${amountToGive}x ${label} toward ${username} (receipt unconfirmed)`,
   );
 
   return {
@@ -301,7 +249,7 @@ export async function giveItemToPlayer(
     deliveryStatus,
     summary: confirmedReceived
       ? `Delivered ${amountToGive}x ${label}${explicitSlot !== undefined ? ` from slot ${explicitSlot}` : ""} to ${username} (confirmed picked up; remaining=${remaining}).`
-      : `Tossed ${amountToGive}x ${label}${explicitSlot !== undefined ? ` from slot ${explicitSlot}` : ""} toward ${username} (remaining=${remaining}; still on ground / uncollected so far).`,
+      : `Tossed ${amountToGive}x ${label}${explicitSlot !== undefined ? ` from slot ${explicitSlot}` : ""} toward ${username} (remaining=${remaining}; receipt unconfirmed).`,
     data: {
       player: username,
       item: resolvedName,
@@ -309,6 +257,7 @@ export async function giveItemToPlayer(
       ...(slotDisplayName ? { display_name: slotDisplayName } : {}),
       tossed: amountToGive,
       delivery_status: deliveryStatus,
+      received,
       receipt_confirmed: confirmedReceived,
       remaining,
     },
@@ -369,7 +318,8 @@ export async function dropInventoryItem(
     Math.min(totalAvailable, Math.round(options.count ?? totalAvailable)),
   );
   checkInventoryOpActive(options.isCancelled);
-  options.onSubmitted?.();
+  const selection = selectDeliveryStack(bot, resolvedName, explicitSlot);
+  if (!selection.ok) return selection;
   const { dropped, remaining: slotRemaining } = await tossItemStacksSafe(
     bot,
     resolvedName,
@@ -377,6 +327,8 @@ export async function dropInventoryItem(
     options.isCancelled,
     options.store,
     explicitSlot,
+    selection.matches,
+    options.onSubmitted,
   );
   const remaining =
     explicitSlot !== undefined ? countDroppableItem(bot, resolvedName) : slotRemaining;

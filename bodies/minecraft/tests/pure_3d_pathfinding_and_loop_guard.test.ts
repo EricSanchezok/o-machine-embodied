@@ -577,3 +577,38 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(crossing!.end.x).toBeGreaterThanOrEqual(38);
   });
 });
+
+it.each(["1.21.4", "26.1"])("checks both sides of the real open panel in %s", async (version) => {
+  const factory = (await import("prismarine-block")).default(version);
+  for (const [facing, x, z] of [
+    ["east", 1, 0],
+    ["west", -1, 0],
+    ["north", 0, -1],
+    ["south", 0, 1],
+  ] as const) {
+    const origin = new Vec3(-x, 64, -z);
+    const bot = makeVoxelBot({
+      pos: origin.offset(0.5, 0, 0.5),
+      blockAtName: (_, y) => (y < 64 ? "stone" : "air"),
+    });
+    const get = bot.blockAt.bind(bot);
+    bot.blockAt = (p) => {
+      if (!p.floored().equals(new Vec3(0, 64, 0))) return get(p);
+      const leaf = factory.fromProperties(
+        "spruce_trapdoor",
+        { open: true, half: "bottom", facing, waterlogged: false },
+        0,
+      );
+      leaf.position = p.floored();
+      return leaf;
+    };
+    const moves = buildDoorAwareMovements(bot) as any;
+    function enters(from: Vec3) {
+      return moves
+        .getNeighbors(Object.assign(from, { remainingBlocks: 0 }))
+        .some((n: Vec3) => n.x === 0 && n.y === 64 && n.z === 0);
+    }
+    expect(enters(origin)).toBe(false);
+    expect(enters(new Vec3(z, 64, x))).toBe(true);
+  }
+});

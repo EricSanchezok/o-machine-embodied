@@ -17,7 +17,7 @@ import { readCarriedItems, readInventory } from "../../../observation/read/inven
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { forceReleaseSneak, getRawClient } from "../../../shared/mineflayer_ext.js";
+import { forceReleaseSneak, writeUseEntityPacket } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { giveItemToPlayer } from "../logistics/inventory_ops.js";
@@ -507,6 +507,7 @@ export async function recoverCorpse(
   options: {
     store?: ObservationStore;
     entityId?: number;
+    onSubmitted?: () => void;
     targetPos?: { x: number; y: number; z: number };
     isCancelled: () => boolean;
     markProgress?: () => void;
@@ -591,19 +592,21 @@ export async function recoverCorpse(
     if (!win || typeof win.inventoryStart !== "number" || win.inventoryStart <= 0) return 0;
     let looted = 0;
     for (let slot = 0; slot < win.inventoryStart; slot++) {
-      if (options.isCancelled() || !bot.currentWindow) break;
+      if (options.isCancelled() || bot.currentWindow !== win) break;
       if (!win.slots[slot]) continue;
       try {
+        const before = win.slots[slot]!.count;
+        options.onSubmitted?.();
         await bot.clickWindow(slot, 0, 1);
-        looted++;
         await delay(50);
+        if ((win.slots[slot]?.count ?? 0) < before) looted++;
       } catch {
         // Ignore locked/filler GUI decoration slots.
       }
     }
-    if (bot.currentWindow) {
+    if (bot.currentWindow === win) {
       try {
-        bot.closeWindow(bot.currentWindow);
+        bot.closeWindow(win);
       } catch {
         // Ignore close errors.
       }
@@ -647,26 +650,16 @@ export async function recoverCorpse(
     if (options.isCancelled() || !bot.entity) break;
     await aimImmediate(bot, graveEntity.position.offset(0, 1.4, 0));
     const sendInteractAt = async (sneaking: boolean) => {
-      const client = getRawClient(bot);
-      if (client?.write) {
-        // Armor stands / packet graves (AxGraves, Graves, etc.) require `mouse: 2` (INTERACT_AT)
-        // and explicit `sneaking` bit (`bot.activateEntity` hardcodes `mouse: 0, sneaking: false`).
-        client.write("use_entity", {
-          target: graveEntity.id,
+      if (options.isCancelled() || bot.entities[graveEntity.id] !== graveEntity) return;
+      options.onSubmitted?.();
+      if (
+        !writeUseEntityPacket(bot, graveEntity.id, {
           mouse: 2,
-          x: 0,
-          y: 1.4,
-          z: 0,
-          hand: 0,
+          targetOffset: { x: 0, y: 1.4, z: 0 },
           sneaking,
-        });
-        client.write("use_entity", {
-          target: graveEntity.id,
-          mouse: 0,
-          hand: 0,
-          sneaking,
-        });
-      } else {
+          swingArm: false,
+        })
+      ) {
         await bot.activateEntity(graveEntity);
       }
     };
@@ -775,10 +768,7 @@ export async function recoverCorpse(
     options.markProgress?.();
   }
 
-  // Step 3: Allow brief WAN inventory settle (140ms) so grave dumps and armor slots sync before
-  // reconciling `lastDeath` and auto-equipping. Mark recovered once drops are clear OR the grave
-  // itself is gone and we already recovered all missing gear / filled inventory (prevents looping
-  // indefinitely on unrelated mob drops like spider string or sugar inside a hostile room).
+  // Allow the final inventory change to arrive before comparing the loadout.
   if (!options.isCancelled()) {
     await delay(140);
   }
@@ -787,7 +777,6 @@ export async function recoverCorpse(
   const remainingDropsNearDeath = findNearbyDrops(bot, options.store, 10).filter(
     (d) => d.pos.distanceTo(dest) <= 9.5,
   ).length;
-  const remainingGraveEntities = findNearbyGraveEntities().length;
   let remainingMissingAfter = 0;
   if (death) {
     const totalAfter: Record<string, number> = { ...invAfter.totals };
@@ -802,12 +791,16 @@ export async function recoverCorpse(
       }
     }
   }
-  const freeSlotsAfter = Math.max(0, 36 - invAfter.carried.length);
+  const knownLoadout =
+    !!death &&
+    death.pos.distanceTo(dest) <= 4.5 &&
+    (!death.dimension || !bot.game?.dimension || death.dimension === bot.game.dimension) &&
+    Object.values(death.inventory).some((count) => count > 0);
   const graveClearedAndSatisfied =
-    remainingDropsNearDeath === 0 ||
-    (remainingGraveEntities === 0 &&
-      (remainingMissingAfter === 0 ||
-        (itemsGained > 0 && (freeSlotsAfter === 0 || collectedPasses > 0))));
+    knownLoadout &&
+    remainingMissingAfter === 0 &&
+    !options.isCancelled() &&
+    options.store?.lastDeath === death;
 
   if (death && graveClearedAndSatisfied) {
     death.recovered = true;
@@ -821,7 +814,7 @@ export async function recoverCorpse(
     ok: true,
     summary: graveClearedAndSatisfied
       ? `Recovered corpse gear at (${dest.x},${dest.y},${dest.z}) (gained=${itemsGained} item(s), grave_slots=${graveLootedCount}, sweeps=${collectedPasses}; equipped: ${equipped.join(", ") || "unchanged"}).`
-      : `Swept corpse drops (${remainingDropsNearDeath} drop(s) still nearby; gained=${itemsGained}; equipped: ${equipped.join(", ") || "unchanged"}).`,
+      : `Recovery unconfirmed (${knownLoadout ? remainingMissingAfter + " missing" : "no loadout to compare"}; ${remainingDropsNearDeath} drop(s) still nearby; gained=${itemsGained}; equipped: ${equipped.join(", ") || "unchanged"}).`,
     data: {
       arrived: true,
       items_gained: itemsGained,
@@ -830,6 +823,7 @@ export async function recoverCorpse(
       equipped,
       remaining_drops: remainingDropsNearDeath,
       recovered: graveClearedAndSatisfied,
+      missing_items: knownLoadout ? remainingMissingAfter : null,
     },
   };
 }

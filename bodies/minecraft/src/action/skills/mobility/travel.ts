@@ -300,6 +300,7 @@ export async function travelToTarget(
       const mat = getBestTemporaryTraversalMaterial(readInventory(bot).totals);
       if (mat) {
         if (destination.y - bot.entity.position.y >= 2.5) {
+          const placedRefs = new Map<string, string | null>();
           const pillared = await pillarUp(bot, {
             material: mat,
             targetStandY: Math.min(
@@ -309,8 +310,10 @@ export async function travelToTarget(
             forbiddenCells: options.forbiddenCells,
             isCancelled: options.isCancelled,
             markProgress: options.markProgress,
-            onBlockPlaced: (p) =>
-              options.store?.mobility.temporaryTraversalCells.add(formatBlockKey(p)),
+            onBlockPlaced: (p) => {
+              placedRefs.set(formatBlockKey(p), options.store?.blockRef(p) ?? null);
+              options.store?.mobility.temporaryTraversalCells.add(formatBlockKey(p));
+            },
           });
           if (pillared.placed > 0) {
             const stepForward = await navigateToGoal(
@@ -320,6 +323,8 @@ export async function travelToTarget(
             );
             if (stepForward) {
               await reclaimTemporaryTraversalBlocks(bot, pillared.placedCells, {
+                material: mat,
+                placedRefs,
                 isCancelled: options.isCancelled,
                 markProgress: options.markProgress,
                 store: options.store,

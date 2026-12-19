@@ -119,6 +119,7 @@ export function projectBrainView(
         landmarks: s.landmarks.slice(0, 8).map((landmark) => ({
           name: landmark.name,
           kind: landmark.kind,
+          last_observed_ms: landmark.updatedAtMs || null,
           distance_m: Math.round(landmark.pos.distanceTo(s.position)),
           pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
           note: landmark.note ?? null,

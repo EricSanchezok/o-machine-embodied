@@ -335,7 +335,26 @@ describe("Raycast flush, hanging entity placement/interaction, turn wakeup & slo
         unreachable: new UnreachableBlocks(),
         isCancelled: () => false,
       });
-      expect(nearRes.ok).toBe(true);
+      expect(nearRes.ok).toBe(false);
+      expect(nearRes.summary).toMatch(/transfer unconfirmed/);
+      const map = slots[43];
+      vi.mocked(nearCtx.bot._client.write).mockImplementation((name) => {
+        if (name === "use_entity") {
+          nearCtx.bot.entities[501]!.metadata[8] = map;
+          (nearCtx.bot as any).heldItem = null;
+          slots[43] = null;
+        }
+      });
+      const confirmed = await interactWithWorldTarget(nearCtx.bot, {
+        entityId: 501,
+        mode: "raycast_right",
+        slot: 43,
+        worldRecord: new WorldRecord(),
+        unreachable: new UnreachableBlocks(),
+        isCancelled: () => false,
+      });
+      expect(confirmed.ok).toBe(true);
+      expect(confirmed.data?.displayed_item).toMatchObject({ name: "filled_map" });
       expect(nearCtx.bot.activateEntity).not.toHaveBeenCalled();
       const usePkt = nearCtx.writtenPackets.find((p) => p.name === "use_entity");
       expect(usePkt).toBeDefined();
@@ -505,6 +524,15 @@ describe("Raycast flush, hanging entity placement/interaction, turn wakeup & slo
       expect(slots[43]).not.toBeNull();
       expect(slots[19]).not.toBeNull();
 
+      const ambiguous = await giveItemToPlayer(ctx.bot, {
+        player: "Eric",
+        target: "filled_map",
+        store,
+        isCancelled: () => false,
+      });
+      expect(ambiguous.ok).toBe(false);
+      expect(ambiguous.summary).toContain("19, 43");
+      const gift = slots[43];
       // Exact slot give without target tosses ONLY slot 43, leaving slot 19 untouched.
       const giveRes = await giveItemToPlayer(ctx.bot, {
         player: "Eric",
@@ -513,7 +541,9 @@ describe("Raycast flush, hanging entity placement/interaction, turn wakeup & slo
         isCancelled: () => false,
         onGiftTossed: () => {
           setTimeout(() => {
-            ctx.bot.emit("playerCollect", { id: 99, username: "Eric" }, { id: 500 });
+            const drop = { id: 500, position: ctx.bot.entity.position, getDroppedItem: () => gift };
+            ctx.bot.emit("itemDrop", drop);
+            ctx.bot.emit("playerCollect", { id: 99, username: "Eric" }, drop);
           }, 40);
         },
       });

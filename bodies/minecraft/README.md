@@ -40,6 +40,14 @@ Each result carries the connection, world instance, observation revision and rea
 
 See the [acceptance contract](../../docs/specs/0002-minecraft-observation.md) and the [protocol inventory](tests/protocol_coverage.test.ts).
 
+## Action evidence and protocol coverage
+
+A tool response can include an `attempt_id` and `effect`. The [operator guide](skills/minecraft-ops/SKILL.md#checking-an-action) explains review and retry. The [effect contract](../../docs/specs/0015-minecraft-effects-and-capabilities.md) covers both controllers.
+
+The adapter compares the negotiated layouts of manually emitted packets with the [tested wire layouts](tests/wire_effects.test.ts). An available packet does not guarantee server permission or a particular plugin behavior. Integration coverage includes direct Paper 1.21.4 and a 26.1 client connection to Paper 1.21.4 through ViaVersion. Native 26.1 server behavior remains unverified.
+
+When adding an action, cover the observable result and an unrelated update. Test one changed material, direction or event order. Route removal through the shared guard and exercise new manual packets through a real encoder and decoder with a subsequent heartbeat.
+
 ## Source Module Layout (Strict POMDP Boundaries)
 
 All source files under `bodies/minecraft/src/` follow POMDP dataflow boundaries (`Minecraft -> Mineflayer -> observation -> projection -> policy -> arbiter -> action/skills -> Mineflayer`), mechanically enforced by `tests/architecture.test.ts` (strict directory whitelist, unidirectional dependency matrix, intra-module isolation, zero circular dependencies):

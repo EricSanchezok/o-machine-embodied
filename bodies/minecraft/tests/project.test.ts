@@ -54,7 +54,7 @@ it("reopens authored geometry and evidence for that identity only", () => {
     pos: new Vec3(2020, 67, 3),
     inventory: { oak_planks: 8 },
   };
-  store.worldRecord.setLandmark("pier", new Vec3(14, 73, 0), "waypoint");
+  store.worldRecord.setLandmark("pier", new Vec3(14, 73, 0), "waypoint", "Survey", 1234);
   work.remember(store);
   work.update("Waiting for a decision.");
   for (const other of [open("two"), open("one", "friend"), open("one", "emily", "elsewhere")]) {
@@ -66,6 +66,10 @@ it("reopens authored geometry and evidence for that identity only", () => {
   expect(later.plan.getActive()).toEqual(plan.getActive());
   expect(later.store.lastDeath).toEqual(store.lastDeath);
   expect(later.store.worldRecord.getLandmark("pier")?.pos).toEqual(new Vec3(14, 73, 0));
+  expect(later.store.worldRecord.getLandmark("pier")).toMatchObject({
+    note: "Survey",
+    updatedAtMs: 1234,
+  });
   expect(later.work.summary().note).toContain("Waiting");
 });
 it("interrupted effects require review and old callbacks cannot clear current work", () => {
@@ -91,4 +95,26 @@ it("interrupted effects require review and old callbacks cannot clear current wo
   work.open(bot, "local", other.store, other.plan);
   finish(false, "Late submission");
   expect(other.work.summary().recent).toHaveLength(0);
+});
+
+it("retains unresolved outcomes through cooldown, reload and facing changes until reviewed", () => {
+  const { open, bot } = setup();
+  const { work } = open();
+  const place = {
+    action: "place" as const,
+    pos: { x: 3, y: 65, z: 1 },
+    target: "item_frame",
+    properties: { facing: "east" },
+  };
+  const finish = work.submit(bot, place);
+  finish(false, "Unverified frame placement", "unknown");
+  work.reconcileAndExpire(Date.now() + 60_000);
+  work.flushSync();
+  const next = open().work;
+  expect(() => next.submit(bot, { ...place, properties: { facing: "north" } })).toThrow(
+    /uncertain/,
+  );
+  next.update("Inventory and frame site inspected.", finish.attemptId);
+  next.submit(bot, place)(true, "Observed new entity", "confirmed");
+  expect(next.summary().pending).toHaveLength(0);
 });

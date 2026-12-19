@@ -423,7 +423,9 @@ describe("hardening regressions", () => {
     const eatBot = createFakeBot({ food: 12 });
     const eatCancel = { isCancelled: false };
     Object.assign(eatBot, {
-      equip: async () => {},
+      equip: async (item: unknown) => {
+        Object.assign(eatBot, { heldItem: item });
+      },
       consume: () => {
         consumeCalls++;
         if (consumeCalls === 1) {
@@ -448,6 +450,27 @@ describe("hardening regressions", () => {
       eatCancel,
     );
     expect(firstEat.result.is_error).toBe(true);
+    const attempt = eatAdapter.project.summary().pending.at(-1)!;
+    expect(attempt.effect).toBe("unknown");
+    expect(firstEat.result.parts).toContainEqual({
+      kind: "json",
+      value: { effect: "unknown", attempt_id: attempt.attempt_id },
+    });
+    const duplicate = await eatAdapter.onInvokeTool(
+      { call_id: "retry", tool_name: "act", args: eatOp },
+      fakeToolSession,
+      { isCancelled: false },
+    );
+    expect(duplicate.result.parts).toContainEqual({
+      kind: "json",
+      value: { effect: "not_submitted" },
+    });
+    expect(consumeCalls).toBe(1);
+    expect(() => eatAdapter.project.submit(eatBot, eatOp)).toThrow(/uncertain/);
+    eatAdapter.project.update(
+      "Food count verified unchanged after cancellation.",
+      attempt.attempt_id,
+    );
     const secondEat = await eatAdapter.onInvokeTool(
       { call_id: "eat2", tool_name: "act", args: { action: "use", target: "cooked_beef" } },
       fakeToolSession,

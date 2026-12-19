@@ -50,14 +50,17 @@ export async function recoverCraftingGridAndCursor(
       }
     }
     for (let slot = 1; slot <= gridSlotCount; slot++) {
+      if ((bot.currentWindow ?? bot.inventory) !== window) return;
       const leftover = window.slots[slot];
       if (!leftover) continue;
       // Shift-click returns remainders (such as glass bottles from honey_block) cleanly.
       await bot.clickWindow(slot, 0, 1).catch(() => {});
       await waitForWindowSlotSync(bot, window.id, 100);
+      if ((bot.currentWindow ?? bot.inventory) !== window) return;
       if (window.slots[slot]) {
         await bot.clickWindow(slot, 0, 0).catch(() => {});
         await waitForWindowSlotSync(bot, window.id, 80);
+        if ((bot.currentWindow ?? bot.inventory) !== window) return;
         if (window.selectedItem) {
           const dest = findReturnSlot(window.selectedItem.type, window.selectedItem.count);
           if (dest >= 0) {
@@ -104,16 +107,11 @@ const cursorEchoSupportByBot = new WeakMap<Bot, "supported" | "silent">();
 
 /**
  * Awaits the server's authoritative cursor echo (`set_cursor_item` in Java 1.21.4 or
- * `set_slot(windowId=-1)` on older protocols) matching `expectedPresent` (`true` after a pickup,
- * `false` after a whole-stack drop/putback). Ignores unrelated container `set_slot` packets that
+ * `set_slot(windowId=-1)` on older protocols) matching the expected remaining count. Ignores unrelated container `set_slot` packets that
  * Paper 1.21.4 emits *before* `set_cursor_item(empty)`, preventing delayed empty-cursor echoes
  * from wiping the next pickup across WAN.
  */
-function waitForCursorEcho(
-  bot: Bot,
-  expectedPresent: boolean,
-  timeoutMs: number,
-): Promise<boolean> {
+function waitForCursorEcho(bot: Bot, expectedCount: number, timeoutMs: number): Promise<boolean> {
   const client = bot._client;
   if (!client?.on) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
@@ -137,15 +135,22 @@ function waitForCursorEcho(
     }) => {
       cursorEchoSupportByBot.set(bot, "supported");
       const count = pkt?.contents?.itemCount ?? pkt?.item?.itemCount ?? 0;
-      if (count > 0 === expectedPresent) finish(true);
+      if (count === expectedCount) finish(true);
     };
     const onSetSlot = (pkt: { windowId?: number; item?: { itemCount?: number } }) => {
       if (pkt?.windowId !== -1) return;
       cursorEchoSupportByBot.set(bot, "supported");
-      const present = (pkt?.item?.itemCount ?? 0) > 0;
-      if (present === expectedPresent) finish(true);
+      if ((pkt?.item?.itemCount ?? 0) === expectedCount) finish(true);
     };
-    const onWindowItems = () => finish(true);
+    const active = bot.currentWindow ?? bot.inventory;
+    const onWindowItems = (packet: { windowId: number; carriedItem?: { itemCount?: number } }) => {
+      if (
+        packet.windowId === active.id &&
+        "carriedItem" in packet &&
+        (packet.carriedItem?.itemCount ?? 0) === expectedCount
+      )
+        finish(true);
+    };
 
     const timer = setTimeout(() => finish(false), Math.max(20, timeoutMs));
     client.on("set_cursor_item", onCursorItem);
@@ -182,10 +187,26 @@ export async function assemblePlanBatchesInWindow(
       throw new Error("The crafting window changed.");
     }
   };
+  // Moving an ingredient can change the cursor even if no result is taken.
+  let submitted = false;
+  const beforeWrite = () => {
+    if (submitted) return;
+    onSubmitted?.();
+    submitted = true;
+  };
   let fastClicksSinceYield = 0;
   const clickFast = async (slot: number, button = 0, mode = 0) => {
     check();
+    // Right-clicking with a held stack predicts one item moved. A late nonempty
+    // echo from the previous split must not restore items to this cursor.
+    const held = cursor();
+    const split =
+      mode === 0 && button === 1 && held && cursorEchoSupportByBot.get(bot) === "supported"
+        ? waitForCursorEcho(bot, held.count - 1, 240)
+        : undefined;
+    beforeWrite();
     await bot.clickWindow(slot, button, mode);
+    if (split) await split;
     fastClicksSinceYield++;
     // Pace bursts slightly so Paper 1.21.4 never flags packet bursts while avoiding 100ms timeouts
     // (Paper sends zero `set_slot` echoes when client-predicted `stateId` clicks match).
@@ -204,6 +225,7 @@ export async function assemblePlanBatchesInWindow(
   };
 
   let lastDepositFail = "";
+  let firstDepositFail = "";
   const syncWindowIfSupported = async () => {
     const syncFn = (bot as Bot & { _syncWindow?: (w: unknown) => Promise<void> })._syncWindow;
     if (!syncFn) return;
@@ -243,7 +265,12 @@ export async function assemblePlanBatchesInWindow(
       const shouldDrain = mode === "supported" || (mode === undefined && Boolean(bot._client?.on));
       if (shouldDrain) {
         const timeoutMs = mode === "supported" ? 240 : 120;
-        const echoPromise = waitForCursorEcho(bot, true, timeoutMs);
+        const count = window.slots[srcSlot]?.count ?? 0;
+        const echoPromise = waitForCursorEcho(
+          bot,
+          button === 1 ? Math.ceil(count / 2) : count,
+          timeoutMs,
+        );
         await clickFast(srcSlot, button, 0);
         const gotEcho = await echoPromise;
         if (!gotEcho && cursorEchoSupportByBot.get(bot) === undefined) {
@@ -263,7 +290,7 @@ export async function assemblePlanBatchesInWindow(
       if (cursorEchoSupportByBot.get(bot) === "supported") {
         // Wait specifically for Paper 1.21.4's `set_cursor_item(empty)` (NOT `set_slot(slot=1)`
         // which arrives first!) so the empty-cursor packet is drained before the next pickup.
-        const dropEcho = waitForCursorEcho(bot, false, 240);
+        const dropEcho = waitForCursorEcho(bot, 0, 240);
         await clickFast(targetSlot, 0, 0);
         await dropEcho;
       } else if (slowMode) {
@@ -277,7 +304,7 @@ export async function assemblePlanBatchesInWindow(
 
     const putbackCursorVerified = async (destSlot: number, slowMode: boolean): Promise<void> => {
       if (cursorEchoSupportByBot.get(bot) === "supported") {
-        const putbackEcho = waitForCursorEcho(bot, false, 240);
+        const putbackEcho = waitForCursorEcho(bot, 0, 240);
         await clickFast(destSlot, 0, 0);
         await putbackEcho;
         return;
@@ -445,6 +472,7 @@ export async function assemblePlanBatchesInWindow(
   try {
     check();
     if (window.selectedItem || window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
+      beforeWrite();
       await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
       check();
       if (window.selectedItem || window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
@@ -489,7 +517,11 @@ export async function assemblePlanBatchesInWindow(
 
       if (!canFillOneBatch) {
         if (craftedBatches === 0) {
-          throw new Error("The selected ingredients changed. Check the current inventory.");
+          throw new Error(
+            firstDepositFail
+              ? `Ingredient transfer failed (${firstDepositFail}). Recheck inventory and cursor.`
+              : "The selected ingredients changed. Check the current inventory.",
+          );
         }
         break;
       }
@@ -520,18 +552,37 @@ export async function assemblePlanBatchesInWindow(
         }
       }
 
+      if (
+        depositOk &&
+        (cursor() ||
+          [...slotsByChosenId].some(([id, slots]) =>
+            slots.some(
+              (slot) =>
+                window.slots[slot]?.type !== id || window.slots[slot]?.count !== chunkBatches,
+            ),
+          ))
+      ) {
+        lastDepositFail = "ingredient quantities or cursor differ from the planned recipe";
+        depositOk = false;
+      }
       if (!depositOk) {
-        console.error(`[om-body-minecraft] craft deposit retry=${cursorRecoveries} fail=${lastDepositFail}`);
+        firstDepositFail ||= lastDepositFail || "ingredient transfer interrupted";
         await syncWindowIfSupported();
         await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
         await syncWindowIfSupported();
+        check();
+        if (window.selectedItem || window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
+          throw new Error(
+            `Crafting interrupted (${firstDepositFail}). Inspect the occupied cursor or grid before retrying.`,
+          );
+        }
         if (cursorRecoveries < 2) {
           cursorRecoveries++;
           continue;
         }
         if (craftedBatches === 0) {
           throw new Error(
-            `The crafting cursor desynced while arranging ingredients (${lastDepositFail || "unknown"}); inventory was recovered cleanly.`,
+            `The crafting cursor desynced while arranging ingredients (${firstDepositFail}). Check the recovered inventory.`,
           );
         }
         break;
@@ -564,8 +615,7 @@ export async function assemblePlanBatchesInWindow(
         break;
       }
 
-      // Mark action submitted right before taking the crafting result (never during input setup!).
-      onSubmitted?.();
+      beforeWrite();
       // Shift-Click (mode=1) on slot 0 crafts the entire loaded stack (up to 64 batches) atomically!
       const resyncPromise = waitForWindowItemsSync(bot, window.id, 300);
       await bot.clickWindow(0, 0, 1);
@@ -581,13 +631,18 @@ export async function assemblePlanBatchesInWindow(
       const readCraftedNow = () => {
         const resultAfter = countInventoryMatchingId(plan.resultId);
         const deltaItems = Math.max(0, resultAfter - resultBefore);
-        const maxRemainingInGrid = plan.slotCandidates.reduce(
-          (max, req) => Math.max(max, window.slots[req.slot]?.count ?? 0),
-          0,
-        );
-        const batchesFromGrid = Math.max(0, chunkBatches - maxRemainingInGrid);
-        const batchesFromDelta = Math.floor(deltaItems / Math.max(1, plan.resultCount));
-        return Math.max(batchesFromDelta, batchesFromGrid);
+        const batches = deltaItems / plan.resultCount;
+        if (cursor() || !Number.isInteger(batches) || batches > chunkBatches) return 0;
+        // A returned container is not a remaining ingredient. Each ingredient slot
+        // must account for the same number of batches as the output increase.
+        for (const [id, slots] of slotsByChosenId) {
+          for (const slot of slots) {
+            const stack = window.slots[slot];
+            const remaining = stack?.type === id ? stack.count : 0;
+            if (remaining !== chunkBatches - batches) return 0;
+          }
+        }
+        return batches;
       };
       let actualBatches = readCraftedNow();
       if (actualBatches <= 0) {
@@ -598,21 +653,6 @@ export async function assemblePlanBatchesInWindow(
           actualBatches = readCraftedNow();
         }
       }
-      // Single-batch fallback: if Paper 1.21.4 ignored a speculative Shift-Click while the output
-      // slot still holds the crafted result, take it cleanly with left-click -> inventory slot.
-      if (actualBatches <= 0 && chunkBatches === 1 && window.slots[0]?.type === plan.resultId) {
-        const takeSync = waitForWindowSlotSync(bot, window.id, 240);
-        await bot.clickWindow(0, 0, 0);
-        await takeSync;
-        check();
-        if (cursor()?.type === plan.resultId) {
-          const placeSync = waitForWindowSlotSync(bot, window.id, 240);
-          await clickFast(targetSlot, 0, 0);
-          await placeSync;
-        }
-        actualBatches = readCraftedNow();
-      }
-
       // Clear any leftover remainders (e.g. glass bottles from `honey_block`, buckets from `cake`,
       // or partial stacks when a mock only consumed 1 batch).
       if (window.slots.slice(1, 1 + gridSlotCount).some(Boolean) || window.selectedItem) {
@@ -620,11 +660,14 @@ export async function assemblePlanBatchesInWindow(
         await delay(40);
       }
 
-      if (actualBatches <= 0) {
-        if (craftedBatches === 0) {
-          throw new Error("Shift-clicking crafting output did not complete; check inventory space.");
-        }
-        break;
+      if (
+        actualBatches <= 0 ||
+        window.selectedItem ||
+        window.slots.slice(1, 1 + gridSlotCount).some(Boolean)
+      ) {
+        throw new Error(
+          `Cannot reconcile crafting output with inputs and cursor after ${craftedBatches} confirmed batches. Inspect inventory before continuing.`,
+        );
       }
 
       craftedBatches += actualBatches;
@@ -640,7 +683,7 @@ export async function assemblePlanBatchesInWindow(
     if (failed) {
       await syncWindowIfSupported();
     }
-    await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
+    if (submitted) await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
     if (failed) {
       await syncWindowIfSupported();
     }

@@ -10,6 +10,7 @@ import { escapeLava } from "../../action/skills/combat/survival.js";
 import { moveContinuously, type MotionControls } from "../../action/skills/mobility/locomotion.js";
 import { buildDoorAwareMovements } from "../../action/skills/primitives/navigation.js";
 import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social/social.js";
+import { actionEffect, rejectAction, type SettleAttempt } from "../../action/evidence.js";
 import { executeAtomicAction } from "../../action/space.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
@@ -30,10 +31,13 @@ export interface CerebellumRuntime {
   reserve?: Record<string, number>;
   allowContainerDemolition?: boolean;
   saveDesign?: () => void;
+  duplicateReason?: (
+    params: import("../../shared/actions.js").AtomicActionParams,
+  ) => string | undefined;
   submit?: (
     params: import("../../shared/actions.js").AtomicActionParams,
     id: string,
-  ) => (confirmed: boolean, summary: string) => void;
+  ) => SettleAttempt;
   matches: (target: Target) => boolean;
   canContinue?: (choice: ActionChoice) => boolean;
   onActionFinished: (
@@ -210,6 +214,14 @@ export class CerebellumExecutor {
       return "deferred";
     const execution = this.arbiter.getActiveExecution();
     const { id, operation } = choice;
+    if (operation.kind === "act") {
+      const rejection =
+        rejectAction(bot, operation.params) ?? runtime.duplicateReason?.(operation.params);
+      if (rejection) {
+        runtime.onActionFinished(id, false, rejection, directiveRevision, "blocked");
+        return "deferred";
+      }
+    }
     const same =
       execution?.action_id === id &&
       !execution.stalled &&
@@ -432,7 +444,7 @@ export class CerebellumExecutor {
                       : completed + " confirmed. Recheck the next target.",
                     "benign",
                   );
-                let receipt: ((confirmed: boolean, summary: string) => void) | undefined;
+                let receipt: SettleAttempt | undefined;
                 let receiptSettled = false;
                 let result: Awaited<ReturnType<typeof executeAtomicAction>>;
                 try {
@@ -461,7 +473,11 @@ export class CerebellumExecutor {
                 } catch (error) {
                   if (receipt && !receiptSettled) {
                     receiptSettled = true;
-                    receipt(false, error instanceof Error ? error.message : String(error));
+                    receipt(
+                      false,
+                      error instanceof Error ? error.message : String(error),
+                      "unknown",
+                    );
                   }
                   this.history.clearPending(step.id);
                   throw error;
@@ -469,19 +485,16 @@ export class CerebellumExecutor {
                 if (isCancelled()) {
                   if (receipt && !receiptSettled) {
                     receiptSettled = true;
-                    receipt(false, "interrupted");
+                    receipt(false, "interrupted", "unknown");
                   }
                   this.history.clearPending(step.id);
                   return;
                 }
-                const confirmedGive =
-                  params.action === "give" &&
-                  result.ok &&
-                  result.deliveryStatus === "confirmed_received";
-                const confirmed = params.action === "give" ? confirmedGive : result.ok;
+                const effect = actionEffect(params, result, submitted);
+                const confirmed = effect === "confirmed";
                 if (receipt && !receiptSettled) {
                   receiptSettled = true;
-                  receipt(confirmed, result.summary);
+                  receipt(confirmed, result.summary, effect);
                 }
                 if (confirmed) {
                   this.history.resolve(step.id, !!step.once, step.finishAssignment);
@@ -496,11 +509,11 @@ export class CerebellumExecutor {
                   this.history.clearPending(step.id);
                 }
                 markProgress();
-                if (!result.ok || steps.length === 1) {
+                if (!confirmed || steps.length === 1) {
                   return finish(
-                    result.ok,
+                    confirmed,
                     result.summary,
-                    result.disposition ?? (result.ok ? "ok" : "blocked"),
+                    result.disposition ?? (confirmed ? "ok" : "blocked"),
                   );
                 }
                 completed++;

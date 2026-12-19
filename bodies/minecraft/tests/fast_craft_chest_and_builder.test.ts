@@ -50,7 +50,10 @@ function makeItem(name: string, count: number, slot: number): MockItem {
  * predictions update `window.slots` synchronously and Paper emits NO redundant `set_slot`
  * echoes on matching input clicks, while emitting `window_items` on Shift-Click slot 0.
  */
-function createCraftingSimBot(initialInventory: Array<{ name: string; count: number }>) {
+function createCraftingSimBot(
+  initialInventory: Array<{ name: string; count: number }>,
+  outputLimit = Infinity,
+) {
   const emitter = new EventEmitter();
   const invSlots: Array<MockItem | null> = new Array(46).fill(null);
   let nextSlot = 9;
@@ -339,7 +342,7 @@ function createCraftingSimBot(initialInventory: Array<{ name: string; count: num
           if (item.count <= 0) win.slots[g] = null;
         }
         win.slots[0] = null;
-        addItemToWindowInv(win, out.name, out.count * crafts);
+        addItemToWindowInv(win, out.name, Math.min(outputLimit, out.count * crafts));
         syncWindowBackToInventory(win);
         refreshCraftOutput(win);
         (bot._client as EventEmitter).emit("window_items", { windowId: 2 });
@@ -405,6 +408,19 @@ function createCraftingSimBot(initialInventory: Array<{ name: string; count: num
 }
 
 describe("Fast stack-batch crafting, multi-item chest transfers, focused builder & bug closures", () => {
+  it("does not credit missing batches or take output again when the grid empties", async () => {
+    const sim = createCraftingSimBot([{ name: "acacia_log", count: 4 }], 4);
+    const firstWrites: number[] = [];
+    const submitted = () => {
+      firstWrites.push(sim.getClickCount());
+    };
+    await expect(
+      craftRecipeBatches(sim.bot, "acacia_planks", 4, () => false, submitted),
+    ).rejects.toThrow(/output|account/i);
+    expect(sim.getShiftClickOutputCount()).toBe(1);
+    expect(firstWrites).toEqual([0]);
+    expect(sim.countItem("acacia_planks")).toBe(4);
+  });
   it("crafts 56 acacia_planks and 28 acacia_stairs via whole-stack Shift-Click in <1s with WAN cursor-desync recovery", async () => {
     const sim = createCraftingSimBot([{ name: "acacia_log", count: 32 }]);
     const started = Date.now();

@@ -245,8 +245,14 @@ export async function farmRegeneratingCell(
     await waitOnePhysicsTick(bot);
     if (isCancelled() || !bot.entity) break;
 
-    options.onSubmitted?.();
-    const dug = await digBlockWithTimeout(bot, liveBlock, isCancelled, serverRegistries);
+    const dug = await digBlockWithTimeout(
+      bot,
+      liveBlock,
+      isCancelled,
+      serverRegistries,
+      false,
+      options.onSubmitted,
+    );
     if (!dug) {
       lastAbortReason = `Failed to break '${liveBlock.name}' at (${targetPos.x},${targetPos.y},${targetPos.z}).`;
       break;

@@ -170,7 +170,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
           reviewed: {
             type: "string",
             description:
-              "Exact pending effect key from server_status, after checking its outcome and recording the evidence.",
+              "Pending attempt_id or key from server_status. Check the outcome and record the evidence before clearing it.",
           },
         },
         required: ["note"],
@@ -213,14 +213,14 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
       name: "query",
       effect: { type: "read_only" },
       description:
-        "Read-only world inspection (all coordinates use { x, y, z }). Spatial kinds (resources, blocks, containers, entities, players, villagers) include 8-way compass bearing and vertical delta dy. Use kind='terrain' (format='summary' for ASCII heightmap + flat pads, or format='grid' for numeric 2D heights/surface_blocks JSON — automatically exported as a JSON attachment above 256 KiB), 'volume' for a lossless 3D voxel + blockstate + light + biome + sign/container snapshot (auto-exported as a JSON attachment above 128 KiB), 'slice' for 2D ASCII sections, 'resources' for loaded veins/trees/fluids/prey, 'villagers' for trades, or inventory/recipes/commands/server/hud/changes. Follow pagination with next_cursor.",
+        "Read-only world inspection (all coordinates use { x, y, z }). Spatial kinds (resources, blocks, containers, entities, players, villagers) include 8-way compass bearing and vertical delta dy. Use kind='terrain' (format='summary' for ASCII heightmap + flat pads, or format='grid' for numeric 2D heights/surface_blocks JSON — automatically exported as a JSON attachment above 256 KiB), 'volume' for a lossless 3D voxel + blockstate + light + biome + sign/container snapshot (auto-exported as a JSON attachment above 128 KiB), 'slice' for 2D ASCII sections, 'resources' for loaded veins/trees/fluids/prey, 'villagers' for trades, or inventory/recipes/commands/server/hud/changes. Recent open_book events in changes include visible pages and missing or truncated flags. Follow pagination with next_cursor.",
       params_schema: querySchema,
       interrupt_policy: "cancel",
     },
     {
       name: "act",
       description:
-        "Execute one immediate physical action without changing your long-term goal. Covers resource/farming/economy actions (mine, hunt, farm, trade, station, place, craft, smelt, chest, use, interact), orthogonal combat/survival (shoot, melee, reposition, retreat, extinguish, consume, equip_gear, recover_corpse, aid_heal), and mobility/items (move_to, look, give, drop, equip, window, mount, dismount, pearl, glide, portal). Pass items={ item: qty } on craft/chest to batch multiple items in one call. For ongoing travel, gathering, or building, use set_directive instead of repeating act. See the minecraft-ops skill for full action sub-modes.",
+        "Take one physical action. Covers resource, farming and economy tasks (mine, hunt, farm, trade, station, place, craft, smelt, chest, use, interact), orthogonal combat/survival (shoot, melee, reposition, retreat, extinguish, consume, equip_gear, recover_corpse, aid_heal), and mobility/items (move_to, look, give, drop, equip, window, mount, dismount, pearl, glide, portal). Pass items={ item: qty } on craft/chest to batch multiple items in one call. For ongoing travel, gathering, or building, use set_directive instead of repeating act. Check partial or unknown effects in server_status before retrying. See minecraft-ops for sub-modes.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -329,7 +329,7 @@ export function buildMinecraftDomainTools(): CapabilitySpec[] {
             type: "object",
             additionalProperties: { type: ["string", "boolean", "integer"] },
             description:
-              "Block state properties for place, OR structured options for trade/station/farm (e.g. enchant, right_item, new_name, tier, template, addition, input, container, wait, secondary_effect, title, profession, trade_index, max_price, max_attempts, lock_trade, auto_campfire).",
+              "Block states for place. For mine at an exact pos, reviewed_impact accepts a current server_status.pending_impacts id only when the task authorizes the listed changes. Use target and right_item for anvil repair. Options for trade/station/farm (e.g. enchant, right_item, new_name, tier, template, addition, input, container, wait, secondary_effect, title, profession, trade_index, max_price, max_attempts, lock_trade, auto_campfire).",
           },
           held_item: {
             type: "string",

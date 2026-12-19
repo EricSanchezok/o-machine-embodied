@@ -133,18 +133,19 @@ export function attachPacketIngest(
     store.record("action_bar", { text }, "server", true);
   };
 
-  const onClose = () => {
+  const onClose = (closed?: { id: number }) => {
     if (store.connection !== connection) return;
     const window = store.inventory.window;
-    if (window) {
-      store.record(
-        "close_window",
-        { windowId: window.id, instance: window.instance },
-        "client",
-        true,
-      );
-      store.inventory.close();
-    }
+    // The generic server packet precedes Mineflayer's windowClose. Only a
+    // local close runs its copyInventory step before emitting this event.
+    if (!window || (closed && window.id !== closed.id)) return;
+    store.record(
+      "close_window",
+      { windowId: window.id, instance: window.instance },
+      "client",
+      true,
+    );
+    store.inventory.close();
     store.inventory.reconcilePlayerGridWithLiveSlots(bot.inventory?.slots);
   };
 
@@ -175,6 +176,53 @@ export function attachPacketIngest(
       return;
     }
     try {
+      if (kind === "open_book") {
+        // Servers may lend a book for only one packet. Never read the next held stack.
+        const hand = packet.hand;
+        const slot =
+          hand === 1 || hand === "off_hand"
+            ? 45
+            : hand === 0 || hand === "main_hand"
+              ? 36 + bot.quickBarSlot
+              : null;
+        type BookComponent = { type: string; data?: unknown };
+        const item =
+          slot === null
+            ? null
+            : (bot.inventory?.slots[slot] as {
+                componentMap?: Map<string, BookComponent>;
+                components?: BookComponent[];
+              } | null);
+        const component =
+          item?.componentMap?.get("written_book_content") ??
+          item?.components?.find((c) => c.type === "written_book_content");
+        const raw = (component?.data as { pages?: unknown[] } | undefined)?.pages;
+        const visible = Array.isArray(raw) ? raw : [];
+        let truncated = visible.length > 32;
+        const pages = visible.slice(0, 32).map((page) => {
+          const data = page as { filteredContent?: unknown; content?: unknown };
+          const content =
+            data?.filteredContent ?? data?.content ?? (typeof page === "string" ? page : null);
+          if (content === null) return null;
+          const text = redactor.scrub(extractComponentPlainText(content));
+          if (text.length > 1024) truncated = true;
+          return text.slice(0, 1024);
+        });
+        store.record(
+          kind,
+          {
+            hand,
+            slot,
+            pages,
+            missing: !pages.length || pages.includes(null),
+            truncated,
+            page_count: visible.length,
+          },
+          "server",
+          true,
+        );
+        return;
+      }
       if (INVENTORY_PACKETS.has(kind)) {
         applyInventoryPacket(bot, store, kind, packet);
         return;

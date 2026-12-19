@@ -236,6 +236,7 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
       appleCount > 0 ? [{ name: "apple", count: appleCount }] : [];
     (bot as unknown as { equip: (item: unknown, dest: string) => Promise<void> }).equip = vi.fn(
       async () => {
+        Object.assign(bot, { heldItem: bot.inventory.items()[0] });
         callOrder.push("equip");
       },
     );

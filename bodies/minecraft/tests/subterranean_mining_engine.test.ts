@@ -680,3 +680,31 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
     }
   });
 });
+
+it("reroutes before removing the support of a device, independent of axis or material", () => {
+  for (const [x, z, device] of [
+    [1, 0, "comparator"],
+    [0, -1, "powered_rail"],
+    [-1, 0, "redstone_wire"],
+  ] as const) {
+    const overrides = new Map<string, string>();
+    overrides.set(`${x},41,${z}`, "stone_bricks");
+    overrides.set(`${x},42,${z}`, device);
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0, 40, 0),
+      overrides,
+      defaultBlock: "stone",
+      surfaceY: 70,
+      inventory: [{ name: "iron_pickaxe", count: 1 }],
+    });
+    const plan = planSubterraneanPath(bot, new Vec3(0, 40, 0), {
+      kind: "reach_cell",
+      targetPos: new Vec3(4 * x, 40, 4 * z),
+      maxDist: 0.45,
+    });
+    expect(plan.reachable).toBe(true);
+    expect(plan.steps.flatMap((s) => s.digCells).some((p) => p.equals(new Vec3(x, 41, z)))).toBe(
+      false,
+    );
+  }
+});

@@ -168,13 +168,27 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
   if (!suppressOffTaskTravel && !(isActiveGather && hasUnreachedDestination)) {
     const undergroundSurfaceTunnelReady = ctx.actions.has("return_surface") && blockedDirs.size >= 5;
     for (const landmark of view.landmarks) {
+      if (
+        landmark.kind === "player_last_seen" &&
+        (!landmark.updatedAtMs ||
+          view.players.some(
+            (p) => landmark.name.toLowerCase() === "player_" + p.username.toLowerCase(),
+          ))
+      )
+        continue;
       if (landmark.kind === "death" && view.lastDeath && !view.lastDeath.recovered) continue;
       if (isAlreadyAtPoint(view.position, landmark.pos, 3.5, 2.5)) continue;
       if (undergroundSurfaceTunnelReady && landmark.pos.y >= view.position.y + 5) continue;
-      move("travel", "visit:" + coordinate(landmark.pos), "Visit " + landmark.name, {
-        ref: null,
-        pos: landmark.pos,
-      });
+      move(
+        "travel",
+        "visit:" + coordinate(landmark.pos),
+        (landmark.kind === "player_last_seen" ? "Check last known position of " : "Visit ") +
+          landmark.name,
+        {
+          ref: null,
+          pos: landmark.pos,
+        },
+      );
     }
   }
 }

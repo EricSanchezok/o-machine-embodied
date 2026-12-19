@@ -10,6 +10,7 @@
  * skills, connection protocols, or alert debouncing inline.
  */
 
+import { bindRemovalRules, removalScope } from "../action/removal.js";
 import {
   type BinaryMediaAttachment,
   type BodyActivityEvent,
@@ -472,6 +473,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         allowContainerDemolition: this.assignment?.params?.allow_container_demolition === true,
         saveDesign: () => this.project.saveDesign(this.blueprints),
         matches: (target) => this.matches(bot, target),
+        duplicateReason: params => this.project.duplicateReason(params),
         submit: (params, id) => this.project.submit(bot, params, id),
         canContinue: (step) =>
           canContinueActionStep({
@@ -885,6 +887,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private wireBotHooks(bot: Bot): void {
     this.detachAllHooks(false);
+    bindRemovalRules(bot, {
+      ref: pos => this.observationStore.blockRef(pos),
+      notify: detail => this.reporter.reportStall(detail),
+      scope: () => removalScope(this.assignment, this.cerebellum.getDirectiveRevision(), this.observationStore),
+    });
     const reflex = new LocalProtectionCoordinator(
       this.arbiter,
       this.observationStore,

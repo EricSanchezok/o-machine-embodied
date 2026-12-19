@@ -421,3 +421,75 @@ export interface BlueprintProgress {
   readyToBuildNow: boolean;
   complete: boolean;
 }
+
+/** Mode constraints shared by both policy callers before taking control. */
+export function invalidActionInput(params: AtomicActionParams): string | undefined {
+  const { action, count, target, properties } = params;
+  if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 2304))
+    return "Choose a positive whole count up to 2304.";
+  if (
+    ["interact", "give", "drop"].includes(action) &&
+    params.slot !== undefined &&
+    (!Number.isInteger(Number(params.slot)) || Number(params.slot) < 9 || Number(params.slot) > 45)
+  )
+    return "Select a carried inventory slot from 9 through 45.";
+  if (
+    properties?.reviewed_impact !== undefined &&
+    (action !== "mine" ||
+      !params.pos ||
+      typeof properties.reviewed_impact !== "string" ||
+      !properties.reviewed_impact.trim())
+  )
+    return "Use reviewed_impact only for mining a specific reviewed position.";
+  const mode = params.mode?.trim().toLowerCase();
+  if (action === "smelt") {
+    if (mode && !["start", "check", "collect", "batch_smelt", "collect_all"].includes(mode))
+      return "Choose start, batch_smelt, check, collect or collect_all.";
+    if (
+      ((!mode || mode === "start" || mode === "batch_smelt") && !target?.trim()) ||
+      Object.keys(params.items ?? {}).length ||
+      Object.keys(params.ingredients ?? {}).length
+    ) {
+      return "Smelting takes one input item type per run. Set target to its name and count to the quantity. Collect before switching inputs.";
+    }
+  }
+  if (action === "station") {
+    const [station, op] = (mode || String(properties?.station ?? "").toLowerCase()).split(":");
+    if (station === "anvil") {
+      const fields = new Set([
+        "station",
+        "op",
+        "left_item",
+        "right_item",
+        "enchant",
+        "new_name",
+        "name",
+      ]);
+      const operation = op ?? String(properties?.op ?? "").toLowerCase();
+      if (operation && !["preview", "combine", "repair", "rename"].includes(operation))
+        return "Choose anvil:preview, anvil:combine, anvil:repair or anvil:rename.";
+      if (
+        Object.entries(properties ?? {}).some(
+          ([key, val]) => !fields.has(key) || typeof val !== "string" || !val.trim(),
+        ) ||
+        (mode && mode.split(":").length > 2) ||
+        (properties?.station && properties.station !== station) ||
+        (properties?.name && properties.new_name && properties.name !== properties.new_name) ||
+        (operation === "rename" &&
+          ((!properties?.new_name && !properties?.name) ||
+            !!properties?.right_item ||
+            !!params.held_item)) ||
+        params.slot !== undefined ||
+        params.items ||
+        params.ingredients ||
+        (target && properties?.left_item && target !== properties.left_item) ||
+        (params.held_item &&
+          properties?.right_item &&
+          params.held_item !== properties.right_item) ||
+        (op && properties?.op && op !== properties.op)
+      ) {
+        return "Choose one anvil target (target or properties.left_item) and one material (held_item or properties.right_item). Use properties.new_name for a rename.";
+      }
+    }
+  }
+}

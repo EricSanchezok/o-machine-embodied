@@ -12,10 +12,11 @@
  *   lateral yield, auto catch-up stride, and subtle speech listening beat.
  */
 
+import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import type { Bot } from "mineflayer";
+import { hasClearance } from "../primitives/clearance.js";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
 import {
   resolveStandableTarget,
@@ -42,6 +43,7 @@ import {
 import { escapeSuffocation } from "./entrapment.js";
 import {
   advancePathCarrot,
+  canSwimToward,
   clearStep,
   computePathDeviation,
   DEFAULT_TOTAL_BUDGET_MS,
@@ -60,7 +62,6 @@ export interface MotionControls {
   hasDanger?: boolean;
 }
 
-const MOVEMENT_HAZARDS = new Set<string>(HAZARD_BLOCK_NAMES);
 const SPRINT_JUMP_INTERVAL_MS = 850;
 const PATH_DEVIATION_REPLAN_M = 1.8;
 const PATH_GOAL_SHIFT_REPLAN_M = 1.5;
@@ -160,44 +161,6 @@ function canSprintJump(
     return false;
   }
   return clearStep(bot, forwardMid) && clearStep(bot, forwardFar);
-}
-
-/**
- * Checks whether direct swimming toward `delta` is safe (clear at head height `y = 1` and
- * climb headroom `y = 1..climb` when ascending toward a bank; stepping onto a solid shoreline
- * bank requires at least 2 empty cells above the bank block).
- */
-function canSwimToward(bot: Bot, delta: Vec3): boolean {
-  const distance = Math.hypot(delta.x, delta.z);
-  if (distance < 0.05) return false;
-  for (const reach of [0.45, 0.9]) {
-    const scale = Math.min(distance, reach) / distance;
-    const next = bot.entity.position.offset(delta.x * scale, 0, delta.z * scale).floored();
-    const feet = bot.blockAt(next);
-    const below = bot.blockAt(next.offset(0, -1, 0));
-    if (!feet || !below || MOVEMENT_HAZARDS.has(feet.name) || MOVEMENT_HAZARDS.has(below.name)) {
-      return false;
-    }
-    const minHeadroom = feet.boundingBox !== "empty" ? 2 : 1;
-    const climb = Math.max(
-      minHeadroom,
-      Math.min(4, Math.floor(bot.entity.position.y + delta.y) - next.y),
-    );
-    for (let y = 1; y <= climb; y++) {
-      const cell = bot.blockAt(next.offset(0, y, 0));
-      if (!cell || MOVEMENT_HAZARDS.has(cell.name)) return false;
-      if (cell.boundingBox !== "empty") return false;
-    }
-    if (
-      feet.name !== "water" &&
-      feet.boundingBox === "empty" &&
-      below.name !== "water" &&
-      below.boundingBox === "empty"
-    ) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function applyMovementControls(
@@ -680,7 +643,13 @@ export async function moveContinuously(
         };
 
       let step: Vec3 | null = stepping ? delta : null;
-      if (!stepping || previous.distanceTo(here) > 0.45) {
+      const horizontalProgress = Math.hypot(previous.x - here.x, previous.z - here.z);
+      const verticalProgress =
+        (bot.entity.onGround ||
+          inWater ||
+          CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(here.floored())?.name ?? "")) &&
+        Math.abs(previous.y - here.y) > 0.45;
+      if (!stepping || horizontalProgress > 0.45 || verticalProgress) {
         previous = here.clone();
         lastProgress = now;
       }
@@ -913,6 +882,18 @@ export async function moveContinuously(
         step = new Vec3(step.x, 0, step.z);
       }
 
+      if (step && !inWater && mode !== "surface" && mode !== "exit") {
+        const stride = step.scaled(Math.min(1, 1.25 / Math.max(0.01, Math.hypot(step.x, step.z))));
+        // Sweep a full stair transition even when its diagonal exceeds one stride.
+        if (step.y > 0 && Math.abs(step.y) <= 1.25) stride.y = step.y;
+        if (!hasClearance(bot, here, here.plus(stride))) {
+          step = null;
+          if (!doorOpenState.openingInFlight) {
+            activePath = [];
+            planner.reset();
+          }
+        }
+      }
       const swimming = mode === "surface" || mode === "exit" || (!!step && inWater);
       const swimProbe = step ? new Vec3(step.x, delta.y, step.z) : null;
       if (step && swimProbe && inWater && !canSwimToward(bot, swimProbe)) {

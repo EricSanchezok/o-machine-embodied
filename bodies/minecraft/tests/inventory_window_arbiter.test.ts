@@ -12,12 +12,144 @@ import { attachPacketIngest } from "../src/observation/ingest/packets.js";
 import { readInventory } from "../src/observation/read/inventory.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldRecord } from "../src/observation/record/world_record.js";
+import { installJava1214InventoryProtocolCompat } from "../src/shared/mineflayer_ext.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
 const require = createRequire(import.meta.url);
 const registry1214 = require("prismarine-registry")("1.21.4");
 
 describe("Post-chest-close inventory sync, window arbiter preservation, explicit grave recovery & sneak-interact", () => {
+  it.each(["1.21.4", "26.1"])(
+    "retains a newer window-zero change and the cursor on server close in %s",
+    (version) => {
+      const registry = require("prismarine-registry")(version);
+      const client = Object.assign(new EventEmitter(), { write: vi.fn() });
+      const slots = Array(46).fill(null);
+      const currentWindow = {
+        id: 4,
+        inventoryStart: 9,
+        inventoryEnd: 45,
+        slots: Array(45).fill(null),
+        selectedItem: null,
+      };
+      const inventory = {
+        slots,
+        inventoryStart: 9,
+        selectedItem: null,
+        updateSlot: (n: number, it: unknown) => {
+          slots[n] = it;
+        },
+      };
+      const bot = {
+        registry,
+        version,
+        _client: client,
+        currentWindow,
+        inventory,
+      } as unknown as Bot;
+      client.on("close_window", () => {
+        bot.currentWindow = null;
+      });
+      installJava1214InventoryProtocolCompat(bot);
+      const helmet = {
+        itemId: registry.itemsByName.iron_helmet.id,
+        itemCount: 1,
+        components: [],
+        removeComponents: [],
+      };
+      client.emit("window_items", {
+        windowId: 4,
+        items: Array(45).fill({ itemCount: 0 }),
+        carriedItem: helmet,
+      });
+      client.emit("set_slot", { windowId: 0, slot: 12, item: helmet });
+      client.emit("close_window", { windowId: 4 });
+      expect(bot.currentWindow).toBeNull();
+      expect(slots[12]?.name).toBe("iron_helmet");
+      expect(bot.inventory.selectedItem?.name).toBe("iron_helmet");
+    },
+  );
+  it.each([
+    [0, 38],
+    [1, 45],
+  ])("captures only the pages visible in hand %i at open time", (hand, slot) => {
+    const client = new EventEmitter();
+    const slots = Array(46).fill(null);
+    const bot = Object.assign(new EventEmitter(), {
+      _client: client,
+      quickBarSlot: 2,
+      registry: registry1214,
+      inventory: Object.assign(new EventEmitter(), { slots }),
+    }) as unknown as Bot;
+    const store = new ObservationStore();
+    const detach = attachPacketIngest(bot, store, new SecretRedactor());
+    const show = () => client.emit("packet", { hand }, { name: "open_book", state: "play" });
+    slots[slot] = {
+      name: "written_book",
+      components: [
+        {
+          type: "written_book_content",
+          data: {
+            pages: [
+              { content: { type: "string", value: "A temporary page" } },
+              { content: "hidden", filteredContent: "filtered" },
+            ],
+          },
+        },
+      ],
+    };
+    show();
+    slots[slot] = null;
+    show();
+    const events = store.history.read(0).events.filter((e) => e.kind === "open_book");
+    expect(events[0]?.data).toMatchObject({ slot, pages: ["A temporary page", "filtered"] });
+    expect(events[1]?.data).toMatchObject({ slot, pages: [], missing: true });
+    expect(JSON.stringify(events)).not.toContain("hidden");
+    detach();
+  });
+  it.each(["1.21.4", "26.1"])(
+    "keeps confirmed container transfers across server close on %s",
+    (version) => {
+      const client = new EventEmitter();
+      const registry = require("prismarine-registry")(version);
+      const slots = Array(46).fill(null);
+      const bot = Object.assign(new EventEmitter(), {
+        _client: client,
+        registry,
+        version,
+        quickBarSlot: 0,
+        inventory: Object.assign(new EventEmitter(), {
+          id: 0,
+          slots,
+          inventoryStart: 9,
+          items: () => slots.filter(Boolean),
+        }),
+        currentWindow: { id: 8, inventoryStart: 9, inventoryEnd: 45, slots: Array(45).fill(null) },
+      }) as unknown as Bot;
+      const store = new ObservationStore();
+      attachPacketIngest(bot, store, new SecretRedactor());
+      const receive = (name: string, packet: object) =>
+        client.emit("packet", { windowId: 8, ...packet }, { name, state: "play" });
+      receive("open_window", { inventoryType: 0, windowTitle: "Box" });
+      const items = Array(45).fill({ itemCount: 0 });
+      items[9] = {
+        itemId: registry.itemsByName.iron_helmet.id,
+        itemCount: 1,
+        components: [],
+        removeComponents: [],
+      };
+      receive("window_items", { items, stateId: 2 });
+      expect(readInventory(bot, store.inventory).totals.iron_helmet).toBe(1);
+      const old = bot.currentWindow;
+      receive("close_window", {});
+      bot.currentWindow = null;
+      bot.emit("windowClose", old!);
+      expect(readInventory(bot, store.inventory).totals.iron_helmet).toBe(1);
+      receive("set_slot", { windowId: 0, stateId: 3, slot: 9, item: { itemCount: 0 } });
+      expect(readInventory(bot, store.inventory).totals.iron_helmet).toBeUndefined();
+    },
+  );
+
   it("immediately reconciles withdrawn and deposited slots on windowClose even when Paper sends zero set_slot packets, while preserving untouched custom item metadata", () => {
     const client = new EventEmitter();
     const botEmitter = new EventEmitter();

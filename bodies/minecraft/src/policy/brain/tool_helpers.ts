@@ -28,7 +28,8 @@ export interface MinecraftToolHost {
   project: {
     summary(): unknown;
     update(note: string, reviewed?: string): void;
-    submit(bot: Bot, params: AtomicActionParams): (confirmed: boolean, summary: string) => void;
+    duplicateReason?(params: AtomicActionParams): string | undefined;
+    submit(bot: Bot, params: AtomicActionParams): import("../../action/evidence.js").SettleAttempt;
     saveDesign(plans: BlueprintBuilder): void;
     remember(store: ObservationStore): void;
   };
@@ -67,8 +68,12 @@ export function okToolResult(
   return { call_id: callId, parts, is_error: false };
 }
 
-export function errorToolResult(callId: string, message: string): BodyToolResult {
-  return { call_id: callId, parts: [textPart(message)], is_error: true };
+export function errorToolResult(
+  callId: string,
+  message: string,
+  data?: Record<string, unknown>,
+): BodyToolResult {
+  return { ...okToolResult(callId, message, data), is_error: true };
 }
 
 export function requireConnectedBot(host: MinecraftToolHost): Bot {

@@ -520,6 +520,7 @@ async function executeParallelBatchSmelt(
     data: {
       input: target,
       expected_output: smeltOutput,
+      requested: params.count ?? available,
       loaded: totalLoaded,
       stations: dispatched,
     },

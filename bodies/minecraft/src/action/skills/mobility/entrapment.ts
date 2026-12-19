@@ -7,6 +7,7 @@
  * future Substrate C subterranean mining.
  */
 
+import { guardedDig } from "../../removal.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -106,7 +107,7 @@ export async function escapeSuffocation(
     try {
       await equipBestToolForBlock(bot, blk);
       await aimImmediate(bot, blk.position.offset(0.5, 0.5, 0.5));
-      await bot.dig(blk, true);
+      await guardedDig(bot, blk, options.isCancelled, true);
       cleared.push(blk.name);
       options.markProgress?.();
     } catch {
@@ -383,7 +384,7 @@ export async function digStaircaseEscape(
       try {
         await equipBestToolForBlock(bot, blk);
         await aimImmediate(bot, targetPos.offset(0.5, 0.5, 0.5));
-        await bot.dig(blk, true);
+        await guardedDig(bot, blk, options.isCancelled, true);
         options.markProgress?.();
         const above = bot.blockAt(targetPos.offset(0, 1, 0));
         if (above && FALLING_GRAVITY_BLOCKS.has(above.name)) {
@@ -391,7 +392,7 @@ export async function digStaircaseEscape(
           const fallen = bot.blockAt(targetPos);
           if (fallen && isRawNaturalTerrainBlock(fallen.name) && fallen.boundingBox === "block") {
             await equipBestToolForBlock(bot, fallen);
-            await bot.dig(fallen, true).catch(() => {});
+            await guardedDig(bot, fallen, options.isCancelled, true).catch(() => {});
           }
         }
       } catch {

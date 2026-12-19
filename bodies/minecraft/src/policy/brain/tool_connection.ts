@@ -3,6 +3,7 @@
  * status overview, session project updates, and waypoint pinning tools.
  */
 
+import { pendingImpacts } from "../../action/removal.js";
 import type { BodyInvokeToolCommand, BodyToolResult } from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
 
@@ -143,6 +144,7 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
   const landmarks = worldRecord.listLandmarks().map((landmark) => ({
     name: landmark.name,
     kind: landmark.kind,
+    last_observed_ms: landmark.updatedAtMs || null,
     pos: { x: landmark.pos.x, y: landmark.pos.y, z: landmark.pos.z },
   }));
   const knownContainers = worldRecord.listKnownContainers().map((container) => ({
@@ -225,6 +227,7 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
         ? projectLastDeathSummary(snapshot.lastDeath)
         : store.lastDeath,
     project: host.project.summary(),
+    pending_impacts: pendingImpacts(bot),
     known_containers: knownContainers,
     hud,
     vision_ready: host.isVisionReady(),

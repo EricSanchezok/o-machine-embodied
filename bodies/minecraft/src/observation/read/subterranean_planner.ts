@@ -9,6 +9,8 @@
  * Non-responsibility: Pure observation/planning; NEVER mutates blocks, moves the bot, or sends packets.
  */
 
+import { requiresPermanentSupport } from "../../knowledge/placement.js";
+import { inspectRemovals, type RemovalImpact } from "./excavation.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
@@ -54,6 +56,7 @@ export interface SubterraneanStep {
 }
 
 export interface SubterraneanPlan {
+  impact?: RemovalImpact;
   reachable: boolean;
   steps: SubterraneanStep[];
   totalDigBlocks: number;
@@ -261,6 +264,55 @@ export function planSubterraneanPath(
   goal: SubterraneanGoal,
   options: SubterraneanPlanOptions = {},
 ): SubterraneanPlan {
+  const started = Date.now();
+  let remaining = Math.min(10_000, Math.max(200, options.maxNodes ?? 6_000));
+  let expanded = 0;
+  let blocked: RemovalImpact | undefined;
+  const excluded = new Set(options.protectedCells);
+  for (let pass = 0; ; pass++) {
+    const plan = searchPath(bot, originPos, goal, {
+      ...options,
+      maxNodes: remaining,
+      protectedCells: excluded,
+    });
+    expanded += plan.nodesExpanded;
+    remaining -= plan.nodesExpanded;
+    const impact = plan.reachable
+      ? inspectRemovals(
+          bot,
+          plan.steps.flatMap((step) => step.digCells),
+          options.protectedCells,
+          true,
+        )
+      : undefined;
+    if (!impact && (plan.reachable || !blocked)) {
+      return { ...plan, nodesExpanded: expanded, elapsedMs: Date.now() - started };
+    }
+    if (!impact || pass >= 5 || remaining < 200) {
+      return {
+        reachable: false,
+        steps: [],
+        totalDigBlocks: 0,
+        bridgeCount: 0,
+        estimatedTimeMs: 0,
+        goalStandPos: null,
+        nodesExpanded: expanded,
+        elapsedMs: Date.now() - started,
+        impact: impact ?? blocked,
+        blockedReason: "blocked_by_protected_block",
+      };
+    }
+    blocked = impact;
+    excluded.add(formatBlockKey(impact.source));
+  }
+}
+
+function searchPath(
+  bot: Bot,
+  originPos: Vec3,
+  goal: SubterraneanGoal,
+  options: SubterraneanPlanOptions,
+): SubterraneanPlan {
   const startMs = Date.now();
   const origin = originPos.floored();
   const maxNodes = Math.min(10_000, Math.max(200, options.maxNodes ?? 6_000));
@@ -369,7 +421,12 @@ export function planSubterraneanPath(
       cellCache.set(key, res);
       return res;
     }
-    if (!isExactGoalBlock && !isMineTunnelDiggableBlock(blk.name)) {
+    if (
+      !isExactGoalBlock &&
+      (!isMineTunnelDiggableBlock(blk.name) ||
+        (requiresPermanentSupport(blk.name, blk.getProperties?.() ?? {}) &&
+          !FALLING_GRAVITY_BLOCKS.has(blk.name)))
+    ) {
       sawStructureBlock = true;
       const res: CellEval = { ok: false, reason: "structure", blockName: blk.name };
       cellCache.set(key, res);

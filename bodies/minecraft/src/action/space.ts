@@ -8,6 +8,7 @@
  * on behalf of the decision policy.
  */
 
+import { rejectAction } from "./evidence.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
@@ -81,6 +82,8 @@ export async function executeAtomicAction(
   if (!bot.entity) {
     return { ok: false, summary: "Not connected to a Minecraft server." };
   }
+  const rejected = rejectAction(bot, params);
+  if (rejected) return { ok: false, summary: rejected, effect: "not_submitted" };
   const { isCancelled } = context;
 
   // Check cancellation BEFORE waking from bed so cancelled calls never have side effects.
@@ -91,12 +94,6 @@ export async function executeAtomicAction(
     if (isCancelled()) return { ok: false, summary: "Action interrupted.", disposition: "benign" };
   }
 
-  if (
-    params.count !== undefined &&
-    (!Number.isInteger(params.count) || params.count < 1 || params.count > 2304)
-  ) {
-    return { ok: false, summary: "Choose a positive whole count up to 2304." };
-  }
   if (
     params.action === "mine" &&
     (params.count ?? 1) > 1 &&
@@ -522,8 +519,13 @@ async function executeMoveToAction(
       feetCell.x === cell.x &&
       feetCell.z === cell.z &&
       Math.abs(currentPosition.y - destination.y) <= 0.75);
-  const arrived =
-    !isCancelled() && (standHere ? targetCellReached : distance <= arrivalRange);
+  const landingReached = standHere ? targetCellReached : distance <= arrivalRange;
+  const requestedReached =
+    snappedFrom && params.pos
+      ? currentPosition.distanceTo(new Vec3(params.pos.x, params.pos.y, params.pos.z)) <=
+        arrivalRange
+      : landingReached;
+  const arrived = !isCancelled() && landingReached && requestedReached;
   const reportedDistance =
     !arrived && snappedFrom && params.pos
       ? currentPosition.distanceTo(new Vec3(params.pos.x, params.pos.y, params.pos.z))
@@ -576,6 +578,9 @@ async function executeMoveToAction(
       arrival_range_m: arrivalRange,
       within_pickup_reach: withinPickupReach,
       target_cell_reached: targetCellReached,
+      requested_pos: params.pos ?? destination,
+      landing_reached: landingReached,
+      requested_reached: requestedReached,
       arrived,
       ...(snappedFrom
         ? {
@@ -722,6 +727,7 @@ async function dispatchCombatAndSurvivalAction(
     case "recover_corpse":
       return recoverCorpse(bot, {
         store,
+        onSubmitted: context.onSubmitted,
         entityId: params.entity_id,
         targetPos: params.pos,
         isCancelled,

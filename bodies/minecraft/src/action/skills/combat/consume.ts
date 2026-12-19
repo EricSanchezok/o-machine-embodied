@@ -167,8 +167,6 @@ export async function consumeSurvivalItem(
     }
   }
 
-  const countBefore = carried.filter((i) => i.name === itemName).reduce((s, i) => s + i.count, 0);
-  const foodBefore = bot.food ?? 20;
   const freshItem = readCarriedItems(bot).find((i) => i.name === itemName) ?? item;
   // Clear sprint before swapping/activating consumables so sprint packets never cancel eating.
   try {
@@ -189,12 +187,19 @@ export async function consumeSurvivalItem(
   if (options.isCancelled() || !bot.entity) {
     return { ok: false, summary: `Consumption of ${itemName} interrupted before starting.` };
   }
-  options.onSubmitted?.();
+  if (bot.heldItem?.name !== itemName) {
+    return { ok: false, summary: `Could not equip ${itemName} for consumption.` };
+  }
   const countNow = () =>
     readCarriedItems(bot)
       .filter((i) => i.name === itemName)
       .reduce((s, i) => s + i.count, 0);
 
+  const countBefore = countNow();
+  const foodBefore = bot.food ?? 20;
+  const foodRose = () => !canAlwaysConsume && (bot.food ?? 20) > foodBefore;
+  const consumed = () => countNow() < countBefore || foodRose();
+  options.onSubmitted?.();
   const steerRetreatWhileEating = () => {
     if (!bot.entity || nearbyThreats.length === 0) return;
     const live = findNearestHostiles(bot, 10, options.store).filter(
@@ -262,58 +267,30 @@ export async function consumeSurvivalItem(
     }
   };
 
-  // In combat (or always-edible at 20/20 food), use `manualHoldConsume` so we can walk away while
-  // eating; outside combat, race `bot.consume()` against cancellation & timeout so a hanging
-  // Mineflayer consume promise never wedges the action executor or leaks inFlight state.
-  if (nearbyThreats.length > 0 || (canAlwaysConsume && (bot.food ?? 20) >= 20)) {
+  // Mineflayer's consume promise also resolves after unrelated slot updates.
+  // Wait for the relevant effect and never start a second use on a timeout.
+  if (nearbyThreats.length > 0 || (canAlwaysConsume && foodBefore >= 20)) {
     await manualHoldConsume();
-    options.markProgress?.();
   } else {
-    let consumeSettled = false;
-    let consumeErrored = false;
-    const consumePromise = bot
-      .consume()
-      .then(() => {
-        consumeSettled = true;
-      })
-      .catch(() => {
-        consumeSettled = true;
-        consumeErrored = true;
-      });
     const deadline = Date.now() + 3_200;
-    while (!consumeSettled && !options.isCancelled() && Date.now() < deadline && bot.entity) {
-      await delay(25);
+    let rejected = false;
+    void bot.consume().catch(() => {
+      rejected = true;
+    });
+    while (
+      !options.isCancelled() &&
+      bot.entity &&
+      !consumed() &&
+      !rejected &&
+      Date.now() < deadline
+    ) {
+      await delay(40);
     }
-    if (!consumeSettled) {
-      try {
-        bot.deactivateItem();
-      } catch {
-        // Ignore release errors during cancel/timeout.
-      }
-      if (options.isCancelled()) {
-        return { ok: false, summary: `Consumption of ${itemName} interrupted before finishing.` };
-      }
-      await manualHoldConsume();
-      options.markProgress?.();
-    } else if (consumeErrored && !options.isCancelled()) {
-      await manualHoldConsume();
-      options.markProgress?.();
-    } else {
-      await consumePromise;
-      options.markProgress?.();
-    }
+    if (!consumed() && bot.entity) bot.deactivateItem();
   }
-  // Allow up to 400ms for the server's `set_slot` / `health` packet to settle over WAN before verifying.
-  let countAfter = countNow();
-  const foodRose = () => !canAlwaysConsume && (bot.food ?? 20) > foodBefore;
-  if (countAfter >= countBefore && !foodRose() && !options.isCancelled()) {
-    const settleDeadline = Date.now() + 400;
-    while (Date.now() < settleDeadline && countAfter >= countBefore && !foodRose()) {
-      await delay(50);
-      countAfter = countNow();
-    }
-  }
+  const countAfter = countNow();
   if (countAfter < countBefore || foodRose()) {
+    options.markProgress?.();
     return {
       ok: true,
       summary: `Consumed ${itemName}.`,

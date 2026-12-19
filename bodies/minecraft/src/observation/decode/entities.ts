@@ -249,7 +249,7 @@ export interface DecodedFishingBobberMetadata {
   hooked_entity_id: number | null;
 }
 
-function getMetadataByKey(
+export function getMetadataByKey(
   entity: { name?: string; metadata?: unknown[] },
   registry: MinecraftRegistry | undefined,
   key: string,

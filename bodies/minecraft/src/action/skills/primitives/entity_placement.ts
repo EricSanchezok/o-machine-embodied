@@ -7,6 +7,7 @@
  * Non-responsibility: Does NOT handle block placement, navigation, or `action/arbiter.ts`.
  */
 
+import { protectedCellsFor } from "../../removal.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
@@ -152,7 +153,7 @@ function buildPlacedEntityInfo(
 /**
  * Places an entity-spawning item (`item_frame`, `glow_item_frame`, `painting`, `armor_stand`)
  * by writing Java 1.21.4 `block_place` directly on `referenceBlock`/`placementFace` and
- * verifying success via spawned entity discovery or confirmed inventory decrement.
+ * verifying the new entity at the placement site. A count change alone is ambiguous.
  */
 export async function placeEntityItemAtPosition(
   params: EntityPlacementParams,
@@ -195,6 +196,14 @@ export async function placeEntityItemAtPosition(
     await aimImmediate(bot, clickPoint);
     await waitOnePhysicsTick(bot);
     if (isCancelled() || !bot.entity) return fail("cancelled", "Placement cancelled.");
+    const backing = bot.blockAt(referenceBlock.position);
+    if (
+      protectedCellsFor(bot)?.has([floored.x, floored.y, floored.z].join(",")) ||
+      !backing ||
+      backing.name !== referenceBlock.name ||
+      backing.stateId !== referenceBlock.stateId
+    )
+      return fail("cancelled", "The backing changed. Inspect the placement site.");
     readyEntityPlace = true;
   } finally {
     if (!readyEntityPlace && requiresSneak && !isCancelled()) {
@@ -215,12 +224,12 @@ export async function placeEntityItemAtPosition(
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
 
-  const maxDist = itemName === "painting" ? 3.2 : 2.2;
-  const findMatchingEntity = (onlyNew: boolean) => {
+  const maxDist = itemName === "painting" ? 3.2 : 0.8;
+  const findMatchingEntity = () => {
     const candidates = Object.values(bot.entities ?? {}).filter(
       (e): e is NonNullable<typeof e> =>
         Boolean(e?.position) &&
-        (!onlyNew || !existingEntityIds.has(e.id)) &&
+        !existingEntityIds.has(e.id) &&
         e.name === itemName &&
         e.position.distanceTo(targetCenter) <= maxDist,
     );
@@ -230,15 +239,15 @@ export async function placeEntityItemAtPosition(
     return candidates[0] ?? null;
   };
 
-  let spawned = findMatchingEntity(true);
+  let spawned = findMatchingEntity();
   const deadline = Date.now() + 450;
   while (!spawned && Date.now() < deadline && !isCancelled()) {
     await delay(45);
-    spawned = findMatchingEntity(true);
+    spawned = findMatchingEntity();
   }
   if (!spawned) {
     await syncInventoryWithServer(bot, 180);
-    spawned = findMatchingEntity(true);
+    spawned = findMatchingEntity();
   }
   const afterCount = countInventoryItem(bot, itemName);
   if (spawned) {
@@ -247,24 +256,8 @@ export async function placeEntityItemAtPosition(
       entity: buildPlacedEntityInfo(spawned, itemName, faceName, referenceBlock.position),
     };
   }
-  if (afterCount < beforeCount) {
-    const nearbyExisting = findMatchingEntity(false);
-    return {
-      ok: true,
-      ...(nearbyExisting
-        ? {
-            entity: buildPlacedEntityInfo(
-              nearbyExisting,
-              itemName,
-              faceName,
-              referenceBlock.position,
-            ),
-          }
-        : {}),
-    };
-  }
   return fail(
     "server_rejected",
-    `Server rejected placing '${itemName}' at ${coordStr} on '${faceName}' face of (${referenceBlock.position.x}, ${referenceBlock.position.y}, ${referenceBlock.position.z}) (check wall backing, clear space without overlapping frames/entities, and line of sight).`,
+    `Placement of '${itemName}' at ${coordStr} is unconfirmed (inventory ${beforeCount} to ${afterCount}). Inspect entities and backing before retrying.`,
   );
 }

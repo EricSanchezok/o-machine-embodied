@@ -52,7 +52,7 @@ function makeMinimalBot(overrides: Record<string, unknown> = {}): Bot {
       else if (dest === "torso") slots[6] = item;
       else if (dest === "legs") slots[7] = item;
       else if (dest === "feet") slots[8] = item;
-      else (bot as any).heldItem = item;
+      else (emitter as any).heldItem = item;
     }),
     activateItem: vi.fn(),
     deactivateItem: vi.fn(),
@@ -399,6 +399,38 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(writes.some((w) => w.name === "use_entity" && w.payload.mouse === 2 && w.payload.sneaking === true)).toBe(true);
     expect(store.lastDeath.recovered).toBe(true);
     expect((res.data as any).items_gained).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each([0, 1])("keeps a missing death loadout pending with %i of two items", async (count) => {
+    const bot = makeMinimalBot();
+    const store = new ObservationStore();
+    store.lastDeath = {
+      dimension: "overworld",
+      at: Date.now(),
+      pos: new Vec3(0, 64, 0),
+      inventory: { iron_ingot: 2 },
+      recovered: false,
+    };
+    if (count) bot.inventory.slots[9] = { name: "iron_ingot", slot: 9, count } as any;
+    const result = await recoverCorpse(bot, { store, isCancelled: () => false });
+    expect(result.data).toMatchObject({ recovered: false, missing_items: 2 - count });
+    expect(store.lastDeath.recovered).toBe(false);
+  });
+
+  it("waits for consumption after the library resolves on an unrelated slot update", async () => {
+    const bot = makeMinimalBot({ food: 15 });
+    bot.inventory.slots[36] = { name: "baked_potato", count: 2, slot: 36 } as any;
+    bot.consume = vi.fn(async () => {
+      bot.inventory.slots[11] = { name: "stone", count: 1, slot: 11 } as any;
+      setTimeout(() => {
+        bot.food = 20;
+        bot.inventory.slots[36]!.count--;
+      }, 680);
+    });
+    const outcome = await consumeSurvivalItem(bot, "baked_potato", { isCancelled: () => false });
+    expect(outcome.ok).toBe(true);
+    expect(bot.consume).toHaveBeenCalledOnce();
+    expect(bot.activateItem).not.toHaveBeenCalled();
   });
 
   it("consumes always-edible golden_apple at 20/20 hunger via manual hold even if bot.consume rejects full food", async () => {
