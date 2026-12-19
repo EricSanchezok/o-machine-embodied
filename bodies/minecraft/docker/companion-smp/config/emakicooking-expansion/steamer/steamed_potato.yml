@@ -10,6 +10,10 @@ result:
   output:
     source: "minecraft-baked_potato"
     amount: 2
+    om_model: 48108
+    structured_presentation:
+      base_name_policy: EXPLICIT_TEMPLATE
+      base_name_template: "粉糯蒸土豆"
     actions:
       - 'sendmessage text="<yellow>热腾腾的蒸土豆出笼（2 个）！</yellow>"'
 structured_presentation: {}

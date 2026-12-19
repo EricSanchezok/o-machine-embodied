@@ -18,6 +18,8 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import io.papermc.paper.event.player.PlayerInventorySlotChangeEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -132,6 +134,45 @@ public final class GourmetJournalPlugin extends JavaPlugin implements Listener, 
             this.breweryCatalog = BreweryRecipeCatalog.empty();
             this.kitchenCatalog = KitchenRecipeCatalog.empty();
         }
+    }
+
+    // EmakiCooking 2.0 applies structured names during assembly. Bind optional
+    // models only to these outputs, leaving plain food and renamed items alone.
+    private Integer dishModel(ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return null;
+        var meta = item.getItemMeta();
+        if (meta == null || meta.hasCustomModelData() || meta.hasItemModel()
+            || !meta.hasDisplayName() || !meta.getPersistentDataContainer().has(
+                new NamespacedKey("emaki", "cooking.snapshot"))) return null;
+        return kitchenCatalog.modelFor(item.getType().getKey().getKey(), PLAIN.serialize(meta.displayName()));
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void decorateDrop(ItemSpawnEvent event) {
+        ItemStack item = event.getEntity().getItemStack();
+        Integer model = dishModel(item);
+        if (model == null) return;
+        item.editMeta(meta -> meta.setCustomModelData(model));
+        event.getEntity().setItemStack(item);
+    }
+
+    @EventHandler
+    public void decorateDish(PlayerInventorySlotChangeEvent event) {
+        int slot = event.getSlot();
+        if (slot < 0 || slot >= 36) return;
+        Player player = event.getPlayer();
+        ItemStack observed = event.getNewItemStack();
+        Integer model = dishModel(observed);
+        if (model == null) return;
+        // Let the enclosing inventory transaction finish before changing metadata.
+        getServer().getScheduler().runTask(this, () -> {
+            if (!player.isOnline()) return;
+            ItemStack current = player.getInventory().getItem(slot);
+            if (current == null || !current.isSimilar(observed) || !model.equals(dishModel(current))) return;
+            ItemStack decorated = current.clone();
+            decorated.editMeta(meta -> meta.setCustomModelData(model));
+            player.getInventory().setItem(slot, decorated);
+        });
     }
 
     private void registerPhysicalBookRecipe() {

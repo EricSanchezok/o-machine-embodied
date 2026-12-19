@@ -28,7 +28,9 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "o-machine-embodied-client-pack/2.7 (+https://github.com/EricSanchezok/o-machine-embodied)"
+import tableware
+
+USER_AGENT = "o-machine-embodied-client-pack/2.8 (+https://github.com/EricSanchezok/o-machine-embodied)"
 RAW_OVERRIDES_BASE = "https://raw.githubusercontent.com/EricSanchezok/o-machine-embodied/main/bodies/minecraft/client-pack/overrides"
 RELEASE_BASE = "https://github.com/EricSanchezok/o-machine-embodied/releases"
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
@@ -216,6 +218,17 @@ def build_release_index(
         )
 
     overrides_dir = pack_dir / "overrides"
+    artwork = tableware.build()
+    files.append(
+        {
+            "path": f"resourcepacks/{tableware.NAME}",
+            "url": f"{RELEASE_BASE}/download/{tag}/{tableware.NAME}",
+            "algorithm": "sha256",
+            "hash": _sha256_bytes(artwork),
+            "size": len(artwork),
+            "category": "RP",
+        }
+    )
     managed_configs: list[dict[str, Any]] = []
     for src in sorted(overrides_dir.rglob("*")):
         if not src.is_file() or src.name.startswith(".DS_Store"):
@@ -333,6 +346,9 @@ def build_mrpack(
             (json.dumps(index_payload, indent=2, ensure_ascii=False) + "\n").encode(
                 "utf-8"
             ),
+        )
+        _write_zip_entry(
+            zf, f"overrides/resourcepacks/{tableware.NAME}", tableware.build()
         )
         for src in override_files:
             rel = src.relative_to(overrides_dir).as_posix()
@@ -536,6 +552,9 @@ def main() -> int:
         version_override=version,
     )
     artifacts.append(mrpack)
+    artwork = args.output / tableware.NAME
+    artwork.write_bytes(tableware.build())
+    artifacts.append(artwork)
     print(f"[build-pack] built {mrpack.name} ({mrpack.stat().st_size / 1024:.1f} KiB)")
 
     if fabric_updater_mod and fabric_updater_mod.is_file():

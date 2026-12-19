@@ -1331,6 +1331,26 @@ def _patch_breweryx(
         blocks = _parse_breweryx_recipe_blocks(
             expansion_src.read_text(encoding="utf-8")
         )
+        installed = dict(_parse_breweryx_recipe_blocks(rtext))
+        for key, block in blocks:
+            # BreweryX rewrites ordering and quotes when saving YAML. Only
+            # add the absent key on a matching recipe and retain its contents.
+            current = installed.get(key)
+            if not current or re.search(
+                r"^    (?:customModelData|itemModel):", current, re.MULTILINE
+            ):
+                continue
+            model = re.search(r"^    customModelData: (\d+)$", block, re.MULTILINE)
+            name = re.search(r'^    name: "(.+)"$', block, re.MULTILINE)
+            live = re.search(r"^    name: (.+)$", current, re.MULTILINE)
+            if model and name and live and name[1] == live[1].strip().strip("\"'"):
+                header = f"  {key}:\n"
+                rtext = rtext.replace(
+                    header, header + f"    customModelData: {model[1]}\n", 1
+                )
+                changes.append(f"{key} model")
+        if rtext != recipes_file.read_text(encoding="utf-8"):
+            _write_changed(recipes_file, rtext)
         missing: list[tuple[str, str]] = [
             (key, block)
             for key, block in blocks
@@ -1362,13 +1382,22 @@ def _patch_emakicooking_recipes(plugins_dir: Path, bundle_config_dir: Path) -> s
     for src_file in sorted(src_root.rglob("*.yml")):
         rel = src_file.relative_to(src_root)
         dst = ec_recipes / rel
+        content = src_file.read_text(encoding="utf-8")
         if dst.exists():
-            continue
+            # Upgrade only an exact copy of the old bundled recipe.
+            old = re.sub(
+                r"(?m)^( +)om_model: [0-9]+\n\1structured_presentation:\n"
+                r"\1  base_name_policy: EXPLICIT_TEMPLATE\n\1  base_name_template: [^\n]+\n",
+                "",
+                content,
+            )
+            if content == old or dst.read_text(encoding="utf-8") != old:
+                continue
         dst.parent.mkdir(parents=True, exist_ok=True)
-        _write_changed(dst, src_file.read_text(encoding="utf-8"), backup=False)
+        _write_changed(dst, content, backup=dst.exists())
         added.append(str(rel))
     if added:
-        return f"EmakiCooking: added {len(added)} curated kitchen recipes"
+        return f"EmakiCooking: installed {len(added)} curated kitchen recipes"
     return "EmakiCooking: all curated kitchen recipes already installed"
 
 

@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "pack_version": "2.7.0",
+  "pack_version": "2.8.0",
   "minecraft_version": "1.21.4",
   "fabric_loader": "0.20.1",
   "name": "O-Machine Companion SMP 1.21.4",
-  "release_url": "https://github.com/EricSanchezok/o-machine-embodied/releases/tag/smp-v2.7.0",
-  "changelog_zh": "# O-Machine Companion SMP 1.21.4 — v2.7.0\n\n> 游戏内一键自动更新（点击即退、自动拉起更新器）+ HTTP/1.1 多线程分片加速与国内多源容错\n\n### 新特性 / What's New\n- **第一方游戏内一键更新 Mod（`om-pack-updater 1.0.0`）**：单轨取代第三方 `Modpack Update Checker`，零 Mixin、零新增按键；后续有新版本时在标题页弹窗点击 **「退出并自动更新」**，即可自动校验/刷新更新器、优雅退出 Minecraft 并无缝拉起暗黑更新器全自动完成同步（完成后可直接一键重开启动器），游戏内也可随时输入 `/omupdate` 手动检查。\n- **大文件 HTTP/1.1 多独立连接分块并行下载**：对 `≥ 8 MB` 的大型资源（如 `Reactive Music` 281 MB、`AmbientSounds` 80 MB、`DistantHorizons` 28.6 MB）自动启用 4–6 路独立 `HTTP/1.1` `Range` 分片并行拉取与 `.part.chunks` 分片级断点续传，大幅突破跨境单连接限速。\n- **全自动多源容错 + 零信任国内 OSS 镜像协议**：默认 `auto` 模式自动在 `GitHub Raw → gh-proxy.com → jsDelivr CDN` 之间无感故障转移（彻底移除已失效镜像），并支持在 `latest-index.json` 或设置弹窗中热插拔内容寻址国内对象存储镜像（阿里云 OSS / 腾讯云 COS / R2），任何镜像源均强制校验官方 SHA-512 并自动回退 Modrinth 官方源。\n\n### 如何升级 / How to Upgrade\n1. **已有客户端（v2.0 ~ v2.6）**：运行一次实例目录里的 `Update-Companion-SMP.bat` / `Update-Companion-SMP.command`（`v2.6.0` 玩家已拥有 `Reactive Music`，本次仅需下载约 30 KB 秒级完成，自动移除旧版 `Modpack Update Checker` 并装好游戏内一键更新 Mod）；\n2. **未来版本（v2.8.0+）**：直接打开 Minecraft 标题页，点一下 **「退出并自动更新」** 即可全程免手动完成！",
-  "changelog_en": "# O-Machine Companion SMP 1.21.4 — v2.7.0\n\n> 游戏内一键自动更新（点击即退、自动拉起更新器）+ HTTP/1.1 多线程分片加速与国内多源容错\n\n### 新特性 / What's New\n- **第一方游戏内一键更新 Mod（`om-pack-updater 1.0.0`）**：单轨取代第三方 `Modpack Update Checker`，零 Mixin、零新增按键；后续有新版本时在标题页弹窗点击 **「退出并自动更新」**，即可自动校验/刷新更新器、优雅退出 Minecraft 并无缝拉起暗黑更新器全自动完成同步（完成后可直接一键重开启动器），游戏内也可随时输入 `/omupdate` 手动检查。\n- **大文件 HTTP/1.1 多独立连接分块并行下载**：对 `≥ 8 MB` 的大型资源（如 `Reactive Music` 281 MB、`AmbientSounds` 80 MB、`DistantHorizons` 28.6 MB）自动启用 4–6 路独立 `HTTP/1.1` `Range` 分片并行拉取与 `.part.chunks` 分片级断点续传，大幅突破跨境单连接限速。\n- **全自动多源容错 + 零信任国内 OSS 镜像协议**：默认 `auto` 模式自动在 `GitHub Raw → gh-proxy.com → jsDelivr CDN` 之间无感故障转移（彻底移除已失效镜像），并支持在 `latest-index.json` 或设置弹窗中热插拔内容寻址国内对象存储镜像（阿里云 OSS / 腾讯云 COS / R2），任何镜像源均强制校验官方 SHA-512 并自动回退 Modrinth 官方源。\n\n### 如何升级 / How to Upgrade\n1. **已有客户端（v2.0 ~ v2.6）**：运行一次实例目录里的 `Update-Companion-SMP.bat` / `Update-Companion-SMP.command`（`v2.6.0` 玩家已拥有 `Reactive Music`，本次仅需下载约 30 KB 秒级完成，自动移除旧版 `Modpack Update Checker` 并装好游戏内一键更新 Mod）；\n2. **未来版本（v2.8.0+）**：直接打开 Minecraft 标题页，点一下 **「退出并自动更新」** 即可全程免手动完成！",
+  "release_url": "https://github.com/EricSanchezok/o-machine-embodied/releases/tag/smp-v2.8.0",
+  "changelog_zh": "# Companion SMP v2.8.0 · 厨房与酒馆\n\n- 新制作的扩展菜品按配方显示名称。厨房增加蒸笼、餐盘、汤锅等外观，酒馆增加杯、盏、壶和高脚杯。普通物品继续显示原模型。\n- 长语音按自然停顿分段播放。原有语音设置继续生效。\n- 在标题界面选择「退出并自动更新」，或关闭游戏后运行跨版本更新器。资源包列表会追加 om-tableware.zip。已制作的旧食物和自定义配方保留原样。",
+  "changelog_en": "# Companion SMP v2.8.0 · 厨房与酒馆\n\n- 新制作的扩展菜品按配方显示名称。厨房增加蒸笼、餐盘、汤锅等外观，酒馆增加杯、盏、壶和高脚杯。普通物品继续显示原模型。\n- 长语音按自然停顿分段播放。原有语音设置继续生效。\n- 在标题界面选择「退出并自动更新」，或关闭游戏后运行跨版本更新器。资源包列表会追加 om-tableware.zip。已制作的旧食物和自定义配方保留原样。",
   "asset_mirrors": [],
   "files": [
     {
@@ -687,12 +687,20 @@
     },
     {
       "path": "mods/om-pack-updater-1.0.0+1.21.4.jar",
-      "url": "https://github.com/EricSanchezok/o-machine-embodied/releases/download/smp-v2.7.0/om-pack-updater-1.0.0%2B1.21.4.jar",
+      "url": "https://github.com/EricSanchezok/o-machine-embodied/releases/download/smp-v2.8.0/om-pack-updater-1.0.0%2B1.21.4.jar",
       "algorithm": "sha256",
       "hash": "091284be2d4778da8be5019c0a08972b4e8d07a12e070d79a0ec84b22c757413",
       "size": 39512,
       "category": "MOD",
       "mod_id": "om_pack_updater"
+    },
+    {
+      "path": "resourcepacks/om-tableware.zip",
+      "url": "https://github.com/EricSanchezok/o-machine-embodied/releases/download/smp-v2.8.0/om-tableware.zip",
+      "algorithm": "sha256",
+      "hash": "b3c42e6fcfb90330d743981ac968412c9f6cb7b12d1a11940d16e059fcbac049",
+      "size": 223743,
+      "category": "RP"
     }
   ],
   "managed_configs": [
@@ -734,7 +742,7 @@
     {
       "path": "config/om-pack-updater.json",
       "url": "https://raw.githubusercontent.com/EricSanchezok/o-machine-embodied/main/bodies/minecraft/client-pack/overrides/config/om-pack-updater.json",
-      "sha256": "8bdbdfec1ccdb86b41f2281953abec9f7daab8407af532351f461505ce8836a6",
+      "sha256": "d58f41c4c2af2a54093fd21dd2a8f999915a1138fb2b57d72a0ce08b763691de",
       "size": 35,
       "policy": "always_sync"
     },
@@ -800,15 +808,16 @@
     "file/SPBR-GlowingOre.zip",
     "file/FreshAnimations_v1.11.2_1.20+.zip",
     "file/MTVehicles_Pack_v0.2.3_1.21.4.zip",
-    "file/joshs-more-foods_5.3.4_resource_pack.zip"
+    "file/joshs-more-foods_5.3.4_resource_pack.zip",
+    "file/om-tableware.zip"
   ],
   "retired_mod_ids": [
     "modpack-update-checker"
   ],
   "updater": {
     "filename": "om-client-updater.jar",
-    "url": "https://github.com/EricSanchezok/o-machine-embodied/releases/download/smp-v2.7.0/om-client-updater.jar",
-    "sha256": "adcbf91b0512b992488bdcea19a69b97813e1e13b6f8c36a9d428f22fa2d3d32",
+    "url": "https://github.com/EricSanchezok/o-machine-embodied/releases/download/smp-v2.8.0/om-client-updater.jar",
+    "sha256": "d62c36cb153d4086ee630b8354f5382bfba84a73b53dea1486b923a7ee3d8785",
     "size": 146921
   }
 }

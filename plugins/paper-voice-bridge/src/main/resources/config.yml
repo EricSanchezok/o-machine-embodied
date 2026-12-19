@@ -20,7 +20,7 @@ audio:
   radio_fallback_enabled: true
   # Gain scaling for 2D radio fallback; matched automatically at entity_distance so 3D -> 2D handoff has zero dead zone or volume jump.
   radio_gain: 0.72
-  # Maximum characters spoken per message (truncated at natural punctuation; full text always stays in chat).
+  # Maximum code points per synthesis request. Long messages play in ordered segments.
   max_spoken_chars: 110
   # Max waiting utterances queued per speaker before dropping stale oldest entries.
   max_queue_depth: 2

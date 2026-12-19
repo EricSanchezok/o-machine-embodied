@@ -71,3 +71,7 @@ The updater accelerates large assets (`>= 8 MB`) with 4–6 parallel HTTP/1.1 Ra
 python3 bodies/minecraft/docker/companion-smp/scripts/verify-companion-smp.py
 python3 bodies/minecraft/client-pack/scripts/build-pack.py --output ./dist-client-pack
 ```
+
+## Culinary models
+
+The [tableware generator](scripts/tableware.py) builds `om-tableware.zip` for both the full pack and incremental upgrades. Enable it above the default resource pack for custom dishes and tinted drinks. Each configured number selects an original model. Unmatched numbers and ordinary stacks use the vanilla item model. Another pack overriding the same item definitions can take precedence. To add a design, bind the recipe result to an unused integer, add its shape and materials to the generator and rebuild the release index. Run the [pack verifier](../docker/companion-smp/scripts/verify-companion-smp.py) to check parity.

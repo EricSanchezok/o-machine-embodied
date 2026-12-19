@@ -11,6 +11,10 @@ result:
   outputs:
     - source: "minecraft-melon_slice"
       amount: 9
+      om_model: 48101
+      structured_presentation:
+        base_name_policy: EXPLICIT_TEMPLATE
+        base_name_template: "鲜切西瓜块"
   actions:
     - 'sendmessage text="<green>西瓜切块完成，得到 9 片清甜西瓜！</green>"'
 damage_override:

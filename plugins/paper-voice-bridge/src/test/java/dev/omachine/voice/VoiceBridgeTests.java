@@ -19,24 +19,47 @@ import org.junit.jupiter.api.Test;
 
 class VoiceBridgeTests {
     @Test
-    void speechTextSanitizerStripsUrlsColorsCoordinatesAndTruncatesNaturally() {
-        assertEquals("", SpeechTextSanitizer.sanitize("   §a§§  ...  !!! ", 110));
+    void speechTextSanitizerStripsUrlsColorsCoordinatesAndSegmentsNaturally() {
+        assertEquals("", SpeechTextSanitizer.sanitize("   §a§§  ...  !!! "));
         assertEquals(
             "都交给你啦～我把装备放箱子里了。",
             SpeechTextSanitizer.sanitize(
-                "§d都交给你啦~~~ (-2446, 77, -1936) 我把装备放箱子里了。https://example.com/map",
-                110
+                "§d都交给你啦~~~ (-2446, 77, -1936) 我把装备放箱子里了。https://example.com/map"
             )
         );
         assertEquals(
             "你在哪？我马上过去找你。",
-            SpeechTextSanitizer.sanitize("你在哪？？？（x=120, y=64, z=-88）我马上过去找你。", 110)
+            SpeechTextSanitizer.sanitize("你在哪？？？（x=120, y=64, z=-88）我马上过去找你。")
         );
 
         String longReport = "都交给你啦！四件铁甲全修满耐久了，铁剑四把也都在你背包里。要是觉得乱的话，我可以把两把旧剑和旧盾牌收回仓库工具格，只留满耐久的在你身上，你看怎么安排更顺手？";
-        String spoken = SpeechTextSanitizer.sanitize(longReport, 48);
-        assertTrue(spoken.length() <= 48, "Expected <= 48 chars, got: " + spoken);
-        assertTrue(spoken.endsWith("。") || spoken.endsWith("！"), "Expected natural sentence cut, got: " + spoken);
+        String mixed = longReport + "🪶".repeat(128) + " Now the last words must be audible.";
+        var parts = SpeechTextSanitizer.segments(SpeechTextSanitizer.sanitize(mixed), 48);
+        assertTrue(parts.size() > 3);
+        assertEquals(mixed, String.join("", parts));
+        assertTrue(parts.getFirst().endsWith("。"));
+        for (String part : parts) {
+            assertTrue(part.codePointCount(0, part.length()) <= 48);
+            assertFalse(Character.isLowSurrogate(part.charAt(0)));
+        }
+    }
+
+    @Test
+    void saturatedQueuePreservesFinalAudioBeforeEnd() throws Exception {
+        var frames = new java.util.concurrent.ArrayBlockingQueue<short[]>(1);
+        var cancelled = new AtomicBoolean();
+        frames.add(new short[] {42});
+        Thread producer = Thread.ofPlatform().start(() ->
+            VoiceBridgeService.offerFrame(frames, new short[0], cancelled));
+        try {
+            assertEquals(42, VoiceBridgeService.awaitFrame(frames, cancelled, 500)[0]);
+            assertEquals(0, VoiceBridgeService.awaitFrame(frames, cancelled, 500).length);
+            cancelled.set(true);
+            assertEquals(null, VoiceBridgeService.awaitFrame(frames, cancelled, 25000));
+        } finally {
+            cancelled.set(true);
+            producer.join(1000);
+        }
     }
 
     @Test

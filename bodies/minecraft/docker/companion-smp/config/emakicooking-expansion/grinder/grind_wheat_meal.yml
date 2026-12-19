@@ -10,6 +10,10 @@ result:
   outputs:
     - source: "minecraft-bread"
       amount: 1
+      om_model: 48107
+      structured_presentation:
+        base_name_policy: EXPLICIT_TEMPLATE
+        base_name_template: "石磨全麦面饼"
   actions:
     - 'sendmessage text="<yellow>石磨小麦精研出香喷喷全麦面包！</yellow>"'
 structured_presentation: {}

@@ -1,6 +1,8 @@
 package dev.omachine.voice;
 
 import java.util.regex.Pattern;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Cleans Minecraft chat text into natural spoken prose for TTS while leaving the full text
@@ -32,11 +34,7 @@ public final class SpeechTextSanitizer {
     private SpeechTextSanitizer() {
     }
 
-    /**
-     * Produces concise, natural spoken text capped around {@code maxSpokenChars}, or returns an
-     * empty string if the message contains nothing worth vocalizing.
-     */
-    public static String sanitize(String raw, int maxSpokenChars) {
+    public static String sanitize(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
         }
@@ -58,37 +56,38 @@ public final class SpeechTextSanitizer {
             return "";
         }
 
-        int cap = Math.max(24, maxSpokenChars);
-        if (text.codePointCount(0, text.length()) <= cap) {
-            return text;
-        }
-        return truncateAtNaturalBoundary(text, cap);
+        return text;
     }
 
-    private static String truncateAtNaturalBoundary(String text, int maxCodePoints) {
-        int hardIdx = text.offsetByCodePoints(0, maxCodePoints);
-        int minSearchIdx = text.offsetByCodePoints(0, Math.max(12, maxCodePoints / 2));
+    /** Keep one speaker, recipient and cancellation token across every piece of a message. */
+    static List<String> segments(String text, int maxSpokenChars) {
+        int cap = Math.max(24, maxSpokenChars);
+        List<String> parts = new ArrayList<>();
+        int start = 0;
+        while (start < text.length()) {
+            int end = boundary(text, start, cap);
+            parts.add(text.substring(start, end));
+            start = end;
+        }
+        return parts;
+    }
 
-        // Prefer ending on a full sentence punctuation mark first.
-        for (int i = hardIdx - 1; i >= minSearchIdx; i--) {
-            char c = text.charAt(i);
-            if (SENTENCE_BREAKS.indexOf(c) >= 0) {
-                return text.substring(0, i + 1).trim();
-            }
+    private static int boundary(String text, int start, int cap) {
+        int end = start;
+        int sentence = -1;
+        int clause = -1;
+        int space = -1;
+        for (int i = 0; i < cap && end < text.length(); i++) {
+            int cp = text.codePointAt(end);
+            end += Character.charCount(cp);
+            if (i < cap / 2) continue;
+            if (SENTENCE_BREAKS.indexOf(cp) >= 0 || cp == '.') sentence = end;
+            if (CLAUSE_BREAKS.indexOf(cp) >= 0) clause = end;
+            if (Character.isWhitespace(cp)) space = end;
         }
-        // Fallback to a clause break so we don't stop mid-phrase.
-        for (int i = hardIdx - 1; i >= minSearchIdx; i--) {
-            char c = text.charAt(i);
-            if (CLAUSE_BREAKS.indexOf(c) >= 0) {
-                return text.substring(0, i).trim();
-            }
-        }
-        // Fallback to whitespace for English/mixed text.
-        for (int i = hardIdx - 1; i >= minSearchIdx; i--) {
-            if (Character.isWhitespace(text.charAt(i))) {
-                return text.substring(0, i).trim();
-            }
-        }
-        return text.substring(0, hardIdx).trim();
+        if (end == text.length()) return end;
+        if (sentence > 0) return sentence;
+        if (clause > 0) return clause;
+        return space > 0 ? space : end;
     }
 }

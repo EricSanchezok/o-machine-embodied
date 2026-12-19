@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "pack_version": "2.7.0",
+  "pack_version": "2.8.0",
   "name": "O-Machine Companion SMP 1.21.4",
   "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Reactive Music dynamic BGM (61 context-aware tracks), Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), OpenBoatUtils F1 racing physics + 3D F1/MTVehicles packs, Josh's More Foods pixel kitchen & cookbook textures, first-party in-game one-click auto-updater (om-pack-updater + multi-chunk HTTP/1.1 desktop updater), and a bytecode-verified zero-conflict keymap.",
   "minecraft_version": "1.21.4",

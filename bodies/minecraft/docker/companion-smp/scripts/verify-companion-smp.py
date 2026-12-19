@@ -10,8 +10,10 @@ Zero network calls required. Validates:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import runpy
 import sys
 from pathlib import Path
 
@@ -464,6 +466,14 @@ def verify(repo_root: Path) -> list[str]:
                 "update-feed/latest-index.json must declare an asset_mirrors list"
             )
         idx_hashes = {item["path"]: item["hash"] for item in idx_obj.get("files", [])}
+        art = runpy.run_path(str(client_dir / "scripts/tableware.py"))
+        resource = "resourcepacks/" + art["NAME"]
+        if idx_hashes.get(resource) != hashlib.sha256(art["build"]()).hexdigest():
+            errors.append(f"Recipe models differ from {resource} in the update feed")
+        if "file/" + art["NAME"] not in idx_obj.get(
+            "additive_options_resource_packs", []
+        ):
+            errors.append("Updater does not enable the tableware resource pack")
         idx_mod_ids = {
             item.get("mod_id")
             for item in idx_obj.get("files", [])

@@ -16,6 +16,7 @@
     wood: 0
     age: 0
     color: "3B2314"
+    customModelData: 48201
     difficulty: 2
     alcohol: -15
     lore:
@@ -37,6 +38,7 @@
     wood: 0
     age: 0
     color: "4A2F1D"
+    customModelData: 48202
     difficulty: 2
     alcohol: -10
     lore:
@@ -60,6 +62,7 @@
     wood: 0
     age: 0
     color: "A8431A"
+    customModelData: 48203
     difficulty: 2
     alcohol: 0
     lore:
@@ -82,6 +85,7 @@
     wood: 0
     age: 0
     color: "2D7D8A"
+    customModelData: 48204
     difficulty: 3
     alcohol: 0
     lore:
@@ -106,6 +110,7 @@
     wood: 7
     age: 2
     color: "B22222"
+    customModelData: 48205
     difficulty: 4
     alcohol: 14
     lore:
@@ -127,6 +132,7 @@
     wood: 0
     age: 0
     color: "F7E359"
+    customModelData: 48206
     difficulty: 1
     alcohol: 0
     lore:
@@ -150,6 +156,7 @@
     wood: 0
     age: 0
     color: "6BA353"
+    customModelData: 48207
     difficulty: 2
     alcohol: 0
     lore:
@@ -173,6 +180,7 @@
     wood: 0
     age: 0
     color: "C8A951"
+    customModelData: 48208
     difficulty: 1
     alcohol: -45
     lore:
@@ -196,6 +204,7 @@
     wood: 2
     age: 2
     color: "F2C14E"
+    customModelData: 48209
     difficulty: 3
     alcohol: 12
     lore:
@@ -218,6 +227,7 @@
     wood: 1
     age: 3
     color: "B7D35B"
+    customModelData: 48210
     difficulty: 3
     alcohol: 14
     lore:
@@ -240,6 +250,7 @@
     wood: 11
     age: 3
     color: "4E9F3D"
+    customModelData: 48211
     difficulty: 4
     alcohol: 22
     lore:
@@ -263,6 +274,7 @@
     wood: 6
     age: 5
     color: "C66B27"
+    customModelData: 48212
     difficulty: 5
     alcohol: 20
     lore:
@@ -285,6 +297,7 @@
     wood: 10
     age: 2
     color: "F7A8B8"
+    customModelData: 48213
     difficulty: 3
     alcohol: 11
     lore:
@@ -308,6 +321,7 @@
     wood: 0
     age: 0
     color: "C99A6B"
+    customModelData: 48214
     difficulty: 2
     alcohol: 0
     lore:
@@ -330,6 +344,7 @@
     wood: 0
     age: 0
     color: "F4B68C"
+    customModelData: 48215
     difficulty: 2
     alcohol: 0
     lore:
@@ -353,6 +368,7 @@
     wood: 0
     age: 0
     color: "98FB98"
+    customModelData: 48216
     difficulty: 3
     alcohol: 15
     lore:
@@ -376,6 +392,7 @@
     wood: 2
     age: 1
     color: "E5AA46"
+    customModelData: 48217
     difficulty: 3
     alcohol: 6
     lore:
@@ -398,6 +415,7 @@
     wood: 3
     age: 2
     color: "9E1B32"
+    customModelData: 48218
     difficulty: 2
     alcohol: 13
     lore:
@@ -424,6 +442,7 @@
     wood: 8
     age: 2
     color: "A855F7"
+    customModelData: 48219
     difficulty: 5
     alcohol: 10
     glint: true
@@ -448,6 +467,7 @@
     wood: 0
     age: 0
     color: "32CD32"
+    customModelData: 48220
     difficulty: 2
     alcohol: 0
     lore:
@@ -471,6 +491,7 @@
     wood: 6
     age: 4
     color: "1E102E"
+    customModelData: 48221
     difficulty: 7
     alcohol: 85
     glint: true
@@ -495,6 +516,7 @@
     wood: 8
     age: 2
     color: "1E3A8A"
+    customModelData: 48222
     difficulty: 5
     alcohol: 16
     glint: true
@@ -521,6 +543,7 @@
     wood: 1
     age: 4
     color: "FFD700"
+    customModelData: 48223
     difficulty: 5
     alcohol: 15
     glint: true
@@ -545,6 +568,7 @@
     wood: 0
     age: 0
     color: "7CFC00"
+    customModelData: 48224
     difficulty: 2
     alcohol: 0
     lore:

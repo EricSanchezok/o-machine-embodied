@@ -19,6 +19,10 @@ result:
   success:
     source: "minecraft-rabbit_stew"
     amount: 2
+    om_model: 48111
+    structured_presentation:
+      base_name_policy: EXPLICIT_TEMPLATE
+      base_name_template: "铁锅海鲜鲜汤煲"
     actions:
       - 'sendmessage text="<aqua>鲜掉眉毛的海鲜鲜汤煲出锅（2 碗）！</aqua>"'
   undercooked:

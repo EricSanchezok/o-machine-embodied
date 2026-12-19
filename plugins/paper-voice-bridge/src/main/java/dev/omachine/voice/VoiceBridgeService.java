@@ -178,7 +178,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         if (snap.resolveApiKey().isEmpty() || !isVoicechatReady()) {
             return;
         }
-        String clean = SpeechTextSanitizer.sanitize(rawMessage, snap.maxSpokenChars());
+        String clean = SpeechTextSanitizer.sanitize(rawMessage);
         if (clean.isEmpty()) {
             return;
         }
@@ -208,7 +208,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         if (snap.isMuted(recipient.getUniqueId())) {
             return;
         }
-        String clean = SpeechTextSanitizer.sanitize(rawMessage, snap.maxSpokenChars());
+        String clean = SpeechTextSanitizer.sanitize(rawMessage);
         if (clean.isEmpty()) {
             return;
         }
@@ -384,21 +384,24 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         Future<?> producerFuture = ttsExecutor.submit(() -> {
             Pcm24kTo48kResampler resampler = new Pcm24kTo48kResampler();
             try {
-                ttsClient.streamPcm24k(
-                    snap.endpoint(),
-                    apiKey,
-                    snap.model(),
-                    utterance.voice(),
-                    snap.languageType(),
-                    utterance.speechRate(),
-                    utterance.text(),
-                    playback.cancelled,
-                    chunk -> {
-                        if (!playback.cancelled.get()) {
-                            resampler.feed24kPcmLe(chunk, frame -> offerFrame(frameQueue, frame, playback.cancelled));
+                for (String part : SpeechTextSanitizer.segments(utterance.text(), snap.maxSpokenChars())) {
+                    if (playback.cancelled.get() || shuttingDown.get()) break;
+                    ttsClient.streamPcm24k(
+                        snap.endpoint(),
+                        apiKey,
+                        snap.model(),
+                        utterance.voice(),
+                        snap.languageType(),
+                        utterance.speechRate(),
+                        part,
+                        playback.cancelled,
+                        chunk -> {
+                            if (!playback.cancelled.get()) {
+                                resampler.feed24kPcmLe(chunk, frame -> offerFrame(frameQueue, frame, playback.cancelled));
+                            }
                         }
-                    }
-                );
+                    );
+                }
                 if (!playback.cancelled.get()) {
                     resampler.finish(frame -> offerFrame(frameQueue, frame, playback.cancelled));
                 }
@@ -410,9 +413,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
                     );
                 }
             } finally {
-                while (!frameQueue.offer(END_OF_STREAM)) {
-                    frameQueue.poll();
-                }
+                offerFrame(frameQueue, END_OF_STREAM, playback.cancelled);
             }
         });
 
@@ -427,7 +428,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             }
 
             // Wait for first audio frame, plus tiny 20ms jitter cushion for smooth streaming.
-            short[] firstFrame = frameQueue.poll(15, TimeUnit.SECONDS);
+            short[] firstFrame = awaitFrame(frameQueue, playback.cancelled, snap.requestTimeoutMs());
             if (firstFrame == null || firstFrame.length == 0 || playback.cancelled.get()) {
                 return;
             }
@@ -447,7 +448,7 @@ public final class VoiceBridgeService implements VoicechatPlugin {
             while (frame != null && frame.length > 0 && !playback.cancelled.get() && !shuttingDown.get()) {
                 encodeAndSendFrame(frame, routing, nearEncoder, radioEncoder, radioGain, playback, flushedRadio);
                 nextSendNs = paceNextFrame(nextSendNs);
-                frame = frameQueue.poll(3, TimeUnit.SECONDS);
+                frame = awaitFrame(frameQueue, playback.cancelled, snap.requestTimeoutMs());
             }
 
             // Send 20 ms trailing silence before channel flush so Opus/OpenAL settles cleanly at zero.
@@ -654,7 +655,17 @@ public final class VoiceBridgeService implements VoicechatPlugin {
         return new RoutingSnapshot(nearChannel, radioChannels, eligible);
     }
 
-    private static void offerFrame(BlockingQueue<short[]> queue, short[] frame, AtomicBoolean cancelled) {
+    static short[] awaitFrame(BlockingQueue<short[]> frames, AtomicBoolean cancelled, int timeoutMs)
+        throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (!cancelled.get() && System.nanoTime() < deadline) {
+            short[] frame = frames.poll(100, TimeUnit.MILLISECONDS);
+            if (frame != null) return frame;
+        }
+        return null;
+    }
+
+    static void offerFrame(BlockingQueue<short[]> queue, short[] frame, AtomicBoolean cancelled) {
         while (!cancelled.get()) {
             try {
                 if (queue.offer(frame, 100, TimeUnit.MILLISECONDS)) {

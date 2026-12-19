@@ -10,6 +10,10 @@ result:
   output:
     source: "minecraft-cooked_salmon"
     amount: 1
+    om_model: 48109
+    structured_presentation:
+      base_name_policy: EXPLICIT_TEMPLATE
+      base_name_template: "清蒸三文鱼"
     actions:
       - 'sendmessage text="<aqua>清蒸三文鱼鲜嫩出笼！</aqua>"'
 structured_presentation: {}

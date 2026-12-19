@@ -10,6 +10,10 @@ result:
   outputs:
     - source: "minecraft-blaze_powder"
       amount: 3
+      om_model: 48105
+      structured_presentation:
+        base_name_policy: EXPLICIT_TEMPLATE
+        base_name_template: "石磨烈焰粉"
   actions:
     - 'sendmessage text="<gold>研磨烈焰棒完成（3 份烈焰粉）！</gold>"'
 structured_presentation: {}

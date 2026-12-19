@@ -11,8 +11,16 @@ result:
   outputs:
     - source: "minecraft-pumpkin_seeds"
       amount: 4
+      om_model: 48102
+      structured_presentation:
+        base_name_policy: EXPLICIT_TEMPLATE
+        base_name_template: "现剥南瓜籽"
     - source: "minecraft-pumpkin_pie"
       amount: 1
+      om_model: 48103
+      structured_presentation:
+        base_name_policy: EXPLICIT_TEMPLATE
+        base_name_template: "现切南瓜派"
   actions:
     - 'sendmessage text="<gold>南瓜切配完成，备好南瓜派与南瓜籽！</gold>"'
 damage_override:

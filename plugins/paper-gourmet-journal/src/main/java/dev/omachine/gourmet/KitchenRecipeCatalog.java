@@ -7,6 +7,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,6 +56,23 @@ public final class KitchenRecipeCatalog {
     ) {}
 
     private final List<KitchenRecipe> recipes;
+    private record Dish(String source, String title) {}
+    private final Map<Dish, Integer> models = new HashMap<>();
+
+    Integer modelFor(String material, String title) {
+        return models.get(new Dish("minecraft-" + material, title));
+    }
+
+    private static void indexOutput(Map<?, ?> output, Map<Dish, Integer> index) {
+        if (!(output.get("om_model") instanceof Number model)
+            || !(output.get("source") instanceof String source)) return;
+        Object presentation = output.get("structured_presentation");
+        if (presentation instanceof ConfigurationSection section) presentation = section.getValues(false);
+        if (presentation instanceof Map<?, ?> fields
+            && fields.get("base_name_template") instanceof String name && !name.isBlank()) {
+            index.put(new Dish(source, name), model.intValue());
+        }
+    }
 
     public KitchenRecipeCatalog(List<KitchenRecipe> recipes) {
         this.recipes = List.copyOf(recipes);
@@ -69,6 +87,7 @@ public final class KitchenRecipeCatalog {
             return empty();
         }
         List<KitchenRecipe> loaded = new ArrayList<>();
+        Map<Dish, Integer> models = new HashMap<>();
         for (Station station : Station.values()) {
             File dir = new File(recipesRoot, station.folder());
             if (!dir.isDirectory()) {
@@ -80,17 +99,24 @@ public final class KitchenRecipeCatalog {
             }
             Arrays.sort(files, Comparator.comparing(File::getName));
             for (File file : files) {
-                KitchenRecipe parsed = parseRecipeFile(station, file);
+                YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+                for (String field : List.of("result.output", "result.success")) {
+                    ConfigurationSection section = yaml.getConfigurationSection(field);
+                    if (section != null) indexOutput(section.getValues(false), models);
+                }
+                for (Map<?, ?> output : yaml.getMapList("result.outputs")) indexOutput(output, models);
+                KitchenRecipe parsed = parseRecipeFile(station, file, yaml);
                 if (parsed != null) {
                     loaded.add(parsed);
                 }
             }
         }
-        return new KitchenRecipeCatalog(loaded);
+        KitchenRecipeCatalog catalog = new KitchenRecipeCatalog(loaded);
+        catalog.models.putAll(models);
+        return catalog;
     }
 
-    private static KitchenRecipe parseRecipeFile(Station station, File file) {
-        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+    private static KitchenRecipe parseRecipeFile(Station station, File file, YamlConfiguration yaml) {
         String id = yaml.getString("id", file.getName().replaceAll("\\.ya?ml$", ""));
         String displayName = yaml.getString("display_name", id);
         if (displayName == null || displayName.isBlank()) {

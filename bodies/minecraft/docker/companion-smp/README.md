@@ -102,3 +102,9 @@ Download the matching `OMachine-Companion-SMP-1.21.4-vX.Y.Z.mrpack` from [GitHub
 1. Add your AI companion's username (e.g., `OMachineBot`) to `MC_WHITELIST` in `.env` (not `MC_OPS`).
 2. When calling `join_server` (or saving `~/.omachine-minecraft/profiles.json` with `0600` permissions), provide `<server-ip>`, port `25565`, `auth: "offline"`, and its `server_password` — `@omachine/body-minecraft` handles AuthMe `/register` and `/login` silently with zero password leaks.
 3. Optional flair: give your AI companion a custom skin via `/skin set <skin-name> OMachineBot`, and set `OM_VOICE_API_KEY` in `.env` + `/om-voice set OMachineBot Maia 1.15` for 3D spatial AI speech.
+
+## Companion speech and culinary presentation
+
+The speech bridge uses `audio.max_spoken_chars` as the maximum code points per synthesis request. Natural segments keep the same channel, recipient and stop signal. The speaker queue limits and expiry apply to whole waiting messages. A provider failure, explicit stop or lost listener can still interrupt speech.
+
+The [bundled station recipes](config/emakicooking-expansion) give successful outputs a display name. The gourmet journal binds their optional model numbers to Emaki cooking items by material and title. The [tavern expansion](config/breweryx-expansion-recipes.yml) declares its own model numbers. The installer upgrades matching unmodified station recipes and supplies missing model numbers for matching tavern titles. Existing model settings take precedence. Test extensions with the [companion resource pack](../../client-pack/README.md#culinary-models).

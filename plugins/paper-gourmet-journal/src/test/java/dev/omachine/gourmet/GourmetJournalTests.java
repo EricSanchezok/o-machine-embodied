@@ -13,6 +13,27 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GourmetJournalTests {
+    @Test
+    void modelRequiresBothMaterialAndExactTitle(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var directory = java.nio.file.Files.createDirectory(root.resolve("wok"));
+        java.nio.file.Files.writeString(directory.resolve("recipe.yml"), """
+            id: sample
+            display_name: Fruit
+            result:
+              success:
+                source: minecraft-apple
+                om_model: 42
+                structured_presentation:
+                  base_name_template: Sliced apple
+              invalid:
+                source: minecraft-bowl
+            """);
+        var catalog = KitchenRecipeCatalog.loadFromDir(root.toFile());
+        assertEquals(42, catalog.modelFor("apple", "Sliced apple"));
+        assertNull(catalog.modelFor("apple", "Fruit"));
+        assertNull(catalog.modelFor("bowl", "Sliced apple"));
+    }
+
 
     @Test
     void foodIdentityDistinguishesFourSystemsAndIgnoresPlainPotions() {
