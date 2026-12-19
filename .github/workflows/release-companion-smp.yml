@@ -117,7 +117,6 @@ jobs:
             --fabric-updater-mod "${FABRIC_MOD_JAR}"
           ls -lh dist-release/
       - name: Optional content-addressed sync to domestic OSS / S3 asset mirror
-        if: ${{ secrets.OMACHINE_MIRROR_S3_ENDPOINT != '' && secrets.OMACHINE_MIRROR_S3_BUCKET != '' }}
         env:
           OMACHINE_MIRROR_S3_ENDPOINT: ${{ secrets.OMACHINE_MIRROR_S3_ENDPOINT }}
           OMACHINE_MIRROR_S3_REGION: ${{ secrets.OMACHINE_MIRROR_S3_REGION }}
@@ -127,9 +126,13 @@ jobs:
           OMACHINE_MIRROR_S3_SECRET_KEY: ${{ secrets.OMACHINE_MIRROR_S3_SECRET_KEY }}
           OMACHINE_MIRROR_S3_PATH_STYLE: ${{ secrets.OMACHINE_MIRROR_S3_PATH_STYLE }}
         run: |
-          python3 bodies/minecraft/client-pack/scripts/sync-asset-mirror.py \
-            --index dist-release/latest-index.json \
-            --min-size-mb 5
+          if [ -n "${OMACHINE_MIRROR_S3_ENDPOINT:-}" ] && [ -n "${OMACHINE_MIRROR_S3_BUCKET:-}" ]; then
+            python3 bodies/minecraft/client-pack/scripts/sync-asset-mirror.py \
+              --index dist-release/latest-index.json \
+              --min-size-mb 5
+          else
+            echo "[sync-mirror] Optional S3/OSS mirror secrets not configured; skipping."
+          fi
       - name: Generate Release Notes
         run: |
           cat > /tmp/release-notes.md <<EOF
