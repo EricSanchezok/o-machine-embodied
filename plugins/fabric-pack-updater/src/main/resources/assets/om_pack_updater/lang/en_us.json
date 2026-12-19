@@ -1,0 +1,18 @@
+{
+  "om_pack_updater.title": "O-Machine Companion SMP Update",
+  "om_pack_updater.pill.available": "⬆ Update v%s · One-Click",
+  "om_pack_updater.modal.subtitle": "Installed v%s  →  Latest v%s",
+  "om_pack_updater.modal.diff": "Est. %s file(s) to sync (~%s) · Never overwrites personal data",
+  "om_pack_updater.modal.uptodate": "Your client is up to date on v%s",
+  "om_pack_updater.modal.checking": "Checking latest release via multi-source failover...",
+  "om_pack_updater.modal.error": "Update check failed: %s",
+  "om_pack_updater.modal.handoff": "Preparing updater & gracefully exiting Minecraft...",
+  "om_pack_updater.modal.handoff_error": "Updater handoff failed: %s",
+  "om_pack_updater.btn.update": "Quit & Auto-Update",
+  "om_pack_updater.btn.recheck": "Recheck",
+  "om_pack_updater.btn.later": "Later",
+  "om_pack_updater.btn.close": "Close",
+  "om_pack_updater.btn.skip": "Skip Version",
+  "om_pack_updater.shield": "User Data Protected: Never overwrites options.txt preferences, servers.dat, Xaero maps, DH cache, or Voice API key",
+  "om_pack_updater.cmd.opened": "[O-Machine] Opened client update screen."
+}

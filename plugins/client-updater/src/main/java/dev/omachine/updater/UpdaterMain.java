@@ -1,6 +1,7 @@
 package dev.omachine.updater;
 
 import dev.omachine.updater.core.InstanceLocator;
+import dev.omachine.updater.core.LauncherHelper;
 import dev.omachine.updater.core.PackStateStore;
 import dev.omachine.updater.core.ParallelDownloader;
 import dev.omachine.updater.core.ReconcilePlanner;
@@ -13,14 +14,16 @@ import dev.omachine.updater.ui.UpdaterFrame;
 import java.awt.GraphicsEnvironment;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import javax.swing.SwingUtilities;
 
 /**
  * Entry point for {@code om-client-updater.jar}.
  *
- * <p>Launches the dark-obsidian HiDPI desktop GUI by default, or executes deterministically in
- * headless CLI mode via {@code --cli}.
+ * <p>Launches the dark-obsidian HiDPI desktop GUI by default (supporting seamless {@code --wait-pid}
+ * + {@code --auto-update} handoff from the in-game {@code om-pack-updater} Fabric mod), or executes
+ * deterministically in headless CLI mode via {@code --cli}.
  */
 public final class UpdaterMain {
     public static final String DEFAULT_INDEX_URL =
@@ -32,8 +35,12 @@ public final class UpdaterMain {
         boolean cli = false;
         boolean dryRun = false;
         boolean checkOnly = false;
+        boolean autoUpdate = false;
+        long waitPid = -1L;
+        int maxChunks = 6;
         String indexUrl = DEFAULT_INDEX_URL;
-        String mirror = "";
+        String mirror = ParallelDownloader.AUTO_MIRROR_TOKEN;
+        String assetMirror = "";
         Path instanceDir = null;
         Path renderPreviewDir = null;
         I18n.Lang forceLang = null;
@@ -50,6 +57,17 @@ public final class UpdaterMain {
                     cli = true;
                     checkOnly = true;
                 }
+                case "--auto-update" -> autoUpdate = true;
+                case "--wait-pid" -> {
+                    if (i + 1 < args.length) {
+                        waitPid = parseLongSafe(args[++i], -1L);
+                    }
+                }
+                case "--chunks" -> {
+                    if (i + 1 < args.length) {
+                        maxChunks = (int) Math.max(1, Math.min(8, parseLongSafe(args[++i], 6L)));
+                    }
+                }
                 case "--index-url" -> {
                     if (i + 1 < args.length) {
                         indexUrl = args[++i];
@@ -58,6 +76,11 @@ public final class UpdaterMain {
                 case "--mirror" -> {
                     if (i + 1 < args.length) {
                         mirror = args[++i];
+                    }
+                }
+                case "--asset-mirror" -> {
+                    if (i + 1 < args.length) {
+                        assetMirror = args[++i];
                     }
                 }
                 case "--instance" -> {
@@ -102,17 +125,30 @@ public final class UpdaterMain {
         }
 
         if (cli || GraphicsEnvironment.isHeadless()) {
-            int code = runCli(indexUrl, mirror, instanceDir, checkOnly, dryRun);
+            int code = runCli(indexUrl, mirror, assetMirror, maxChunks, instanceDir, waitPid, checkOnly, dryRun);
             System.exit(code);
             return;
         }
 
         String finalIndexUrl = indexUrl;
         String finalMirror = mirror;
+        String finalAssetMirror = assetMirror;
+        int finalMaxChunks = maxChunks;
         Path finalInstance = instanceDir;
+        long finalWaitPid = waitPid;
+        boolean finalAutoUpdate = autoUpdate;
         I18n.Lang finalLang = forceLang;
         SwingUtilities.invokeLater(() -> {
-            UpdaterFrame frame = new UpdaterFrame(finalIndexUrl, finalMirror, finalInstance, finalLang);
+            UpdaterFrame frame = new UpdaterFrame(
+                    finalIndexUrl,
+                    finalMirror,
+                    finalAssetMirror,
+                    finalMaxChunks,
+                    finalInstance,
+                    finalWaitPid,
+                    finalAutoUpdate,
+                    finalLang
+            );
             frame.setVisible(true);
             frame.startInitialCheck();
         });
@@ -121,7 +157,10 @@ public final class UpdaterMain {
     private static int runCli(
             String indexUrl,
             String mirror,
+            String assetMirror,
+            int maxChunks,
             Path explicitInstance,
+            long waitPid,
             boolean checkOnly,
             boolean dryRun
     ) {
@@ -141,8 +180,18 @@ public final class UpdaterMain {
                 return 2;
             }
 
-            ParallelDownloader downloader = new ParallelDownloader(mirror);
-            System.out.println("[om-client-updater] Fetching index: " + downloader.rewriteUrl(indexUrl));
+            if (waitPid > 0) {
+                System.out.println("[om-client-updater] Waiting for Minecraft process PID " + waitPid + " to exit...");
+                boolean exited = LauncherHelper.waitForPidExit(waitPid, Duration.ofSeconds(30));
+                if (!exited) {
+                    System.err.println("[om-client-updater] Timed out waiting for PID " + waitPid + " to exit.");
+                    return 3;
+                }
+                System.out.println("[om-client-updater] Minecraft process PID " + waitPid + " exited cleanly.");
+            }
+
+            ParallelDownloader downloader = new ParallelDownloader(mirror, assetMirror, maxChunks);
+            System.out.println("[om-client-updater] Fetching index: " + indexUrl);
             String raw = indexUrl.startsWith("file://")
                     ? Files.readString(Path.of(java.net.URI.create(indexUrl)))
                     : downloader.fetchText(indexUrl);
@@ -207,19 +256,31 @@ public final class UpdaterMain {
         }
     }
 
+    private static long parseLongSafe(String raw, long fallback) {
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
     private static void printHelp() {
         System.out.println("""
                 O-Machine Companion SMP Client Updater
                 Usage: java -jar om-client-updater.jar [options]
 
                 Options:
-                  --instance <dir>     Target Minecraft instance directory (auto-detected if omitted)
-                  --index-url <url>    Override latest-index.json URL
-                  --mirror <prefix>    Optional GitHub mirror prefix (e.g. https://ghfast.top/)
-                  --cli                Run in headless terminal mode
-                  --check-only         Print diff and exit 10 if update available, 0 if up to date
-                  --dry-run            Print planned operations without writing files
-                  --lang <zh|en>       Override GUI display language
+                  --instance <dir>       Target Minecraft instance directory (auto-detected if omitted)
+                  --index-url <url>      Override latest-index.json URL
+                  --mirror <mode|url>    'auto' (default failover), '' (direct), or GitHub proxy prefix
+                  --asset-mirror <url>   Optional content-addressed domestic OSS/COS/R2 mirror base URL
+                  --chunks <1..8>        Parallel HTTP/1.1 range chunks for files >= 8 MB (default 6)
+                  --wait-pid <pid>       Wait for an exiting Minecraft process PID before updating
+                  --auto-update          Automatically start updating after index check (GUI mode)
+                  --cli                  Run in headless terminal mode
+                  --check-only           Print diff and exit 10 if update available, 0 if up to date
+                  --dry-run              Print planned operations without writing files
+                  --lang <zh|en>         Override GUI display language
                 """);
     }
 }

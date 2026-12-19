@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${version}",
+  "name": "O-Machine Pack Updater",
+  "description": "Zero-keybind, zero-mixin in-game one-click update trigger for O-Machine Companion SMP. Checks latest-index.json via multi-source failover and hands off seamlessly to om-client-updater.jar.",
+  "authors": [
+    "O-Machine Team"
+  ],
+  "contact": {
+    "homepage": "https://github.com/EricSanchezok/o-machine-embodied",
+    "sources": "https://github.com/EricSanchezok/o-machine-embodied"
+  },
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.omachine.packupdater.fabric.PackUpdaterClientMod"
+    ],
+    "modmenu": [
+      "dev.omachine.packupdater.fabric.ModMenuIntegration"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=1.21.3 <=1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

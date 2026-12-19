@@ -404,16 +404,18 @@ def verify(repo_root: Path) -> list[str]:
                         f"public hygiene violation ({label}) in {p.relative_to(repo_root)}"
                     )
 
-    # 6. Dynamic Daily BGM (Reactive Music) & One-Click Cross-Version Client Updater parity
+    # 6. Dynamic Daily BGM (Reactive Music) & First-Party In-Game + Desktop Updater parity
     pack_ver = str(client.get("pack_version", ""))
-    for req_client_prefix in (
-        "mods/reactivemusic-",
-        "mods/modpack-update-checker-",
-    ):
-        if not any(p.startswith(req_client_prefix) for p in client_paths):
-            errors.append(
-                f"client missing required v2.6+ mod matching '{req_client_prefix}'"
-            )
+    if not any(p.startswith("mods/reactivemusic-") for p in client_paths):
+        errors.append("client missing required mod matching 'mods/reactivemusic-'")
+    if any(p.startswith("mods/modpack-update-checker-") for p in client_paths):
+        errors.append(
+            "obsolete third-party modpack-update-checker must be replaced by first-party om-pack-updater"
+        )
+    if "modpack-update-checker" not in client.get("retired_mod_ids", []):
+        errors.append(
+            "client.manifest.json retired_mod_ids must include 'modpack-update-checker' for automatic legacy cleanup"
+        )
 
     rm_cfg_path = client_dir / "overrides/config/ReactiveMusic.json5"
     if not rm_cfg_path.exists():
@@ -428,40 +430,22 @@ def verify(repo_root: Path) -> list[str]:
             if req not in rm_txt:
                 errors.append(f"ReactiveMusic.json5 missing '{req}'")
 
-    mpuc_cfg_path = client_dir / "overrides/config/modpack-update-checker/config.json"
-    if not mpuc_cfg_path.exists():
-        errors.append(f"missing {mpuc_cfg_path}")
+    om_upd_cfg_path = client_dir / "overrides/config/om-pack-updater.json"
+    if not om_upd_cfg_path.exists():
+        errors.append(f"missing {om_upd_cfg_path}")
     else:
-        mpuc_cfg = json.loads(mpuc_cfg_path.read_text(encoding="utf-8"))
-        if mpuc_cfg.get("schemaVersion") != 9:
-            errors.append("modpack-update-checker/config.json schemaVersion must be 9")
-        if mpuc_cfg.get("currentVersion") != pack_ver:
+        om_upd_cfg = json.loads(om_upd_cfg_path.read_text(encoding="utf-8"))
+        if om_upd_cfg.get("installed_version") != pack_ver:
             errors.append(
-                f"modpack-update-checker currentVersion ({mpuc_cfg.get('currentVersion')}) != pack_version ({pack_ver})"
+                f"om-pack-updater.json installed_version ({om_upd_cfg.get('installed_version')}) != pack_version ({pack_ver})"
             )
-        adv = mpuc_cfg.get("advanced", {})
-        if adv.get("updateCheckerType") != 2:
-            errors.append("modpack-update-checker updateCheckerType must be 2")
-        if adv.get("markdownRenderer") != "builtin:mpuc_lavendermd":
-            errors.append(
-                "modpack-update-checker markdownRenderer must be builtin:mpuc_lavendermd"
-            )
-    if not (
-        client_dir / "overrides/config/modpack-update-checker/modpack-info.txt"
-    ).exists():
+    if (client_dir / "overrides/config/modpack-update-checker").exists():
         errors.append(
-            "missing overrides/config/modpack-update-checker/modpack-info.txt"
+            "obsolete overrides/config/modpack-update-checker directory must be removed"
         )
+    if (client_dir / "update-feed/meta.json").exists():
+        errors.append("obsolete update-feed/meta.json must be removed")
 
-    meta_path = client_dir / "update-feed/meta.json"
-    if not meta_path.exists():
-        errors.append(f"missing {meta_path}")
-    else:
-        meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta_obj.get("latestVersion") != pack_ver:
-            errors.append(
-                f"update-feed/meta.json latestVersion ({meta_obj.get('latestVersion')}) != pack_version ({pack_ver})"
-            )
     changelog_path = client_dir / f"update-feed/versions/{pack_ver}/changelog.txt"
     if not changelog_path.exists():
         errors.append(f"missing {changelog_path}")
@@ -475,7 +459,20 @@ def verify(repo_root: Path) -> list[str]:
             errors.append(
                 f"update-feed/latest-index.json pack_version ({idx_obj.get('pack_version')}) != pack_version ({pack_ver})"
             )
+        if not isinstance(idx_obj.get("asset_mirrors"), list):
+            errors.append(
+                "update-feed/latest-index.json must declare an asset_mirrors list"
+            )
         idx_hashes = {item["path"]: item["hash"] for item in idx_obj.get("files", [])}
+        idx_mod_ids = {
+            item.get("mod_id")
+            for item in idx_obj.get("files", [])
+            if item.get("mod_id")
+        }
+        if "om_pack_updater" not in idx_mod_ids:
+            errors.append(
+                "update-feed/latest-index.json missing first-party in-game mod 'om_pack_updater'"
+            )
         for item in client.get("modrinth_files", []):
             if idx_hashes.get(item["path"]) != item["hashes"]["sha512"]:
                 errors.append(
@@ -490,11 +487,21 @@ def verify(repo_root: Path) -> list[str]:
 
     for req_updater in (
         repo_root / "plugins/client-updater/build.gradle.kts",
+        repo_root / "plugins/fabric-pack-updater/build.gradle.kts",
         client_dir / "updater/Update-Companion-SMP.bat",
         client_dir / "updater/Update-Companion-SMP.command",
+        client_dir / "scripts/sync-asset-mirror.py",
     ):
         if not req_updater.exists():
             errors.append(f"missing required client updater file {req_updater}")
+    fabric_mod_src = repo_root / "plugins/fabric-pack-updater/src/main/java"
+    if fabric_mod_src.is_dir():
+        for jfile in fabric_mod_src.rglob("*.java"):
+            jtxt = jfile.read_text(encoding="utf-8", errors="ignore")
+            if "KeyBindingHelper" in jtxt or "new KeyMapping" in jtxt:
+                errors.append(
+                    f"om-pack-updater must remain zero-keybind (found keybinding in {jfile.name})"
+                )
 
     # 7. Auto-updater suppression check on client overrides
     dh_toml = (client_dir / "overrides/config/DistantHorizons.toml").read_text(

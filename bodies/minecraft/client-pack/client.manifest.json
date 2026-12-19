@@ -1,11 +1,13 @@
 {
   "schema_version": 1,
-  "pack_version": "2.6.0",
+  "pack_version": "2.7.0",
   "name": "O-Machine Companion SMP 1.21.4",
-  "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Reactive Music dynamic BGM (61 context-aware tracks), Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), OpenBoatUtils F1 racing physics + 3D F1/MTVehicles packs, Josh's More Foods pixel kitchen & cookbook textures, one-click cross-version client updater + in-game update notifications, and a bytecode-verified zero-conflict keymap.",
+  "summary": "Official Fabric 1.21.4 client pack for O-Machine Companion SMP: Distant Horizons LODs, LabPBR shaders, Sound Physics 3D cave reverb, Reactive Music dynamic BGM (61 context-aware tracks), Simple Voice Chat 2.6, MC Voice Input (hold V to speak), Emotecraft 3D emotes (G), OpenBoatUtils F1 racing physics + 3D F1/MTVehicles packs, Josh's More Foods pixel kitchen & cookbook textures, first-party in-game one-click auto-updater (om-pack-updater + multi-chunk HTTP/1.1 desktop updater), and a bytecode-verified zero-conflict keymap.",
   "minecraft_version": "1.21.4",
   "fabric_loader": "0.20.1",
-  "retired_mod_ids": [],
+  "retired_mod_ids": [
+    "modpack-update-checker"
+  ],
   "protocol_pins": {
     "distant_horizons_protocol": 15,
     "distant_horizons_prefix": "mods/DistantHorizons-3.2.",
@@ -1239,21 +1241,6 @@
         "https://cdn.modrinth.com/data/Bqnfeesx/versions/iJxLUW6F/reactivemusic-1.0.3%2B1.21.4.jar"
       ],
       "fileSize": 294701688
-    },
-    {
-      "path": "mods/modpack-update-checker-1.21.4-fabric-0.15.6.jar",
-      "hashes": {
-        "sha1": "b4a0e0fe0a52bd5a81d713dc034c80102a3c4e23",
-        "sha512": "b154acc894914aa73f9851311c566a2370afbc4ab2d681ca8ba75656d40398aa2d39d37319fb54ce47764453cc3c8908aced914462e350cb3cd592653ea21d3a"
-      },
-      "env": {
-        "client": "required",
-        "server": "unsupported"
-      },
-      "downloads": [
-        "https://cdn.modrinth.com/data/rR4tY6Cw/versions/ZJoAQ2OR/modpack-update-checker-1.21.4-fabric-0.15.6.jar"
-      ],
-      "fileSize": 405402
     }
   ]
 }

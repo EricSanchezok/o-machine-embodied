@@ -1,0 +1,12 @@
+# O-Machine Companion SMP 1.21.4 — v2.7.0
+
+> 游戏内一键自动更新（点击即退、自动拉起更新器）+ HTTP/1.1 多线程分片加速与国内多源容错
+
+### 新特性 / What's New
+- **第一方游戏内一键更新 Mod（`om-pack-updater 1.0.0`）**：单轨取代第三方 `Modpack Update Checker`，零 Mixin、零新增按键；后续有新版本时在标题页弹窗点击 **「退出并自动更新」**，即可自动校验/刷新更新器、优雅退出 Minecraft 并无缝拉起暗黑更新器全自动完成同步（完成后可直接一键重开启动器），游戏内也可随时输入 `/omupdate` 手动检查。
+- **大文件 HTTP/1.1 多独立连接分块并行下载**：对 `≥ 8 MB` 的大型资源（如 `Reactive Music` 281 MB、`AmbientSounds` 80 MB、`DistantHorizons` 28.6 MB）自动启用 4–6 路独立 `HTTP/1.1` `Range` 分片并行拉取与 `.part.chunks` 分片级断点续传，大幅突破跨境单连接限速。
+- **全自动多源容错 + 零信任国内 OSS 镜像协议**：默认 `auto` 模式自动在 `GitHub Raw → gh-proxy.com → jsDelivr CDN` 之间无感故障转移（彻底移除已失效镜像），并支持在 `latest-index.json` 或设置弹窗中热插拔内容寻址国内对象存储镜像（阿里云 OSS / 腾讯云 COS / R2），任何镜像源均强制校验官方 SHA-512 并自动回退 Modrinth 官方源。
+
+### 如何升级 / How to Upgrade
+1. **已有客户端（v2.0 ~ v2.6）**：运行一次实例目录里的 `Update-Companion-SMP.bat` / `Update-Companion-SMP.command`（`v2.6.0` 玩家已拥有 `Reactive Music`，本次仅需下载约 30 KB 秒级完成，自动移除旧版 `Modpack Update Checker` 并装好游戏内一键更新 Mod）；
+2. **未来版本（v2.8.0+）**：直接打开 Minecraft 标题页，点一下 **「退出并自动更新」** 即可全程免手动完成！

@@ -85,6 +85,18 @@ public final class PackStateStore {
         if (state.installedVersion() != null && !state.installedVersion().isBlank()) {
             return state.installedVersion();
         }
+        Path omUpdaterConfig = instanceDir.resolve("config").resolve("om-pack-updater.json");
+        if (Files.isRegularFile(omUpdaterConfig)) {
+            try {
+                Map<String, Object> cfg = MinimalJson.parseObject(Files.readString(omUpdaterConfig, StandardCharsets.UTF_8));
+                String cur = MinimalJson.asString(cfg.get("installed_version"), "").trim();
+                if (!cur.isEmpty()) {
+                    return cur;
+                }
+            } catch (Exception ignored) {
+                // Fall through to legacy configs & fingerprints.
+            }
+        }
         Path mpucConfig = instanceDir.resolve("config").resolve("modpack-update-checker").resolve("config.json");
         if (Files.isRegularFile(mpucConfig)) {
             try {

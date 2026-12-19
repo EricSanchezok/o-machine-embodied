@@ -100,14 +100,36 @@ jobs:
       - name: Build & test om-client-updater.jar
         working-directory: plugins/client-updater
         run: gradle --no-daemon clean test jar
+      - name: Build & test first-party Fabric in-game updater mod (om-pack-updater)
+        working-directory: plugins/fabric-pack-updater
+        run: gradle --no-daemon clean test build
       - name: Build verified client .mrpack, universal 1-click updater bundle & release index
+        env:
+          OMACHINE_ASSET_MIRROR_BASE_URL: ${{ secrets.OMACHINE_ASSET_MIRROR_BASE_URL }}
+          OMACHINE_ASSET_MIRROR_NAME: ${{ secrets.OMACHINE_ASSET_MIRROR_NAME }}
         run: |
           mkdir -p dist-release
+          FABRIC_MOD_JAR="$(ls plugins/fabric-pack-updater/build/libs/om-pack-updater-*.jar | grep -vE '(-sources|-dev)\.jar$' | head -n 1)"
           python3 bodies/minecraft/client-pack/scripts/build-pack.py \
             --output dist-release \
             --version "${{ needs.verify.outputs.pack_version }}" \
-            --updater-jar plugins/client-updater/build/libs/om-client-updater.jar
+            --updater-jar plugins/client-updater/build/libs/om-client-updater.jar \
+            --fabric-updater-mod "${FABRIC_MOD_JAR}"
           ls -lh dist-release/
+      - name: Optional content-addressed sync to domestic OSS / S3 asset mirror
+        if: ${{ secrets.OMACHINE_MIRROR_S3_ENDPOINT != '' && secrets.OMACHINE_MIRROR_S3_BUCKET != '' }}
+        env:
+          OMACHINE_MIRROR_S3_ENDPOINT: ${{ secrets.OMACHINE_MIRROR_S3_ENDPOINT }}
+          OMACHINE_MIRROR_S3_REGION: ${{ secrets.OMACHINE_MIRROR_S3_REGION }}
+          OMACHINE_MIRROR_S3_BUCKET: ${{ secrets.OMACHINE_MIRROR_S3_BUCKET }}
+          OMACHINE_MIRROR_S3_PREFIX: ${{ secrets.OMACHINE_MIRROR_S3_PREFIX }}
+          OMACHINE_MIRROR_S3_ACCESS_KEY: ${{ secrets.OMACHINE_MIRROR_S3_ACCESS_KEY }}
+          OMACHINE_MIRROR_S3_SECRET_KEY: ${{ secrets.OMACHINE_MIRROR_S3_SECRET_KEY }}
+          OMACHINE_MIRROR_S3_PATH_STYLE: ${{ secrets.OMACHINE_MIRROR_S3_PATH_STYLE }}
+        run: |
+          python3 bodies/minecraft/client-pack/scripts/sync-asset-mirror.py \
+            --index dist-release/latest-index.json \
+            --min-size-mb 5
       - name: Generate Release Notes
         run: |
           cat > /tmp/release-notes.md <<EOF
@@ -125,19 +147,19 @@ jobs:
           - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 24 datapacks + 42 Paper plugins (including Geyser/Floodgate mobile Bedrock cross-play, F1 racing & 3D vehicles suite, `StackMob` livestock-only farm optimization, and the full Culinary & Tavern suite) into \`/data/.omachine-cache\` on first boot.
           - Full quickstart: [\`bodies/minecraft/docker/companion-smp/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/docker/companion-smp/README.md)
 
-          ## 2. One-Click Cross-Version Client Updater (Upgrading from ANY Old Version!)
+          ## 2. In-Game One-Click Auto-Update & Universal Cross-Version Updater
 
-          Already have an older Companion SMP instance (**v2.0 – v2.5+** on Prism Launcher, Modrinth App, HMCL, or PCL2)?
-          1. Download **`OMachine-Companion-SMP-Updater.zip`** (~70 KB) below and extract it anywhere (or inside your instance folder);
-          2. Close Minecraft, then double-click **`Update-Companion-SMP.bat`** (Windows) or **`Update-Companion-SMP.command`** (macOS);
-          3. Click **Update Now / 立即一键更新** — jumps straight from ANY older version to **v${{ needs.verify.outputs.pack_version }}** with 4-thread parallel Range-resumable downloads, SHA-512 verification, automatic duplicate-mod cleanup, and **zero loss** of your \`options.txt\` preferences, \`servers.dat\`, Xaero maps, Distant Horizons cache, Voice API key, or personal mods!
+          - **In-Game One-Click Update (\`om-pack-updater\`)**: On **v2.7.0+**, whenever a new version ships, click **Quit & Auto-Update / 退出并自动更新** right on the Minecraft Title Screen (or run \`/omupdate\`) — Minecraft gracefully exits, launches the dark-obsidian updater with \`--wait-pid --auto-update\`, accelerates large files with **4–6 parallel HTTP/1.1 Range streams**, verifies SHA-512, and offers one-click launcher relaunch!
+          - **Upgrading from ANY older version (v2.0 – v2.6)**:
+            1. Download **`OMachine-Companion-SMP-Updater.zip`** (~130 KB) below and extract it anywhere (or run existing \`Update-Companion-SMP.bat\` / \`.command\` inside your instance folder);
+            2. Close Minecraft, run the updater, and click **Update Now / 立即一键更新** — automatic multi-source failover (\`GitHub Raw → gh-proxy → jsDelivr\`), HTTP/1.1 multi-chunk acceleration, automatic cleanup of obsolete mods (\`modpack-update-checker\`), and **zero loss** of your \`options.txt\` preferences, \`servers.dat\`, Xaero maps, Distant Horizons cache, Voice API key, or personal mods!
 
           ## 3. Fresh Client Modpack (\`.mrpack\`)
 
-          New install? Download \`OMachine-Companion-SMP-${{ needs.verify.outputs.mc_version }}-v${{ needs.verify.outputs.pack_version }}.mrpack\` below and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2** (comes pre-bundled with \`om-client-updater.jar\` + 1-click OS launchers inside the instance folder!).
+          New install? Download \`OMachine-Companion-SMP-${{ needs.verify.outputs.mc_version }}-v${{ needs.verify.outputs.pack_version }}.mrpack\` below and drag it into **Prism Launcher**, **Modrinth App**, **HMCL**, or **PCL2** (pre-bundled with \`om-pack-updater\` in-game mod + \`om-client-updater.jar\` + 1-click OS launchers!).
 
           - **Dynamic Daily BGM (\`Reactive Music 1.0.3\`)**: 61 curated dynamic fantasy/celtic/home/cave/rain/sunset/boss tracks with smooth 12.5s pacing and Master Volume protection so Emily's 3D voice stays crystal clear.
-          - **In-Game Update Notifications (\`Modpack Update Checker 0.15.6\`)**: Styled Lavender Markdown release notes and gentle Title Screen update badge whenever a new pack version releases.
+          - **Zero-Trust Domestic Asset Mirror Support**: Supports optional content-addressed OSS/COS/R2 mirrors (\`<base>/sha512/<hash>\`) with automatic fallback to official Modrinth CDN.
           - **Zero keybind conflicts** (bytecode-verified across Vanilla + all mods):
             - **\`V\`** *(hold)*: Push-to-talk directly into chat (\`MC Voice Input\`) · **\`F8\`**: Voice Input config (API key / ASR model)
             - **\`F7\`**: Simple Voice Chat menu & volume mixer (Emily / CDisc / players)

@@ -1,0 +1,18 @@
+{
+  "om_pack_updater.title": "O-Machine Companion SMP 更新",
+  "om_pack_updater.pill.available": "⬆ 发现新版本 v%s · 一键更新",
+  "om_pack_updater.modal.subtitle": "当前 v%s  →  最新 v%s",
+  "om_pack_updater.modal.diff": "预计增量下载 %s 个文件（约 %s）· 绝不覆盖个人设置与存档",
+  "om_pack_updater.modal.uptodate": "当前客户端已是最新版本 v%s（所有托管文件已对齐）",
+  "om_pack_updater.modal.checking": "正在通过多源故障转移检查最新版本...",
+  "om_pack_updater.modal.error": "检查失败：%s",
+  "om_pack_updater.modal.handoff": "正在校验更新器并安全退出游戏...",
+  "om_pack_updater.modal.handoff_error": "拉起更新器失败：%s",
+  "om_pack_updater.btn.update": "退出并自动更新",
+  "om_pack_updater.btn.recheck": "重新检查",
+  "om_pack_updater.btn.later": "稍后再说",
+  "om_pack_updater.btn.close": "关闭",
+  "om_pack_updater.btn.skip": "忽略此版本",
+  "om_pack_updater.shield": "用户数据安全锁：绝不覆盖 options.txt 个人设置、服务器列表、Xaero 地图、DH 缓存与语音 API Key",
+  "om_pack_updater.cmd.opened": "[O-Machine] 已打开客户端更新界面。"
+}

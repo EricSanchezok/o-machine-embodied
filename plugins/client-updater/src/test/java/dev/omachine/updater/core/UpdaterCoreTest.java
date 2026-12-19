@@ -1,5 +1,6 @@
 package dev.omachine.updater.core;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,10 +13,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
@@ -183,6 +187,7 @@ final class UpdaterCoreTest {
                     "中文更新日志",
                     "English Changelog",
                     null,
+                    List.of(),
                     List.of(
                             new ReleaseIndex.ManagedFile("mods/voicechat-fabric-1.21.4-2.6.22.jar", baseUrl + "/voicechat-2.6.22.jar", "sha512", newVoiceSha512, Files.size(newVoiceJar), "MOD", "voicechat"),
                             new ReleaseIndex.ManagedFile("mods/reactivemusic-1.0.3+1.21.4.jar", baseUrl + "/reactivemusic.jar", "sha512", reactiveSha512, Files.size(reactiveJar), "BGM", "reactivemusic")
@@ -304,6 +309,184 @@ final class UpdaterCoreTest {
         assertTrue(ReconcilePlanner.isProtectedUserPath("../escape.jar"));
         assertFalse(ReconcilePlanner.isProtectedUserPath("mods/reactivemusic-1.0.3+1.21.4.jar"));
         assertThrows(IllegalArgumentException.class, () -> ReconcilePlanner.safeResolve(temp, "../../etc/passwd"));
+    }
+
+    @Test
+    void chunkedHttp11ParallelDownloadAndCrashResumeVerifySha512(@TempDir Path temp) throws Exception {
+        // 8.5 MiB deterministic payload so chunked HTTP/1.1 triggers with 4 parallel sockets!
+        byte[] payload = new byte[8 * 1024 * 1024 + 512 * 1024];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) ((i * 31 + 17) & 0xFF);
+        }
+        Path ref = temp.resolve("ref.bin");
+        Files.write(ref, payload);
+        String expectedSha512 = HashUtil.digestHex(ref, "sha512");
+
+        List<String> observedRanges = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        server.createContext("/big.jar", ex -> {
+            ex.getResponseHeaders().add("Accept-Ranges", "bytes");
+            if ("HEAD".equalsIgnoreCase(ex.getRequestMethod())) {
+                ex.getResponseHeaders().add("Content-Length", String.valueOf(payload.length));
+                ex.sendResponseHeaders(200, -1);
+                ex.close();
+                return;
+            }
+            String range = ex.getRequestHeaders().getFirst("Range");
+            if (range != null && range.startsWith("bytes=")) {
+                observedRanges.add(range);
+                String[] parts = range.substring("bytes=".length()).split("-");
+                int start = Integer.parseInt(parts[0]);
+                int end = parts.length > 1 && !parts[1].isEmpty() ? Integer.parseInt(parts[1]) : payload.length - 1;
+                int len = end - start + 1;
+                ex.getResponseHeaders().add("Content-Range", "bytes " + start + "-" + end + "/" + payload.length);
+                ex.sendResponseHeaders(206, len);
+                try (OutputStream os = ex.getResponseBody()) {
+                    os.write(payload, start, len);
+                }
+            } else {
+                ex.sendResponseHeaders(200, payload.length);
+                try (OutputStream os = ex.getResponseBody()) {
+                    os.write(payload);
+                }
+            }
+            ex.close();
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + port + "/big.jar";
+            ParallelDownloader dl = new ParallelDownloader("", "", 4, 8L * 1024L * 1024L);
+
+            // 1. Fresh 4-chunk parallel download
+            Path out1 = temp.resolve("out1.jar");
+            dl.downloadVerifiedWithFallback(List.of(url), out1, "sha512", expectedSha512, payload.length, null);
+            assertEquals(4, observedRanges.size(), "Expected 4 parallel HTTP/1.1 range chunks");
+            assertArrayEquals(payload, Files.readAllBytes(out1));
+            assertFalse(Files.exists(temp.resolve("out1.jar.part.chunks")));
+
+            // 2. Crash-safe resume: pre-populate chunks 0 and 1 in .part + .part.chunks
+            observedRanges.clear();
+            Path out2 = temp.resolve("out2.jar");
+            Path part2 = temp.resolve("out2.jar.part");
+            Path state2 = temp.resolve("out2.jar.part.chunks");
+            long slice = payload.length / 4;
+            byte[] partial = new byte[payload.length];
+            System.arraycopy(payload, 0, partial, 0, (int) (slice * 2));
+            Files.write(part2, partial);
+            Files.writeString(state2, payload.length + "\n" + expectedSha512 + "\n" + slice + "," + slice + ",0,0\n");
+
+            dl.downloadVerifiedWithFallback(List.of(url), out2, "sha512", expectedSha512, payload.length, null);
+            assertEquals(2, observedRanges.size(), "Only unfinished chunks 2 and 3 should be requested on resume");
+            assertArrayEquals(payload, Files.readAllBytes(out2));
+            assertFalse(Files.exists(state2));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void zeroTrustAssetMirrorFallsBackOn404AndCorruptPayload(@TempDir Path temp) throws Exception {
+        byte[] good = "OFFICIAL_VERIFIED_MOD_BYTES".getBytes(StandardCharsets.UTF_8);
+        Path ref = temp.resolve("good.jar");
+        Files.write(ref, good);
+        String sha512 = HashUtil.digestHex(ref, "sha512");
+
+        AtomicInteger badHits = new AtomicInteger();
+        AtomicInteger officialHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        server.createContext("/oss-404/", ex -> {
+            ex.sendResponseHeaders(404, -1);
+            ex.close();
+        });
+        server.createContext("/oss-corrupt/", ex -> {
+            badHits.incrementAndGet();
+            byte[] junk = "TAMPERED_BYTES".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, junk.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(junk);
+            }
+            ex.close();
+        });
+        server.createContext("/official/mod.jar", ex -> {
+            officialHits.incrementAndGet();
+            ex.sendResponseHeaders(200, good.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(good);
+            }
+            ex.close();
+        });
+        server.start();
+        try {
+            ParallelDownloader dl = new ParallelDownloader("auto", "http://127.0.0.1:" + port + "/oss-404", 4);
+            List<ReleaseIndex.AssetMirror> indexMirrors = List.of(
+                    new ReleaseIndex.AssetMirror("CorruptMirror", "http://127.0.0.1:" + port + "/oss-corrupt", "sha512")
+            );
+            List<String> candidates = dl.buildAssetCandidates(
+                    "http://127.0.0.1:" + port + "/official/mod.jar",
+                    "sha512",
+                    sha512,
+                    indexMirrors
+            );
+            assertEquals(3, candidates.size());
+            assertTrue(candidates.get(0).endsWith("/oss-404/sha512/" + sha512));
+            assertTrue(candidates.get(1).endsWith("/oss-corrupt/sha512/" + sha512));
+
+            Path out = temp.resolve("installed.jar");
+            String winner = dl.downloadVerifiedWithFallback(candidates, out, "sha512", sha512, good.length, null);
+            assertTrue(winner.endsWith("/official/mod.jar"));
+            assertTrue(badHits.get() >= 1);
+            assertEquals(1, officialHits.get());
+            assertArrayEquals(good, Files.readAllBytes(out));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void autoFailoverFetchesMetadataFromHealthyFallback() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        server.createContext("/down", ex -> {
+            ex.sendResponseHeaders(502, -1);
+            ex.close();
+        });
+        server.createContext("/healthy", ex -> {
+            byte[] ok = "{\"pack_version\":\"2.7.0\"}".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, ok.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(ok);
+            }
+            ex.close();
+        });
+        server.start();
+        try {
+            ParallelDownloader dl = new ParallelDownloader("auto");
+            String body = dl.fetchTextWithFailover(List.of(
+                    "http://127.0.0.1:" + port + "/down",
+                    "http://127.0.0.1:" + port + "/healthy"
+            ));
+            assertTrue(body.contains("2.7.0"));
+            assertEquals(
+                    "https://cdn.jsdelivr.net/gh/EricSanchezok/o-machine-embodied@main/bodies/minecraft/client-pack/update-feed/latest-index.json",
+                    ParallelDownloader.toJsDelivrUrl("https://raw.githubusercontent.com/EricSanchezok/o-machine-embodied/main/bodies/minecraft/client-pack/update-feed/latest-index.json")
+            );
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void waitForPidExitReturnsOnceChildProcessTerminates() throws Exception {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Process proc = new ProcessBuilder(javaBin, "-version")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        boolean exited = LauncherHelper.waitForPidExit(proc.pid(), Duration.ofSeconds(10));
+        assertTrue(exited);
+        assertFalse(proc.isAlive());
     }
 
     private static void writeFakeFabricModJar(Path jarPath, String modId, String payload) throws IOException {

@@ -45,6 +45,7 @@ public final class ReconcilePlanner {
             List<String> unchangedPaths,
             List<String> missingOptionsPacks,
             List<String> finalManagedPaths,
+            List<ReleaseIndex.AssetMirror> assetMirrors,
             long downloadBytes
     ) {
         public boolean isUpToDate() {
@@ -285,6 +286,7 @@ public final class ReconcilePlanner {
                 List.copyOf(unchanged),
                 List.copyOf(missingPacks),
                 List.copyOf(managedPaths),
+                index.assetMirrors() != null ? List.copyOf(index.assetMirrors()) : List.of(),
                 downloadBytes
         );
     }

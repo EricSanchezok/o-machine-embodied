@@ -70,11 +70,18 @@ public final class UpdateExecutor {
                         Path dst = ReconcilePlanner.safeResolve(plan.instanceDir(), item.path());
                         AtomicLong itemDone = new AtomicLong(0);
                         long itemTotal = Math.max(1, item.size());
-                        downloader.downloadVerified(
+                        List<String> candidates = downloader.buildAssetCandidates(
                                 item.url(),
+                                item.algorithm(),
+                                item.hash(),
+                                plan.assetMirrors()
+                        );
+                        downloader.downloadVerifiedWithFallback(
+                                candidates,
                                 dst,
                                 item.algorithm(),
                                 item.hash(),
+                                item.size(),
                                 delta -> {
                                     long nowDone = doneBytes.addAndGet(delta);
                                     long thisDone = itemDone.addAndGet(delta);

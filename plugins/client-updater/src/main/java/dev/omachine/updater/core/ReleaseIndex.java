@@ -18,6 +18,7 @@ public record ReleaseIndex(
         String changelogZh,
         String changelogEn,
         UpdaterArtifact updater,
+        List<AssetMirror> assetMirrors,
         List<ManagedFile> files,
         List<ManagedConfig> managedConfigs,
         List<String> additiveOptionsResourcePacks,
@@ -36,6 +37,21 @@ public record ReleaseIndex(
     }
 
     public record UpdaterArtifact(String filename, String url, String sha256, long size) {}
+
+    public record AssetMirror(String name, String baseUrl, String layout) {
+        public String resolveAssetUrl(String algorithm, String hash) {
+            if (baseUrl == null || baseUrl.isBlank() || algorithm == null || hash == null || hash.isBlank()) {
+                return null;
+            }
+            String algoLower = algorithm.toLowerCase(Locale.ROOT);
+            String lay = layout == null || layout.isBlank() ? "auto" : layout.toLowerCase(Locale.ROOT);
+            if (!"auto".equals(lay) && !lay.equals(algoLower)) {
+                return null;
+            }
+            String cleanBase = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+            return cleanBase + "/" + algoLower + "/" + hash.toLowerCase(Locale.ROOT);
+        }
+    }
 
     public record ManagedFile(
             String path,
@@ -78,6 +94,21 @@ public record ReleaseIndex(
                         uSha,
                         MinimalJson.asLong(u.get("size"), 0)
                 );
+            }
+        }
+
+        List<AssetMirror> assetMirrors = new ArrayList<>();
+        for (Object item : MinimalJson.asArray(root.get("asset_mirrors"))) {
+            if (item instanceof Map<?, ?>) {
+                Map<String, Object> m = MinimalJson.asObject(item);
+                String mBase = MinimalJson.asString(m.get("base_url"), "").trim();
+                if (!mBase.isEmpty()) {
+                    assetMirrors.add(new AssetMirror(
+                            MinimalJson.asString(m.get("name"), "Mirror"),
+                            mBase,
+                            MinimalJson.asString(m.get("layout"), "auto")
+                    ));
+                }
             }
         }
 
@@ -135,6 +166,7 @@ public record ReleaseIndex(
                 changelogZh,
                 changelogEn,
                 updater,
+                List.copyOf(assetMirrors),
                 List.copyOf(files),
                 List.copyOf(configs),
                 List.copyOf(resourcePacks),

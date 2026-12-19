@@ -28,14 +28,13 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "o-machine-embodied-client-pack/2.6 (+https://github.com/EricSanchezok/o-machine-embodied)"
+USER_AGENT = "o-machine-embodied-client-pack/2.7 (+https://github.com/EricSanchezok/o-machine-embodied)"
 RAW_OVERRIDES_BASE = "https://raw.githubusercontent.com/EricSanchezok/o-machine-embodied/main/bodies/minecraft/client-pack/overrides"
 RELEASE_BASE = "https://github.com/EricSanchezok/o-machine-embodied/releases"
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 PERSONAL_OVERRIDE_SKIP = {"options.txt", "servers.dat"}
 ALWAYS_SYNC_CONFIGS = {
-    "config/modpack-update-checker/config.json",
-    "config/modpack-update-checker/modpack-info.txt",
+    "config/om-pack-updater.json",
 }
 
 # Offline Fabric mod-ID mapping for safe legacy-filename deduplication across multi-version upgrades.
@@ -50,7 +49,7 @@ KNOWN_MOD_ID_PREFIXES: tuple[tuple[str, str], ...] = (
     ("mods/emotecraft-fabric-", "emotecraft"),
     ("mods/OpenBoatUtils-", "openboatutils"),
     ("mods/reactivemusic-", "reactivemusic"),
-    ("mods/modpack-update-checker-", "modpack-update-checker"),
+    ("mods/om-pack-updater-", "om_pack_updater"),
     ("mods/mc-voice-input-", "mc_voice_input"),
     ("mods/sound-physics-remastered-", "sound_physics_remastered"),
     ("mods/AmbientSounds_", "ambientsounds"),
@@ -155,9 +154,9 @@ def _extract_default_file_resource_packs(options_path: Path) -> list[str]:
 
 
 def _prepare_override_bytes(rel: str, raw: bytes, version: str) -> bytes:
-    if rel == "config/modpack-update-checker/config.json":
+    if rel == "config/om-pack-updater.json":
         obj = json.loads(raw.decode("utf-8"))
-        obj["currentVersion"] = version
+        obj["installed_version"] = version
         return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     return raw
 
@@ -168,7 +167,11 @@ def build_release_index(
     manifest: dict[str, Any],
     version: str,
     updater_jar: Path | None,
+    fabric_updater_mod: Path | None,
+    asset_mirror_url: str = "",
+    asset_mirror_name: str = "Domestic Asset Mirror",
 ) -> dict[str, Any]:
+    tag = f"smp-v{version}"
     files: list[dict[str, Any]] = []
     for entry in manifest["modrinth_files"]:
         rel = entry["path"]
@@ -197,6 +200,20 @@ def build_release_index(
             "mod_id": mod["id"].replace("-", "_"),
         }
         files.append(item)
+
+    if fabric_updater_mod and fabric_updater_mod.is_file():
+        mod_name = fabric_updater_mod.name
+        files.append(
+            {
+                "path": f"mods/{mod_name}",
+                "url": f"{RELEASE_BASE}/download/{tag}/{urllib.request.quote(mod_name, safe='')}",
+                "algorithm": "sha256",
+                "hash": _sha256_file(fabric_updater_mod),
+                "size": fabric_updater_mod.stat().st_size,
+                "category": "MOD",
+                "mod_id": "om_pack_updater",
+            }
+        )
 
     overrides_dir = pack_dir / "overrides"
     managed_configs: list[dict[str, Any]] = []
@@ -231,7 +248,6 @@ def build_release_index(
     # Strip markdown links cleanly for plain-text desktop changelog tab while keeping URLs readable.
     plain_changelog = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", changelog_text)
 
-    tag = f"smp-v{version}"
     updater_meta: dict[str, Any] | None = None
     if updater_jar and updater_jar.is_file():
         updater_meta = {
@@ -240,6 +256,17 @@ def build_release_index(
             "sha256": _sha256_file(updater_jar),
             "size": updater_jar.stat().st_size,
         }
+
+    asset_mirrors: list[dict[str, str]] = []
+    clean_mirror = asset_mirror_url.strip().rstrip("/")
+    if clean_mirror:
+        asset_mirrors.append(
+            {
+                "name": asset_mirror_name.strip() or "Domestic Asset Mirror",
+                "base_url": clean_mirror,
+                "layout": "auto",
+            }
+        )
 
     payload: dict[str, Any] = {
         "schema_version": 1,
@@ -250,6 +277,7 @@ def build_release_index(
         "release_url": f"{RELEASE_BASE}/tag/{tag}",
         "changelog_zh": plain_changelog,
         "changelog_en": plain_changelog,
+        "asset_mirrors": asset_mirrors,
         "files": files,
         "managed_configs": managed_configs,
         "additive_options_resource_packs": _extract_default_file_resource_packs(
@@ -269,6 +297,7 @@ def build_mrpack(
     output_dir: Path,
     cache_dir: Path,
     updater_jar: Path | None,
+    fabric_updater_mod: Path | None,
     version_override: str | None = None,
 ) -> Path:
     version = version_override or manifest["pack_version"]
@@ -322,6 +351,13 @@ def build_mrpack(
                     f"Size mismatch for {mod['filename']}: expected {mod['size']}, got {len(jar_bytes)}"
                 )
             _write_zip_entry(zf, f"overrides/mods/{mod['filename']}", jar_bytes)
+
+        if fabric_updater_mod and fabric_updater_mod.is_file():
+            _write_zip_entry(
+                zf,
+                f"overrides/mods/{fabric_updater_mod.name}",
+                fabric_updater_mod.read_bytes(),
+            )
 
         # Bundle first-party 1-click desktop updater right inside every fresh instance.
         updater_dir = pack_dir / "updater"
@@ -422,6 +458,24 @@ def main() -> int:
         help="Path to compiled plugins/client-updater/build/libs/om-client-updater.jar",
     )
     parser.add_argument(
+        "--fabric-updater-mod",
+        type=Path,
+        default=None,
+        help="Path to compiled plugins/fabric-pack-updater/build/libs/om-pack-updater-*.jar",
+    )
+    parser.add_argument(
+        "--asset-mirror-url",
+        type=str,
+        default=os.environ.get("OMACHINE_ASSET_MIRROR_BASE_URL", ""),
+        help="Optional content-addressed domestic OSS/COS/R2 mirror base URL",
+    )
+    parser.add_argument(
+        "--asset-mirror-name",
+        type=str,
+        default=os.environ.get("OMACHINE_ASSET_MIRROR_NAME", "Domestic Asset Mirror"),
+        help="Display name for optional asset mirror",
+    )
+    parser.add_argument(
         "--write-repo-index",
         action="store_true",
         help="Also write generated latest-index.json into update-feed/latest-index.json",
@@ -451,6 +505,24 @@ def main() -> int:
         if default_jar.is_file():
             updater_jar = default_jar
 
+    fabric_updater_mod = args.fabric_updater_mod
+    if fabric_updater_mod is None:
+        fabric_libs = (
+            args.pack_dir.parents[2]
+            / "plugins"
+            / "fabric-pack-updater"
+            / "build"
+            / "libs"
+        )
+        if fabric_libs.is_dir():
+            candidates = sorted(
+                p
+                for p in fabric_libs.glob("om-pack-updater-*.jar")
+                if not p.name.endswith(("-sources.jar", "-dev.jar"))
+            )
+            if candidates:
+                fabric_updater_mod = candidates[-1]
+
     args.output.mkdir(parents=True, exist_ok=True)
     artifacts: list[Path] = []
 
@@ -460,10 +532,19 @@ def main() -> int:
         output_dir=args.output,
         cache_dir=args.cache_dir,
         updater_jar=updater_jar,
+        fabric_updater_mod=fabric_updater_mod,
         version_override=version,
     )
     artifacts.append(mrpack)
     print(f"[build-pack] built {mrpack.name} ({mrpack.stat().st_size / 1024:.1f} KiB)")
+
+    if fabric_updater_mod and fabric_updater_mod.is_file():
+        out_mod = args.output / fabric_updater_mod.name
+        out_mod.write_bytes(fabric_updater_mod.read_bytes())
+        artifacts.append(out_mod)
+        print(
+            f"[build-pack] staged {out_mod.name} ({out_mod.stat().st_size / 1024:.1f} KiB)"
+        )
 
     if updater_jar and updater_jar.is_file():
         updater_zip = build_updater_bundle(
@@ -485,6 +566,9 @@ def main() -> int:
         manifest=manifest,
         version=version,
         updater_jar=updater_jar,
+        fabric_updater_mod=fabric_updater_mod,
+        asset_mirror_url=args.asset_mirror_url,
+        asset_mirror_name=args.asset_mirror_name,
     )
     index_json = json.dumps(index_payload, indent=2, ensure_ascii=False) + "\n"
     out_index = args.output / "latest-index.json"

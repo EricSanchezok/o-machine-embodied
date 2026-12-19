@@ -62,6 +62,18 @@ public final class I18n {
         return t("打开实例目录", "Open Folder");
     }
 
+    public String openLauncher(String launcherName) {
+        return t("打开 " + launcherName, "Open " + launcherName);
+    }
+
+    public String waitingForMinecraft() {
+        return t("正在等待 Minecraft 安全退出以释放文件锁...", "Waiting for Minecraft to exit and release file locks...");
+    }
+
+    public String waitingSubtitle() {
+        return t("游戏退出后将自动开始多线程分片更新，无需额外操作", "Multi-chunk update will begin automatically as soon as Minecraft exits");
+    }
+
     public String updateNow() {
         return t("立即一键更新", "Update Now");
     }
@@ -122,21 +134,21 @@ public final class I18n {
         return t(
                 "待下载 " + downloadCount + " 项（" + Theme.formatBytes(bytes) + "）"
                         + (removeCount > 0 ? "，清理 " + removeCount + " 个旧版本文件" : "")
-                        + " · 支持断点续传与 SHA-512 校验",
+                        + " · 多线程分片 + SHA-512 校验",
                 downloadCount + " file(s) to download (" + Theme.formatBytes(bytes) + ")"
                         + (removeCount > 0 ? ", " + removeCount + " superseded file(s) to remove" : "")
-                        + " · Range resume + SHA-512 verified"
+                        + " · Multi-chunk + SHA-512 verified"
         );
     }
 
     public String mirrorDialogTitle() {
-        return t("网络源与国内加速设置", "Download Source & Mirror");
+        return t("网络源与国内加速设置", "Download Sources & Acceleration");
     }
 
     public String mirrorDialogHelp() {
         return t(
-                "Modrinth 资源默认直连高速 CDN；若直连 GitHub 较慢，可选择或填写 GitHub 镜像前缀（留空为直连）：",
-                "Modrinth assets download directly from Modrinth CDN. Optionally set a GitHub proxy prefix for faster manifest & first-party downloads (leave blank for direct):"
+                "默认自动故障转移（GitHub Raw → gh-proxy → jsDelivr）并对大文件启用 HTTP/1.1 4–6 线程分片加速；可选填国内 OSS/COS/R2 加速基址：",
+                "Auto mode fails over across GitHub Raw → gh-proxy → jsDelivr with HTTP/1.1 multi-chunk downloading for large assets. Optionally set a custom proxy or OSS/CDN mirror:"
         );
     }
 
