@@ -611,3 +611,47 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
     expect(twoPlayerStore.dialogue.latestRelevantSeq).toBe(1);
   });
 });
+
+it("links only fresh visible command surfaces without copying their contents", async () => {
+  const store = new ObservationStore();
+  store.record("open_book", { pages: ["old"] });
+  const host = makeToolHost(makeFakeBot(), store, {
+    sendCommandAndCapture: vi.fn(async () => {
+      store.record("chat", { message: "private content" });
+      store.record("open_book", { pages: ["private content"], page_count: 1 });
+      store.record("open_window", { title: "private content" });
+      return [];
+    }),
+  });
+  const { result } = await dispatchMinecraftTool({
+    control_revision: 1, call_id: "cmd", tool_name: "command", args: {command: "/menu"},
+    blobs: {}, dialogue_watermark: 0, timeout_ms: 5000,
+  }, host, dummySession, dummyCancel);
+  const receipt = JSON.stringify(result.parts);
+  expect(receipt).toContain("open_book");
+  expect(receipt).toContain("open_window");
+  expect(receipt).toContain("since_revision");
+  expect(receipt).not.toContain("private content");
+  const part = result.parts.find(p => p.kind === "json");
+  expect(part?.value.observed_changes).toEqual([
+    { revision: store.revision - 1, read: { kind: "changes", query: "open_book", since_revision: store.revision - 2, limit: 1 } },
+    { revision: store.revision, read: { kind: "changes", query: "open_window", since_revision: store.revision - 1, limit: 1 } },
+  ]);
+});
+
+it("does not carry command references through a world change", async () => {
+  const store = new ObservationStore();
+  const host = makeToolHost(makeFakeBot(), store, {
+    sendCommandAndCapture: vi.fn(async () => {
+      store.record("open_book", { page_count: 2 });
+      store.world++;
+      store.record("open_window", {});
+      return ["OK"];
+    }),
+  });
+  const { result } = await dispatchMinecraftTool({
+    control_revision: 1, call_id: "cmd", tool_name: "command", args: {command: "/menu"},
+    blobs: {}, dialogue_watermark: 0, timeout_ms: 5000,
+  }, host, dummySession, dummyCancel);
+  expect(result.parts.find(p => p.kind === "json")?.value).toEqual({ replies: ["OK"] });
+});

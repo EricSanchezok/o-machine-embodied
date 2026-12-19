@@ -309,7 +309,7 @@ async function executeMoveToAction(
     return { ok: false, summary: "move_to requires either 'pos' or 'player'." };
   }
 
-  const arrivalRange = params.player ? 2.4 : 1.5;
+  const arrivalRange = context.arrivalRange ?? (params.player ? 2.4 : 1.5);
 
   // Server-authorized flight (e.g. elevated minigame board seats, creative flight): use direct 3D
   // free-flight instead of ground-floor checks and ground 3D A* which push hovering bots sideways.
@@ -467,7 +467,7 @@ async function executeMoveToAction(
   const travelTimeoutMs = Math.min(90_000, Math.max(35_000, Math.round(initialDist * 650)));
   const res = await travelToTarget(bot, destination, {
     arrivalRange,
-    standExactCell: standHere,
+    standExactCell: standHere && context.arrivalRange === undefined,
     allowTerrainBlocks: params.mode !== "no_blocks",
     allowAutoBoat: true,
     allowAutoElytra: !params.player,
@@ -508,7 +508,7 @@ async function executeMoveToAction(
   const blockCenter = cell.offset(0.5, 0.5, 0.5);
   const rawDistance = currentPosition.distanceTo(destination);
   const distance =
-    !params.player && !standHere
+    !params.player && !standHere && context.arrivalRange === undefined
       ? Math.min(rawDistance, currentPosition.distanceTo(blockCenter))
       : rawDistance;
   const distanceMeters = Number(distance.toFixed(1));
@@ -519,7 +519,9 @@ async function executeMoveToAction(
       feetCell.x === cell.x &&
       feetCell.z === cell.z &&
       Math.abs(currentPosition.y - destination.y) <= 0.75);
-  const landingReached = standHere ? targetCellReached : distance <= arrivalRange;
+  const landingReached = standHere && context.arrivalRange === undefined
+    ? targetCellReached
+    : distance <= arrivalRange;
   const requestedReached =
     snappedFrom && params.pos
       ? currentPosition.distanceTo(new Vec3(params.pos.x, params.pos.y, params.pos.z)) <=

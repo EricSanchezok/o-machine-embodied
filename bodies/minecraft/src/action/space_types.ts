@@ -16,6 +16,7 @@ export interface AtomicActionContext {
   unreachable: UnreachableBlocks;
   store?: ObservationStore;
   isCancelled: () => boolean;
+  arrivalRange?: number;
   markProgress?: () => void;
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;

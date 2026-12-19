@@ -24,6 +24,7 @@ import {
   isWalkableStandingFootBlock,
 } from "../../../knowledge/blocks.js";
 import {
+  getBlockShapes,
   getPathfinderEx,
   type PathfinderResultLike,
 } from "../../../shared/mineflayer_ext.js";
@@ -40,7 +41,7 @@ export function clearStep(bot: Bot, delta: Vec3): boolean {
   // resolves `cell` to the open air/crop space above the block rather than inside the floor block.
   const standY = Math.floor(feet.y + 0.15);
   const length = Math.hypot(delta.x, delta.z);
-  if (length < 0.05) return false;
+  if (length < 0.05 || Math.abs(delta.y) > 0.6) return false;
   const end = feet.plus(delta.scaled(Math.min(length, 3.2) / length));
   if (!hasClearance(bot, feet, end)) return false;
   for (const distance of [0.45, 1, 1.7, 2.5, 3.2]) {
@@ -69,6 +70,26 @@ export function clearStep(bot: Bot, delta: Vec3): boolean {
     }
   }
   return true;
+}
+
+/** A voxel route starts at the top of a solid cell even when our feet still
+ * occupy its lower tread. Find a supported step before turning into the next cell. */
+export function approachUpperTread(bot: Bot, here: Vec3, next: Vec3): Vec3 | undefined {
+  if (!bot.entity.onGround || next.y - here.y <= 0.6) return;
+  const cell = here.floored();
+  const foot = bot.blockAt(cell);
+  if (!foot || PATH_MOVEMENT_HAZARDS.has(foot.name)) return;
+  const shapes = getBlockShapes(foot);
+  if (!shapes || shapes.length < 2) return;
+  const candidates: Vec3[] = [];
+  for (const shape of shapes) {
+    const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
+    const rise = cell.y + h - here.y;
+    if (rise <= 0.001 || rise > 0.6) continue;
+    const pt = cell.offset((x0 + x1 + 1) / 4, h, (z0 + z1 + 1) / 4);
+    if (hasClearance(bot, here, pt) && hasClearance(bot, pt, next, true)) candidates.push(pt);
+  }
+  return candidates.sort((a, b) => a.distanceTo(next) - b.distanceTo(next))[0];
 }
 
 /**
@@ -250,6 +271,8 @@ function finalizePathResult(
 
   normalizeDoorWaypoints(bot, rawPath);
   const path = rawPath.map((n) => new Vec3(n.x, n.y, n.z));
+  const tread = approachUpperTread(bot, startPos, path[0]!);
+  if (tread && status === "success") path.unshift(tread);
   const endPos = path[path.length - 1]!;
   const endDist = endPos.distanceTo(goalPos);
   const netGainM = startDist - endDist;

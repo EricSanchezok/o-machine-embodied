@@ -22,6 +22,7 @@ import {
   resolveStandableTarget,
   type ResolvedStandableTarget,
 } from "../../../observation/read/terrain_graph.js";
+import { distanceBetween } from "../../../shared/coords.js";
 import { getWeatherState } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import type { AmbientPresenceController } from "../../ambient.js";
@@ -75,6 +76,7 @@ const EXPLORE_ROLL_STEP_M = 10;
 const EXPLORE_MAX_RUN_M = 28;
 
 export interface ContinuousMoveOptions {
+  arrivalRange?: number;
   /** When true on `mode === "travel"`, smoothly roll the exploration anchor forward instead of hard-braking every 7m. */
   continuousExplore?: boolean;
   /** Clear movement control states when exiting via cancellation (default true; executor passes false so replacement tasks aren't wiped). */
@@ -393,7 +395,7 @@ export async function moveContinuously(
         }
         const resolved = cachedTravelResolution!.resolved;
         travelNavTarget = resolved.pos;
-        if (resolved.snapped && !resolved.isFrontier) {
+        if (options.arrivalRange === undefined && resolved.snapped && !resolved.isFrontier) {
           // Ground-snapped loaded destination replaces mid-air/buried Y for arrival & movement.
           effectiveDestinationPos = resolved.pos;
         }
@@ -628,10 +630,15 @@ export async function moveContinuously(
                   ? 0.85
                   : 1.65
                 : 1.05;
+      const explicitRange = mode === "travel" ? options.arrivalRange : undefined;
+      const outsideRange = explicitRange === undefined
+        ? distance > stop || Math.abs(delta.y) > 1.6
+        : distanceBetween(here, effectiveDestinationPos) > explicitRange ||
+          (!bot.entity.onGround && !inWater);
       stepping =
         mode === "exit" ||
         (mode === "hold" && allowHoldStep) ||
-        (mode !== "hold" && mode !== "surface" && (distance > stop || Math.abs(delta.y) > 1.6));
+        (mode !== "hold" && mode !== "surface" && outsideRange);
       if (!stepping && !["hold", "follow", "surface"].includes(mode))
         return {
           ok: true,
@@ -799,7 +806,9 @@ export async function moveContinuously(
                 ? LONG_ROUTE_TOTAL_BUDGET_MS
                 : DEFAULT_TOTAL_BUDGET_MS;
             const planStep = planner.step(bot, movements, here, plannedGoal, {
-              goalRange: 1,
+              // A cell adjacent to a precise point can already satisfy GoalNear while
+              // still outside the assignment. Plan into the cell, then steer to the point.
+              goalRange: explicitRange !== undefined && !cachedTravelResolution?.resolved.isFrontier ? 0 : 1,
               totalBudgetMs,
               nowMs: now,
             });
@@ -886,7 +895,12 @@ export async function moveContinuously(
         const stride = step.scaled(Math.min(1, 1.25 / Math.max(0.01, Math.hypot(step.x, step.z))));
         // Sweep a full stair transition even when its diagonal exceeds one stride.
         if (step.y > 0 && Math.abs(step.y) <= 1.25) stride.y = step.y;
-        if (!hasClearance(bot, here, here.plus(stride))) {
+        // Descend far enough to leave the upper tread before requiring full
+        // standing height beneath the lower ceiling. Recheck on each physics tick.
+        const descending = step.y < -0.35 && activePath.length > 0;
+        const nextStep = descending ? stride.scaled(Math.min(1, 0.12 / stride.norm())) : null;
+        if (!hasClearance(bot, here, here.plus(stride)) &&
+            !(nextStep && hasClearance(bot, here, here.plus(nextStep)))) {
           step = null;
           if (!doorOpenState.openingInFlight) {
             activePath = [];

@@ -125,6 +125,7 @@ export function projectBrainView(
           note: landmark.note ?? null,
         })),
         activity: assignment?.intent,
+        ...(context.stallNotice ? { activity_stalled: context.stallNotice } : {}),
         ...(directiveTtlRemainingS !== null
           ? { directive_ttl_remaining_s: directiveTtlRemainingS }
           : {}),

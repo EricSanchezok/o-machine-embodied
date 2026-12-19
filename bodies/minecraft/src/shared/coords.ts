@@ -1,5 +1,30 @@
 import type { Vec3 } from "vec3";
 
+type Position = Pick<Vec3, "x" | "y" | "z">;
+
+/** A directive's radius is measured from the same resolved point on all three axes. */
+export function measureDestination(
+  params: Record<string, unknown>,
+  view: {
+    position: Position;
+    resolvedDestination?: { pos: Position };
+    controls?: { grounded: boolean };
+    hazards?: readonly string[];
+    isFlying?: boolean;
+  },
+) {
+  const radius = (params.until as { distance?: number } | undefined)?.distance;
+  if (!params.destination || typeof radius !== "number" || !Number.isFinite(radius)) return;
+  const goal = view.resolvedDestination?.pos ?? (params.destination as Position);
+  const distance = distanceBetween(view.position, goal);
+  const stable = view.controls?.grounded !== false || view.isFlying || view.hazards?.includes("in_water");
+  return { goal, radius, distance, reached: Boolean(stable && distance <= radius) };
+}
+
+export function distanceBetween(a: Position, b: Position): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
 /** Canonical integer block-cell map key (`"x,y,z"`), shared across world records and action sets. */
 export function formatBlockKey(position: Pick<Vec3, "x" | "y" | "z">): string {
   return `${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`;

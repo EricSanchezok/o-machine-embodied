@@ -394,7 +394,8 @@ export class WorldProject {
       }) ?? this.data.recent.find((entry) => entry.key === key && unresolved(entry));
 
     if (blockingEntry) {
-      return `Action '${key}' (attempt ${blockingEntry.attempt_id}) remains uncertain or in progress. Check current evidence before repeating.`;
+      return `Action '${key}' (attempt ${blockingEntry.attempt_id}) remains uncertain or in progress. Check current evidence and server_status before repeating.` +
+        (blockingEntry.inFlight ? "" : ` Only after verifying the effect, use update_project(note=..., reviewed="${blockingEntry.attempt_id}").`);
     }
   }
 

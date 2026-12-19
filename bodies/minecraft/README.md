@@ -44,6 +44,12 @@ See the [acceptance contract](../../docs/specs/0002-minecraft-observation.md) an
 
 A tool response can include an `attempt_id` and `effect`. The [operator guide](skills/minecraft-ops/SKILL.md#checking-an-action) explains review and retry. The [effect contract](../../docs/specs/0015-minecraft-effects-and-capabilities.md) covers both controllers.
 
+When the player sees a book, window, sign editor, title or action bar during a command or an action, `observed_changes` can include bounded `query` arguments for the latest observation of each kind. The references stay within the current connection, world and retained history. They show timing only. Read private contents separately and confirm the requested effect before continuing.
+
+For `destination` with `until.distance`, the travel choice, movement and completion check use the resolved point and the requested three-dimensional radius. A passing jump does not finish a ground approach. After 20 seconds holding still outside an active travel target, the Body can issue a non-halting `activity_stalled` alert with the measured distance. Explicit stationary tasks, danger, manual actions and completed goals are excluded. Repeated alerts for unchanged evidence are suppressed.
+
+Crafting distinguishes cursor updates from result previews. An interrupted transfer reports the observed grid and cursor, checks recovered quantities and stops on unexplained differences. The agent can compare the current inventory with the last attempt even if the workbench has closed.
+
 The adapter compares the negotiated layouts of manually emitted packets with the [tested wire layouts](tests/wire_effects.test.ts). An available packet does not guarantee server permission or a particular plugin behavior. Integration coverage includes direct Paper 1.21.4 and a 26.1 client connection to Paper 1.21.4 through ViaVersion. Native 26.1 server behavior remains unverified.
 
 When adding an action, cover the observable result and an unrelated update. Test one changed material, direction or event order. Route removal through the shared guard and exercise new manual packets through a real encoder and decoder with a subsequent heartbeat.

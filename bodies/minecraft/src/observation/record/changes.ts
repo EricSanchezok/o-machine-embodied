@@ -71,6 +71,13 @@ export class ChangeHistory {
     return revision;
   }
 
+  has(revision: number, now = Date.now()): boolean {
+    const index = this.entries.length - 1 - (this.revision - revision);
+    if (index < this.start) return false;
+    const entry = this.entries[index];
+    return entry?.change.revision === revision && entry.at >= now - HISTORY_MS;
+  }
+
   read(since: number | undefined, now = Date.now()) {
     let index = this.start;
     while (index < this.entries.length && this.entries[index]!.at < now - HISTORY_MS) index++;

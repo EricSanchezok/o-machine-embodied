@@ -8,8 +8,10 @@ import { AttentionController } from "../src/action/attention.js";
 import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
 import {
   GoalProgressGuard,
+  approachUpperTread,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
+import { hasClearance } from "../src/action/skills/primitives/clearance.js";
 import { buildDoorAwareMovements } from "../src/action/skills/primitives/navigation.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
@@ -611,4 +613,117 @@ it.each(["1.21.4", "26.1"])("checks both sides of the real open panel in %s", as
     expect(enters(origin)).toBe(false);
     expect(enters(new Vec3(z, 64, x))).toBe(true);
   }
+});
+
+describe("explicit destination progress", () => {
+  it.each([
+    [new Vec3(1.8, 62.5, 0.2), 1.5, false],
+    [new Vec3(0.7, 64, 0.1), 0.5, false],
+    [new Vec3(2, 64, 0), 2, true],
+    [new Vec3(3.5, 64, 0), 4, true],
+  ] as const)("keeps approach available until measured arrival at %s", (pos, distance, arrived) => {
+    const bot = makeVoxelBot({ pos, blockAtName: (_x, y) => y < 64 ? "stone" : "air" });
+    const params = { destination: { x: 0, y: 64, z: 0 }, until: { distance } };
+    const snap = readWorldSnapshot({
+      sequence: 1, bot, serverLabel: "smp", store: new ObservationStore(), assignmentParams: params,
+    });
+    if (!snap.connected) throw new Error("expected connected snapshot");
+    const menu = buildDecisionMenu(buildProjectedWorldView(snap, null), {
+      intent: "visit", rules: [], params, directive_revision: 1,
+    });
+    const choice = menu.actions.get("visit:0,64,0");
+    if (arrived) {
+      const jumping = { ...snap, controls: { ...snap.controls, grounded: false } };
+      expect(new OptionHistory().finishIfObserved(params, jumping, null)).toBeUndefined();
+    }
+    expect(Boolean(new OptionHistory().finishIfObserved(params, snap, null))).toBe(arrived);
+    expect(Boolean(choice)).toBe(!arrived);
+    if (!arrived) expect(choice?.target?.arrivalRange).toBe(distance);
+  });
+
+  it("keeps moving inside the default stopping range for a precise destination", async () => {
+    vi.useFakeTimers();
+    const bot = makeVoxelBot({
+      pos: new Vec3(0.9, 64, 0.1), blockAtName: (_x, y) => y < 64 ? "stone" : "air",
+    });
+    const attention = new AttentionController();
+    let done = false;
+    const work = moveContinuously(bot, "travel", () => ({pos: new Vec3(0, 64, 0)}),
+      () => ({gait: "walk", spacing: "loose", attention}), () => false, { arrivalRange: 0.5 })
+      .then(result => { done = true; return result; });
+    await vi.advanceTimersByTimeAsync(100);
+    const premature = done;
+    bot.entity.position.x = 0.3;
+    await vi.advanceTimersByTimeAsync(120);
+    expect((await work).reason).toBe("arrived");
+    expect(premature).toBe(false);
+  });
+});
+
+it("reports one prolonged unmet hold, but excludes rest, completion, pauses and other worlds", () => {
+  const history = new OptionHistory();
+  history.observeProgress("same");
+  const params = { destination: { x: 4, y: 62, z: 1 }, until: { distance: 1 } };
+  const observe = (nowMs: number, position = new Vec3(0, 63, 0), world = 1, active = true) =>
+    history.observeDestinationHold(active ? params : null, { position, nowMs, connection: 4, world }, 3);
+  observe(0);
+  observe(19_000);
+  expect(history.takeStallAlert(3, 19_000)).toBe(false);
+  observe(20_000, undefined, 2);
+  observe(34_000, undefined, 2);
+  expect(history.takeStallAlert(3, 34_000)).toBe(false);
+  observe(60_000, undefined, 2);
+  expect(history.getActiveStallNotice(3, 60_000)).toContain("4.24");
+  expect(history.takeStallAlert(3, 60_000)).toBe(true);
+  observe(130_000, undefined, 2);
+  expect(history.takeStallAlert(3, 130_000)).toBe(false);
+  observe(130_500, new Vec3(4, 62, 1), 2);
+  expect(history.getActiveStallNotice(3, 130_500)).toBeUndefined();
+  observe(131_000);
+  observe(165_000, undefined, 1, false);
+  observe(166_000);
+  expect(history.getActiveStallNotice(3, 166_000)).toBeUndefined();
+  const rest = { position: new Vec3(0, 0, 0), nowMs: 300_000, connection: 4, world: 1 };
+  history.observeDestinationHold({partner:"Alex"}, rest, 3);
+  history.observeDestinationHold({ ...params, allowed: ["hold"] }, rest, 3);
+  history.observeDestinationHold({ ...params, allowed: ["hold"] }, {...rest, nowMs: 400_000}, 3);
+  expect(history.getActiveStallNotice(3, 400_000)).toBeUndefined();
+});
+
+it.each(["north", "south", "east", "west"])("uses the upper tread before turning on a %s stair", async facing => {
+  const factory = (await import("prismarine-block")).default("1.21.4");
+  const facingAxis = ({ north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] })[facing]!;
+  const [dx, dz] = facingAxis;
+  const center = new Vec3(0.5, 64.5, 0.5);
+  const here = center.offset(-dx * 0.32, 0, -dz * 0.32);
+  const bot = makeVoxelBot({ pos: here, blockAtName: (_, y) => y < 64 ? "stone" : "air" });
+  const get = bot.blockAt.bind(bot);
+  const stair = factory.fromProperties("stone_stairs", {
+    facing, half: "bottom", shape: "straight", waterlogged: false,
+  }, 0);
+  stair.position = center.floored();
+  bot.blockAt = p => p.floored().equals(stair.position) ? stair : get(p);
+  const next = center.offset(dx + dz, 1.5, dz - dx);
+  const tread = approachUpperTread(bot, here, next)!;
+  expect(tread.y).toBe(65);
+  expect(tread.minus(center).dot(new Vec3(dx, 0, dz))).toBeGreaterThan(0);
+  expect(hasClearance(bot, here, tread)).toBe(true);
+  expect(approachUpperTread(bot, tread, next)).toBeUndefined();
+});
+
+it("accounts for shallow support without stepping through a low ceiling", async () => {
+  const factory = (await import("prismarine-block")).default("26.1");
+  const from = new Vec3(0.5, 64, 0.5);
+  const to = from.offset(2, 0, 0);
+  let ceiling = false;
+  const bot = makeVoxelBot({
+    pos: from, blockAtName: (x, y) => y < 64 || (ceiling && x === 1 && y === 66) ? "stone" : "air",
+  });
+  const get = bot.blockAt.bind(bot);
+  const step = factory.fromProperties("brick_slab", { type: "bottom", waterlogged: false }, 0);
+  step.position = new Vec3(1, 64, 0);
+  bot.blockAt = p => p.floored().equals(step.position) ? step : get(p);
+  expect(hasClearance(bot, from, to)).toBe(true);
+  ceiling = true;
+  expect(hasClearance(bot, from, to)).toBe(false);
 });

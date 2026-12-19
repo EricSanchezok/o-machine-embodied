@@ -111,7 +111,12 @@ const cursorEchoSupportByBot = new WeakMap<Bot, "supported" | "silent">();
  * Paper 1.21.4 emits *before* `set_cursor_item(empty)`, preventing delayed empty-cursor echoes
  * from wiping the next pickup across WAN.
  */
-function waitForCursorEcho(bot: Bot, expectedCount: number, timeoutMs: number): Promise<boolean> {
+function waitForCursorEcho(
+  bot: Bot,
+  expectedCount: number,
+  timeoutMs: number,
+  expectedType?: number,
+): Promise<boolean> {
   const client = bot._client;
   if (!client?.on) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
@@ -129,27 +134,25 @@ function waitForCursorEcho(bot: Bot, expectedCount: number, timeoutMs: number): 
       resolve(matched);
     };
     const onCancel = () => finish(false);
-    const onCursorItem = (pkt: {
-      contents?: { itemCount?: number };
-      item?: { itemCount?: number };
-    }) => {
-      cursorEchoSupportByBot.set(bot, "supported");
-      const count = pkt?.contents?.itemCount ?? pkt?.item?.itemCount ?? 0;
-      if (count === expectedCount) finish(true);
-    };
-    const onSetSlot = (pkt: { windowId?: number; item?: { itemCount?: number } }) => {
-      if (pkt?.windowId !== -1) return;
-      cursorEchoSupportByBot.set(bot, "supported");
-      if ((pkt?.item?.itemCount ?? 0) === expectedCount) finish(true);
-    };
+    type Stack = { itemCount?: number; itemId?: number } | null;
     const active = bot.currentWindow ?? bot.inventory;
-    const onWindowItems = (packet: { windowId: number; carriedItem?: { itemCount?: number } }) => {
-      if (
-        packet.windowId === active.id &&
-        "carriedItem" in packet &&
-        (packet.carriedItem?.itemCount ?? 0) === expectedCount
-      )
-        finish(true);
+    const observe = (stack: Stack | undefined) => {
+      if ((bot.currentWindow ?? bot.inventory) !== active) return finish(false);
+      if (stack === undefined) return;
+      // Some connections only echo the cursor in full snapshots. The result slot
+      // can release clickWindow before the corresponding snapshot arrives.
+      cursorEchoSupportByBot.set(bot, "supported");
+      if ((stack?.itemCount ?? 0) !== expectedCount) return;
+      if (expectedCount && expectedType !== undefined && stack?.itemId !== expectedType) return;
+      finish(true);
+    };
+    const onCursorItem = (pkt: { contents?: Stack; item?: Stack }) =>
+      observe("contents" in pkt ? pkt.contents : pkt.item);
+    const onSetSlot = (pkt: { windowId?: number; item?: Stack }) => {
+      if (pkt.windowId === -1) observe(pkt.item);
+    };
+    const onWindowItems = (packet: { windowId: number; carriedItem?: Stack }) => {
+      if (packet.windowId === active.id) observe(packet.carriedItem);
     };
 
     const timer = setTimeout(() => finish(false), Math.max(20, timeoutMs));
@@ -194,6 +197,8 @@ export async function assemblePlanBatchesInWindow(
     onSubmitted?.();
     submitted = true;
   };
+  // Silence on one recipe is not evidence about the next open window.
+  if (cursorEchoSupportByBot.get(bot) === "silent") cursorEchoSupportByBot.delete(bot);
   let fastClicksSinceYield = 0;
   const clickFast = async (slot: number, button = 0, mode = 0) => {
     check();
@@ -202,7 +207,7 @@ export async function assemblePlanBatchesInWindow(
     const held = cursor();
     const split =
       mode === 0 && button === 1 && held && cursorEchoSupportByBot.get(bot) === "supported"
-        ? waitForCursorEcho(bot, held.count - 1, 240)
+        ? waitForCursorEcho(bot, held.count - 1, 240, held.type)
         : undefined;
     beforeWrite();
     await bot.clickWindow(slot, button, mode);
@@ -226,6 +231,15 @@ export async function assemblePlanBatchesInWindow(
 
   let lastDepositFail = "";
   let firstDepositFail = "";
+  const registry = getMinecraftRegistry(bot);
+  const itemName = (id: number) => registry?.items?.[id]?.name ?? `item ${id}`;
+  const describe = (item: typeof window.selectedItem | undefined) =>
+    item ? `${item.count} × ${itemName(item.type)}` : "empty";
+  const gridEvidence = () => {
+    const occupied = window.slots.slice(1, gridSlotCount + 1)
+      .flatMap((item, i) => item ? [`${i + 1}=${describe(item)}`] : []);
+    return `Grid [${occupied.join(", ") || "empty"}], cursor ${describe(cursor())}.`;
+  };
   const syncWindowIfSupported = async () => {
     const syncFn = (bot as Bot & { _syncWindow?: (w: unknown) => Promise<void> })._syncWindow;
     if (!syncFn) return;
@@ -270,6 +284,7 @@ export async function assemblePlanBatchesInWindow(
           bot,
           button === 1 ? Math.ceil(count / 2) : count,
           timeoutMs,
+          expectedId,
         );
         await clickFast(srcSlot, button, 0);
         const gotEcho = await echoPromise;
@@ -283,6 +298,7 @@ export async function assemblePlanBatchesInWindow(
       } else {
         await clickFast(srcSlot, button, 0);
       }
+      check();
       return ensureCursorMatches(expectedId);
     };
 
@@ -455,7 +471,7 @@ export async function assemblePlanBatchesInWindow(
 
   const resultStackSize = Math.max(
     1,
-    getMinecraftRegistry(bot)?.items?.[plan.resultId]?.stackSize ?? 64,
+    registry?.items?.[plan.resultId]?.stackSize ?? 64,
   );
   const countInventoryMatchingId = (id: number): number => {
     let sum = 0;
@@ -562,18 +578,31 @@ export async function assemblePlanBatchesInWindow(
             ),
           ))
       ) {
-        lastDepositFail = "ingredient quantities or cursor differ from the planned recipe";
+        const differences = [...slotsByChosenId].flatMap(([id, slots]) =>
+          slots.flatMap(slot => {
+            const actual = window.slots[slot];
+            return actual?.type === id && actual.count === chunkBatches ? [] :
+              [`slot ${slot} expected ${chunkBatches} × ${itemName(id)}, saw ${describe(actual)}`];
+          }),
+        );
+        lastDepositFail = differences.slice(0, 3).join(", ") || "cursor still occupied";
         depositOk = false;
       }
       if (!depositOk) {
-        firstDepositFail ||= lastDepositFail || "ingredient transfer interrupted";
+        firstDepositFail ||= `${lastDepositFail || "ingredient transfer interrupted"}. ${gridEvidence()}`;
         await syncWindowIfSupported();
         await recoverCraftingGridAndCursor(bot, window, gridSlotCount);
         await syncWindowIfSupported();
         check();
-        if (window.selectedItem || window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
+        const changed = [...new Set([...slotsByChosenId.keys(), plan.resultId])].flatMap(id => {
+          const before = availableById.get(id) ?? 0;
+          const after = countInventoryMatchingId(id);
+          return before === after ? [] : [`${itemName(id)} ${before} → ${after}`];
+        });
+        if (changed.length || cursor() || window.slots.slice(1, 1 + gridSlotCount).some(Boolean)) {
           throw new Error(
-            `Crafting interrupted (${firstDepositFail}). Inspect the occupied cursor or grid before retrying.`,
+            `Crafting interrupted while arranging inputs. ${firstDepositFail} After cleanup, ${gridEvidence()} ` +
+            `Inventory changes: ${changed.join(", ") || "none observed"}. Check inventory before retrying.`,
           );
         }
         if (cursorRecoveries < 2) {
@@ -582,7 +611,7 @@ export async function assemblePlanBatchesInWindow(
         }
         if (craftedBatches === 0) {
           throw new Error(
-            `The crafting cursor desynced while arranging ingredients (${firstDepositFail}). Check the recovered inventory.`,
+            `Could not arrange the ingredients. ${firstDepositFail} Inputs returned and no output taken. Verify inventory before retrying.`,
           );
         }
         break;
@@ -653,6 +682,10 @@ export async function assemblePlanBatchesInWindow(
           actualBatches = readCraftedNow();
         }
       }
+      check();
+      const unconfirmed = actualBatches <= 0
+        ? `${itemName(plan.resultId)} ${resultBefore} → ${countInventoryMatchingId(plan.resultId)}. ${gridEvidence()}`
+        : "";
       // Clear any leftover remainders (e.g. glass bottles from `honey_block`, buckets from `cake`,
       // or partial stacks when a mock only consumed 1 batch).
       if (window.slots.slice(1, 1 + gridSlotCount).some(Boolean) || window.selectedItem) {
@@ -666,7 +699,7 @@ export async function assemblePlanBatchesInWindow(
         window.slots.slice(1, 1 + gridSlotCount).some(Boolean)
       ) {
         throw new Error(
-          `Cannot reconcile crafting output with inputs and cursor after ${craftedBatches} confirmed batches. Inspect inventory before continuing.`,
+          `Cannot reconcile crafting output with inputs and cursor after ${craftedBatches} confirmed batches. ${unconfirmed} After cleanup, ${gridEvidence()} Check inventory before continuing.`,
         );
       }
 

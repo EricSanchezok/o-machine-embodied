@@ -225,7 +225,10 @@ export class CerebellumExecutor {
     const same =
       execution?.action_id === id &&
       !execution.stalled &&
-      this.active?.target?.ref === choice.target?.ref;
+      this.active?.target?.ref === choice.target?.ref &&
+      (choice.target?.arrivalRange === undefined ||
+        (this.active?.target?.arrivalRange === choice.target.arrivalRange &&
+          this.active.target.pos.equals(choice.target.pos)));
     if (
       !same &&
       execution &&
@@ -308,7 +311,11 @@ export class CerebellumExecutor {
               },
               () => this.motion(),
               isCancelled,
-              { continuousExplore: id.startsWith("explore:"), clearOnCancel: false },
+              {
+                continuousExplore: id.startsWith("explore:"),
+                arrivalRange: target?.arrivalRange,
+                clearOnCancel: false,
+              },
             );
             if (result.reason === "interrupted" || isCancelled()) {
               return finish(false, result.detail, "benign");
@@ -450,6 +457,7 @@ export class CerebellumExecutor {
                 try {
                   result = await executeAtomicAction(bot, params, {
                     ...runtime,
+                    arrivalRange: step.target?.arrivalRange,
                     markProgress,
                     isCancelled: params.action === "chest" ? isCancelled : changed,
                     targetChanged: changed,

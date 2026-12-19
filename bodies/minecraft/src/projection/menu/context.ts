@@ -49,6 +49,7 @@ export type Target = {
   ref: string | null;
   pos: Vec3;
   block?: string;
+  arrivalRange?: number;
   entity?: number;
   player?: string;
 };

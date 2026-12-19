@@ -26,6 +26,7 @@ import { parseNumericInventorySlot } from "../../action/skills/logistics/invento
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
 import { actionEffect, rejectAction } from "../../action/evidence.js";
 import { executeAtomicAction } from "../../action/space.js";
+import { watchVisibleChanges } from "../../observation/read/changes.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
 import {
   CANCEL_ON_DAMAGE_ACTION_SET,
@@ -178,6 +179,18 @@ export async function dispatchMinecraftTool(
   }
 }
 
+function visibleFeedback(readChanges: ReturnType<typeof watchVisibleChanges>) {
+  const observations = readChanges();
+  if (!observations.length) return { note: "", data: {} };
+  const reads = observations.map(({ read }) =>
+    `query(kind="changes", query="${read.query}", since_revision=${read.since_revision}, limit=1)`,
+  );
+  return {
+    note: " Observed during this request, possibly unrelated. Read privately with " + reads.join(" or ") + ".",
+    data: { observed_changes: observations },
+  };
+}
+
 async function handleCommunicationTool(
   command: BodyInvokeToolCommand,
   args: Record<string, unknown>,
@@ -201,12 +214,14 @@ async function handleCommunicationTool(
       ? Math.round(args.wait_ms)
       : 650;
     const waitMs = Math.max(150, Math.min(5_000, rawWait));
+    const readChanges = watchVisibleChanges(host.getObservationStore());
     const replies = await host.sendCommandAndCapture(line, waitMs);
+    const feedback = visibleFeedback(readChanges);
     return {
       result: okToolResult(
         command.call_id,
-        "Sent the command. Check the server response and resulting state.",
-        { replies: replies.map((r) => redactor.scrub(r)) },
+        "Sent the command. Check the server response and resulting state." + feedback.note,
+        { replies: replies.map((r) => redactor.scrub(r)), ...feedback.data },
       ),
     };
   }
@@ -423,6 +438,7 @@ async function handleAtomicActTool(
   }
 
   const observed = host.getObservationStore();
+  const readChanges = watchVisibleChanges(observed);
   const world = observed.world;
   const health = bot.health;
   const startDialogueSeq = observed.dialogue.latestRelevantSeq;
@@ -498,7 +514,7 @@ async function handleAtomicActTool(
       if (receipt.attemptId) {
         return errorToolResult(
           command.call_id,
-          `Attempt ${receipt.attemptId} is unresolved. Check the project before retrying. ${message}`,
+          `Attempt ${receipt.attemptId} is unresolved. ${message} Verify the effect in the current world and server_status. Record verified evidence with update_project(note=..., reviewed="${receipt.attemptId}") before retrying.`,
           { effect: "unknown", attempt_id: receipt.attemptId },
         );
       }
@@ -525,7 +541,9 @@ async function handleAtomicActTool(
   if (receipt?.attemptId && (effect === "partial" || effect === "unknown")) {
     cleanSummary += ` Check attempt ${receipt.attemptId} before repeating (${effect}).`;
   }
-  const evidence = { effect, ...(receipt?.attemptId ? { attempt_id: receipt.attemptId } : {}) };
+  const feedback = visibleFeedback(readChanges);
+  cleanSummary += feedback.note;
+  const evidence = { effect, ...feedback.data, ...(receipt?.attemptId ? { attempt_id: receipt.attemptId } : {}) };
   if (!outcome.ok) return errorToolResult(command.call_id, cleanSummary, evidence);
   const result = okToolResult(command.call_id, cleanSummary, { ...outcome.data, ...evidence });
   if (yieldWatermark !== undefined) {

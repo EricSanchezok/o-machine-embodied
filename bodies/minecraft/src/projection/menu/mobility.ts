@@ -3,7 +3,7 @@
  * destination travel/driving, boat reclaim, cross-dimension portals, and landmark visits.
  */
 
-import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta } from "../../shared/coords.js";
+import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta, measureDestination } from "../../shared/coords.js";
 import { coordinate, point, type MenuBuilderContext } from "./context.js";
 
 function isAlreadyAtPoint(
@@ -88,8 +88,9 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
     }
   }
+  const approach = measureDestination(ctx.params, view);
   const hasUnreachedDestination = Boolean(
-    destination && !isAlreadyAtPoint(view.position, destination, 2.2, 1.5),
+    destination && !(approach?.reached ?? isAlreadyAtPoint(view.position, destination)),
   );
   if (destination && hasUnreachedDestination) {
     if (view.mobility?.mounted) {
@@ -97,7 +98,7 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
         "drive:" + coordinate(point(destination)),
         `Drive ${view.mobility.mounted.name} toward ${coordinate(point(destination))}`,
         { action: "move_to", pos: destination },
-        { pos: point(destination), ref: null },
+        { pos: point(destination), ref: null, arrivalRange: approach?.radius },
       );
     } else if (
       isUnderground &&
@@ -129,8 +130,9 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       move(
         "travel",
         "visit:" + coordinate(destCell),
-        "Go to " + coordinate(destCell) + snappedNote,
-        { pos: destPoint, ref: null },
+        "Go to " + coordinate(destCell) + snappedNote +
+          (approach ? ` (within ${approach.radius} blocks, ${approach.distance.toFixed(2)} away)` : ""),
+        { pos: destPoint, ref: null, arrivalRange: approach?.radius },
       );
     }
   }

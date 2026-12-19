@@ -13,6 +13,7 @@
 
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
+import { distanceBetween, measureDestination } from "../../shared/coords.js";
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
   isSurvivalOptionId,
@@ -91,6 +92,8 @@ export class OptionHistory {
   private readonly okProgressLog: OkProgressEntry[] = [];
   private lastProgressDigest = "";
   private stallNotice: StallNotice | null = null;
+  private waiting?: { key: string; since: number; position: { x: number; y: number; z: number } };
+  private heldDestination?: StallNotice;
   private reportedDigest: string | undefined;
   private lastReportAtMs = -Infinity;
   private lastSocialEmoteAtMs = 0;
@@ -98,6 +101,8 @@ export class OptionHistory {
   private lastRepositionHealth: number | null = null;
 
   reset(): void {
+    this.waiting = undefined;
+    this.heldDestination = undefined;
     this.recentOutcomes.length = 0;
     this.optionFailures.clear();
     this.okProgressLog.length = 0;
@@ -120,6 +125,32 @@ export class OptionHistory {
     }
   }
 
+  /** An accepted hold can outlive a route failure and never emit an action completion. */
+  observeDestinationHold(
+    params: BodyProjectionContext["params"] | null,
+    snapshot: Pick<ConnectedWorldSnapshot, "position" | "resolvedDestination" | "connection" | "world" | "nowMs">,
+    revision: number,
+  ): void {
+    const approach = params && measureDestination(params, snapshot);
+    this.heldDestination = undefined;
+    if (!approach || approach.reached || this.finished ||
+        (Array.isArray(params?.allowed) && !params.allowed.includes("travel"))) {
+      this.waiting = undefined;
+      return;
+    }
+    const { position, world, connection, nowMs } = snapshot;
+    const { goal, radius, distance } = approach;
+    const key = [connection, world, revision, goal.x, goal.y, goal.z, radius].join(",");
+    if (this.waiting?.key !== key || distanceBetween(position, this.waiting.position) > 0.4) {
+      this.waiting = { key, since: nowMs, position: { ...position } };
+      return;
+    }
+    const elapsed = nowMs - this.waiting.since;
+    if (elapsed < 20_000) return;
+    const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, still ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). Arrival requires ${radius} or less. Inspect the approach or choose an intermediate waypoint.`;
+    this.heldDestination = { summary, directiveRevision: revision, expiresAtMs: nowMs + 5_000 };
+  }
+
   /** Signal once per observed state, without interrupting the player's current action. */
   takeStallAlert(directiveRevision: number, nowMs = unixNowMs()): boolean {
     if (directiveRevision <= 0 || this.finished || !this.lastProgressDigest ||
@@ -132,6 +163,8 @@ export class OptionHistory {
   }
 
   getActiveStallNotice(directiveRevision: number, nowMs = unixNowMs()): string | undefined {
+    if (this.heldDestination?.directiveRevision === directiveRevision &&
+        this.heldDestination.expiresAtMs > nowMs) return this.heldDestination.summary;
     if (!this.stallNotice) return undefined;
     if (
       this.stallNotice.expiresAtMs <= nowMs ||
@@ -220,13 +253,10 @@ export class OptionHistory {
       facts.push(name + " ×" + count);
     }
     if (until.distance !== undefined) {
-      const rawGoal = params.destination as { x: number; y: number; z: number } | undefined;
-      if (!rawGoal) return;
+      const approach = measureDestination(params, snapshot);
+      if (!approach?.reached) return;
+      const { goal, distance } = approach;
       const snapped = snapshot.resolvedDestination;
-      const goal = snapped?.pos ?? rawGoal;
-      const here = snapshot.position;
-      const distance = Math.hypot(here.x - goal.x, here.y - goal.y, here.z - goal.z);
-      if (!(distance <= until.distance)) return;
       facts.push(
         snapped
           ? `${distance.toFixed(1)} blocks from destination (${Math.floor(goal.x)},${Math.floor(goal.y)},${Math.floor(goal.z)}; ground-snapped from y=${snapped.snappedFromY})`
@@ -371,6 +401,8 @@ export class OptionHistory {
   }
 
   beginAssignment(): void {
+    this.waiting = undefined;
+    this.heldDestination = undefined;
     this.reportedDigest = undefined;
     this.finished = false;
     this.completed.clear();

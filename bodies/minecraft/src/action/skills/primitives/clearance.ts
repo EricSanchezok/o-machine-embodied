@@ -32,43 +32,56 @@ function crosses(a: Point, b: Point, x1: number, x2: number, z1: number, z2: num
 export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false): boolean {
   const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
   const feet = Math.max(from.y, to.y);
-  const top = feet + (bot.entity?.height || 1.8);
-  const maxX = Math.floor(Math.max(from.x, to.x) + radius);
-  const maxZ = Math.floor(Math.max(from.z, to.z) + radius);
-  if (Math.abs(from.x - to.x) + Math.abs(from.z - to.z) > 10) return false;
-  for (let x = Math.floor(Math.min(from.x, to.x) - radius); x <= maxX; x++) {
-    for (let z = Math.floor(Math.min(from.z, to.z) - radius); z <= maxZ; z++) {
-      for (let y = Math.floor(feet) - 1; y < top; y++) {
-        const block = bot.blockAt(new Vec3(x, y, z));
-        if (!block) return false;
-        const shapes = getBlockShapes(block);
-        if (!shapes?.length) continue;
-        if (mayOpen && isHandOpenableDoorLike(block.name) && !getBlockProperties(block).open)
-          continue;
-        for (const shape of shapes) {
-          const [left, bottom, near, right, high, far] = shape as [
-            number,
-            number,
-            number,
-            number,
-            number,
-            number,
-          ];
-          if (y + high <= feet + 0.001 || y + bottom >= top - 0.001) continue;
-          if (
-            crosses(
-              from,
-              to,
-              x + left - radius,
-              x + right + radius,
-              z + near - radius,
-              z + far + radius,
-            )
-          )
-            return false;
+  let support = feet;
+  return sweep(feet) && (support === feet || sweep(support));
+
+  // A player can step onto shallow floor shapes. Recheck the entire raised
+  // volume for headroom without allowing a second rise in the same sweep.
+  function sweep(base: number): boolean {
+    const top = base + (bot.entity?.height || 1.8);
+    const maxX = Math.floor(Math.max(from.x, to.x) + radius);
+    const maxZ = Math.floor(Math.max(from.z, to.z) + radius);
+    if (Math.abs(from.x - to.x) + Math.abs(from.z - to.z) > 10) return false;
+    for (let x = Math.floor(Math.min(from.x, to.x) - radius); x <= maxX; x++) {
+      for (let z = Math.floor(Math.min(from.z, to.z) - radius); z <= maxZ; z++) {
+        for (let y = Math.floor(base) - 1; y < top; y++) {
+          const block = bot.blockAt(new Vec3(x, y, z));
+          if (!block) return false;
+          const shapes = getBlockShapes(block);
+          if (!shapes?.length) continue;
+          if (mayOpen && isHandOpenableDoorLike(block.name) && !getBlockProperties(block).open)
+            continue;
+          for (const shape of shapes) {
+            const [left, bottom, near, right, high, far] = shape as [
+              number,
+              number,
+              number,
+              number,
+              number,
+              number,
+            ];
+            if (y + high <= base + 0.001 || y + bottom >= top - 0.001) continue;
+            if (
+              crosses(
+                from,
+                to,
+                x + left - radius,
+                x + right + radius,
+                z + near - radius,
+                z + far + radius,
+              )
+            ) {
+              if (base === feet && y + bottom <= feet && y + high <= feet + 0.6 &&
+                  left === 0 && right === 1 && near === 0 && far === 1 && high < 1) {
+                support = Math.max(support, y + high);
+                continue;
+              }
+              return false;
+            }
+          }
         }
       }
     }
+    return true;
   }
-  return true;
 }

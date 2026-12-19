@@ -2,6 +2,28 @@ import { Vec3 } from "vec3";
 import type { ObservationStore } from "../record/store.js";
 import { searchRegion, type Region } from "./spatial.js";
 
+// Link to observations already visible to the player. Keep chat and document contents
+// out of receipts, and never attribute concurrent server traffic to a particular action.
+const INTERACTIVE_SURFACES = [
+  "open_book", "open_window", "open_horse_window", "open_sign_entity",
+  "set_title_text", "set_title_subtitle", "action_bar",
+] as const;
+
+export function watchVisibleChanges(store: ObservationStore) {
+  const { revision, world, connection } = store;
+  return () => {
+    if (world !== store.world || connection !== store.connection) return [];
+    return INTERACTIVE_SURFACES.flatMap(kind => {
+      const last = store.channels.get(kind);
+      if (!last || last.revision <= revision || !store.history.has(last.revision)) return [];
+      return [{
+        revision: last.revision,
+        read: { kind: "changes", query: kind, since_revision: last.revision - 1, limit: 1 },
+      }];
+    });
+  };
+}
+
 /** A spatial filter applies only to facts located in the current world instance. */
 export function readChanges(
   store: ObservationStore,

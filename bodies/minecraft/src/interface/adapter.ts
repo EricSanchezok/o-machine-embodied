@@ -571,6 +571,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         }),
         controlRevision: this.control.revision,
         assignment: this.assignment,
+        stallNotice: this.optionHistory.getActiveStallNotice(this.cerebellum.getDirectiveRevision()),
         activeExecution: this.arbiter.getActiveExecution(),
         interruption: this.arbiter.lastInterruption ?? undefined,
         pendingEffects: this.optionHistory.pendingEffects(),
@@ -731,13 +732,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private handleWorldTransition(bot: Bot | null): void {
     if (this.projectedWorld === this.observationStore.world) return;
     if (this.projectedWorld !== undefined) {
-      if (bot?.entity && this.session.getServerLabel()) {
-        this.project.open(
-          bot,
-          this.session.getServerLabel()!,
-          this.observationStore,
-          this.blueprints,
-        );
+      const server = this.session.getServerLabel();
+      if (bot?.entity && server) {
+        this.project.open(bot, server, this.observationStore, this.blueprints);
       } else {
         this.blueprints.clear();
       }
@@ -770,24 +767,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       assignmentParams: (this.assignment?.params ?? null) as Record<string, unknown> | null,
       blueprintMissing: blueprintProgress?.missing ?? null,
     });
-    const isPinnedHold = isPinnedHoldAssignment(
-      (this.assignment?.params ?? null) as Record<string, unknown> | null,
-    );
+    const isPinnedHold = isPinnedHoldAssignment(this.assignment?.params);
     const hasDanger = snapshot.connected && evaluateActiveDanger(snapshot).hasDanger;
     this.cerebellum.setAmbientContext({ allowAmbientDrift: !isPinnedHold && !hasDanger, hasDanger });
     const agreement = this.assignment;
     const rev = this.cerebellum.getDirectiveRevision();
-    if (
-      bot?.entity &&
-      snapshot.connected &&
-      agreement?.params?.until &&
-      agreement.directive_revision === rev &&
-      (agreement.expires_at_ms ?? Infinity) > unixNowMs() &&
-      !this.control.held &&
-      !this.arbiter.isBrainActionActive() &&
-      !this.arbiter.isReflexActive() &&
-      !this.cerebellum.isActing()
-    ) {
+    const tracking = bot?.entity && snapshot.connected && agreement?.params?.until &&
+      agreement.directive_revision === rev && (agreement.expires_at_ms ?? Infinity) > snapshot.nowMs &&
+      !this.control.held && !this.arbiter.isBrainActionActive() &&
+      !this.arbiter.isReflexActive() && !this.cerebellum.isActing();
+    if (tracking) {
       const evidence = this.optionHistory.finishIfObserved(agreement.params, snapshot, blueprintProgress);
       if (evidence) {
         if ((agreement.params.until as { built?: boolean }).built && blueprintProgress?.complete) {
@@ -800,9 +789,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.reporter.reportMilestone(evidence);
       }
     }
+    const execution = this.arbiter.getActiveExecution();
     const recentOutcomes = this.optionHistory.getRecentOutcomes(6, rev, 35_000);
     if (snapshot.connected) {
       this.optionHistory.observeProgress(computeProgressDigest(snapshot, blueprintProgress));
+      const waiting = tracking && !hasDanger && execution?.action_id === "hold_position";
+      this.optionHistory.observeDestinationHold(waiting ? agreement.params : null, snapshot, rev);
+      if (waiting && this.optionHistory.takeStallAlert(rev, snapshot.nowMs)) {
+        this.reporter.reportStall(this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs));
+      }
       this.thoughtBubble.onAmbientUpdate(this.arbiter.getActiveOptionId(), blueprintProgress);
     }
     return projectPerceptionFrame({
@@ -816,7 +811,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       controlRevision: this.control.revision,
       snapshot,
       blueprintProgress,
-      activeExecution: this.arbiter.getActiveExecution(),
+      activeExecution: execution,
       interruption: this.arbiter.lastInterruption ? { ...this.arbiter.lastInterruption } : undefined,
       recentOutcomes,
       lastGiftTossAtMs: this.lastGiftTossAtMs,
