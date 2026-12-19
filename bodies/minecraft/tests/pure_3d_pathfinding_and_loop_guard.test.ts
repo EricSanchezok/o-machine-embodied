@@ -8,6 +8,7 @@ import { AttentionController } from "../src/action/attention.js";
 import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
 import {
   GoalProgressGuard,
+  advancePathCarrot,
   approachUpperTread,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
@@ -709,6 +710,47 @@ it.each(["north", "south", "east", "west"])("uses the upper tread before turning
   expect(tread.minus(center).dot(new Vec3(dx, 0, dz))).toBeGreaterThan(0);
   expect(hasClearance(bot, here, tread)).toBe(true);
   expect(approachUpperTread(bot, tread, next)).toBeUndefined();
+});
+
+it("keeps the last half-step when cutting across the landing would clip a corner", async () => {
+  const factory = (await import("prismarine-block")).default("26.1");
+  const here = new Vec3(0.62, 64.5, 0.8);
+  const landing = new Vec3(1.5, 65, 0.5);
+  const bot = makeVoxelBot({
+    pos: here,
+    blockAtName: (x, y, z) => y < 64 || (x === 1 && (y === 64 || (z === 1 && y === 65)))
+      ? "stone" : "air",
+  });
+  const get = bot.blockAt.bind(bot);
+  const stair = factory.fromProperties("brick_stairs", {
+    facing: "north", half: "bottom", shape: "straight", waterlogged: false,
+  }, 0);
+  stair.position = here.floored();
+  bot.blockAt = p => p.floored().equals(stair.position) ? stair : get(p);
+  expect(hasClearance(bot, here, landing)).toBe(false);
+  const tread = approachUpperTread(bot, here, landing)!;
+  expect(tread?.y).toBe(landing.y);
+  expect(hasClearance(bot, here, tread)).toBe(true);
+  expect(hasClearance(bot, tread, landing)).toBe(true);
+  expect(advancePathCarrot(bot, here, [tread, landing], 0).carrot).toEqual(tread);
+  expect(approachUpperTread(bot, here, here.offset(0, 0.5, -1))).toBeUndefined();
+});
+
+it("retains a turn until a direct stride can clear the inside wall", () => {
+  const turn = new Vec3(0.5, 64, 1.5);
+  const exit = new Vec3(1.5, 64, 1.3);
+  const bot = makeVoxelBot({
+    pos: new Vec3(0.55, 64, 0.5),
+    blockAtName: (x, y, z) => y < 64 || (x === 1 && z === 0) ? "stone" : "air",
+  });
+  for (const z of [0.5, 0.95]) {
+    const here = new Vec3(0.55, 64, z);
+    bot.entity.position = here;
+    expect(hasClearance(bot, here, exit)).toBe(false);
+    expect(advancePathCarrot(bot, here, [turn, exit], 0).carrot).toEqual(turn);
+  }
+  bot.entity.position = turn;
+  expect(advancePathCarrot(bot, turn, [turn, exit], 0).carrot).toEqual(exit);
 });
 
 it("accounts for shallow support without stepping through a low ceiling", async () => {

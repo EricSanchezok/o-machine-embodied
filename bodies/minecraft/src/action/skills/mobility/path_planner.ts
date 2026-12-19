@@ -15,7 +15,7 @@
 
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
-import { hasClearance } from "../primitives/clearance.js";
+import { hasClearance, resolveStride } from "../primitives/clearance.js";
 import { Vec3 } from "vec3";
 
 import {
@@ -75,12 +75,15 @@ export function clearStep(bot: Bot, delta: Vec3): boolean {
 /** A voxel route starts at the top of a solid cell even when our feet still
  * occupy its lower tread. Find a supported step before turning into the next cell. */
 export function approachUpperTread(bot: Bot, here: Vec3, next: Vec3): Vec3 | undefined {
-  if (!bot.entity.onGround || next.y - here.y <= 0.6) return;
+  const climb = next.y - here.y;
+  if (!bot.entity.onGround || climb <= 0) return;
   const cell = here.floored();
   const foot = bot.blockAt(cell);
   if (!foot || PATH_MOVEMENT_HAZARDS.has(foot.name)) return;
   const shapes = getBlockShapes(foot);
   if (!shapes || shapes.length < 2) return;
+  // Even a half-step needs a separate approach when turning past a projecting corner.
+  if (climb <= 0.6 && hasClearance(bot, here, next)) return;
   const candidates: Vec3[] = [];
   for (const shape of shapes) {
     const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
@@ -110,23 +113,20 @@ export function advancePathCarrot(
     const dy = node.y - here.y;
     // Never skip an upward step/stair node (dy > 0.35) while still on the lower elevation.
     const reachedVertical = dy <= 0.35 && dy >= -1.1;
-    if (horiz < 0.72 && reachedVertical) {
-      idx++;
-      continue;
-    }
+    if (!reachedVertical || horiz >= 1.45) break;
+    const next = activePath[idx + 1];
     // If we already passed `node` along the horizontal segment toward `next`, skip monotonically.
-    if (idx + 1 < activePath.length && horiz < 1.45 && reachedVertical) {
-      const next = activePath[idx + 1]!;
+    if (horiz >= 0.72) {
+      if (!next) break;
       const segX = next.x - node.x;
       const segZ = next.z - node.z;
       const toNodeX = node.x - here.x;
       const toNodeZ = node.z - here.z;
-      if (segX * toNodeX + segZ * toNodeZ < -0.15) {
-        idx++;
-        continue;
-      }
+      if (segX * toNodeX + segZ * toNodeZ >= -0.15) break;
     }
-    break;
+    // Near a corner, proximity or projection alone can skip the only clear approach.
+    if (next && horiz > 0.05 && !resolveStride(bot, here, next.minus(here), true)) break;
+    idx++;
   }
 
   if (idx >= activePath.length) {
