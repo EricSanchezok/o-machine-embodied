@@ -12,6 +12,7 @@ const load = createRequire(import.meta.url);
 it.each([
   ["1.21.4", "iron_ingot", "iron_block", 1],
   ["26.1", "gold_ingot", "gold_block", 8],
+  ["26.1", "coal", "coal_block", "mixed"],
 ] as const)("waits for the carried stack on %s when crafting with %s", async (version, input, output, lagSlot) => {
   const registry = load("prismarine-registry")(version);
   const Item = load("prismarine-item")(registry);
@@ -52,6 +53,19 @@ it.each([
       const result = Item.toNotch(server.slots[0]);
       const data = snapshot();
       setTimeout(() => {
+        const send = (index: number) => client.emit("set_slot", {
+          windowId: 3, slot: index, stateId: stateId++, item: data.items[index],
+        });
+        if (lagSlot === "mixed" && slot !== 0) {
+          // A pickup can be silent about the cursor. Later placements can emit
+          // multiple previews, an input update and a trailing full correction.
+          if (slot > 9) return send(slot);
+          send(0);
+          send(slot);
+          send(0);
+          if (slot >= 2) setTimeout(() => client.emit("window_items", data), 8);
+          return;
+        }
         if (slot >= 1 && slot <= 9) client.emit("set_slot", { windowId: 3, slot: 0, stateId: stateId++, item: result });
         if (slot !== lagSlot) client.emit("window_items", data);
         else setTimeout(() => client.emit("window_items", data), 8);

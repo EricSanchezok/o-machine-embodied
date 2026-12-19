@@ -14,13 +14,13 @@ In the same session, a player-visible document was recorded but the command retu
 
 - On December 19, 2026, the controller encountered blocked routes while navigating indoors. A later approach stopped 2.03 blocks from a destination with a 1.5-block tolerance.
 - From 15:32:54 to 15:45:35 in Shanghai, 419 consecutive decision records held position. The agent subsequently took over and returned downstairs in short steps.
-- A local replay reproduced the missing option on level terrain too. Separate inventory simulations showed that delayed full-window updates can cause duplicate deposits or unconfirmed output. The production packet order remains unknown.
+- A local replay reproduced the missing option on level terrain too. Separate inventory simulations showed that delayed full-window updates can cause duplicate deposits or unconfirmed output. A subsequent live retry captured a pickup with no cursor message followed by input updates, repeated result previews and interleaved full-window corrections. A different recipe reproduced duplicate deposits with that sequence.
 
 ## Root cause
 
 The menu used a horizontal block-center threshold and a separate height tolerance. Movement used another stop rule. Completion used the three-dimensional distance to the assigned point. A valid hold could continue indefinitely without generating a finished action or a failure notification. A route starting from the upper surface of a cell could also skip a necessary lower tread.
 
-The command receipt exposed only textual replies. A crafting client could resume on a result preview while the carried stack was still in transit. Clearing the workbench erased the agent's view of the initial discrepancy.
+The command receipt exposed only textual replies. The crafting client treated silence on pickup as evidence about later transfers. It could resume on a result preview while the carried stack was still in transit. Clearing the workbench erased the agent's view of the initial discrepancy.
 
 ## Guardrails
 

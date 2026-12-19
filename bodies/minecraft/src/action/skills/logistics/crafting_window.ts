@@ -202,16 +202,35 @@ export async function assemblePlanBatchesInWindow(
   let fastClicksSinceYield = 0;
   const clickFast = async (slot: number, button = 0, mode = 0) => {
     check();
-    // Right-clicking with a held stack predicts one item moved. A late nonempty
-    // echo from the previous split must not restore items to this cursor.
+    // A pickup can have no cursor echo even when later placements return full
+    // snapshots. Probe each distribution step independently of the pickup.
     const held = cursor();
-    const split =
-      mode === 0 && button === 1 && held && cursorEchoSupportByBot.get(bot) === "supported"
-        ? waitForCursorEcho(bot, held.count - 1, 240, held.type)
-        : undefined;
+    const splitting = mode === 0 && button === 1 && held;
+    const distributing = splitting && slot >= 1 && slot <= gridSlotCount;
+    const expectedSlotCount = (window.slots[slot]?.count ?? 0) + 1;
+    const expectedHeld = held ? held.count - 1 : 0;
+    const knownEcho = cursorEchoSupportByBot.get(bot) === "supported";
+    const split = splitting && (distributing || knownEcho)
+      ? waitForCursorEcho(bot, expectedHeld, knownEcho ? 240 : 120, held.type)
+      : undefined;
     beforeWrite();
     await bot.clickWindow(slot, button, mode);
     if (split) await split;
+    if (distributing) {
+      check();
+      const placed = window.slots[slot];
+      const carried = cursor();
+      if (
+        placed?.type !== held.type ||
+        placed.count !== expectedSlotCount ||
+        (carried?.count ?? 0) !== expectedHeld ||
+        (carried && carried.type !== held.type)
+      ) {
+        throw new Error(
+          `Input transfer interrupted at slot ${slot}. Expected ${expectedSlotCount} × ${itemName(held.type)} and ${expectedHeld} on cursor. ${gridEvidence()} Check inventory after cleanup.`,
+        );
+      }
+    }
     fastClicksSinceYield++;
     // Pace bursts slightly so Paper 1.21.4 never flags packet bursts while avoiding 100ms timeouts
     // (Paper sends zero `set_slot` echoes when client-predicted `stateId` clicks match).
@@ -352,7 +371,7 @@ export async function assemblePlanBatchesInWindow(
             );
             const src = pickBestSource(remTotal);
             if (!src) {
-              lastDepositFail = `no_source id=${itemId} for slot=${targetSlot} need=${remTotal}`;
+              lastDepositFail = `Missing ${remTotal} × ${itemName(itemId)} while filling slot ${targetSlot}`;
               return false;
             }
             returnSlot = src.slot;
