@@ -37,6 +37,7 @@
     "prismarine-viewer": "1.33.0",
     "vec3": "^0.1.10",
     "ws": "^8.18.0",
+    "xz-decompress": "0.2.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {

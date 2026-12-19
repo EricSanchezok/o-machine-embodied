@@ -7,6 +7,8 @@
  * Non-responsibility: Does NOT start HTTP/Socket.IO servers, query Mineflayer, or touch CDP.
  */
 
+import {appearanceScript} from "./appearance.js";
+import {horizonScript} from "./horizon_mesh.js";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
@@ -66,6 +68,9 @@ export function buildCustomIndexHtml(): string {
       if (window.__omClientId === 'vision_cdp') {
         const NativeWorker = window.Worker;
         const columns = new Set();
+        ${appearanceScript}
+        window.__omPortrait = drawAppearance;
+        ${horizonScript}
         const pending = new Set();
         const meshed = new Set();
         window.Worker = class extends NativeWorker {
@@ -107,6 +112,10 @@ export function buildCustomIndexHtml(): string {
           if (window.__omCamera?.captureId === id) return window.__omCamera;
           // Draw only after local geometry has settled. applyGimbal acknowledges
           // the applied pose on the next animation frame, after presentation.
+          if(!request.prepared) {
+            request.prepared=true;
+            try { request.terrain=paintHorizon(request,scene,columns,window.__omSkyRgb); } catch { paintHorizon({},scene,columns); }
+          }
           window.__omDraw();
           return false;
         };
@@ -222,7 +231,8 @@ export function buildCustomIndexHtml(): string {
           gimbal.lastRenderMs = now;
 
           if (f.captureId && window.__omCamera?.captureId !== f.captureId) {
-            const info = { captureId: f.captureId, eyePos: f.eyePos, aspect: camera.aspect, verticalFov: camera.fov };
+            if (f.horizon && camera.far < 2304) { camera.far=2304; camera.updateProjectionMatrix(); }
+            const info = { terrain:f.terrain, captureId: f.captureId, eyePos: f.eyePos, aspect: camera.aspect, verticalFov: camera.fov };
             requestAnimationFrame(() => { window.__omCamera = info; });
           }
           if (f.instant || !gimbal.hasState) {

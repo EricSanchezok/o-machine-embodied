@@ -3,6 +3,11 @@ import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/pro
 import { join } from "node:path";
 
 export interface EyeView {
+  appearance?: {
+    skin: "slim" | "classic" | "unavailable";
+    equipment: ReturnType<typeof import("../view/appearance.js").equipment>;
+  };
+  terrain?: { sections: number; outer_section_blocks: number; detail: string };
   eyePos: { x: number; y: number; z: number };
   yaw: number;
   pitch: number;

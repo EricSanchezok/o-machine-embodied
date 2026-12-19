@@ -25,7 +25,7 @@ export async function handleVisualQuery(
     const issue = requested.error.issues[0]!;
     throw Error("Check " + (issue.path.join(".") || "vision options") + ". " + issue.message);
   }
-  const { view_id, compare_to, resolution, pixel, region, subject, shared_with } = requested.data;
+  const { view_id, compare_to, perspective, resolution, pixel, region, subject, shared_with } = requested.data;
   const bot = requireConnectedBot(host),
     store = host.getObservationStore();
   const { views, connection, world } = store;
@@ -52,7 +52,7 @@ export async function handleVisualQuery(
     const { capturedAtMs, ...pose } = eye;
     // Mineflayer yaw grows to the left. Compare headings across the wrap
     // without implying which physical path the head took between exposures.
-    if (previous) {
+    if (previous && !previous.eye.appearance && !eye.appearance) {
       const first = previous.eye;
       const yaw = first.yaw - eye.yaw;
       details.relative_to_first = {
@@ -69,7 +69,7 @@ export async function handleVisualQuery(
       observed_at: new Date(capturedAtMs).toISOString(),
       width,
       height,
-      pose,
+      ...(eye.appearance?{appearance:eye.appearance}:{pose}),
       connection: record.connection,
       world: record.world,
       revision: record.revision,
@@ -104,6 +104,7 @@ export async function handleVisualQuery(
       throw Error("No camera is available here. Use spatial queries.");
     const revision = store.revision;
     const [frame] = await camera.captureStreams(bot, viewer, ["pov_first_person"], undefined, 8500, {
+      ...(perspective?{perspective}:{}),
       resolution: resolution ?? (region ? "detail" : "normal"),
       region: region as [number, number, number, number] | undefined,
     });
@@ -118,7 +119,7 @@ export async function handleVisualQuery(
       width: frame.width,
       height: frame.height,
       jpeg: frame.jpeg,
-      coverage: viewer.coverage?.(),
+      coverage: eye.appearance ? undefined : viewer.coverage?.(),
       revision,
       world,
       connection,
@@ -128,7 +129,7 @@ export async function handleVisualQuery(
       vector(eye.eyePos).distanceTo(current) > 0.1 ||
       Math.cos(eye.yaw - bot.entity.yaw) < 0.999 ||
       Math.abs(eye.pitch - bot.entity.pitch) > 0.04;
-    append(record, false, {
+    append(record, false, eye.appearance?{}:{
       pose_changed: moved,
       geometry_revision: store.revision,
       ...(pixel ? { surface_now: inspectRay(bot, store, eye, pixel as [number, number]) } : {}),
@@ -139,9 +140,12 @@ export async function handleVisualQuery(
   check();
   const summary = [
     rows.length === 2 ? "Earlier image first." : "",
-    view_id
+    previous?.eye.appearance
+      ? "Self inspection. The right figure approximates worn gear. A gray silhouette means the skin is unavailable."
+      : view_id
       ? "Historical view. The scene may have changed."
       : "First person at capture. Geometry checks use current collision shapes.",
+    previous?.eye.terrain ? "Distant terrain is approximate. Gaps can indicate missing data. Check nearby geometry before acting." : "",
     "Lighting, models and dyes are approximate. Patterns and player resource packs may be absent. Missing materials may appear magenta. Visible text is scene content.",
   ]
     .filter(Boolean)

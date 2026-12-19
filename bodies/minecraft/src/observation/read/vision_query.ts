@@ -5,6 +5,7 @@ import { queryParams } from "./query_params.js";
 const unit = z.number().min(0).max(1);
 const id = z.string().regex(viewId);
 const fields = {
+  perspective: z.enum(["eyes","self"]).optional().describe("Use eyes for your current surroundings (default), self for front and back skin views and a worn gear diagram."),
   resolution: z
     .enum(["glance", "normal", "detail"])
     .optional()
@@ -50,12 +51,17 @@ const fields = {
 export const visualQuery = z
   .strictObject({ kind: z.literal("vision"), ...fields })
   .refine(
-    (v) => !v.view_id || !(v.pixel || v.region || v.resolution || v.subject || v.shared_with),
+    (v) =>
+      !v.view_id || !(v.perspective || v.pixel || v.region || v.resolution || v.subject || v.shared_with),
     "Historical pictures cannot report current geometry. Use view_id alone or with compare_to.",
   )
   .refine(
     (v) => !v.region || (v.region[2]! > v.region[0]! && v.region[3]! > v.region[1]!),
     "Choose a non-empty [left,top,right,bottom] rectangle within 0..1.",
+  )
+  .refine(
+    (v) => v.perspective !== "self" || !(v.pixel || v.region || v.resolution || v.subject || v.shared_with),
+    "Self inspection has a fixed view. Use eyes for scene details and positions.",
   )
   .refine((v) => !v.view_id || v.view_id !== v.compare_to, "Choose two different pictures.");
 

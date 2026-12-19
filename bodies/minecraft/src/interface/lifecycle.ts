@@ -153,6 +153,7 @@ export async function startViewerIfEnabled(options: {
   bot: Bot;
   currentViewer: ViewerHandle | null;
   maps?: ObservationStore["maps"];
+  horizon?: import("../observation/view/horizon.js").HorizonOptions;
   viewerPort?: number;
   defaultCamera: ViewerCameraMode;
   enableVision: boolean;
@@ -167,7 +168,7 @@ export async function startViewerIfEnabled(options: {
     return currentViewer;
   }
   try {
-    const viewer = await startPrismarineViewer(bot, viewerPort ?? 0, defaultCamera, 6, options.maps);
+    const viewer = await startPrismarineViewer(bot, viewerPort ?? 0, defaultCamera, 6, options.maps, options.horizon);
     log(
       `3D prismarine-viewer active at ${viewer.url} (default=${defaultCamera}, vision=${enableVision && visionCapturer.isAvailable() ? "ready" : "off"})`,
     );

@@ -25,6 +25,7 @@ import { encodeViewerWorker } from "./viewer_worker.js";
 import { buildCustomIndexHtml, viewerEntry } from "./viewer_client_script.js";
 
 const require = createRequire(import.meta.url);
+import {Horizon,type HorizonOptions} from "./horizon.js";
 const MAX_CAMERA_MODE_BODY_BYTES = 64 * 1024;
 
 export type ViewerCameraMode = "first_person" | "overview" | "third_person" | "orbit_overview";
@@ -100,6 +101,8 @@ export interface ViewerHandle {
   getAtmosphere(): AtmosphereState;
   /** Returns true if a client with `clientId` is currently connected via Socket.IO. */
   hasClient(clientId: string): boolean;
+  ownSkin?():ReturnType<PlayerSkinCache["getSkinPng"]>;
+  terrainStats?(): Horizon["stats"]|undefined;
   coverage?(): ReturnType<ViewerRegistry["coverage"]>;
   /** Returns true if the 20 Hz interactive push loop is actively running. */
   isPollingActive(): boolean;
@@ -147,6 +150,7 @@ export interface SelfAvatarFxState {
 }
 
 interface CinemaTelemetryFrame {
+  horizon?: ReturnType<Horizon["frame"]>;
   captureId?: number;
   mode: ViewerCameraMode | "override";
   instant: boolean;
@@ -463,6 +467,7 @@ export async function startPrismarineViewer(
   defaultCamera: ViewerCameraMode | boolean = "first_person",
   viewDistance = 6,
   maps?: MapCache,
+  horizonOptions?:HorizonOptions,
 ): Promise<ViewerHandle> {
   const resolvedDefaultMode: ViewerCameraMode =
     typeof defaultCamera === "boolean"
@@ -1012,6 +1017,7 @@ export async function startPrismarineViewer(
   setupRoutes(app, "");
 
   const server = http.createServer(app);
+  const horizon=horizonOptions ? new Horizon(bot,horizonOptions) : undefined;
   const io = socketio(server, { path: "/socket.io" });
 
   io.on("connection", (socket) => {
@@ -1043,6 +1049,7 @@ export async function startPrismarineViewer(
     }
 
     const interactive = clientId !== "vision_cdp";
+    if(!interactive)horizon?.resetClient();
     socket.emit("version", registry.version);
     const suppressedEntityIds = new Set<number | string>();
     const filteredEmit = (event: string, data: unknown) => {
@@ -1157,9 +1164,11 @@ export async function startPrismarineViewer(
 
       if (entry.override) {
         syncSelfAvatar(entry.override.showSelf);
+        if (!interactive && entry.override.showSelf) horizon?.resetClient();
         const frame: CinemaTelemetryFrame = {
           mode: "override",
           captureId: entry.override.captureId,
+          horizon: !interactive && !entry.override.showSelf ? horizon?.frame({...entry.override.eyePos,yaw:entry.override.yaw}):undefined,
           instant: true,
           eyePos: entry.override.eyePos,
           yaw: entry.override.yaw,
@@ -1318,6 +1327,8 @@ export async function startPrismarineViewer(
     notifyArrowShot,
     getAtmosphere,
     coverage: () => registry.coverage(),
+    ownSkin:()=>skinCache.getSkinPng(bot,bot.username),
+    terrainStats:()=>horizon?.stats,
     hasClient(clientId: string): boolean {
       return clients.has(clientId);
     },
@@ -1327,6 +1338,7 @@ export async function startPrismarineViewer(
     close() {
       closed = true;
       bot._client?.off?.("player_info", onPlayerInfoPacket);
+      horizon?.close();
       skinCache.clear();
       if (broadcastTimer) {
         clearInterval(broadcastTimer);

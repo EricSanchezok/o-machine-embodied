@@ -16,6 +16,7 @@ import path from "node:path";
 import type { Bot } from "mineflayer";
 import WebSocket from "ws";
 
+import {equipment} from "./appearance.js";
 import { delay } from "../../shared/timing.js";
 import type { EyeView } from "../record/visual_memory.js";
 import { eyeHeight } from "../read/self.js";
@@ -35,6 +36,7 @@ export const VALID_VISION_STREAMS: readonly MinecraftVisionStreamId[] = [
 ];
 
 export interface ViewOptions {
+  perspective?: "eyes"|"self";
   resolution?: "glance" | "normal" | "detail";
   /** Normalized screen rectangle, origin at upper left. */
   region?: [number, number, number, number];
@@ -358,20 +360,25 @@ export class MinecraftVisionCapturer {
       }
     };
 
-    const next = this.captureQueue.then(run, run).finally(() => { this.queued--; });
+    const next = this.captureQueue.then(run, run).finally(() => {
+      this.queued--;
+    });
     this.captureQueue = next.then(
       () => undefined,
       () => undefined,
     );
 
     return new Promise<CapturedVisionFrame[]>((resolve) => {
-      const budget = setTimeout(() => {
-        abortedByBudget = true;
-        // A cold renderer may still be healthy. Let it finish warming up,
-        // discard its late result and rely on the independent CDP timeout for a hang.
-        this.log(`No frame within ${maxCaptureMs}ms. Discarding the late result.`);
-        resolve([]);
-      }, Math.max(1_000, maxCaptureMs));
+      const budget = setTimeout(
+        () => {
+          abortedByBudget = true;
+          // A cold renderer may still be healthy. Let it finish warming up,
+          // discard its late result and rely on the independent CDP timeout for a hang.
+          this.log(`No frame within ${maxCaptureMs}ms. Discarding the late result.`);
+          resolve([]);
+        },
+        Math.max(1_000, maxCaptureMs),
+      );
       next.then(
         (frames) => {
           clearTimeout(budget);
@@ -449,9 +456,7 @@ export class MinecraftVisionCapturer {
   private bumpIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      this.log(
-        `idle for ${Math.round(this.idleShutdownMs / 1000)}s; closing headless vision browser.`,
-      );
+      this.log(`idle for ${Math.round(this.idleShutdownMs / 1000)}s; closing headless vision browser.`);
       this.close();
     }, this.idleShutdownMs);
   }
@@ -491,7 +496,7 @@ export class MinecraftVisionCapturer {
 
     this.recentStderr = [];
     this.chrome = spawn(this.chromeBin!, chromeArgs, { stdio: ["ignore", "ignore", "pipe"] });
-    this.chrome.on("error", err => this.log("Chromium could not start: " + err.message));
+    this.chrome.on("error", (err) => this.log("Chromium could not start: " + err.message));
     this.chrome.stderr?.on("data", (chunk: Buffer) => {
       const lines = chunk
         .toString("utf8")
@@ -510,7 +515,9 @@ export class MinecraftVisionCapturer {
       throw new Error("headless Chrome CDP endpoint did not become reachable");
     }
 
-    const targets = (await (await fetch(jsonListUrl, { signal: AbortSignal.timeout(2500) })).json()) as Array<{
+    const targets = (await (
+      await fetch(jsonListUrl, { signal: AbortSignal.timeout(2500) })
+    ).json()) as Array<{
       type?: string;
       webSocketDebuggerUrl?: string;
     }>;
@@ -547,7 +554,10 @@ export class MinecraftVisionCapturer {
   private async resize(width: number, height: number) {
     if (width === this.viewportWidth && height === this.viewportHeight) return;
     await this.cdp!.send("Emulation.setDeviceMetricsOverride", {
-      width, height, deviceScaleFactor: 1, mobile: false,
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
     });
     this.viewportWidth = width;
     this.viewportHeight = height;
@@ -560,11 +570,15 @@ export class MinecraftVisionCapturer {
     if (!browser) return;
     let submitted = false;
     while (this.cdp === browser && Date.now() < deadline) {
-      const result = await browser.send<{ result?: { value?: boolean | { aspect: number; verticalFov: number } } }>(
-        "Runtime.evaluate", {
+      const result = await browser.send<{
+        result?: { value?: boolean | { aspect: number; verticalFov: number; terrain?: EyeView["terrain"] } };
+      }>(
+        "Runtime.evaluate",
+        {
           expression: submitted ? `window.__omReady?.(${captureId})` : "window.__omStreamReady",
           returnByValue: true,
-        }, 4500,
+        },
+        4500,
       );
       const value = result.result?.value;
       if (value && typeof value === "object") return value;
@@ -576,10 +590,53 @@ export class MinecraftVisionCapturer {
     }
   }
 
-  private async captureEye(bot: Bot, viewer: ViewerHandle, options: ViewOptions): Promise<CapturedVisionFrame | undefined> {
+  private async captureEye(
+    bot: Bot,
+    viewer: ViewerHandle,
+    options: ViewOptions,
+  ): Promise<CapturedVisionFrame | undefined> {
+    if (options.perspective === "self") {
+      const skin = await viewer.ownSkin?.().catch(() => null);
+      if (!this.cdp || !bot.entity) return;
+      const gear = equipment(bot);
+      const capturedAtMs = Date.now();
+      const { position, yaw, pitch } = bot.entity;
+      const params = [skin?.png.toString("base64"), skin?.model === "slim", gear];
+      const result = await this.cdp.send<{ result?: { value?: { jpeg: string; available: boolean } } }>(
+        "Runtime.evaluate",
+        {
+          expression: `window.__omPortrait(...${JSON.stringify(params)})`,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        4000,
+      );
+      const portrait = result.result?.value;
+      if (!portrait?.jpeg) return;
+      return {
+        streamId: "pov_first_person",
+        jpeg: Buffer.from(portrait.jpeg, "base64"),
+        width: 960,
+        height: 600,
+        eye: {
+          eyePos: { x: position.x, y: position.y + eyeHeight(bot), z: position.z },
+          yaw,
+          pitch,
+          capturedAtMs,
+          aspect: 1.6,
+          verticalFov: 0,
+          region: [0, 0, 1, 1],
+          appearance: { skin: portrait.available && skin ? skin.model : "unavailable", equipment: gear },
+        },
+      };
+    }
     const { resolution = "normal", region = [0, 0, 1, 1] } = options;
-    const [w, h] = resolution === "detail" ? [1920, 1080] :
-      resolution === "glance" ? [512, 288] : [this.width, this.height];
+    const [w, h] =
+      resolution === "detail"
+        ? [1920, 1080]
+        : resolution === "glance"
+          ? [512, 288]
+          : [this.width, this.height];
     await this.resize(w, h);
     const { position: p, yaw, pitch } = bot.entity;
     const eyePos = { x: p.x, y: p.y + eyeHeight(bot), z: p.z };
@@ -587,17 +644,31 @@ export class MinecraftVisionCapturer {
     const camera = await this.aim(viewer, { eyePos, yaw, pitch, showSelf: false });
     if (!camera || !this.cdp) return;
     const [x, y, right, bottom] = region;
-    const left = Math.floor(w * x), top = Math.floor(h * y);
-    const width = Math.ceil(w * right) - left, height = Math.ceil(h * bottom) - top;
-    const { data } = await this.cdp.send<{data?:string}>("Page.captureScreenshot", {
-      format: "jpeg", quality: resolution === "detail" ? 92 : 84,
+    const left = Math.floor(w * x),
+      top = Math.floor(h * y);
+    const width = Math.ceil(w * right) - left,
+      height = Math.ceil(h * bottom) - top;
+    const { data } = await this.cdp.send<{ data?: string }>("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: resolution === "detail" ? 92 : 84,
       clip: { x: left, y: top, width, height, scale: 1 },
     });
     if (!data) return;
     return {
-      streamId: "pov_first_person", jpeg: Buffer.from(data, "base64"), width, height,
-      eye: { eyePos, yaw, pitch, capturedAtMs, aspect: camera.aspect, verticalFov: camera.verticalFov,
-        region: [left / w, top / h, (left + width) / w, (top + height) / h] },
+      streamId: "pov_first_person",
+      jpeg: Buffer.from(data, "base64"),
+      width,
+      height,
+      eye: {
+        eyePos,
+        yaw,
+        pitch,
+        capturedAtMs,
+        ...(camera.terrain ? { terrain: camera.terrain } : {}),
+        aspect: camera.aspect,
+        verticalFov: camera.verticalFov,
+        region: [left / w, top / h, (left + width) / w, (top + height) / h],
+      },
     };
   }
 

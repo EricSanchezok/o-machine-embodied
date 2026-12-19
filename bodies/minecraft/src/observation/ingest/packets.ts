@@ -6,6 +6,7 @@
  * world/vehicle/chunk/map/scoreboard packets (`packet_world.ts`).
  */
 
+import {channel as terrainChannel} from "../view/horizon_protocol.js";
 import type { Bot } from "mineflayer";
 
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
@@ -279,7 +280,7 @@ export function attachPacketIngest(
         }
       }
       if (kind === "custom_payload") {
-        recordPluginMessage(store, packet);
+        if(packet.channel!==terrainChannel) recordPluginMessage(store, packet);
         return;
       }
       if (kind === "abilities" && typeof packet.flags === "number") {

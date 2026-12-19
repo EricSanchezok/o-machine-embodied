@@ -341,7 +341,11 @@ export function recordPluginMessage(
     );
     return;
   }
-  const names = Buffer.isBuffer(packet.data) ? packet.data.toString("utf8").split("\0") : [];
+  const names: string[] = Buffer.isBuffer(packet.data)
+    ? packet.data.toString("utf8").split("\0")
+    : Array.isArray(packet.data) && packet.data.every(value=>typeof value==="string") ? [...packet.data] : [];
+  // Paper can terminate its registration list with a NUL after the final channel.
+  if (names.at(-1) === "") names.pop();
   if (!names.length || names.some((name) => !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(name))) {
     store.record(
       "custom_payload",

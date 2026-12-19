@@ -537,7 +537,7 @@ it("distinguishes standard channel declarations from private or invalid plugin m
   const detach = attachPacketIngest(bot, store, new SecretRedactor());
   const payload = (channel: string, data: Buffer) =>
     client.emit("packet", { channel, data }, { name: "custom_payload", state: "configuration" });
-  payload("minecraft:register", Buffer.from("shop:prices\u0000shop:orders"));
+  payload("minecraft:register", Buffer.from("shop:prices\u0000shop:orders\u0000"));
   payload("shop:prices", Buffer.from("opaque vendor data"));
   payload("minecraft:register", Buffer.from([255, 1, 3]));
   payload("minecraft:unregister", Buffer.from("shop:orders"));

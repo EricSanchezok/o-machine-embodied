@@ -56,7 +56,7 @@ o-machine-embodied/
 
 ## Minecraft decisions
 
-[Visual attention](decisions/0039-minecraft-visual-attention.md) keeps the camera and visual references in the Minecraft Body. Observation translates assets and measures the scene. The interface schedules optional pictures. The agent chooses what to inspect, retain and act on through the [visual contract](specs/0016-minecraft-visual-attention.md).
+[Visual attention](decisions/0039-minecraft-visual-attention.md) keeps the camera and visual references in the Minecraft Body. Observation translates assets and measures the scene. The interface schedules optional pictures. The agent chooses what to inspect, retain and act on through the [visual contract](specs/0016-minecraft-visual-attention.md). [Horizon rendering and self inspection](decisions/0041-minecraft-horizon.md) stay inside the camera. Only local physical evidence can support an interaction.
 
 [Instance-bound decisions](decisions/0009-minecraft-instance-choices.md) use a synchronized agreement, a factual observation and a menu retained by the interface. Projection prepares labelled choices. Policy checks ownership and outcomes. Action owns motion and interaction. The shared action descriptions carry data only. See [Minecraft](../bodies/minecraft/README.md) for operating details.
 

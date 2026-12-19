@@ -246,7 +246,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           target: {
             type: "string",
             description:
-              "Block, entity, recipe output, or item name (also matches custom item display names for equip/use). For equip, pass 'empty' to safely clear hand/off-hand without dropping items. For container transfers or 'consume', supply the item name here.",
+              "Block, entity, recipe output, or item name (also matches custom item display names for equip/use). For equip, pass 'empty' to clear the chosen hand or take off the chosen armor into free storage. Use a named slot. For container transfers or 'consume', supply the item name here.",
           },
           player: {
             type: "string",
@@ -283,7 +283,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           slot: {
             type: ["string", "integer"],
             description:
-              "For equip: destination ('hand'|'off-hand'|'both'|'head'|'torso'|'legs'|'feet') or an integer player inventory slot (9..45) to equip into hand. For interact/use/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For window: integer container slot index.",
+              "Equip in hand, off-hand, head, torso, legs or feet. Use both to clear both hands. An integer 9..45 selects a carried item for the main hand. For interact/use/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For window: integer container slot index.",
           },
           fuel: {
             type: "string",

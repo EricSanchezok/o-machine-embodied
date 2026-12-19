@@ -205,7 +205,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         this.reporter.clearSystemNoticeTimer();
         this.thoughtBubble.markConnected();
       },
-      onAfterAuth: async (bot) => ({ viewerUrl: await this.camera.start(bot, this.observationStore.maps) }),
+      onAfterAuth: async (bot) => ({ viewerUrl: await this.camera.start(bot, this.observationStore, this.project.viewDirectory) }),
       onWillDisconnect: (bot) => {
         this.thoughtBubble.reset();
         this.project.flushSync();
@@ -695,10 +695,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     if (this.projectedWorld === this.observationStore.world) return;
     if (this.projectedWorld !== undefined) {
       this.camera.close();
-      if (bot?.entity) void this.camera.start(bot, this.observationStore.maps);
       const server = this.session.getServerLabel();
       if (bot?.entity && server) {
         this.project.open(bot, server, this.observationStore, this.blueprints);
+        void this.camera.start(bot, this.observationStore, this.project.viewDirectory);
       } else {
         this.blueprints.clear();
       }

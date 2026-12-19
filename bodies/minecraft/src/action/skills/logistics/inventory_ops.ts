@@ -32,7 +32,7 @@ import {
   tossItemStacksSafe,
 } from "./slot_drop.js";
 
-import { observeDelivery, selectDeliveryStack } from "./delivery.js";
+import { observeDelivery, selectDeliveryStack, sameStackAs } from "./delivery.js";
 
 export { tossItemStacksSafe } from "./slot_drop.js";
 
@@ -513,6 +513,58 @@ export function parseNumericInventorySlot(raw: string | number | undefined): num
   return undefined;
 }
 
+const armorDestinations = ["head", "torso", "legs", "feet"] as const;
+
+async function removeArmor(
+  bot: Bot,
+  slot: number,
+  isCancelled: () => boolean,
+  store?: ObservationStore,
+): Promise<BlockActionOutcome> {
+  checkInventoryOpActive(isCancelled);
+  const inventory = bot.inventory;
+  if (bot.currentWindow || inventory.selectedItem)
+    return { ok: false, summary: "Close the open window and clear the inventory cursor first." };
+  const slots = inventory.slots;
+  const item = slots[slot];
+  const destination = armorDestinations[slot - 5]!;
+  if (!item) return { ok: true, summary: `${destination} is already empty.`, data: { cleared: destination } };
+  if (!slots.slice(9, 45).some((it) => !it))
+    return { ok: false, summary: "Free a carried inventory slot before removing equipment." };
+  const same = sameStackAs(item);
+  const count = item.count;
+  const storage = () => inventory.slots.slice(9, 45);
+  const quantity = () => storage().reduce((n, it) => n + (it && same(it) ? it.count : 0), 0);
+  const before = quantity();
+  const world = store?.world;
+  // Vanilla inventory shift-click performs a single transfer without a cursor or a drop path.
+  await bot.clickWindow(slot, 0, 1);
+  await syncInventoryWithServer(bot, 240);
+  checkInventoryOpActive(isCancelled);
+  if (
+    world !== store?.world ||
+    bot.inventory !== inventory ||
+    bot.currentWindow ||
+    inventory.selectedItem ||
+    inventory.slots[slot] ||
+    quantity() !== before + count
+  ) {
+    return {
+      ok: false,
+      summary: `Could not confirm removing ${item.name}. Check worn and carried items before retrying.`,
+    };
+  }
+  store?.inventory.reconcilePlayerSlotWithLive(slot, null);
+  storage().forEach((it, i) => {
+    if (it && same(it)) store?.inventory.reconcilePlayerSlotWithLive(i + 9, it);
+  });
+  return {
+    ok: true,
+    summary: `Removed ${item.name} from ${destination} into inventory.`,
+    data: { cleared: destination, item: item.name, count },
+  };
+}
+
 export async function equipSpecificItem(
   bot: Bot,
   options: {
@@ -526,18 +578,29 @@ export async function equipSpecificItem(
   const numericSlot = parseNumericInventorySlot(options.slot);
 
   if (itemName?.toLowerCase() === "empty" || itemName?.toLowerCase() === "none") {
-    const dest =
-      options.slot === "off-hand" || options.slot === "both" ? options.slot : "hand";
-    return emptyHandsSafe(bot, dest, options.isCancelled);
+    const dest = options.slot ?? "hand";
+    if (dest === "hand" || dest === "off-hand" || dest === "both")
+      return emptyHandsSafe(bot, dest, options.isCancelled);
+    const index = armorDestinations.findIndex((name) => name === dest);
+    if (index < 0)
+      return { ok: false, summary: "Choose hand, off-hand, both, head, torso, legs or feet to clear." };
+    return removeArmor(bot, 5 + index, options.isCancelled, options.store);
   }
   if (!itemName && numericSlot === undefined) {
     return {
       ok: false,
-      summary: "equip requires 'target' (item name, custom name, or 'empty') or an integer inventory 'slot' (9..45).",
+      summary:
+        "equip requires 'target' (item name, custom name, or 'empty') or an integer inventory 'slot' (9..45).",
     };
   }
   checkInventoryOpActive(options.isCancelled);
-  const item = resolveCarriedItem(bot, options.store, { target: itemName, slot: numericSlot });
+  if (numericSlot !== undefined && (numericSlot < 9 || numericSlot > 45))
+    return { ok: false, summary: "Choose a carried inventory slot from 9 through 45." };
+  const item = resolveCarriedItem(
+    bot,
+    options.store,
+    numericSlot === undefined ? { target: itemName } : { slot: numericSlot },
+  );
   if (!item) {
     return {
       ok: false,
@@ -547,16 +610,20 @@ export async function equipSpecificItem(
           : `No '${itemName}' in inventory to equip.`,
     };
   }
-  const validDestinations = new Set(["hand", "off-hand", "head", "torso", "legs", "feet"]);
-  const destination = (
-    typeof options.slot === "string" && validDestinations.has(options.slot) ? options.slot : "hand"
-  ) as "hand" | "off-hand" | "head" | "torso" | "legs" | "feet";
+  const dest = numericSlot !== undefined ? "hand" : (options.slot ?? "hand");
+  const destination = (["hand", "off-hand", ...armorDestinations] as const).find((name) => name === dest);
+  if (!destination)
+    return { ok: false, summary: "Choose hand, off-hand, head, torso, legs or feet for equipment." };
   checkInventoryOpActive(options.isCancelled);
   await bot.equip(item, destination);
   return {
     ok: true,
     summary: `Equipped ${item.name} into ${destination}.`,
-    data: { item: item.name, slot: destination, ...(numericSlot !== undefined ? { source_slot: numericSlot } : {}) },
+    data: {
+      item: item.name,
+      slot: destination,
+      ...(numericSlot !== undefined ? { source_slot: numericSlot } : {}),
+    },
   };
 }
 

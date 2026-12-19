@@ -273,7 +273,7 @@ export class PlayerSkinCache {
   }
 
   /** Fetches (or returns cached) validated PNG bytes for `username`'s active skin. */
-  async getSkinPng(bot: Bot, username: string): Promise<{ png: Buffer; ver: string } | null> {
+  async getSkinPng(bot: Bot, username: string): Promise<{ png: Buffer; ver: string; model: ResolvedSkinMeta["model"] } | null> {
     const key = username.toLowerCase();
     const live = readPlayerSkinUrl(bot, username);
     if (live) {
@@ -282,7 +282,7 @@ export class PlayerSkinCache {
     const meta = live ?? this.playerSkins.get(key);
     if (!meta) return null;
     const png = await this.warmUrl(meta.url);
-    return png ? { png, ver: meta.ver } : null;
+    return png ? { png, ver: meta.ver, model: meta.model } : null;
   }
 
   /** Pre-warms and caches a validated PNG buffer for a trusted `textures.minecraft.net` URL. */

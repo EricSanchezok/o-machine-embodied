@@ -1,4 +1,5 @@
 import type { BodySenseRequest } from "@omachine/body-sdk";
+import { channel } from "../observation/view/horizon_protocol.js";
 import type { Bot } from "mineflayer";
 import type { ObservationStore } from "../observation/record/store.js";
 import type { ViewerCameraMode, ViewerHandle } from "../observation/view/viewer.js";
@@ -41,11 +42,20 @@ export class BodyCamera {
     return this.options.auxiliaryViews === true;
   }
 
-  async start(bot: Bot, maps: ObservationStore["maps"]) {
+  async start(bot: Bot, store: ObservationStore, directory?: string) {
+    const channels = store.server.get("registered_channels");
+    const dimension = store.worldIdentity?.split("/")[0] || bot.game?.dimension || "overworld";
     const epoch = ++this.epoch;
     const viewer = await startViewerIfEnabled({
       bot,
-      maps,
+      maps: store.maps,
+      horizon: this.enabled
+        ? {
+            directory: directory && directory + ".terrain",
+            dimension: dimension.includes(":") ? dimension : "minecraft:" + dimension,
+            offered: Array.isArray(channels) && channels.includes(channel),
+          }
+        : undefined,
       currentViewer: this.viewer,
       viewerPort: this.options.viewerPort,
       defaultCamera:

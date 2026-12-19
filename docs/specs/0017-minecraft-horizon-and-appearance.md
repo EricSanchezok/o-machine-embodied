@@ -25,4 +25,8 @@ Test protocol handling, cache lifetime, transitions, visual depth, resource boun
 
 ## Evidence
 
-Pending implementation.
+- [Protocol, bounds and cache isolation](../../bodies/minecraft/tests/horizon.test.ts) exercise synthetic complete and flushed XZ, truncation, fragmentation, direction, fallback and server revalidation.
+- [Browser verification](../../bodies/minecraft/tests/vision_browser.test.ts) checks local occlusion, front and back skin pixels, unavailable skin, equipment and idle behavior on both protocol families.
+- [Inventory regressions](../../bodies/minecraft/tests/equipment.test.ts) cover all four armor destinations, cursor and storage safety and mismatched replacement items.
+- [Release v2.8.0](https://github.com/EricSanchezok/o-machine-embodied/releases/tag/smp-v2.8.0) packages the [recipe changes](../decisions/0040-minecraft-culinary-presentation.md). The isolated Paper test returned the recipe name and model identifier for a new dish and preserved an ordinary recipe.
+- In a constrained Linux Chromium replay of server terrain with a fixed local scene, cold, turning, walking, fast travel, teleport, return, steady, glance and detail exposures completed. A stationary warm view requested no further sections during eight exposures and a four-second idle interval. The [operator guide](../../bodies/minecraft/README.md#checking-visual-delivery) explains visibility limits.

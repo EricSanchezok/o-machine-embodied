@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { Vec3 } from "vec3";
 import { expect, it } from "vitest";
 import type { BodySessionHandle } from "@omachine/body-sdk";
+import { horizonScript } from "../src/observation/view/horizon_mesh.js";
 import { VisualAttention } from "../src/interface/visual_attention.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { startPrismarineViewer } from "../src/observation/view/viewer.js";
@@ -97,6 +98,30 @@ it.runIf(chrome).each([
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(await evaluate("window.idleFrames")).toBe(0);
       expect(colors(a!.jpeg)).toEqual(["blue", "red"]);
+      // Place an opaque elevated surface behind the wall. Its presence must
+      // neither replace a loaded column nor paint over the wall in front.
+      const cells = Buffer.alloc(32 * 32 * 5);
+      for (let i = 0; i < cells.length; i += 5) {
+        cells.writeUInt16BE(12, i);
+        cells.writeUIntBE(0x00ff00, i + 2, 3);
+      }
+      const land = { x: 0, z: -1, step: 2, bytes: cells.toString("base64") };
+      expect(
+        await evaluate(`(() => {
+        ${horizonScript}
+        const scene=window.__omScene;
+        const chunk=new Set(["0,0"]);
+        const tile=${JSON.stringify(land)};
+        const frame={horizon:{floor:${y - 9},add:[tile],remove:[],farthest:32}};
+        paintHorizon(frame,scene,chunk,window.__omSkyRgb);
+        const mesh=[...batches.values()][0].mesh;
+        window.clearTestTerrain=()=>paintHorizon({},scene,chunk);
+        return Number(mesh.parent===scene && mesh.geometry.index.count>0);
+      })()`),
+      ).toBe(1);
+      const [near] = await camera.captureStreams(bot, viewer, streams, undefined, 4000);
+      expect(colors(near!.jpeg)).toEqual(["blue", "red"]);
+      await evaluate("window.clearTestTerrain()");
       const [crop] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
         resolution: "detail",
         region: [0.55, 0.25, 0.8, 0.75],
@@ -153,6 +178,70 @@ it.runIf(chrome).each([
           expect(colors(attachments[0]!.payload)).toEqual(["green", "green"]);
         }
       }
+      const self = () =>
+        camera.captureStreams(bot, viewer, streams, undefined, 4000, { perspective: "self" });
+      viewer.ownSkin = async () => null;
+      const [unknown] = await self();
+      expect(unknown?.eye?.appearance?.skin).toBe("unavailable");
+      const raw = Buffer.alloc(64 * 64 * 4);
+      for (let y = 8; y < 16; y++)
+        for (let x = 8; x < 16; x++) {
+          raw.writeUInt32BE(0xff0000ff, (64 * y + x) * 4);
+          raw.writeUInt32BE(0x0000ffff, (64 * y + x + 16) * 4);
+        }
+      const png = execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel",
+          "error",
+          "-f",
+          "rawvideo",
+          "-s",
+          "64x64",
+          "-pix_fmt",
+          "rgba",
+          "-i",
+          "pipe:0",
+          "-frames:v",
+          "1",
+          "-c:v",
+          "png",
+          "-f",
+          "image2pipe",
+          "pipe:1",
+        ],
+        { input: raw },
+      );
+      viewer.ownSkin = async () => ({ png, ver: "fixture", model: "slim" });
+      Object.assign(bot.inventory, {
+        slots: Object.assign(Array(46).fill(null), { 5: { name: "iron_helmet" } }),
+      });
+      const [portrait] = await self();
+      expect(portrait?.eye?.appearance).toMatchObject({ skin: "slim", equipment: { head: "iron_helmet" } });
+      expect(portrait?.eye?.terrain).toBeUndefined();
+      expect([portrait?.width, portrait?.height]).toEqual([960, 600]);
+      const heads = execFileSync(
+        "ffmpeg",
+        [
+          "-loglevel",
+          "error",
+          "-i",
+          "pipe:0",
+          "-vf",
+          "crop=640:88:0:64,format=rgb24,scale=2:1:flags=area",
+          "-frames:v",
+          "1",
+          "-pix_fmt",
+          "rgb24",
+          "-f",
+          "rawvideo",
+          "pipe:1",
+        ],
+        { input: portrait!.jpeg },
+      );
+      expect(heads[0]! - heads[2]!).toBeGreaterThan(50);
+      expect(heads[5]! - heads[3]!).toBeGreaterThan(50);
+      expect(bot.entity.yaw).toBe(Math.PI);
       console.log(JSON.stringify({ version, y, cold_ms: Math.round(cold), s1: times }));
     } finally {
       camera.close();
