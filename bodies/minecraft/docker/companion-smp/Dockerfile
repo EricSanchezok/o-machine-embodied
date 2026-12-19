@@ -9,6 +9,7 @@
 #   - `plugins/paper-voice-bridge`    -> `om-voice-bridge.jar`
 #   - `plugins/paper-gourmet-journal` -> `om-gourmet-journal.jar`
 #   - `plugins/paper-race-defaults`   -> `om-race-defaults.jar`
+#   - `plugins/paper-watch`           -> `om-watch.jar`
 # - Runtime stage ships ONLY first-party O-Machine code, pinned SHA-256/SHA-512 manifests, and
 #   idempotent auto-tuning scripts (zero redistributed third-party JARs, zero secrets, zero world data).
 # - On first boot, `omachine-entrypoint.sh` fetches and cryptographically verifies Paper 1.21.4 +
@@ -23,11 +24,13 @@ COPY plugins/paper-chat-style ./paper-chat-style
 COPY plugins/paper-voice-bridge ./paper-voice-bridge
 COPY plugins/paper-gourmet-journal ./paper-gourmet-journal
 COPY plugins/paper-race-defaults ./paper-race-defaults
+COPY plugins/paper-watch ./paper-watch
 RUN cd /plugins/paper-thought-bubble && gradle --no-daemon clean jar && \
     cd /plugins/paper-chat-style && gradle --no-daemon clean jar && \
     cd /plugins/paper-voice-bridge && gradle --no-daemon clean test jar && \
     cd /plugins/paper-gourmet-journal && gradle --no-daemon clean test jar && \
-    cd /plugins/paper-race-defaults && gradle --no-daemon clean test jar
+    cd /plugins/paper-race-defaults && gradle --no-daemon clean test jar && \
+    cd /plugins/paper-watch && gradle --no-daemon clean test jar
 
 FROM itzg/minecraft-server:java21
 
@@ -50,6 +53,7 @@ COPY --from=plugin_builder /plugins/paper-chat-style/build/libs/om-chat-style.ja
 COPY --from=plugin_builder /plugins/paper-voice-bridge/build/libs/om-voice-bridge.jar /opt/omachine-mc/first-party-plugins/om-voice-bridge.jar
 COPY --from=plugin_builder /plugins/paper-gourmet-journal/build/libs/om-gourmet-journal.jar /opt/omachine-mc/first-party-plugins/om-gourmet-journal.jar
 COPY --from=plugin_builder /plugins/paper-race-defaults/build/libs/om-race-defaults.jar /opt/omachine-mc/first-party-plugins/om-race-defaults.jar
+COPY --from=plugin_builder /plugins/paper-watch/build/libs/om-watch.jar /opt/omachine-mc/first-party-plugins/om-watch.jar
 COPY bodies/minecraft/docker/companion-smp/omachine-entrypoint.sh /usr/local/bin/omachine-entrypoint.sh
 RUN chmod +x \
     /opt/omachine-mc/scripts/fetch-addons.py \

@@ -126,6 +126,7 @@ apply_rcon_defaults() {
     "om.chat.self" \
     "om.voice.self" \
     "om.gourmet.use" \
+    "om.watch.use" \
     "voicechat.listen" \
     "voicechat.speak" \
     "voicechat.groups" \

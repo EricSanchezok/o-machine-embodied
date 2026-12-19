@@ -249,6 +249,7 @@ def verify(repo_root: Path) -> list[str]:
         '"imageframe.delete"',
         '"imageframe.setaccess"',
         '"timingsystem.packs.trackbuilder"',
+        '"om.watch.use"',
         'cat "$0" "${MANIFEST_PATH}"',
     ):
         if req_perm_guard not in entry_txt:
@@ -307,6 +308,9 @@ def verify(repo_root: Path) -> list[str]:
     race_defaults_plugin = repo_root / "plugins/paper-race-defaults/build.gradle.kts"
     if not race_defaults_plugin.exists():
         errors.append(f"missing first-party plugin {race_defaults_plugin}")
+    watch_plugin = repo_root / "plugins/paper-watch/build.gradle.kts"
+    if not watch_plugin.exists():
+        errors.append(f"missing first-party plugin {watch_plugin}")
 
     for slug, pattern, pin_key in [
         (

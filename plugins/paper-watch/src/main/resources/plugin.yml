@@ -1,0 +1,26 @@
+name: om-watch
+version: 0.1.0
+main: dev.omachine.watch.WatchPlugin
+api-version: "1.21.4"
+description: Safe survival-friendly first-person and tethered anti-xray third-person /watch spectating for O-Machine Companion SMP.
+authors:
+  - O-Machine Contributors
+
+commands:
+  watch:
+    description: 安全观战在线玩家（/watch <玩家> [1p|3p] | /watch 1p | /watch 3p | /watch stop | /watch allow [on|off]）
+    usage: /watch [玩家名|1p|3p|stop|allow]
+    aliases: [spec, spectateplayer]
+    permission: om.watch.use
+  unwatch:
+    description: 退出观战并返回原位置与生存模式
+    usage: /unwatch
+    permission: om.watch.use
+
+permissions:
+  om.watch.use:
+    description: 允许使用 /watch 安全观战其他玩家（含第一人称与防透视第三人称）
+    default: true
+  om.watch.bypass:
+    description: 允许忽略被观战者的隐私拒绝开关
+    default: op

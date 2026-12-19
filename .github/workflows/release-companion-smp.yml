@@ -146,7 +146,7 @@ jobs:
           docker pull ${{ needs.verify.outputs.image_name }}:${{ needs.verify.outputs.mc_version }}
           \`\`\`
 
-          - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 5 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`, \`om-gourmet-journal\`, \`om-race-defaults\`).
+          - Multi-arch (\`linux/amd64\` & \`linux/arm64\`), pre-built with O-Machine's 6 zero-dependency Paper plugins (\`om-thought-bubble\`, \`om-chat-style\`, \`om-voice-bridge\`, \`om-gourmet-journal\`, \`om-race-defaults\`, \`om-watch\`).
           - Automatically downloads and cryptographically verifies Paper ${{ needs.verify.outputs.mc_version }} + 24 datapacks + 42 Paper plugins (including Geyser/Floodgate mobile Bedrock cross-play, F1 racing & 3D vehicles suite, `StackMob` livestock-only farm optimization, and the full Culinary & Tavern suite) into \`/data/.omachine-cache\` on first boot.
           - Full quickstart: [\`bodies/minecraft/docker/companion-smp/README.md\`](https://github.com/${{ github.repository }}/blob/main/bodies/minecraft/docker/companion-smp/README.md)
 
