@@ -31,6 +31,8 @@ tasks.test {
 
 tasks.jar {
     archiveFileName.set("om-client-updater.jar")
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
     manifest {
         attributes(
             "Main-Class" to "dev.omachine.updater.UpdaterMain",
