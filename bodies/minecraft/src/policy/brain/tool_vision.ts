@@ -45,10 +45,24 @@ export async function handleVisualQuery(
   check();
   const rows: Record<string, unknown>[] = [];
   const attachments: BinaryMediaAttachment[] = [];
+  let previous: VisualRecord | undefined;
 
   function append(record: VisualRecord, historical: boolean, details: Record<string, unknown> = {}) {
     const { id, eye, width, height, jpeg } = record;
     const { capturedAtMs, ...pose } = eye;
+    // Mineflayer yaw grows to the left. Compare headings across the wrap
+    // without implying which physical path the head took between exposures.
+    if (previous) {
+      const first = previous.eye;
+      const yaw = first.yaw - eye.yaw;
+      details.relative_to_first = {
+        right_degrees: Math.round((Math.atan2(Math.sin(yaw), Math.cos(yaw)) * 180) / Math.PI),
+        up_degrees: Math.round(((eye.pitch - first.pitch) * 180) / Math.PI),
+        eye_displacement_blocks: Number(vector(eye.eyePos).distanceTo(vector(first.eyePos)).toFixed(2)),
+        elapsed_ms: capturedAtMs - first.capturedAtMs,
+      };
+    }
+    previous = record;
     rows.push({
       view_id: id,
       historical,

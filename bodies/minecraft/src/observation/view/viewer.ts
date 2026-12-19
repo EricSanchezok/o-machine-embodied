@@ -21,8 +21,8 @@ import { sampleAvatarBlockLight } from "../read/sensors.js";
 import { PlayerSkinCache } from "./player_skins.js";
 import { surfaceSampler, type SceneSurface, type MapCache } from "./scene_surfaces.js";
 import { ViewerRegistry } from "./viewer_registry.js";
-import { encodeViewerWorker, viewerEntry } from "./viewer_worker.js";
-import { buildCustomIndexHtml } from "./viewer_client_script.js";
+import { encodeViewerWorker } from "./viewer_worker.js";
+import { buildCustomIndexHtml, viewerEntry } from "./viewer_client_script.js";
 
 const require = createRequire(import.meta.url);
 const MAX_CAMERA_MODE_BODY_BYTES = 64 * 1024;

@@ -47,21 +47,3 @@ export async function encodeViewerWorker(minY = -64): Promise<Buffer> {
       .toArray(),
   );
 }
-
-/** The companion addColumn and removeColumn loops in the same MIT viewer
- * hard-code 0..255. Bind both to the connected dimension, including negative Y. */
-export async function viewerEntry(minY = -64, height = 384): Promise<string> {
-  if (
-    !Number.isSafeInteger(minY) ||
-    !Number.isSafeInteger(height) ||
-    minY % 16 ||
-    height % 16 ||
-    height <= 0 ||
-    height > 4096
-  )
-    throw Error("Invalid world dimensions.");
-  const source = await readFile(require.resolve("prismarine-viewer/public/index.js"), "utf8");
-  const loops = /for\(let (\w+)=0;\1<256;\1\+=16\)/g;
-  if (source.match(loops)?.length !== 2) throw Error("Unexpected viewer height loops.");
-  return source.replace(loops, "for(let $1=" + minY + ";$1<" + (minY + height) + ";$1+=16)");
-}

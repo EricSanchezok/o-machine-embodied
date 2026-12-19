@@ -176,8 +176,14 @@ it("returns distinct media references in order, without recapturing a recall", a
   expect(captureStreams.mock.calls[0].at(-1)).toMatchObject({ resolution: "detail" });
   const newer = sample();
   newer.jpeg = Buffer.from("later");
+  newer.eye.yaw = 1.5 * Math.PI;
   captureStreams.mockResolvedValueOnce([newer]);
   const b = await query({ compare_to: id, pixel: [0.5, 0.5] });
+  expect(b.result.parts[1].value.views[1].relative_to_first).toMatchObject({
+    right_degrees: 90,
+    up_degrees: 0,
+    eye_displacement_blocks: 0,
+  });
   const media = b.result.parts.slice(2);
   expect(media.map((p) => p.frame.frame_id)).toEqual(b.attachments?.map((a) => a.frameId));
   expect(b.attachments?.map((a) => a.payload.toString())).toEqual(["photo", "later"]);

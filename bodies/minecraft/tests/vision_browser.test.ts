@@ -77,6 +77,25 @@ it.runIf(chrome).each([
       const started = performance.now();
       const [a] = await camera.captureStreams(bot, viewer, streams, undefined, 18000);
       const cold = performance.now() - started;
+      // Instrument the real scene so the test catches a busy animation loop,
+      // including one that keeps drawing an identical picture.
+      const evaluate = async (expression: string) =>
+        (
+          await camera["cdp"]!.send<{ result: { value: number } }>("Runtime.evaluate", {
+            expression,
+            returnByValue: true,
+          })
+        ).result.value;
+      await evaluate(`(() => {
+        const scene = window.__omScene, update = scene.updateMatrixWorld;
+        window.idleFrames = 0;
+        scene.updateMatrixWorld = function(...args) {
+          window.idleFrames++;
+          return update.apply(this,args);
+        };
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await evaluate("window.idleFrames")).toBe(0);
       expect(colors(a!.jpeg)).toEqual(["blue", "red"]);
       const [crop] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
         resolution: "detail",
@@ -84,6 +103,7 @@ it.runIf(chrome).each([
       });
       expect([crop?.width, crop?.height]).toEqual([480, 540]);
       expect(colors(crop!.jpeg)).toEqual(["red", "red"]);
+      expect(await evaluate("window.idleFrames")).toBeGreaterThan(0);
       bot.entity.yaw = Math.PI;
       const store = new ObservationStore();
       const session = { negotiatedStreams: streams } as BodySessionHandle;

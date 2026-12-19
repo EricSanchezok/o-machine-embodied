@@ -7,6 +7,39 @@
  * Non-responsibility: Does NOT start HTTP/Socket.IO servers, query Mineflayer, or touch CDP.
  */
 
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+/** The companion addColumn and removeColumn loops in the same MIT viewer
+ * hard-code 0..255. Bind both to the connected dimension, including negative Y. */
+export async function viewerEntry(minY = -64, height = 384): Promise<string> {
+  if (
+    !Number.isSafeInteger(minY) ||
+    !Number.isSafeInteger(height) ||
+    minY % 16 ||
+    height % 16 ||
+    height <= 0 ||
+    height > 4096
+  )
+    throw Error("Invalid world dimensions.");
+  const source = await readFile(require.resolve("prismarine-viewer/public/index.js"), "utf8");
+  const loops = /for\(let (\w+)=0;\1<256;\1\+=16\)/g;
+  if (source.match(loops)?.length !== 2) throw Error("Unexpected viewer height loops.");
+  // viewer/index.js in prismarine-viewer 1.33.0 (MIT) recursively schedules its
+  // render function. Retain that function for on-demand headless draws. The
+  // interactive viewer continues using its own native animation loop.
+  const scheduler = /window\.requestAnimationFrame\((\w+)\)/g;
+  if (source.match(scheduler)?.length !== 1) throw Error("Unexpected viewer frame loop.");
+  return source
+    .replace(loops, "for(let $1=" + minY + ";$1<" + (minY + height) + ";$1+=16)")
+    .replace(
+      scheduler,
+      '(window.__omClientId==="vision_cdp"?(window.__omDraw=$1):window.requestAnimationFrame($1))',
+    );
+}
+
 export function buildCustomIndexHtml(): string {
   return `<!DOCTYPE html>
 <html>
@@ -59,10 +92,10 @@ export function buildCustomIndexHtml(): string {
           }
         };
         window.__omReady = id => {
-          const camera = window.__omCamera;
+          const request = window.__omRequested;
           const scene = window.__omScene;
-          if (!scene || !camera || camera.captureId !== id || !meshed.size) return false;
-          const p = camera.eyePos;
+          if (!scene || !request || request.captureId !== id || !meshed.size || !window.__omDraw) return false;
+          const p = request.eyePos;
           if (!columns.has(Math.floor(p.x/16)*16 + ',' + Math.floor(p.z/16)*16)) return false;
           const local = k => {
             const [x,y,z] = k.split(',').map(Number);
@@ -71,7 +104,11 @@ export function buildCustomIndexHtml(): string {
           };
           if ([...pending].some(local)) return false;
           if (!scene.children.some(obj => obj.material?.map?.image?.src?.includes('/textures/'))) return false;
-          return camera;
+          if (window.__omCamera?.captureId === id) return window.__omCamera;
+          // Draw only after local geometry has settled. applyGimbal acknowledges
+          // the applied pose on the next animation frame, after presentation.
+          window.__omDraw();
+          return false;
         };
       }
 
@@ -1228,6 +1265,7 @@ export function buildCustomIndexHtml(): string {
           es.onmessage = function(ev) {
             try {
               gimbal.frame = JSON.parse(ev.data);
+              if (gimbal.frame.captureId) window.__omRequested = gimbal.frame;
               gimbal.rxPerfMs = performance.now();
             } catch (e) {}
           };
