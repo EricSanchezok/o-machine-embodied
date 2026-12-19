@@ -808,7 +808,7 @@
   "updater": {
     "filename": "om-client-updater.jar",
     "url": "https://github.com/EricSanchezok/o-machine-embodied/releases/download/smp-v2.7.0/om-client-updater.jar",
-    "sha256": "d62c36cb153d4086ee630b8354f5382bfba84a73b53dea1486b923a7ee3d8785",
+    "sha256": "adcbf91b0512b992488bdcea19a69b97813e1e13b6f8c36a9d428f22fa2d3d32",
     "size": 146921
   }
 }
