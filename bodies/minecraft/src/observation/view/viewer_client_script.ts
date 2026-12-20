@@ -77,13 +77,22 @@ export function buildCustomIndexHtml(): string {
         ${appearanceScript}
         window.__omPortrait = drawAppearance;
         ${horizonScript}
-        const pending = new Set();
+        const pending = new Map();
+        let meshSequence = 0;
         const meshed = new Set();
+        let captureMeshes;
+        function finishSection(key, through) {
+          // A missing neighbour replies immediately, even if its real column
+          // is already in the queue. Each receipt covers only earlier work.
+          if (through >= pending.get(key)) pending.delete(key);
+          const waiting = captureMeshes?.waiting;
+          if (waiting && through >= waiting.get(key)) waiting.delete(key);
+        }
         window.Worker = class extends NativeWorker {
           constructor(...args) {
             super(...args);
             this.addEventListener('message', ({data}) => {
-              if (data.type === 'sectionFinished') pending.delete(data.key);
+              if (data.type === 'sectionFinished') finishSection(data.key, data.processedSequence);
               if (data.type === 'geometry') {
                 window.__omMeshReady = true;
                 if (data.geometry.positions.length) meshed.add(data.key);
@@ -92,13 +101,22 @@ export function buildCustomIndexHtml(): string {
             });
           }
           postMessage(data, ...rest) {
-            if (data.type === 'chunk') columns.add(data.x + ',' + data.z);
+            if (data.type === 'chunk') {
+              const column = data.x + ',' + data.z;
+              if (!columns.has(column)) captureMeshes = undefined;
+              columns.add(column);
+            }
             if (data.type === 'unloadChunk') columns.delete(data.x + ',' + data.z);
-            if (data.type === 'reset') { columns.clear(); pending.clear(); meshed.clear(); }
+            if (data.type === 'reset') { columns.clear(); pending.clear(); meshed.clear(); captureMeshes = undefined; }
             if (data.type === 'dirty') {
               const key = [data.x, data.y, data.z].map(n => Math.floor(n / 16) * 16).join(',');
-              if (data.value) pending.add(key);
-              else { pending.delete(key); meshed.delete(key); }
+              if (data.value) {
+                data.meshSequence = ++meshSequence;
+                pending.set(key, meshSequence);
+              } else {
+                finishSection(key, Infinity);
+                meshed.delete(key);
+              }
             }
             return super.postMessage(data, ...rest);
           }
@@ -114,7 +132,12 @@ export function buildCustomIndexHtml(): string {
             return Math.abs(x + 8 - p.x) <= 24 && Math.abs(z + 8 - p.z) <= 24 &&
               Math.abs(y + 8 - p.y) <= 24;
           };
-          if ([...pending].some(local) || ![...meshed].some(local)) return false;
+          // Wait for local work outstanding at the start of this exposure.
+          // New columns change coverage. Later edits must not starve the shot.
+          if (captureMeshes?.id !== id) {
+            captureMeshes = { id, waiting: new Map([...pending].filter(([key]) => local(key))) };
+          }
+          if (captureMeshes.waiting.size || ![...meshed].some(local)) return false;
           if (!scene.children.some(obj => obj.material?.map?.image?.src?.includes('/textures/'))) return false;
           const source = document.querySelector('canvas');
           if (!source || source.width !== shot.width || source.height !== shot.height) return false;

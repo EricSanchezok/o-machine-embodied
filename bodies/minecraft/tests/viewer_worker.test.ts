@@ -33,21 +33,53 @@ it("renders solid stair geometry in an otherwise empty real viewer chunk", async
     worker = new Worker(entry);
     // Loading a new registry exercises the Java editions retained in the shipped worker.
     for (const supported of require("prismarine-viewer/viewer/lib/version").supportedVersions) {
+      expect(require("minecraft-data")(supported).blocksByName.air.defaultState).toBe(0);
       worker.postMessage({ type: "version", version: supported });
     }
     worker.postMessage({ type: "version", version });
     worker.postMessage({ type: "blockStates", json: { oak_stairs: states.oak_stairs, stone: states.stone } });
     worker.postMessage({ type: "chunk", x: 0, z: 0, chunk: chunk.toJson() });
     const geometry = new Map<string, number>();
-    const done = new Promise<void>((resolve, reject) => {
-      worker!.once("error", reject);
-      worker!.on("message", (event) => {
-        if (event.type === "geometry") geometry.set(event.key, event.geometry.positions.length);
-        if (event.type === "sectionFinished" && event.key === "0,304,0") resolve();
-      });
+    const receipts: number[] = [];
+    worker.on("message", (event) => {
+      if (event.type === "geometry") geometry.set(event.key, event.geometry.positions.length);
+      if (event.type === "sectionFinished" && event.key === "16,0,0")
+        receipts.push(event.processedSequence);
     });
+    const render = (meshSequence: number) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const target = worker!;
+        const finished = (event: { type: string; key: string; processedSequence: number }) => {
+          if (
+            event.type !== "sectionFinished" ||
+            event.key !== "16,0,0" ||
+            event.processedSequence !== meshSequence
+          )
+            return;
+          target.off("message", finished);
+          target.off("error", reject);
+          resolve(geometry.get(event.key));
+        };
+        target.once("error", reject);
+        target.on("message", finished);
+        target.postMessage({ type: "dirty", x: 16, y: 0, z: 0, meshSequence });
+      });
     for (const y of levels) worker.postMessage({ type: "dirty", x: 0, y, z: 0 });
-    await done;
+    // An adjacent column is dirtied before it exists. Its eventual nonempty
+    // mesh can coalesce later requests, but never the empty reply already sent.
+    worker.postMessage({ type: "dirty", x: 16, y: 0, z: 0, meshSequence: 1 });
+    worker.postMessage({ type: "chunk", x: 16, z: 0, chunk: chunk.toJson() });
+    expect(await render(2)).toBeGreaterThan(0);
+    expect(receipts).toEqual([1, 2]);
+    // Air still replaces old geometry. A later write can make it solid again.
+    worker.postMessage({ type: "chunk", x: 16, z: 0, chunk: new Chunk().toJson() });
+    expect(await render(3)).toBe(0);
+    worker.postMessage({
+      type: "blockUpdate",
+      pos: { x: 18, y: 2, z: 2 },
+      stateId: data.blocksByName.stone.defaultState,
+    });
+    expect(await render(4)).toBeGreaterThan(0);
     for (const y of levels) expect(geometry.get("0," + y + ",0")).toBeGreaterThan(0);
   } finally {
     await worker?.terminate();

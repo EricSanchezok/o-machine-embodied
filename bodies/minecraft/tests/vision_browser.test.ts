@@ -326,6 +326,62 @@ it.runIf(chrome).each([
       expect(await camera.captureStreams(bot, viewer, streams, undefined, 250)).toEqual([]);
       bot.entity.position = original;
       expect((await camera.captureStreams(bot, viewer, streams, undefined, 8500))[0]?.eye).toBeDefined();
+      // The viewer invalidates a missing neighbour before its column arrives.
+      // Hold the subsequent real mesh request across several capture polls.
+      // The earlier empty acknowledgement must never unlock the new wall.
+      const east = new Column();
+      for (let z = 0; z < 16; z++)
+        for (let yy = y - 3; yy <= y + 1; yy++)
+          east.setBlockStateId(new Vec3(2, yy, z), registry.blocksByName.lime_wool.defaultState);
+      await evaluate(`(() => {
+        const native = Object.getPrototypeOf(Worker.prototype), send = native.postMessage;
+        const capture = window.__omCapture;
+        const section = ${Math.floor(y / 16) * 16};
+        let loaded = false, release, polls = 0;
+        native.postMessage = function(data, ...args) {
+          if (data.type === 'chunk' && data.x === 16 && data.z === 0) {
+            this.postMessage({type:'dirty', x:16, y:section, z:0, value:true});
+            loaded = true;
+          }
+          if (loaded && data.type === 'dirty' && data.x === 16 && data.z === 0 && data.y === section) {
+            window.refreshSection = () => this.postMessage({type:'dirty', x:0, y:section, z:0, value:true});
+            release = () => send.call(this, data, ...args);
+            return;
+          }
+          return send.call(this, data, ...args);
+        };
+        window.__omCapture = (...args) => {
+          if (!release) return false;
+          if (++polls === 6) {
+            native.postMessage = send;
+            window.__omCapture = capture;
+            release();
+          }
+          return capture(...args);
+        };
+      })()`);
+      const readColumn = bot.world.getColumnAt.bind(bot.world);
+      bot.world.getColumnAt = async (pos) => (pos.x === 16 && pos.z === 0 ? east : readColumn(pos));
+      bot.emit("chunkColumnLoad", new Vec3(16, 0, 0));
+      bot.entity.yaw = -Math.PI / 2;
+      const [across] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
+        region: [0.46, 0.51, 0.54, 0.6],
+      });
+      expect(across?.eye?.coverage?.near_columns).toBe(2);
+      expect(colors(across!.jpeg)).toEqual(["green", "green"]);
+      // Each camera poll races a fresh invalidation of the same nearby surface.
+      await evaluate(`(() => {
+        const capture = window.__omCapture;
+        window.__omCapture = (...args) => {
+          window.refreshSection();
+          return capture(...args);
+        };
+      })()`);
+      const [busy] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
+        region: [0.46, 0.51, 0.54, 0.6],
+      });
+      expect(busy?.eye?.coverage?.near_columns).toBe(2);
+      expect(colors(busy!.jpeg)).toEqual(["green", "green"]);
       console.log(JSON.stringify({ version, y, cold_ms: Math.round(cold), s1: times }));
     } finally {
       camera.close();
