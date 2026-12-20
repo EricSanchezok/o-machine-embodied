@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { decodeDroppedItem } from "../decode/entities.js";
 import { isOutgoing } from "../record/outgoing.js";
 
 type Entity = Bot["entity"];
@@ -34,7 +35,7 @@ export function observePickups(
     const quantity =
       typeof count === "number" && Number.isSafeInteger(count) && count >= 0
         ? count
-        : drop.getDroppedItem?.()?.count === 1
+        : decodeDroppedItem(drop)?.count === 1
           ? 1
           : undefined;
     receive(collector, drop, quantity);
@@ -61,7 +62,7 @@ export async function countPickupsDuring<T>(
   const stop = observePickups(bot, (collector, drop, count) => {
     if (!self || bot.entity !== self || collector.id !== self.id || isOutgoing(drop)) return;
     if (options.targets && !options.targets.has(drop)) return;
-    const name = drop.getDroppedItem?.()?.name ?? "unknown";
+    const name = decodeDroppedItem(drop)?.name ?? "unknown";
     if (count === undefined) unmeasured.add(name);
     else if (count > 0) {
       received[name] = (received[name] ?? 0) + count;

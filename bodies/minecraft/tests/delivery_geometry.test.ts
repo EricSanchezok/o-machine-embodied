@@ -1,0 +1,208 @@
+import { EventEmitter } from "node:events";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { expect, it, vi } from "vitest";
+import { observeDelivery, sameStackAs } from "../src/action/skills/logistics/delivery.js";
+import { giveItemToPlayer } from "../src/action/skills/logistics/inventory_ops.js";
+import { createFakeBot } from "./fixtures/world.js";
+
+function delivery(dx: number, dz: number, recover = false) {
+  const origin = new Vec3(-4.5, 64, -0.5);
+  const recipient = { id: 18, username: "Alex", position: origin.offset(dx, 0, dz) };
+  const bot = createFakeBot({
+    pos: origin,
+    players: { Alex: { entity: recipient } },
+    invItems: [{ name: "bread", count: 2, slot: 9 }],
+  });
+  const events = new EventEmitter();
+  const submit = vi.fn();
+  const click = vi.fn(async (slot: number) => {
+    const stack = bot.inventory.slots[slot]!;
+    stack.count--;
+    const drop = { id: 33, position: origin, getDroppedItem: () => ({ ...stack, count: 1 }) };
+    events.emit("itemDrop", drop);
+    events.emit("playerCollect", recover ? bot.entity : recipient, drop);
+    if (recover) setTimeout(() => stack.count++, 50);
+  });
+  Object.assign(bot, {
+    on: events.on.bind(events),
+    off: events.off.bind(events),
+    clickWindow: click,
+    look: async (yaw: number, pitch: number) => Object.assign(bot.entity, { yaw, pitch }),
+  });
+  const give = () =>
+    giveItemToPlayer(bot, {
+      player: recipient.username,
+      target: "bread",
+      count: 1,
+      isCancelled: () => false,
+      onSubmitted: submit,
+    });
+  return { bot, recipient, give, click, submit };
+}
+
+// Replay Java item motion independently of the aim calculation. A server collect
+// is possible only after the pickup delay, long after the item hits the floor.
+function restingOffset(yaw: number, pitch: number) {
+  const item = new Vec3(0, 1.32, 0);
+  const velocity = new Vec3(
+    -Math.sin(yaw) * Math.cos(pitch),
+    Math.sin(pitch),
+    -Math.cos(yaw) * Math.cos(pitch),
+  )
+    .scaled(0.3)
+    .offset(0, 0.1, 0);
+  for (let tick = 0; tick < 40; tick++) {
+    velocity.y -= 0.04;
+    item.add(velocity);
+    if (item.y <= 0) {
+      item.y = velocity.y = 0;
+      velocity.x *= 0.6;
+      velocity.z *= 0.6;
+    }
+    velocity.scale(0.98);
+  }
+  return item;
+}
+
+it.each([
+  [0.8, 0],
+  [-0.65, 0.65],
+  [0, -1.3],
+  [1.5, 1.2],
+  [0, 2.5],
+])("targets the recipient pickup area beyond the sender at %f, %f", async (dx, dz) => {
+  const { bot, give, click } = delivery(dx, dz);
+  expect((await give()).deliveryStatus).toBe("confirmed_received");
+  const { x, z } = restingOffset(bot.entity.yaw, bot.entity.pitch);
+  expect(Math.max(Math.abs(x), Math.abs(z))).toBeGreaterThan(1.425);
+  expect(Math.max(Math.abs(x - dx), Math.abs(z - dz))).toBeLessThan(1.425);
+  expect(click).toHaveBeenCalledTimes(1);
+});
+
+it("uses the top surface of a slab and rejects a ceiling at launch", async () => {
+  const { bot, recipient, give, click } = delivery(0, -1.8);
+  recipient.position.y += 0.5;
+  for (let z = -2; z >= -5; z--)
+    bot.__setBlock(-5, 64, z, "stone_slab", 15, 0, undefined, [[0, 0, 0, 1, 0.5, 1]]);
+  expect((await give()).deliveryStatus).toBe("confirmed_received");
+  bot.__setBlock(-5, 65, -1, "stone");
+  expect((await give()).ok).toBe(false);
+  expect(click).toHaveBeenCalledTimes(1);
+});
+
+it.each(["lava", "air", "hopper", "ice"])(
+  "keeps the stack when the landing is over %s",
+  async (floor) => {
+    const { bot, give, click, submit } = delivery(0, -0.8);
+    for (let z = -2; z >= -5; z--) bot.__setBlock(-5, 63, z, floor);
+    expect((await give()).ok).toBe(false);
+    expect(click).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  },
+);
+
+it("cancels a stale toss even when the recipient remains close", async () => {
+  const { bot, recipient, give, click, submit } = delivery(0, -1.6);
+  const look = bot.look;
+  bot.look = async (yaw, pitch) => {
+    await look(yaw, pitch, true);
+    recipient.position = bot.entity.position.offset(1.6, 0, 0);
+  };
+  await expect(give()).rejects.toThrow(/recipient/i);
+  expect(click).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("settles a self-pickup only after the stack returns to inventory", async () => {
+  const { give, submit, click } = delivery(1, 0, true);
+  expect(await give()).toMatchObject({
+    ok: false,
+    effect: "no_effect",
+    data: { tossed: 1, received: 0, returned: 1, remaining: 2 },
+  });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(click).toHaveBeenCalledTimes(1);
+});
+
+function mergedStacks() {
+  const bot = createFakeBot({ invItems: [{ name: "bread", count: 2, slot: 9 }] });
+  const events = new EventEmitter();
+  const wire = new EventEmitter();
+  Object.assign(bot, { on: events.on.bind(events), off: events.off.bind(events), _client: wire });
+  const recipient = { id: 2, username: "Alex" } as Bot["entity"];
+  const stack = { name: "bread", count: 1 };
+  const drop = (id: number) => ({
+    id,
+    isValid: true,
+    name: "item",
+    position: bot.entity.position.clone(),
+    stack: { ...stack },
+    getDroppedItem() {
+      return this.stack;
+    },
+  });
+  const first = drop(16);
+  const second = drop(17);
+  const receipt = observeDelivery(bot, recipient, sameStackAs(stack), 2);
+  receipt.arm();
+  bot.inventory.slots[9] = null;
+  events.emit("itemDrop", first);
+  events.emit("itemDrop", second);
+  second.isValid = false;
+  first.stack.count = 2;
+  const pickup = async (quantity = 2, collector = recipient) => {
+    events.emit("itemDrop", first);
+    wire.emit("collect", {
+      collectorEntityId: collector.id,
+      collectedEntityId: first.id,
+      pickupItemCount: quantity,
+    });
+    events.emit("playerCollect", collector, first);
+    const outcome = await receipt.wait(() => false, 0);
+    receipt.dispose();
+    return outcome;
+  };
+  return { first, second, pickup, drop, bot, events };
+}
+
+it("attributes merged stacks using the actual pickup amount", async () => {
+  const { pickup } = mergedStacks();
+  expect(await pickup()).toEqual({ received: 2, returned: 0, collectedByOthers: 0 });
+  expect(await mergedStacks().pickup(1)).toEqual({ received: 1, returned: 0, collectedByOthers: 0 });
+});
+
+it("does not credit merged stacks when one original is still present or an extra item joined", async () => {
+  const a = mergedStacks();
+  a.second.isValid = true;
+  expect((await a.pickup()).received).toBe(0);
+  const b = mergedStacks();
+  b.events.emit("itemDrop", b.drop(18));
+  expect((await b.pickup()).received).toBe(0);
+  const c = mergedStacks();
+  c.first.stack.count = 3;
+  expect((await c.pickup(3)).received).toBe(0);
+});
+
+it("requires a matching recipient, components and inventory balance", async () => {
+  const a = mergedStacks();
+  expect(await a.pickup(2, a.bot.entity)).toEqual({ received: 0, returned: 0, collectedByOthers: 0 });
+  const other = mergedStacks();
+  expect(await other.pickup(2, { id: 8 } as Bot["entity"])).toEqual({
+    received: 0, returned: 0, collectedByOthers: 2,
+  });
+  const b = mergedStacks();
+  expect((await b.pickup(2, { id: 2, username: "Other" } as Bot["entity"])).received).toBe(0);
+  const c = mergedStacks();
+  Object.assign(c.first.stack, { customName: "Other" });
+  expect((await c.pickup()).received).toBe(0);
+});
+
+it("preserves uncertainty if the entity arrives before its stack metadata", async () => {
+  const { events, first, pickup } = mergedStacks();
+  first.getDroppedItem = () => {
+    throw new Error("No metadata");
+  };
+  expect(() => events.emit("itemDrop", { ...first, id: 19 })).not.toThrow();
+  expect(await pickup()).toEqual({ received: 0, returned: 0, collectedByOthers: 0 });
+});

@@ -468,6 +468,25 @@ it("keeps an observed death separate from a despawn and from a reused entity ID"
   expect(report()).toBeUndefined();
 });
 
+it("offers the same safe landing for a gift and food aid, restoring both after a hazard clears", () => {
+  const { bot, menu, injury } = encounter();
+  bot.entities[3]!.position = new Vec3(1.8, 64, 0);
+  const params = {
+    activity: "follow",
+    partner: "Morgan",
+    material: "cooked_beef",
+    allowed: ["give", "aid_heal", "follow"],
+  };
+  injury(3, 4);
+  const choices = () => [...menu(params).actions.keys()].filter((id) => /^(give|aid_heal):/.test(id));
+  const initial = choices();
+  expect(initial.sort()).toEqual(["aid_heal:Morgan", "give:Morgan:cooked_beef"]);
+  bot.__setBlock(2, 63, 0, "hopper");
+  expect(choices()).toEqual([]);
+  bot.__setBlock(2, 63, 0, "stone");
+  expect(choices().sort()).toEqual(initial);
+});
+
 it("sends a supply once per observed injury and rejects a stale aid option at the throw", async () => {
   const { bot, store, menu, injury } = encounter();
   const params = { activity: "guard", partner: "Morgan" };
@@ -477,7 +496,7 @@ it("sends a supply once per observed injury and rejects a stale aid option at th
   const clickWindow = vi.fn(async (slot: number) => {
     const food = bot.inventory.slots[slot]!;
     food.count--;
-    const drop = { id: 99, position: partner.position, getDroppedItem: () => ({ ...food, count: 1 }) };
+    const drop = { id: 99, position: bot.entity.position, getDroppedItem: () => ({ ...food, count: 1 }) };
     events.emit("itemDrop", drop);
     events.emit("playerCollect", partner, drop);
   });
@@ -485,7 +504,10 @@ it("sends a supply once per observed injury and rejects a stale aid option at th
     on: events.on.bind(events),
     off: events.off.bind(events),
     clickWindow,
-    look: async () => {},
+    look: async (yaw: number, pitch: number) => {
+      bot.entity.yaw = yaw;
+      bot.entity.pitch = pitch;
+    },
     waitForTicks: async () => {},
   });
   const send = () =>
@@ -634,9 +656,14 @@ it("reports only shared sustained pauses after travel and never treats one as co
   expect(step(46, 0, 3000)?.terminal).toBe(false);
 });
 
-it.each([false, true])(
-  "can resolve a late pickup only against its own pending delivery (reviewed=%s)",
-  async (reviewed) => {
+it.each([
+  { reviewed: false, returned: false },
+  { reviewed: true, returned: false },
+  { reviewed: false, returned: true },
+  { reviewed: true, returned: true },
+])(
+  "resolves only the original late pickup (reviewed=$reviewed, returned=$returned)",
+  async ({ reviewed, returned }) => {
     const { bot } = encounter();
     const project = new WorldProject("", "test");
     const give = new ActionAttempt(
@@ -651,6 +678,12 @@ it.each([false, true])(
     const delivering = give.run(async () => {
       give.submit(() => false);
       await wait;
+      if (returned) return {
+        ok: false,
+        effect: "no_effect",
+        summary: "Recollected",
+        data: { received: 0, returned: 1, tossed: 1 },
+      };
       return {
         ok: true,
         summary: "Matched pickup",
@@ -668,7 +701,7 @@ it.each([false, true])(
     expect(project.summary().recent).toMatchObject([
       {
         attempt_id: give.id,
-        effect: reviewed ? "unknown" : "confirmed",
+        effect: reviewed ? "unknown" : returned ? "no_effect" : "confirmed",
         status: reviewed ? "reviewed" : "reconciled",
       },
     ]);

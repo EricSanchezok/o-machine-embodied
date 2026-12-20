@@ -33,7 +33,7 @@ import { isVehicleOrMount } from "../../knowledge/entities.js";
 import { getMinecraftRegistry, type MinecraftRegistry } from "../../knowledge/registry.js";
 import { COMPASS_DIRECTIONS } from "../../shared/coords.js";
 import { getBlockProperties } from "../../shared/mineflayer_ext.js";
-import { extractEntityDisplayName } from "../decode/entities.js";
+import { decodeDroppedItem, extractEntityDisplayName } from "../decode/entities.js";
 import { extractItemRichInfo, type ItemRichInfo } from "../decode/items.js";
 import { isOutgoing } from "../record/outgoing.js";
 import type { ObservationStore } from "../record/store.js";
@@ -244,9 +244,7 @@ export function findNearbyDrops(
     let count: number | null = null;
     let customName: string | undefined;
     try {
-      const droppedItem = (
-        entity as { getDroppedItem?: () => unknown }
-      ).getDroppedItem?.();
+      const droppedItem = decodeDroppedItem(entity);
       const richInfo = extractItemRichInfo(droppedItem, registry, 1, serverRegistries);
       if (richInfo) {
         itemName = richInfo.name;

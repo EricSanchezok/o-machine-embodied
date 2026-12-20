@@ -13,6 +13,7 @@ import type { Vec3 } from "vec3";
 import { observePickups } from "./pickups.js";
 import { isOutgoing } from "../record/outgoing.js";
 import type { Bot } from "mineflayer";
+import { decodeDroppedItem } from "../decode/entities.js";
 
 import { isContainerBlock } from "../../knowledge/blocks.js";
 import { isDeepStrictEqual } from "node:util";
@@ -129,7 +130,7 @@ export function attachWorldEventIngest(
     quantity: number | undefined,
   ) => {
     if (!bot.entity) return;
-    const droppedItem = collected?.getDroppedItem?.();
+    const droppedItem = decodeDroppedItem(collected);
     const itemName = droppedItem?.name ?? null;
 
     const collectorId = typeof collector?.id === "number" ? collector.id : -1;

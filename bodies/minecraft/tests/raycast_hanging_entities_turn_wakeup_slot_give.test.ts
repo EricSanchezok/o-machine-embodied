@@ -503,6 +503,7 @@ describe("Raycast flush, hanging entity placement/interaction, turn wakeup & slo
     slots[43] = { name: "filled_map", count: 1, slot: 43, customName: '{"text":"emily_star_test"}' };
     const ctx = makeTestBot({
       pos: new Vec3(0.5, 78, 0.5),
+      blockNameAt: (_x, y) => y === 77 ? "stone" : "air",
       slots,
       players: {
         Eric: {

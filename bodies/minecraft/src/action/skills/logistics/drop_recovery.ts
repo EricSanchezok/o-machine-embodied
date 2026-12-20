@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { decodeDroppedItem } from "../../../observation/decode/entities.js";
 import type { Vec3 } from "vec3";
 import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import { readCarriedItems, trackInventory } from "../../../observation/read/inventory.js";
@@ -30,7 +31,7 @@ export async function excavateAndCollectDrops(
   for (const drop of findNearbyDrops(bot, options.store, bot.entity.position.distanceTo(cell) + 2)) {
     const live = bot.entities[drop.id];
     if (live && drop.pos.floored().equals(cell))
-      expected.set(live, live.getDroppedItem?.()?.count ?? drop.count ?? undefined);
+      expected.set(live, decodeDroppedItem(live)?.count ?? drop.count ?? undefined);
   }
   if (!expected.size)
     return {
@@ -41,7 +42,7 @@ export async function excavateAndCollectDrops(
     };
 
   const targets = new Set(expected.keys());
-  const names = new Set([...targets].flatMap((drop) => drop.getDroppedItem?.()?.name ?? []));
+  const names = new Set([...targets].flatMap((drop) => decodeDroppedItem(drop)?.name ?? []));
   const changes = trackInventory(bot, options.store?.inventory, names);
   const live = (drop: Bot["entity"]) => drop.isValid && bot.entities[drop.id] === drop;
   const health = bot.health;
@@ -70,7 +71,7 @@ export async function excavateAndCollectDrops(
           (drop) =>
             live(drop) &&
             stacks.some(
-              (stack) => stack.name === drop.getDroppedItem?.()?.name && stack.count < stack.stackSize,
+              (stack) => stack.name === decodeDroppedItem(drop)?.name && stack.count < stack.stackSize,
             ),
         )
       )

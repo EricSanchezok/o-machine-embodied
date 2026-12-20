@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { decodeDroppedItem } from "../../../observation/decode/entities.js";
 import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import { trackInventory } from "../../../observation/read/inventory.js";
 import { delay } from "../../../shared/timing.js";
@@ -17,7 +18,7 @@ export async function collectSelectedDrop(
     detail: "The drop is gone. Pickup unconfirmed.",
   };
   if (!drop?.isValid) return missing;
-  const selected = drop.getDroppedItem?.();
+  const selected = decodeDroppedItem(drop);
   const changes = selected?.name ? trackInventory(bot, undefined, new Set([selected.name])) : undefined;
   const present = () => bot.entities[drop.id] === drop && drop.isValid;
   const { result, byDrop } = await countPickupsDuring(

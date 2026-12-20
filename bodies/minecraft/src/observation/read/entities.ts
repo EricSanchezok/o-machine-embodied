@@ -3,6 +3,7 @@ import type { ObservationStore } from "../record/store.js";
 import { publicEvidence } from "../decode/evidence.js";
 import {
   decodeAnimalMetadata,
+  decodeDroppedItem,
   decodeEntityDisplayedItem,
   decodeVillagerMetadata,
   extractEntityDisplayName,
@@ -107,7 +108,8 @@ export function readEntities(
     let dropped;
     if (name === "item") {
       try {
-        dropped = extractItemRichInfo(entity.getDroppedItem?.(), registry, Infinity, serverRegistries);
+        dropped = extractItemRichInfo(decodeDroppedItem(entity), registry, Infinity, serverRegistries) ??
+          { unknown_reason: "unrecognized_stack" };
       } catch {
         dropped = { unknown_reason: "unrecognized_stack" };
       }

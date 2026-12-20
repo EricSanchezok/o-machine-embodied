@@ -87,6 +87,7 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
     if (
       item &&
       params.partner === name &&
+      !player.tossBlocked &&
       ctx.allowed?.has("give") &&
       !params.transfer &&
       available(item) >= count &&
@@ -273,11 +274,11 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       : undefined;
   if (hurtCompanionName) {
     const mate = view.players.find((p) => p.username === hurtCompanionName);
-    const hasAidSupply =
-      (view.hasBeneficialSplash && available("splash_potion") > 0) ||
+    const hasSplash = view.hasBeneficialSplash && available("splash_potion") > 0;
+    const hasFood =
       available("golden_apple") > 0 ||
       (view.bestSafeFood !== null && available(view.bestSafeFood) >= 2);
-    if (mate && mate.distance_m <= 16 && hasAidSupply) {
+    if (mate && mate.distance_m <= 16 && (hasSplash || (hasFood && !mate.tossBlocked))) {
       act(
         `aid_heal:${mate.username}`,
         `Aid injured teammate ${mate.username} (${mate.distance_m.toFixed(1)}m) with healing/food supply`,

@@ -19,6 +19,15 @@ import {
 } from "./items.js";
 import { extractComponentPlainText } from "./text.js";
 
+/** A spawn packet can precede its stack metadata, even in the same server tick. */
+export function decodeDroppedItem<T>(entity: { getDroppedItem?: () => T | null }) {
+  try {
+    return entity.getDroppedItem?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Extracts a clean display name / hologram text from any Minecraft entity.
  */

@@ -240,13 +240,16 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
         Emily: { username: "Emily" },
         Eric: {
           username: "Eric",
-          entity: { id: 2, position: new Vec3(1.5, 64, 0), velocity: new Vec3(0, 0, 0) },
+          entity: { id: 2, position: new Vec3(0, 64, -1.5), velocity: new Vec3(0, 0, 0) },
         },
       },
       inventory: undefined as unknown,
       currentWindow: null as unknown,
       quickBarSlot: 0,
-      look: async () => {},
+      look: async (yaw: number, pitch: number) => {
+        bot.entity.yaw = yaw;
+        bot.entity.pitch = pitch;
+      },
       lookAt: async () => {},
       blockAt: (p: Vec3) => {
         if (Math.floor(p.x) === 2 && Math.floor(p.y) === 64 && Math.floor(p.z) === 0) {
@@ -255,7 +258,14 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
         if (Math.floor(p.x) === 2 && Math.floor(p.y) === 63 && Math.floor(p.z) === 0) {
           return { name: "hopper", position: new Vec3(2, 63, 0), boundingBox: "block", getProperties: () => ({}) };
         }
-        return { name: "air", position: p.floored(), boundingBox: "empty", getProperties: () => ({}) };
+        const floor = Math.floor(p.y) === 63;
+        return {
+          name: floor ? "stone" : "air",
+          position: p.floored(),
+          boundingBox: floor ? "block" : "empty",
+          shapes: floor ? [[0, 0, 0, 1, 1, 1]] : [],
+          getProperties: () => ({}),
+        };
       },
       clickWindow: async (slot: number, button: number, mode: number) => {
         if (mode === 4 && button === 1) {

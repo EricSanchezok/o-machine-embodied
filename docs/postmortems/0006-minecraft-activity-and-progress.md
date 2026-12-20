@@ -31,6 +31,7 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - In a live escort trial the first defensive hit followed the companion’s injury by half a second. The first and last hits were 110 seconds apart in a narrow passage. An intervening hunt sent no attack, yet left a pending action. With a player between the attacker and the target, all twenty stationary replays failed to make contact.
 - On December 21 local time an autonomous escort completed four hits in three seconds. An item was still in flight when a new travel request turned from the edge of a cell into a narrow passage. The Body exited on the next physics tick. The recipient picked up the item after disconnection. A turn without combat or delivery reproduced the exit.
+- Across three server configurations the recipient collected 54 of 80 individual throws. In a separate replay the recipient collected all 83 items in eight split transfers. The Body attributed only eight.
 
 ## Root cause
 
@@ -48,9 +49,12 @@ A line projected onto the floor could reject every direct swing. The next step w
 
 A path update exposes the array that the native navigator will execute. The centering step we inserted was a position, with no movement or block-action fields. The local steering tests only read positions. The native navigator read the missing block queues and threw. Route alignment now builds a step of the consuming controller’s own type.
 
+Aiming at a player’s torso put the resting item outside their pickup box. The original stack size also ceased to identify the transferred amount when multiple new entities merged into one. Landing estimates now guide a throw, while matching pickup events and inventory changes settle it.
+
 ## Guardrails
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
+- [Handoff tests](../../bodies/minecraft/tests/delivery_geometry.test.ts) exercise shifted elevations, near and diagonal throws, unsafe landing areas, movement during aim, missing stack metadata, merged quantities, bystanders and recollection. Repeat against a server with an independent inventory at each end. Include a new action while the item is in flight.
 - [Companion tests](../../bodies/minecraft/tests/companion_safety.test.ts) exercise new and existing threats, a falling target, current authority and actual damage receipts. Narrowed permissions are visible. An escort can report a shared stop while still following. A recent hit can inform another decision without granting new attack authority.
 - [Movement tests](../../bodies/minecraft/tests/accompany.test.ts) and [interruption tests](../../bodies/minecraft/tests/action_interruption.test.ts) cover lost contact, changes of plan and late input.
 - [Excavation tests](../../bodies/minecraft/tests/subterranean_mining_engine.test.ts) reverse the stairs, vary ceiling height and loaded data, interrupt searches and aim, and count both writes and movement after a missing receipt.

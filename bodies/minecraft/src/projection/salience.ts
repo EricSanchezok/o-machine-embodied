@@ -113,6 +113,7 @@ export interface NearbyPlayerInfo {
   looking_at: string;
   held_item: string | null;
   nearby_threats: string[];
+  tossBlocked?: boolean;
 }
 
 export function deriveSkyMood(
@@ -244,6 +245,7 @@ export function enrichPlayersWithGaze(
     ),
     held_item: player.held_item,
     nearby_threats: player.nearby_threats,
+    ...(player.tossBlocked && { tossBlocked: true }),
   }));
 }
 

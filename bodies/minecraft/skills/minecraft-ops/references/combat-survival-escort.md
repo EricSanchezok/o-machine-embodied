@@ -4,7 +4,7 @@
 
 - Set `activity: "follow"` with the exact `partner` to accompany a player, or `activity: "guard"` with a partner to help from a post and return. Leave attack restrictions out unless the player or situation calls for one. Distinguish recent injury, possible exposure and a confirmed source. Check whether both of you can reach cover or regroup.
 - If the player asks you to watch for landmarks while walking together (for example, *"let me know as soon as we see a village, ocean, or spruce forest"*), keep your main `set_directive` following/escorting the player and launch a zero-turn background watcher via `exec(background=true)` (see `references/cli-and-watchers.md`) instead of stopping every few steps to scan.
-- Before handing items with `act(action="give", player, target, count)`, confirm the player is nearby and verify `deliveryStatus` in the result before assuming they picked it up.
+- For `give`, stand together on clear, firm ground. Use `slot` to distinguish different stacks of the same item. `delivery_status=confirmed_received` confirms pickup by the intended player. `returned` counts items you picked back up. `collected_by_others` counts pickups outside the handoff. Check an unconfirmed handoff with the recipient before sending more. Receiving food does not prove healing.
 
 ## Combat Posture, Shelter Defense & Teammate Aid
 

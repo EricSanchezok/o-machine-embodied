@@ -123,6 +123,7 @@ it("distinguishes toss, partial receipt, actual receipt and missing evidence", a
   const bot = Object.assign(new EventEmitter(), {
     entity: { position: source },
     entities: {},
+    inventory: { slots: [] },
     _client: new EventEmitter(),
   }) as unknown as Bot;
   const recipient = { id: 2, username: "Recipient" } as Bot["entity"];
@@ -149,16 +150,16 @@ it("distinguishes toss, partial receipt, actual receipt and missing evidence", a
   item.components[0]!.data = 25;
   collect(2, 25);
   collect(3, 13, { id: 17 } as Bot["entity"]);
-  expect(await observe.wait(() => true)).toBe(0);
+  expect(await observe.wait(() => false, 0)).toEqual({ received: 0, returned: 0, collectedByOthers: 4 });
   collect(4, 13, recipient, 2);
-  expect(await observe.wait(() => true)).toBe(0);
+  expect(await observe.wait(() => false, 0)).toEqual({ received: 0, returned: 0, collectedByOthers: 4 });
   observe.dispose();
 
   observe = observeDelivery(bot, recipient, match, 4);
   observe.arm();
   collect(5, 13, { id: 17 } as Bot["entity"], 2, 2);
   collect(6, 13, recipient, 2, 2);
-  expect(await observe.wait(() => true)).toBe(2);
+  expect(await observe.wait(() => false, 0)).toEqual({ received: 2, returned: 0, collectedByOthers: 2 });
   observe.dispose();
   expect(bot.listenerCount("playerCollect")).toBe(0);
   const give = { action: "give" as const, player: "Recipient", slot: 9 };

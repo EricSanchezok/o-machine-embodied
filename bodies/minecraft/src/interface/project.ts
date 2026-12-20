@@ -26,7 +26,7 @@ import type { ActivityParams } from "../shared/activity.js";
 import { affectedResources, writesResources } from "../action/resources.js";
 import { floorPos } from "../action/space_types.js";
 import path from "node:path";
-import type { ActionEffect, SettleAttempt } from "../action/evidence.js";
+import { hasMatchedReceipt, type ActionEffect, type SettleAttempt } from "../action/evidence.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { getRawClient } from "../shared/mineflayer_ext.js";
@@ -563,8 +563,7 @@ export class WorldProject {
       if (
         late &&
         !(
-          confirmed &&
-          data?.receipt_confirmed === true &&
+          hasMatchedReceipt(result, data) &&
           effect.effect === "unknown" &&
           record.pending.includes(effect)
         )

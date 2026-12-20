@@ -45,6 +45,7 @@ import {
   type DecodedStatusEffect,
   type SelfMobilityState,
 } from "./self.js";
+import { DELIVERY_APPROACH_M, readDeliveryToss } from "./delivery_geometry.js";
 import type { NearbyPortalInfo } from "./chunk_scanner.js";
 import {
   loadoutDeficit,
@@ -463,6 +464,13 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       }
     : null;
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
+  const partner = players.find((p) => p.username === input.assignmentParams?.partner);
+  const allowed = input.assignmentParams?.allowed;
+  if (partner && (recent || (Array.isArray(allowed) && allowed.includes("give")))) {
+    const recipient = bot.players[partner.username]?.entity;
+    if (recipient && recipient.position.distanceTo(bot.entity.position) <= DELIVERY_APPROACH_M)
+      partner.tossBlocked = !readDeliveryToss(bot, recipient);
+  }
   const drops = findNearbyDrops(bot, input.store, 14);
 
   const rawDeath = input.store.lastDeath;

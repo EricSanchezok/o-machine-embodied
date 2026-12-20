@@ -85,6 +85,21 @@ export function actionEffect(
   return submitted ? "unknown" : "not_submitted";
 }
 
+/** After revocation, only conclusive pickup evidence can refine an interrupted handoff. */
+export function hasMatchedReceipt(
+  effect: ActionEffect | undefined,
+  data?: AtomicActionOutcome["data"],
+) {
+  if (!data || data.unconfirmed) return false;
+  if (effect === "confirmed") return data.receipt_confirmed === true;
+  return (
+    effect === "no_effect" &&
+    Number(data.returned) > 0 &&
+    data.returned === data.tossed &&
+    data.received === 0
+  );
+}
+
 /** One lease on one physical attempt, even when a multi-step skill calls submit repeatedly. */
 export class ActionAttempt {
   readonly id = randomUUID().slice(0, 12);
@@ -130,10 +145,7 @@ export class ActionAttempt {
     summary: string,
     data?: AtomicActionOutcome["data"],
   ): ActionEffect {
-    // Revocation relinquishes control immediately. Only a positive, matched
-    // server receipt may refine the original unknown effect afterwards.
-    const verified = effect === "confirmed" && data?.receipt_confirmed === true;
-    if (!this.closed || verified) {
+    if (!this.closed || hasMatchedReceipt(effect, data)) {
       this.closed = true;
       this.receipt?.(effect === "confirmed", this.scrub(summary), effect, data);
     }

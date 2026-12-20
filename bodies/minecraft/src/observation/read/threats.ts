@@ -57,6 +57,7 @@ export interface NearbyPlayerFact {
   is_sneaking: boolean;
   held_item: string | null;
   nearby_threats: string[];
+  tossBlocked?: boolean;
 }
 
 export interface HostileInfo {
