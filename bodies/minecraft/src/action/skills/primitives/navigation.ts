@@ -12,7 +12,7 @@ import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import type { Bot } from "mineflayer";
 import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
-import { routeDeparture } from "../../../observation/read/clearance.js";
+import { landingSurface, routeDeparture } from "../../../observation/read/clearance.js";
 import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -36,6 +36,15 @@ import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
 
 const { Movements, goals } = pathfinderPkg;
+
+/** Plan both legal representations of a partial floor. Actual arrival
+ * still needs the live footprint on the target, including its height. */
+export function landingGoal(bot: Bot, position: Vec3) {
+  const cell = position.floored();
+  const goal = new goals.GoalBlock(cell.x, cell.y, cell.z);
+  if (!landingSurface(bot, cell)) return goal;
+  return new goals.GoalCompositeAny([goal, new goals.GoalBlock(cell.x, cell.y + 1, cell.z)]);
+}
 
 /** A* stops as soon as it expands a goal. A lower-value landing may also be
  * the only way to a better one. Offer two outcomes for the same legal step:

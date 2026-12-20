@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import { isWalkableStandingFootBlock } from "../../../knowledge/blocks.js";
-import { readFootContact } from "../../../observation/read/clearance.js";
+import { hasTravelSupport, occupiesLanding } from "../../../observation/read/clearance.js";
 import { readGroundDestination, floorSeparates } from "../../../observation/read/destination.js";
 import type { AtomicActionParams } from "../../../shared/actions.js";
 import { formatBlockKey, measureDestination } from "../../../shared/coords.js";
@@ -112,22 +112,8 @@ export async function executeMoveToAction(
   const landing = live.resolvedDestination?.pos ?? target;
   const cell = landing.floored();
   const distance = current.distanceTo(target);
-  const block = bot.blockAt(cell);
-  const sameCell =
-    feet.equals(cell) ||
-    Boolean(
-      block &&
-        isWalkableStandingFootBlock(block.name) &&
-        feet.x === cell.x &&
-        feet.z === cell.z &&
-        Math.abs(current.y - landing.y) <= 0.75,
-    );
-  const footing = bot.blockAt(feet);
-  const grounded = Boolean(
-    (bot.entity.onGround !== false && readFootContact(bot)) ||
-      footing?.name === "water" ||
-      (footing && CLIMBABLE_BLOCK_NAMES.has(footing.name)),
-  );
+  const sameCell = occupiesLanding(bot, cell);
+  const grounded = hasTravelSupport(bot);
   const approach = measureDestination(
     { destination: target, until: { distance: arrivalRange } },
     {
@@ -144,8 +130,8 @@ export async function executeMoveToAction(
   function blockedReason() {
     if (live.destinationGap) return live.destinationGap;
     if (isCancelled()) return "travel interrupted";
-    if (!grounded) return "waiting for stable footing";
     if (live.destinationUnverified) return "destination is not loaded";
+    if (!grounded) return "waiting for stable footing";
     if (live.destinationSeparated) return "a floor still separates you from the target";
     const obstacle = live.resolvedDestination && bot.blockAt(requested.floored());
     if (obstacle?.boundingBox === "block" && !isWalkableStandingFootBlock(obstacle.name))

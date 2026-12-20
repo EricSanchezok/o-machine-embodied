@@ -25,7 +25,7 @@ import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import { getPathfinderEx, type PathfinderResultLike } from "../../../shared/mineflayer_ext.js";
-import { type DoorAwareMovementInstance, routePositions } from "../primitives/navigation.js";
+import { type DoorAwareMovementInstance, landingGoal, routePositions } from "../primitives/navigation.js";
 
 export function clearStep(bot: Bot, delta: Vec3): boolean {
   const feet = bot.entity.position;
@@ -303,7 +303,9 @@ export class Incremental3DPathPlanner {
     }
 
     if (!this.pending) {
-      const goalObj = new pathfinder.goals.GoalNear(goalPos.x, goalPos.y, goalPos.z, goalRange);
+      const goalObj = goalRange === 0
+        ? landingGoal(bot, goalPos)
+        : new pathfinder.goals.GoalNear(goalPos.x, goalPos.y, goalPos.z, goalRange);
       if (typeof pf.getPathFromTo === "function") {
         const generator = pf.getPathFromTo(movements, startPos, goalObj, {
           timeout: totalBudgetMs,

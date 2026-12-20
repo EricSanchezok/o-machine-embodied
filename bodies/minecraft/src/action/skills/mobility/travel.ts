@@ -5,13 +5,15 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import type { Vec3 } from "vec3";
 
 import { CLIMBABLE_BLOCK_NAMES, ELYTRA_MIN_TAKEOFF_DURABILITY } from "../../../knowledge/mobility.js";
+import { hasTravelSupport, occupiesLanding } from "../../../observation/read/clearance.js";
 import { floorSeparates } from "../../../observation/read/destination.js";
 import { readSelfMobilityState } from "../../../observation/read/self.js";
 import { resolveStandableTarget } from "../../../observation/read/terrain_graph.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { getMountedVehicle } from "../../../shared/mineflayer_ext.js";
+import { waitOnePhysicsTick } from "../../kinematics.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
-import { navigateToGoal } from "../primitives/navigation.js";
+import { landingGoal, navigateToGoal } from "../primitives/navigation.js";
 import { extendPassage, safeDescend } from "../primitives/traversal_primitives.js";
 import { climbVerticalShaft, digStaircaseEscape, escapeSuffocation } from "./entrapment.js";
 import { elytraTravelToTarget } from "./flight.js";
@@ -46,16 +48,24 @@ export async function travelToTarget(
   const deadline = Date.now() + (options.timeoutMs ?? 40_000);
 
   const targetCell = destination.floored();
-  const hasReachedTarget = (): boolean => {
+  const insideTarget = (): boolean => {
     if (!bot.entity) return false;
-    if (options.standExactCell) {
-      return bot.entity.position.floored().equals(targetCell);
-    }
+    if (options.standExactCell) return occupiesLanding(bot, targetCell);
     return (
       bot.entity.position.distanceTo(destination) <= arrivalRange &&
       !floorSeparates(bot, bot.entity.position, destination, arrivalRange)
     );
   };
+
+  // A route can finish in midair. Observe the rest of the jump without
+  // issuing controls, then check the position again after landing.
+  const waitForLanding = async () => {
+    const until = Math.min(deadline, Date.now() + 800);
+    while (bot.entity && !stopForTravel() && Date.now() < until && !hasTravelSupport(bot)) {
+      await waitOnePhysicsTick(bot);
+    }
+  };
+  const hasReachedTarget = () => insideTarget() && hasTravelSupport(bot);
 
   if (options.store?.mobility.transit.journey?.phase === "unknown")
     return { ok: false, summary: "Seat lost. Awaiting an observed passenger position before travel." };
@@ -105,18 +115,17 @@ export async function travelToTarget(
   // 3. Pure-3D iterative travel loop (handles multi-chunk expeditions, boats, cliffs, climbs & caves).
 
   let consecutiveNoProgressHops = 0;
-  let yieldedForDialogue = false;
   for (
     let hop = 0;
     hop < 8 && Date.now() < deadline && !options.isCancelled() && bot.entity;
     hop++
   ) {
-    if (options.shouldYieldForDialogue?.()) {
-      yieldedForDialogue = true;
-      break;
+    if (insideTarget()) {
+      await waitForLanding();
+      if (!bot.entity || insideTarget() || !hasTravelSupport(bot)) break;
     }
+    if (stopForTravel()) break;
     const here = bot.entity.position;
-    if (hasReachedTarget()) break;
 
     const horizToDest = Math.hypot(destination.x - here.x, destination.z - here.z);
     const targetLoaded = bot.blockAt(targetCell) !== null;
@@ -162,7 +171,7 @@ export async function travelToTarget(
       (options.standExactCell ||
         here.floored().distanceTo(targetCell) <= arrivalRange ||
         floorSeparates(bot, here, destination, arrivalRange))
-        ? new goals.GoalBlock(Math.floor(hopTarget.x), Math.floor(hopTarget.y), Math.floor(hopTarget.z))
+        ? landingGoal(bot, hopTarget)
         : new goals.GoalNear(hopTarget.x, hopTarget.y, hopTarget.z, isFinalHop ? arrivalRange : 3.2);
     const hopPace = here.y - hopTarget.y > 2.5 ? "cautious" : "normal";
     const hopDist = Math.hypot(hopTarget.x - here.x, hopTarget.z - here.z);
@@ -179,13 +188,10 @@ export async function travelToTarget(
       timeoutMs: Math.min(hopTimeoutMs, Math.max(3_000, deadline - Date.now())),
       isCancelled: stopForTravel,
     });
-    if (options.shouldYieldForDialogue?.()) {
-      yieldedForDialogue = true;
-      break;
-    }
-    if (options.isCancelled() || !bot.entity) break;
+    if (routeEnded || insideTarget()) await waitForLanding();
+    if (stopForTravel() || !bot.entity || !hasTravelSupport(bot)) break;
     const moved = bot.entity.position.distanceTo(beforeHopPos);
-    if (hasReachedTarget()) {
+    if (insideTarget()) {
       if (moved > 0) options.markProgress?.();
       break;
     }
@@ -251,10 +257,11 @@ export async function travelToTarget(
     }
   }
 
+  if (!bot.entity) return { ok: false, summary: "Lost connection during travel." };
   const finalPos = bot.entity.position;
   const remaining = finalPos.distanceTo(destination);
   const feetCell = finalPos.floored();
-  if (yieldedForDialogue && !options.isCancelled()) {
+  if (options.shouldYieldForDialogue?.() && !options.isCancelled()) {
     return {
       ok: true,
       summary: `Paused move_to at (${feetCell.x}, ${feetCell.y}, ${feetCell.z}) (${remaining.toFixed(1)}m remaining) because new player dialogue arrived.`,

@@ -268,3 +268,38 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
     expect(callOrder.at(-1)).toBe("consume");
   });
 });
+
+describe("ground arrivals during a jump", () => {
+  it.each(["land", "miss", "cancel", "unloaded"])("waits for contact and rechecks the live destination on %s", async (outcome) => {
+    const bot = makeBasicBot(new Vec3(0.5, 64.4, 0.5));
+    bot.entity.onGround = false;
+    const air = bot.blockAt;
+    let cancelled = false;
+    let loaded = true;
+    const floor = { name: "stone", boundingBox: "block", getProperties: () => ({}), shapes: [[0,0,0,1,1,1]] };
+    bot.blockAt = ((p: Vec3) => !loaded ? null : p.y < 64 ? floor : air(p)) as Bot["blockAt"];
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const move = executeAtomicAction(
+        bot,
+        { action: "move_to", pos: { x: 0.5, y: 64, z: 0.5 } },
+        { isCancelled: () => cancelled },
+      ).then(result => ({ result, elapsed: Date.now() - start }));
+      await vi.advanceTimersByTimeAsync(65);
+      if (outcome === "cancel") cancelled = true;
+      if (outcome === "unloaded") loaded = false;
+      bot.entity.position = new Vec3(outcome === "miss" ? 2.5 : 0.5, 64, 0.5);
+      bot.entity.onGround = true;
+      await vi.advanceTimersByTimeAsync(1200);
+      const {result,elapsed} = await move;
+      expect(elapsed).toBeGreaterThanOrEqual(65);
+      expect(elapsed).toBeLessThan(1100);
+      expect(result.ok).toBe(outcome === "land");
+      expect(result.data?.arrived).toBe(outcome === "land");
+      if (outcome === "cancel") expect(result.summary).toMatch(/interrupt|cancel/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

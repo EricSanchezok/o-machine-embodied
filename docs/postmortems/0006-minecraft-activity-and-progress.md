@@ -63,12 +63,15 @@ A walk to the partner was labelled as cover and given immediate priority on pote
 
 A landing checked the single block below the centre of the feet. Walking trusted the ground flag. Both observations could be correct while the assignment failed to recognize the supporting face of the neighbouring block. The previous trip's arrival remained visible during the next approach.
 
+A finite route also ended when the avatar first crossed the destination cell in the air. On a one-block descent in all four directions, the final action rejected the ungrounded pose just before landing. A separate mismatch stopped walks to the middle of a stair one cell early. The route needs to consider both the requested cell and the space on the floor shape. Only contact with the requested surface can confirm a raised landing.
+
 The client emitted an entity event for the same damage packet already recorded by the Body. Both paths updated the latest injury. The second discarded the victim and source instances and could clear a supply submission. A single latest injury also hid earlier hits. The menu described distance between feet without showing the remaining gap to contact or a player obstructing a strike.
 
 ## Guardrails
 
 - [Protection tests](../../bodies/minecraft/tests/companion_safety.test.ts) replay a client echo after a supply submission, replacement actors, expired evidence and an untracked source. Check both player and entity queries. Compare clear reach, intervening players, cooldown and actual distance to contact.
 
+- [Travel tests](../../bodies/minecraft/tests/semantic_hardening.test.ts) exercise a delayed landing, a miss, cancellation and a missing chunk. Verify the upper tread, a point outside that face and a separate floor on both supported clients in the destination suite.
 - [Landing tests](../../bodies/minecraft/tests/transit.test.ts) check the footprint on full and partial faces, a missing chunk across the edge, grazing contact, airborne samples and a single report after returning.
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.

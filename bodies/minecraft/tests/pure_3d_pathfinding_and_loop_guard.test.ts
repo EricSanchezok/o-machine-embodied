@@ -24,6 +24,7 @@ import { bindRemovalRules } from "../src/action/removal.js";
 import {
   climbStride,
   hasClearance,
+  occupiesLanding,
   resolveStride,
   stepObstacle,
 } from "../src/observation/read/clearance.js";
@@ -1304,4 +1305,39 @@ describe("evidence for departing a cell", () => {
     expect(await toggleDoor(bot, after!, click)).toBeUndefined();
     expect(click).not.toHaveBeenCalled();
   });
+});
+
+it.each(["1.21.4", "26.1"])("plans and verifies a stop on the actual tread in %s", async (version) => {
+  const blocks = (await import("prismarine-block")).default(version);
+  const here = new Vec3(0.5, 32, 0.5);
+  const bot = makeVoxelBot({
+    pos: here,
+    attachRealPathfinder: true,
+    blockAtName: (_, y) => y < 32 ? "stone" : "air",
+  });
+  const stair = blocks.fromProperties("stone_brick_stairs", {
+    facing: "east", half: "bottom", shape: "straight", waterlogged: false,
+  }, 0);
+  const target = new Vec3(2, 32, 0);
+  stair.position = target;
+  const read = bot.blockAt.bind(bot);
+  bot.blockAt = (p) => p.floored().equals(target) ? stair : read(p);
+  const planner = new Incremental3DPathPlanner();
+  const movements = buildDoorAwareMovements(bot, "cautious");
+  const advance = () => planner.step(bot, movements, here, target, { goalRange: 0 });
+  let plan = advance();
+  while (plan.state === "searching" && plan.slices < 32) plan = advance();
+  expect(plan).toMatchObject({ state: "ready", status: "success" });
+  if (plan.state !== "ready") return;
+  expect(plan.path.at(-1)?.floored()).toEqual(target.offset(0, 1, 0));
+  bot.entity.position = target.offset(0.6, 1, 0.5);
+  expect(occupiesLanding(bot, target)).toBe(true);
+  const outcome = await executeAtomicAction(bot, { action: "move_to", pos: target, mode: "exact" }, {
+    isCancelled: () => false,
+  });
+  expect(outcome.data).toMatchObject({ target_cell_reached: true, arrived: true });
+  bot.entity.position = target.offset(0.12, 1, 0.5);
+  expect(occupiesLanding(bot, target)).toBe(false);
+  bot.entity.position = target.offset(0.6, 2, 0.5);
+  expect(occupiesLanding(bot, target)).toBe(false);
 });

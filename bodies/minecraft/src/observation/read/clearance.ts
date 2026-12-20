@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { CLIMBABLE_BLOCK_NAMES } from "../../knowledge/mobility.js";
-import { HAZARD_BLOCK_NAMES, isHandOpenableDoorLike } from "../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isHandOpenableDoorLike, isWalkableStandingFootBlock } from "../../knowledge/blocks.js";
 import { getBlockProperties, getBlockShapes } from "../../shared/mineflayer_ext.js";
 
 type Point = Pick<Vec3, "x" | "y" | "z">;
@@ -183,6 +183,32 @@ export function readFootContact(bot: Bot): boolean | undefined {
     }
   }
   return loaded ? false : undefined;
+}
+
+/** A walkable floor shape may occupy the requested cell itself. A* uses
+ * the space above the shape, while physics reports the actual tread height. */
+export function landingSurface(bot: Bot, cell: Vec3) {
+  const block = bot.blockAt(cell);
+  if (block?.boundingBox === "block" && isWalkableStandingFootBlock(block.name)) return block;
+}
+
+export function occupiesLanding(bot: Bot, cell: Vec3): boolean {
+  const position = bot.entity.position;
+  const feet = position.floored();
+  if (feet.equals(cell)) return true;
+  if (feet.x !== cell.x || feet.z !== cell.z || feet.y !== cell.y + 1) return false;
+  const surface = landingSurface(bot, cell);
+  return !!surface && overlapsSupport(bot, position, cell, surface, 0.001);
+}
+
+/** A normal walk ends on solid support. Water and climbing permit a stable
+ * stop without a floor. An unloaded cell never confirms either case. */
+export function hasTravelSupport(bot: Bot): boolean {
+  if (!bot.entity) return false;
+  const feet = bot.blockAt(bot.entity.position.floored());
+  if (!feet) return false;
+  if (feet.name === "water" || CLIMBABLE_BLOCK_NAMES.has(feet.name)) return true;
+  return bot.entity.onGround !== false && readFootContact(bot) === true;
 }
 
 /** Only the floor below the cell will remain after removing the current support. */
