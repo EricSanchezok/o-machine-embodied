@@ -81,6 +81,7 @@ interface DamageDealt {
 const INJURY_WINDOW_MS = 10_000;
 const COMBAT_HISTORY_MS = 30_000;
 const MAX_RECORDED_HITS = 12;
+const HIT_SCOPE = `last ${MAX_RECORDED_HITS} hits across targets within ${COMBAT_HISTORY_MS / 1000}s`;
 const EXCHANGE_WINDOW_MS = 5_000;
 const SLOT_CLEAR_BURST_MS = 250;
 
@@ -92,8 +93,18 @@ export class CombatTelemetryRecord {
   readonly recentSelfDamages: SelfDamageRecord[] = [];
   private dead = new WeakSet<object>();
   private readonly damageDealt: DamageDealt[] = [];
+  private interruptedHand?: { weapon: string | null; held_item: string | null; at_ms: number };
   lastSwingAt = 0;
   lastShieldBlockAt = 0;
+
+  recordMeleeInterruption(weapon: string | null, held: string | null, atMs: number) {
+    this.interruptedHand = { weapon, held_item: held, at_ms: atMs };
+  }
+
+  recentMeleeInterruption(nowMs: number) {
+    const event = this.interruptedHand;
+    return event && nowMs - event.at_ms <= COMBAT_HISTORY_MS ? { ...event } : undefined;
+  }
 
   recordDamageDealt(event: DamageDealt) {
     this.damageDealt.push(event);
@@ -122,6 +133,7 @@ export class CombatTelemetryRecord {
         target_ref: string;
         target: string;
         hits_by_you: number;
+        count_scope: string;
         first_hit_at_ms: number;
         last_hit_at_ms: number;
         death_observed_at_ms?: number;
@@ -135,6 +147,7 @@ export class CombatTelemetryRecord {
         target_ref: hit.targetRef,
         target: hit.target,
         hits_by_you: (report?.hits_by_you ?? 0) + 1,
+        count_scope: HIT_SCOPE,
         first_hit_at_ms: report?.first_hit_at_ms ?? hit.atMs,
         last_hit_at_ms: hit.atMs,
         ...(hit.deathAtMs !== undefined && { death_observed_at_ms: hit.deathAtMs }),
@@ -335,6 +348,7 @@ export class CombatTelemetryRecord {
     this.pendingDeathCause = undefined;
     this.itemCooldowns.clear();
     this.damageDealt.length = 0;
+    this.interruptedHand = undefined;
     this.dead = new WeakSet();
     this.lastSwingAt = 0;
     this.lastShieldBlockAt = 0;

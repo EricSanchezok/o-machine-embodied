@@ -187,6 +187,7 @@ async function engage(
     screened = contact.screened_by_player;
     if (
       !contact.swings ||
+      contact.weapon_changed ||
       contact.flank_exposed ||
       contact.unsafe_drop ||
       contact.interrupted_for_aid

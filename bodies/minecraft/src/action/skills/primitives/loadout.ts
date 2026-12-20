@@ -7,12 +7,17 @@
  */
 
 import type { Bot } from "mineflayer";
+import {
+  getItemDurabilityInfo,
+  isValuableProtectedTool,
+  type ItemDurabilityInfo,
+  VALUABLE_TOOL_DURABILITY_FLOOR,
+} from "../../../knowledge/durability.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 
 import {
   scoreArmorPiece,
-  scoreMeleeWeapon,
   scoreRangedWeapon,
   type ArmorSlotKind,
 } from "../../../knowledge/combat.js";
@@ -30,9 +35,10 @@ import {
 import type { CarriedToolCapabilities } from "../../../knowledge/materials.js";
 import {
   extractItemEnchantments,
+  extractItemRichInfo,
   type ServerItemRegistries,
 } from "../../../observation/decode/items.js";
-import { readCarriedItems } from "../../../observation/read/inventory.js";
+import { readCarriedItems, selectMeleeEquipment } from "../../../observation/read/inventory.js";
 
 /** Opening a UI does not authorize use of a carried block on the clicked face. */
 export function prepareStationHand(bot: Bot): void {
@@ -44,67 +50,6 @@ export function prepareStationHand(bot: Bot): void {
   if (bot.heldItem && isPlaceableItem(bot, bot.heldItem.name)) {
     throw new Error("Holding a placeable item. Free a hotbar slot or equip a non-block before opening the station.");
   }
-}
-
-/**
- * Valuable tools (diamond, netherite, or any enchanted tool) are never auto-equipped once
- * remaining durability drops at or below this floor so enchanted/high-tier gear never shatters.
- */
-export const VALUABLE_TOOL_DURABILITY_FLOOR = 12;
-
-export interface ItemDurabilityInfo {
-  max: number;
-  used: number;
-  remaining: number;
-  pct: number;
-}
-
-/**
- * Reads exact Java 1.21.4 item durability from `componentMap.get('damage')` or `durabilityUsed`.
- */
-export function getItemDurabilityInfo(
-  item: {
-    name: string;
-    maxDurability?: number;
-    durabilityUsed?: number;
-    componentMap?: Map<string, { data?: unknown }>;
-  },
-  registry?: ReturnType<typeof getMinecraftRegistry>,
-): ItemDurabilityInfo | null {
-  const max =
-    typeof item.maxDurability === "number" && item.maxDurability > 0
-      ? item.maxDurability
-      : ((registry?.itemsByName[item.name] as { maxDurability?: number } | undefined)
-          ?.maxDurability ?? 0);
-  if (!max || max <= 0) return null;
-
-  let used = 0;
-  const dmgComp = item.componentMap?.get("damage")?.data;
-  if (typeof dmgComp === "number" && Number.isFinite(dmgComp)) {
-    used = dmgComp;
-  } else if (typeof item.durabilityUsed === "number" && Number.isFinite(item.durabilityUsed)) {
-    used = item.durabilityUsed;
-  }
-  const remaining = Math.max(0, max - used);
-  return {
-    max,
-    used,
-    remaining,
-    pct: Math.round((remaining / max) * 100),
-  };
-}
-
-/**
- * Returns true if breaking this tool would be a painful loss (diamond/netherite or enchanted).
- */
-export function isValuableProtectedTool(
-  itemName: string,
-  enchants: ReadonlyArray<{ name: string; level: number }>,
-): boolean {
-  const tier = parseToolTier(itemName);
-  if (tier === "diamond" || tier === "netherite") return true;
-  if (enchants.length > 0) return true;
-  return false;
 }
 
 export interface SmartToolSelection {
@@ -640,27 +585,60 @@ export async function syncCombatEquipment(
   return newlyEquipped;
 }
 
-/** Equips the highest-scoring melee weapon for `targetMobName` (respecting Sharpness/Smite/BoA). */
-export async function equipBestMeleeWeapon(
+/** A melee burst owns one observed hand. A tool always requires a named choice. */
+export async function prepareMeleeHand(
   bot: Bot,
   isCancelled: () => boolean,
-  targetMobName?: string,
-): Promise<string | null> {
-  const items = readCarriedItems(bot);
-  let best: { item: (typeof items)[number]; score: number } | null = null;
-  for (const item of items) {
-    const score = scoreMeleeWeapon(item, targetMobName);
-    if (score > 0 && (!best || score > best.score)) {
-      best = { item, score };
-    }
+  target: string,
+  requested?: string,
+  serverRegistries?: ServerItemRegistries,
+) {
+  const registry = getMinecraftRegistry(bot);
+  const decode = (item: Bot["heldItem"]) =>
+    extractItemRichInfo(item, registry, 6, serverRegistries);
+  const carried = readCarriedItems(bot);
+  const facts = carried.map(decode);
+  const items = facts.filter((item) => item !== null);
+  const { weapon, tool } = selectMeleeEquipment(items, target, requested);
+  const selected = weapon ?? (requested ? tool : undefined);
+  const refuse = (reason: string) => ({ ok: false as const, reason });
+  if (requested !== undefined && !selected) {
+    return refuse(`${requested} unavailable or unsafe to use for melee`);
   }
-  if (!best) return null;
-  if (bot.heldItem?.name === best.item.name && bot.heldItem?.slot === best.item.slot) {
-    return best.item.name;
-  }
+
   checkActive(isCancelled);
-  await bot.equip(best.item, "hand").catch(() => {});
-  return bot.heldItem?.name ?? best.item.name;
+  if (selected) {
+    const item = carried[facts.indexOf(selected)]!;
+    if (!bot.heldItem || bot.heldItem.name !== item.name || bot.heldItem.slot !== item.slot) {
+      try {
+        await bot.equip(item, "hand");
+      } catch {
+        return refuse(`could not equip ${item.name}`);
+      }
+    }
+  } else if (bot.heldItem && getItemDurabilityInfo(bot.heldItem, registry)) {
+    // Unequip can drop an item with a full inventory. Choose a safe slot in place.
+    const bar = bot.inventory.slots.slice(36, 45);
+    const empty = bar.findIndex((item) => !item);
+    const slot =
+      empty >= 0 ? empty : bar.findIndex((item) => item && !getItemDurabilityInfo(item, registry));
+    if (slot < 0) return refuse("no free hand or non-wearing hotbar item");
+    bot.setQuickBarSlot(slot);
+  }
+
+  checkActive(isCancelled);
+  const slot = bot.heldItem?.slot;
+  const ready = () => {
+    const held = bot.heldItem;
+    if (!selected) return !held || !getItemDurabilityInfo(held, registry);
+    if (!held || held.slot !== slot || held.name !== selected.name) return false;
+    const live = decode(held);
+    if (!live) return false;
+    const eligible = selectMeleeEquipment([live], target, requested);
+    return !!eligible.weapon || !!(requested && eligible.tool);
+  };
+  if (!ready()) return refuse(`could not confirm ${selected?.name ?? "an unarmed hand"}`);
+  return { ok: true as const, name: selected?.name ?? null, ready };
 }
 
 /** Finds and equips the best ranged weapon (`bow`, `crossbow`, `trident`) when ammo permits. */

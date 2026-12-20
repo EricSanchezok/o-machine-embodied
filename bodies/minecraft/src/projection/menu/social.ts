@@ -8,7 +8,9 @@ import { assistsPartner } from "../../shared/activity.js";
 import { distanceBetween } from "../../shared/coords.js";
 import type { HostileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
-import { getMobCombatProfile } from "../../knowledge/combat.js";
+import { getMobCombatProfile, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
+import { selectMeleeEquipment } from "../../observation/read/inventory.js";
+import type { ItemRichInfo } from "../../observation/decode/items.js";
 import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
 
 function isValuableOrNeededDrop(
@@ -170,13 +172,19 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const canUseRanged = view.hasRangedBow || available("trident") > 0;
   let shootOffered = 0;
   let meleeOffered = 0;
-  const weapon = view.bestWeapon;
-  const remaining = weapon ? view.stacks.find((item) => item.name === weapon)?.durability : undefined;
-  const armed = weapon
-    ? weapon + (remaining !== undefined && remaining < 15 ? " (" + remaining + "% left)" : "")
-    : "unarmed";
-  const readiness =
-    armed + (view.meleeCooldownMs > 0 ? ", ready in " + view.meleeCooldownMs + "ms" : "");
+  const readiness = (item?: ItemRichInfo, spendsTool = false) => {
+    const remaining = item?.durability_remaining;
+    const delay = remainingMeleeCooldownMs(item?.name, view.lastSwingAt, view.nowMs);
+    return [
+      item?.name ?? "unarmed",
+      spendsTool && "tool wear",
+      remaining !== undefined && remaining + " durability left",
+      delay > 0 && "ready in " + delay + "ms",
+    ]
+      .filter(Boolean)
+      .join(", ");
+  };
+
   const injured = ctx.companionRisk?.hurt;
   const partner = view.players.find((player) => player.username === ctx.params.partner);
   const exposed = new Map(
@@ -199,9 +207,10 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     threat.threat_score +
     (currentAttacker(threat.id) ? 25 : 0) +
     (contactDistance(threat) <= 3 ? 25 : 0);
-  const received = new Map(view.recentDamageTaken?.map((hit) => [hit.source_ref, hit.at_ms]));
-  const dealt = new Map(view.recentDamageDealt?.map((hit) => [hit.target_ref, hit.at_ms]));
-  const ago = (at: number) => Math.max(0, (view.nowMs - at) / 1000).toFixed(1) + "s ago";
+  const exchange = (label: string, hits: { at_ms: number }[]) => {
+    const ago = Math.max(0, (view.nowMs - hits.at(-1)!.at_ms) / 1000).toFixed(1);
+    return label + (hits.length > 1 ? " ×" + hits.length + " recently, last " : " ") + ago + "s ago";
+  };
   for (const threat of candidates.sort((a, b) => urgency(b) - urgency(a))) {
     if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
@@ -213,10 +222,10 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
           : "";
     const tags: string[] = [];
     if (threat.ref) {
-      const takenAt = received.get(threat.ref);
-      const dealtAt = dealt.get(threat.ref);
-      if (takenAt !== undefined) tags.push("hit you " + ago(takenAt));
-      if (dealtAt !== undefined) tags.push("you hit it " + ago(dealtAt));
+      const taken = view.recentDamageTaken?.filter(hit => hit.source_ref === threat.ref);
+      const dealt = view.recentDamageDealt?.filter(hit => hit.target_ref === threat.ref);
+      if (taken?.length) tags.push(exchange("hit you", taken));
+      if (dealt?.length) tags.push(exchange("you hit it", dealt));
     }
     if (threat.is_ranged && threat.has_los) tags.push("open firing line");
     if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
@@ -259,14 +268,22 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       (threat.distance <= 12 || protect) &&
       (Math.abs(threat.height_diff) <= 3 || threat.access === "open_path")
     ) {
-      act(
-        "melee:" + threat.id,
-        `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness})${detail}`,
-        { action: "melee", entity_id: threat.id, target: threat.name },
-        target,
-        imminent,
-        protect ? "aid" : "survival",
-      );
+      const attack = { action: "melee" as const, entity_id: threat.id, target: threat.name };
+      const offer = (equipment: string, item?: string) =>
+        act(
+          "melee:" + threat.id + (item ? ":" + item : ""),
+          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${equipment})${detail}`,
+          item ? { ...attack, held_item: item } : attack,
+          target,
+          imminent,
+          protect ? "aid" : "survival",
+        );
+      const { weapon, tool, alternatives } = view.meleeEquipment;
+      const preferred = alternatives
+        ? selectMeleeEquipment(alternatives, threat.name).weapon
+        : weapon;
+      offer(readiness(preferred));
+      if (tool) offer(readiness(tool, true), tool.name);
       meleeOffered++;
     }
 

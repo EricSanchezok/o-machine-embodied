@@ -13,6 +13,7 @@ import { readServerOverview } from "../../observation/read/server.js";
 import { readWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
   projectLastDeathSummary,
+  projectMeleeEquipment,
   projectNearbyDoors,
   projectTacticalFooting,
   projectThreats,
@@ -219,6 +220,9 @@ function buildServerStatusResult(
     hazards: snapshot.connected ? snapshot.hazards : [],
     ...(snapshot.connected && { mobility: snapshot.mobility }),
     ...(combat.length && { recent_combat: combat }),
+    ...(snapshot.connected && snapshot.recentMeleeInterruption && {
+      recent_melee_interruption: snapshot.recentMeleeInterruption,
+    }),
     threats: snapshot.connected ? projectThreats(snapshot.hostiles, 6) : [],
     ...(snapshot.connected &&
       snapshot.recentDamageDealt?.length && { recent_damage_dealt: snapshot.recentDamageDealt }),
@@ -236,7 +240,8 @@ function buildServerStatusResult(
     held_item: snapshot.connected ? snapshot.heldItem : (bot.heldItem?.name ?? null),
     offhand_item: snapshot.connected ? snapshot.offhandItem : null,
     armor: snapshot.connected ? snapshot.armorEquipped : [],
-    weapon: snapshot.connected ? snapshot.bestWeapon : null,
+    weapon: snapshot.connected ? snapshot.meleeEquipment.weapon?.name ?? null : null,
+    ...(snapshot.connected && projectMeleeEquipment(snapshot.meleeEquipment)),
     best_pickaxe: snapshot.connected ? snapshot.bestPickaxe : null,
     free_slots: snapshot.connected ? snapshot.freeSlots : null,
     open_window: snapshot.connected ? snapshot.openWindowTitle : null,

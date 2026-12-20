@@ -51,7 +51,7 @@ import {
   loadoutDeficit,
   loadoutTotals,
   findBestPickaxeInfo,
-  findBestWeaponName,
+  selectMeleeEquipment,
   readInventory,
 } from "./inventory.js";
 import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
@@ -98,7 +98,6 @@ import {
 } from "../../shared/mineflayer_ext.js";
 
 import { LIGHT_FIXTURE_NAMES } from "../../knowledge/blocks.js";
-import { getWeaponAttackCooldownMs } from "../../knowledge/combat.js";
 import { readBuildingSupplies } from "./building_supplies.js";
 
 export interface WorldSnapshotInput {
@@ -164,7 +163,8 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   hasFireResistance: boolean;
   hasNegativeEffect: boolean;
   shieldCooldownMs: number;
-  meleeCooldownMs: number;
+  lastSwingAt: number;
+  recentMeleeInterruption?: ReturnType<ObservationStore["combat"]["recentMeleeInterruption"]>;
   recentDamageDealt: ReturnType<ObservationStore["combat"]["recentDamageDealt"]>;
   recentDamageTaken: ReturnType<ObservationStore["combat"]["recentDamageTaken"]>;
   shieldBlockedAt?: number;
@@ -189,7 +189,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   customItems: ItemRichInfo[];
   freeSlots: number;
   bestPickaxe: { name: string; durabilityPct: number | null } | null;
-  bestWeapon: string | null;
+  meleeEquipment: ReturnType<typeof selectMeleeEquipment>;
   bestSafeFood: string | null;
   torchesCount: number;
   armorEquipped: string[];
@@ -410,7 +410,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     .map((item) => (item.lore ? { ...item, lore: item.lore.slice(0, 2) } : item));
   const freeSlots = Math.max(0, 36 - carried.length);
   const bestPickaxe = findBestPickaxeInfo(carried);
-  const bestWeapon = findBestWeaponName(bot, carried);
+  const meleeEquipment = selectMeleeEquipment(carried);
   const bestSafeFood = findBestSafeFood(bot, carried);
   const torchesCount = inventoryCounts["torch"] ?? 0;
   const armorEquipped = armor.map((item) => item.name);
@@ -727,12 +727,10 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hasFireResistance,
     hasNegativeEffect,
     shieldCooldownMs,
+    recentMeleeInterruption: input.store.combat.recentMeleeInterruption(nowMs),
     recentDamageDealt: input.store.combat.recentDamageDealt(nowMs),
     recentDamageTaken: input.store.combat.recentDamageTaken(nowMs),
-    meleeCooldownMs: Math.max(
-      0,
-      input.store.combat.lastSwingAt + getWeaponAttackCooldownMs(bestWeapon) - nowMs,
-    ),
+    lastSwingAt: input.store.combat.lastSwingAt,
     shieldBlockedAt: input.store.combat.lastShieldBlockAt || undefined,
     breathing,
     velocity: bot.entity.velocity?.clone() ?? null,
@@ -760,7 +758,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     customItems,
     freeSlots,
     bestPickaxe,
-    bestWeapon,
+    meleeEquipment,
     bestSafeFood,
     torchesCount,
     armorEquipped,

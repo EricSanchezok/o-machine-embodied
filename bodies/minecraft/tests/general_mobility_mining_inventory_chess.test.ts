@@ -489,7 +489,7 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
         customItems: [],
         freeSlots: 36,
         bestPickaxe: null,
-        bestWeapon: null,
+        meleeEquipment: { weapon: undefined, tool: undefined },
         bestSafeFood: null,
         torchesCount: 0,
         armorEquipped: [],

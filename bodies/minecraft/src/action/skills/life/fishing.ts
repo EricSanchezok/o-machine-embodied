@@ -22,7 +22,7 @@ import type { BlockActionOutcome } from "../primitives/blocks.js";
 import {
   isValuableProtectedTool,
   VALUABLE_TOOL_DURABILITY_FLOOR,
-} from "../primitives/loadout.js";
+} from "../../../knowledge/durability.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
 
 /** Evaluates Java 1.21.4 5x4x5 open-water treasure rule around a water surface block. */

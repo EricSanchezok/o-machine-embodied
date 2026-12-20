@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
+import { executeAtomicAction } from "../src/action/space.js";
 import { findUnblockableHazardPoints } from "../src/action/skills/combat/combat.js";
 import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
 import { shootHostileBurst } from "../src/action/skills/combat/ranged.js";
@@ -666,5 +667,183 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     expect(shootOpt).toBeDefined();
     expect(shootOpt!.label).toContain("+6m upstairs");
     expect(shootOpt!.label).toContain("magic potions bypass shield");
+  });
+});
+
+describe("melee equipment and live swing authority", () => {
+  function encounter(...items: Array<[string, number]>) {
+    const target = {
+      id: 27,
+      name: "husk",
+      type: "mob",
+      isValid: true,
+      uuid: "husk-27",
+      position: new Vec3(2, 100, 0),
+      velocity: new Vec3(0, 0, 0),
+    };
+    const bot = createArenaBot({
+      startPos: new Vec3(0, 100, 0),
+      inventory: items.map(([name]) => ({ name, count: 1 })),
+      entities: { "27": target },
+    });
+    const registry = getMinecraftRegistry(bot);
+    for (const [index, item] of bot.inventory.items().entries()) {
+      const maxDurability = registry.itemsByName[item.name]!.maxDurability!;
+      Object.assign(item, { maxDurability, durabilityUsed: maxDurability - items[index]![1] });
+    }
+    const store = new ObservationStore();
+    const swing = vi.fn(() => {
+      target.isValid = false;
+    });
+    bot.attack = swing;
+    const strike = (held_item?: string) =>
+      executeAtomicAction(
+        bot,
+        {
+          action: "melee",
+          entity_id: target.id,
+          held_item,
+        },
+        { store, isCancelled: () => false },
+      );
+    const choices = (allowed = ["melee"]) => {
+      const snap = readWorldSnapshot({ bot, serverLabel: "test", store, sequence: 1 });
+      if (!snap.connected) throw Error("Missing world");
+      return buildDecisionMenu(buildProjectedWorldView(snap, null), {
+        directive_revision: 1,
+        intent: "Protect yourself",
+        params: { allowed },
+        created_at_ms: Date.now(),
+        rules: [],
+      });
+    };
+    return { bot, swing, target, strike, choices, store };
+  }
+
+  it("reports the last point of durability and stops the burst when the hand changes", async () => {
+    const { bot, strike, choices, swing, target, store } = encounter(
+      ["iron_sword", 1],
+      ["iron_pickaxe", 83],
+    );
+    expect(choices().options.find((o) => o.id === "melee:27")?.label).toContain("1 durability");
+    expect(choices().actions.has("melee:27:iron_pickaxe")).toBe(true);
+    swing.mockImplementation(() => {
+      Object.assign(bot, { heldItem: null });
+      if (swing.mock.calls.length > 1) target.isValid = false;
+    });
+    const action = await strike();
+    expect(swing).toHaveBeenCalledTimes(1);
+    expect(action.data).toMatchObject({ weapon_changed: true, swings: 1 });
+    expect(action.summary).toContain("iron_sword");
+    const interruption = store.combat.recentMeleeInterruption(Date.now());
+    expect(interruption).toMatchObject({ weapon: "iron_sword", held_item: null });
+    expect(store.combat.recentMeleeInterruption(Date.now() + 31_000)).toBeUndefined();
+    store.combat.clearConnection();
+    expect(store.combat.recentMeleeInterruption(Date.now())).toBeUndefined();
+  });
+
+  it("uses a serviceable weapon ahead of the final swing of a stronger one", async () => {
+    const { bot, strike, choices } = encounter(["iron_sword", 1], ["stone_sword", 48]);
+    expect(choices().options.find((o) => o.id === "melee:27")?.label).toContain("stone_sword");
+    await strike();
+    expect(bot.heldItem?.name).toBe("stone_sword");
+  });
+
+  it.each(["iron_pickaxe", "stone_shovel"])(
+    "offers %s with a wear cost only under attack authority",
+    async (name) => {
+      const { choices, swing, strike } = encounter([name, 70]);
+      const option = "melee:27:" + name;
+      expect(choices(["shoot"]).actions.has(option)).toBe(false);
+      expect(choices().actions.get(option)).toMatchObject({
+        operation: { kind: "act", params: { action: "melee", held_item: name, entity_id: 27 } },
+      });
+      expect(choices().options.find((o) => o.id === option)?.label).toContain("wear");
+      await strike(name);
+      expect(swing).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("offers the same target-specific enchanted weapon that actually strikes", async () => {
+    const { bot, target, strike, choices } = encounter(["iron_sword", 50], ["stone_sword", 60]);
+    Object.assign(bot.inventory.items()[1]!, { enchants: [{ name: "smite", lvl: 5 }] });
+    target.name = "spider";
+    const label = () => choices().options.find((option) => option.id === "melee:27")?.label;
+    expect(label()).toContain("iron_sword");
+    target.name = "husk";
+    expect(label()).toContain("stone_sword");
+    await strike();
+    expect(bot.heldItem?.name).toBe("stone_sword");
+  });
+
+  it("withdraws an aimed strike when the selected hand is replaced", async () => {
+    const { bot, strike, swing } = encounter(["iron_sword", 25], ["iron_pickaxe", 60]);
+    bot.look = vi.fn(async () => {
+      Object.assign(bot, { heldItem: bot.inventory.items()[1] });
+    });
+    const outcome = await strike();
+    expect(bot.look).toHaveBeenCalled();
+    expect(swing).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({
+      effect: "not_submitted",
+      data: { weapon_changed: true, weapon: "iron_sword", held_item: "iron_pickaxe" },
+    });
+  });
+
+  it("cannot submit a swing after cancellation during aim", async () => {
+    const { bot, target, swing, store } = encounter(["iron_sword", 25]);
+    let cancelled = false;
+    bot.look = vi.fn(async () => {
+      cancelled = true;
+    });
+    await executeAtomicAction(
+      bot,
+      { action: "melee", entity_id: target.id },
+      {
+        store,
+        isCancelled: () => cancelled,
+      },
+    );
+    expect(cancelled).toBe(true);
+    expect(swing).not.toHaveBeenCalled();
+  });
+
+  it("checks the current stack after wear even if the hotbar slot and name match", async () => {
+    const { bot, strike, swing } = encounter(["diamond_pickaxe", 15]);
+    swing.mockImplementation(() => {
+      const item = bot.heldItem!;
+      Object.assign(item, { durabilityUsed: item.durabilityUsed + 2 });
+    });
+    const outcome = await strike("diamond_pickaxe");
+    expect(swing).toHaveBeenCalledOnce();
+    expect(outcome.data).toMatchObject({ weapon_changed: true, held_item: "diamond_pickaxe" });
+  });
+
+  it("does not spend a held tool through the unarmed action", async () => {
+    const { bot, strike, swing } = encounter(["iron_pickaxe", 40]);
+    bot.setQuickBarSlot = vi.fn(() => {
+      Object.assign(bot, { heldItem: null });
+    });
+    await strike();
+    expect(bot.heldItem).toBeNull();
+    expect(swing).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an unarmed swing with a full hotbar of damageable items without dropping any", async () => {
+    const { bot, strike, swing } = encounter(["iron_pickaxe", 40]);
+    bot.inventory.slots.fill(bot.heldItem, 36, 45);
+    bot.unequip = vi.fn();
+    expect(await strike()).toMatchObject({ effect: "not_submitted" });
+    expect(swing).not.toHaveBeenCalled();
+    expect(bot.unequip).not.toHaveBeenCalled();
+  });
+
+  it("refuses a fragile or missing choice without substituting the other tool", async () => {
+    const { choices, strike, swing } = encounter(["diamond_pickaxe", 8], ["iron_shovel", 30]);
+    expect(choices().actions.has("melee:27:diamond_pickaxe")).toBe(false);
+    for (const name of ["diamond_pickaxe", "wooden_pickaxe"]) {
+      expect(await strike(name)).toMatchObject({ ok: false, effect: "not_submitted" });
+    }
+    expect(swing).not.toHaveBeenCalled();
   });
 });

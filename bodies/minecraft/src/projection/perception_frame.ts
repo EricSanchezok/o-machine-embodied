@@ -17,6 +17,7 @@ import type {
   DiscreteOption,
   SensoryCue,
 } from "@omachine/body-sdk";
+import { remainingMeleeCooldownMs } from "../knowledge/combat.js";
 import type { Vec3 } from "vec3";
 
 import { publicEvidence } from "../observation/decode/evidence.js";
@@ -322,6 +323,9 @@ function formatWorldSnapshotToFrame(
       })()
     : null;
 
+  const meleeCooldownMs = remainingMeleeCooldownMs(
+    view.meleeEquipment.weapon?.name, view.lastSwingAt, view.nowMs,
+  );
   const rawState: Record<string, unknown> = {
     connected: true,
     revision: view.revision,
@@ -351,7 +355,7 @@ function formatWorldSnapshotToFrame(
       ...(view.onFire ? { on_fire: true } : {}),
       ...(view.freezing ? { freezing: true } : {}),
       ...(view.activeEffects.length > 0 ? { active_effects: view.activeEffects } : {}),
-      ...(view.meleeCooldownMs > 0 ? { melee_cooldown_ms: view.meleeCooldownMs } : {}),
+      ...(meleeCooldownMs > 0 ? { melee_cooldown_ms: meleeCooldownMs } : {}),
       ...(view.shieldBlockedAt && view.nowMs - view.shieldBlockedAt < 3000
         ? { shield_block_age_ms: Math.max(0, view.nowMs - view.shieldBlockedAt) }
         : {}),
@@ -381,7 +385,8 @@ function formatWorldSnapshotToFrame(
       offhand_item: view.offhandItem,
       armor: view.armorEquipped,
       best_pickaxe: view.bestPickaxe,
-      best_weapon: view.bestWeapon,
+      best_weapon: view.meleeEquipment.weapon?.name ?? null,
+      ...projectMeleeEquipment(view.meleeEquipment),
       has_ranged_bow: view.hasRangedBow,
       ...(view.combatConsumables.length > 0 ? { combat_consumables: view.combatConsumables } : {}),
       torches: view.torchesCount,
@@ -393,6 +398,7 @@ function formatWorldSnapshotToFrame(
     players: view.players,
     online_players: view.onlinePlayers,
     threats: projectThreats(view.hostiles, 6),
+    ...(view.recentMeleeInterruption && { recent_melee_interruption: view.recentMeleeInterruption }),
     ...(view.recentDamageDealt?.length && { recent_damage_dealt: view.recentDamageDealt }),
     ...(view.recentDamageTaken?.length && { recent_damage_taken: view.recentDamageTaken }),
     ...(view.tacticalFooting
@@ -632,6 +638,15 @@ export function projectNearbyDoors(
     distance_m: entry.distance_m,
     open: entry.open ?? null,
   }));
+}
+
+export function projectMeleeEquipment({ weapon, tool }: ConnectedWorldSnapshot["meleeEquipment"]) {
+  return {
+    ...(weapon?.durability_remaining !== undefined && {
+      weapon_durability_remaining: weapon.durability_remaining,
+    }),
+    ...(tool && { melee_tool: { name: tool.name, durability_remaining: tool.durability_remaining } }),
+  };
 }
 
 export function projectThreats(

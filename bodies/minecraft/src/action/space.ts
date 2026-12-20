@@ -386,6 +386,7 @@ async function dispatchCombatAndSurvivalAction(
       const contact = await meleeHostileBurst(bot, {
         entityId: targetEntity.id,
         protectedPartner: context.protectedPartner,
+        heldItem: params.held_item,
         mobName,
         store,
         isCancelled,
@@ -397,7 +398,9 @@ async function dispatchCombatAndSurvivalAction(
       });
       const summary = [
         contact.damage_observed ? "Damage confirmed" : "No damage confirmed",
-        `${contact.swings} swings at ${mobName}`,
+        contact.weapon_unavailable,
+        `${contact.swings} swings at ${mobName}${contact.weapon ? " with " + contact.weapon : ""}`,
+        contact.weapon_changed && `hand changed or no longer usable (holding ${contact.held_item ?? "nothing"})`,
         `closed ${contact.closed_m}m`,
         contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
         !contact.target_present && "lost target",
@@ -415,7 +418,8 @@ async function dispatchCombatAndSurvivalAction(
         effect: contact.damage_observed ? "confirmed" : contact.swings ? "unknown" : "not_submitted",
         disposition: contact.damage_observed
           ? "ok"
-          : !contact.target_present || contact.flank_exposed || contact.interrupted_for_aid
+          : contact.weapon_unavailable || contact.weapon_changed ||
+              !contact.target_present || contact.flank_exposed || contact.interrupted_for_aid
             ? "benign"
             : "transient",
       };

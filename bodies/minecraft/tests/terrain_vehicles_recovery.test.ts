@@ -491,7 +491,7 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
       offhandItem: null,
       offhandDetail: null,
       heldItem: null,
-      bestWeapon: null,
+      meleeEquipment: { weapon: undefined, tool: undefined },
       bestSafeFood: null,
       combatConsumables: [],
       hasShieldInInventory: false,

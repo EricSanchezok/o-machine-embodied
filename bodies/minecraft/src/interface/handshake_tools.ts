@@ -353,7 +353,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           held_item: {
             type: "string",
             description:
-              "Optional item name (or custom display name) to hold before action='interact' (e.g. 'wheat' to breed cows, 'coal' to fuel a station), or 'empty' to clear main hand / 'empty_both' to safely clear both main hand and off-hand without dropping items.",
+              "For interact, hold an item by name or display name. Use 'empty' or 'empty_both' to clear one or both hands without dropping items. For melee, name a weapon or opt into wear on the reported melee_tool by item name. If unavailable the strike stops. Omit for a conventional weapon or unarmed attack.",
           },
           yaw: {
             type: "number",

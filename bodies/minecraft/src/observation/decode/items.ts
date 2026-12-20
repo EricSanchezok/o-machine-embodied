@@ -6,6 +6,7 @@
  * type).
  */
 
+import { getItemDurabilityInfo } from "../../knowledge/durability.js";
 import { JAVA_1214_BUILTIN_POTION_IDS } from "../../knowledge/economy.js";
 import type { MinecraftRegistry } from "../../knowledge/registry.js";
 import { extractComponentPlainText } from "./text.js";
@@ -18,6 +19,7 @@ export interface ItemRichInfo {
   lore?: string[];
   enchants?: Array<{ name: string; level: number }>;
   durability_pct?: number;
+  durability_remaining?: number;
   repair_cost?: number;
   potion?: string;
   customEffects?: boolean;
@@ -143,24 +145,6 @@ export function extractItemRichInfo(
 
   const enchantments = extractItemEnchantments(item, registry, serverRegistries);
 
-  let durabilityPct: number | undefined;
-  try {
-    const maxDurability = item.maxDurability;
-    const durabilityUsed = item.durabilityUsed;
-    if (
-      typeof maxDurability === "number" &&
-      maxDurability > 0 &&
-      typeof durabilityUsed === "number"
-    ) {
-      durabilityPct = Math.max(
-        0,
-        Math.min(100, Math.round(((maxDurability - durabilityUsed) / maxDurability) * 100)),
-      );
-    }
-  } catch {
-    // Ignore unsupported durability metadata shape.
-  }
-
   let potion: string | undefined;
   const potionComponent = components?.get("potion_contents")?.data as
     | Record<string, unknown>
@@ -215,7 +199,25 @@ export function extractItemRichInfo(
   if (customName) info.custom_name = customName;
   if (lore) info.lore = lore;
   if (enchantments.length > 0) info.enchants = enchantments;
-  if (durabilityPct !== undefined) info.durability_pct = durabilityPct;
+  try {
+    const durability = getItemDurabilityInfo(
+      {
+        name: item.name,
+        maxDurability: item.maxDurability,
+        durabilityUsed: item.durabilityUsed,
+        componentMap: components,
+      },
+      registry,
+    );
+    const used = components?.get("damage")?.data ?? item.durabilityUsed;
+    if (durability && Number.isFinite(used)) {
+      info.durability_pct = durability.pct;
+      info.durability_remaining = durability.remaining;
+    }
+  } catch {
+    // A client may not support this component shape. Leave the remaining budget unknown.
+  }
+
   const rawRepairCost = components?.get("repair_cost")?.data;
   if (typeof rawRepairCost === "number" && Number.isFinite(rawRepairCost) && rawRepairCost > 0) {
     info.repair_cost = rawRepairCost;

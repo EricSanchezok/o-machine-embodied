@@ -3,6 +3,7 @@ import { publicEvidence } from "../observation/decode/evidence.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import {
   projectLastDeathSummary,
+  projectMeleeEquipment,
   projectNearbyDoors,
   projectTacticalFooting,
   projectThreats,
@@ -81,6 +82,7 @@ export function projectBrainView(
           ? { recent_system_messages: s.recentSystemMessages }
           : {}),
         threats: projectThreats(s.hostiles, 8),
+        ...(s.recentMeleeInterruption && { recent_melee_interruption: s.recentMeleeInterruption }),
         ...(s.recentDamageDealt?.length && { recent_damage_dealt: s.recentDamageDealt }),
         ...(s.recentDamageTaken?.length && { recent_damage_taken: s.recentDamageTaken }),
         ...(s.tacticalFooting
@@ -105,7 +107,8 @@ export function projectBrainView(
         offhand_item: s.offhandItem,
         armor: s.armorEquipped,
         ...(s.armorDetail.length > 0 ? { armor_detail: s.armorDetail } : {}),
-        weapon: s.bestWeapon,
+        weapon: s.meleeEquipment.weapon?.name ?? null,
+        ...projectMeleeEquipment(s.meleeEquipment),
         ...(s.combatConsumables.length > 0 ? { combat_consumables: s.combatConsumables } : {}),
         best_pickaxe: s.bestPickaxe,
         inventory: s.inventoryCounts,

@@ -1,6 +1,8 @@
 import type { Bot } from "mineflayer";
 
 import { getArmorSlotKind, scoreMeleeWeapon } from "../../knowledge/combat.js";
+import { isValuableProtectedTool, VALUABLE_TOOL_DURABILITY_FLOOR } from "../../knowledge/durability.js";
+import { parseToolTier, TOOL_TIER_RANK } from "../../knowledge/resources.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { extractItemRichInfo, type ItemRichInfo, type ServerItemRegistries } from "../decode/items.js";
 import type { LoadoutSnapshot } from "../record/combat_telemetry.js";
@@ -77,22 +79,63 @@ export function countInventoryItem(bot: Bot, itemName: string): number {
     .reduce((total, item) => total + item.count, 0);
 }
 
-export function findBestWeaponName(
-  bot: Bot,
-  inventoryItems: readonly {
-    name: string;
-    enchants?: ReadonlyArray<{ name: string; lvl?: number; level?: number } | string>;
-  }[] = readCarriedItems(bot),
-  targetMobName?: string,
-): string | null {
-  let best: { name: string; score: number } | null = null;
-  for (const item of inventoryItems) {
-    const score = scoreMeleeWeapon(item, targetMobName);
-    if (score > 0 && (!best || score > best.score)) {
-      best = { name: item.name, score };
+/** Conventional weapons may be equipped by melee. Tools are always a separate
+ * choice. Prefer a working reserve to a weapon that may not survive one hit. */
+export function selectMeleeEquipment(
+  items: readonly ItemRichInfo[],
+  target?: string,
+  requested?: string,
+) {
+  const weapons: ItemRichInfo[] = [];
+  let weapon: ItemRichInfo | undefined;
+  let tool: ItemRichInfo | undefined;
+  let weaponScore = 0;
+  let toolTier = 0;
+  for (const item of items) {
+    if (requested !== undefined && item.name !== requested) continue;
+    const remaining = item.durability_remaining;
+    if (remaining === 0) continue;
+    const protectedItem = isValuableProtectedTool(item.name, item.enchants ?? []);
+    if (protectedItem && remaining !== undefined && remaining <= VALUABLE_TOOL_DURABILITY_FLOOR) {
+      continue;
+    }
+    const score = scoreMeleeWeapon(item, target);
+    if (score > 0) {
+      weapons.push(item);
+      const higherRank = score > weaponScore || (score === weaponScore && fresher(item, weapon));
+      const differentLifetime = weapon && lastStrike(weapon) !== lastStrike(item);
+      if (!weapon || (differentLifetime ? lastStrike(weapon) : higherRank)) {
+        weapon = item;
+        weaponScore = score;
+      }
+    } else if (item.name.endsWith("_pickaxe") || item.name.endsWith("_shovel")) {
+      const reserve = protectedItem ? VALUABLE_TOOL_DURABILITY_FLOOR : 0;
+      if (item.is_custom || remaining === undefined || remaining <= reserve + TOOL_STRIKE_WEAR)
+        continue;
+      const tier = TOOL_TIER_RANK[parseToolTier(item.name)];
+      if (tier > toolTier || (tier === toolTier && fresher(item, tool))) {
+        tool = item;
+        toolTier = tier;
+      }
     }
   }
-  return best?.name ?? null;
+  return {
+    weapon,
+    tool: !weapon || lastStrike(weapon) ? tool : undefined,
+    // Damage bonuses can change the preferred weapon for each visible target.
+    ...(weapons.length > 1 && { alternatives: weapons }),
+  };
+}
+
+const TOOL_STRIKE_WEAR = 2;
+
+function lastStrike(item: ItemRichInfo) {
+  const wear = item.name.endsWith("_axe") ? TOOL_STRIKE_WEAR : 1;
+  return item.durability_remaining !== undefined && item.durability_remaining <= wear;
+}
+
+function fresher(item: ItemRichInfo, other?: ItemRichInfo) {
+  return (item.durability_remaining ?? 0) > (other?.durability_remaining ?? 0);
 }
 
 export function findBestPickaxeInfo(

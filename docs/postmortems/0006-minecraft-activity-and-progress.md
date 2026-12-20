@@ -67,7 +67,11 @@ A finite route also ended when the avatar first crossed the destination cell in 
 
 The client emitted an entity event for the same damage packet already recorded by the Body. Both paths updated the latest injury. The second discarded the victim and source instances and could clear a supply submission. A single latest injury also hid earlier hits. The menu described distance between feet without showing the remaining gap to contact or a player obstructing a strike.
 
+A pursuit chose a weapon once and continued after it disappeared. One point left rounded to zero percent. Mining tools were absent from the choices but a held pickaxe could still wear during an unarmed strike. In a controlled replay the final sword hit was followed by three empty swings. A worn pickaxe and a healthy reserve sword exposed two more inconsistencies. A long encounter also outlasted both limits of the combat record.
+
 ## Guardrails
+
+- [Melee tests](../../bodies/minecraft/tests/orthogonal_combat_primitives.test.ts) compare offered equipment with the hand at impact. They cover targeted enchantments, reserves, explicit tool wear, replacement and cancellation during aim. [Combat history](../../bodies/minecraft/tests/companion_safety.test.ts) bounds attribution across targets and reports the scope alongside each count.
 
 - [Protection tests](../../bodies/minecraft/tests/companion_safety.test.ts) replay a client echo after a supply submission, replacement actors, expired evidence and an untracked source. Check both player and entity queries. Compare clear reach, intervening players, cooldown and actual distance to contact.
 

@@ -215,6 +215,8 @@ it("marks the current exchange by identity and does not transfer it to a replace
     .find((option) => option.id === "melee:4")?.label;
   injury(bot.entity.id, 4);
   expect(label()).toContain("hit you");
+  injury(bot.entity.id, 4);
+  expect(label()).toContain("hit you ×2");
   injury(4, bot.entity.id);
   expect(label()).toContain("you hit");
   bot.entities[4] = { ...bot.entities[4]!, uuid: "replacement" };
@@ -559,6 +561,22 @@ it("revokes an outstanding submission before a replacement takes input and cance
   await Promise.resolve();
   expect(finished).not.toHaveBeenCalled();
   expect(arbiter.isReflexActive()).toBe(true);
+});
+
+it("bounds counts across targets and reports the scope with each partial count", () => {
+  const { store } = encounter();
+  for (let i = 0; i < 18; i++) {
+    const targetId = i % 2;
+    store.combat.recordDamageDealt({
+      targetId, targetRef: "v" + targetId, target: "wolf", atMs: 1_000 + i, via: "direct",
+    });
+  }
+  const reports = store.combat.recentCombat(3_000);
+  expect(reports).toHaveLength(2);
+  for (const report of reports) {
+    expect(report.hits_by_you).toBe(6);
+    expect(report.count_scope).toBe("last 12 hits across targets within 30s");
+  }
 });
 
 it("distinguishes two partial combat windows with the same count", () => {

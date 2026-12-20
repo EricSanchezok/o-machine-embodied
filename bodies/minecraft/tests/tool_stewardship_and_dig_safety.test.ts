@@ -11,8 +11,8 @@ import {
 import {
   equipBestToolForBlock,
   selectSmartToolForBlock,
-  VALUABLE_TOOL_DURABILITY_FLOOR,
 } from "../src/action/skills/primitives/loadout.js";
+import { VALUABLE_TOOL_DURABILITY_FLOOR } from "../src/knowledge/durability.js";
 
 const mcData = minecraftData("1.21.4");
 

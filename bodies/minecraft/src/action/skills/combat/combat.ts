@@ -48,7 +48,7 @@ import {
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
-import { equipBestMeleeWeapon, syncCombatEquipment } from "../primitives/loadout.js";
+import { prepareMeleeHand, syncCombatEquipment } from "../primitives/loadout.js";
 import type { AtomicActionContext } from "../../space_types.js";
 import { CombatMotion, COMBAT_MAX_DROP } from "./motion.js";
 import { repositionTactically } from "./tactical_reposition.js";
@@ -130,6 +130,7 @@ export async function meleeHostileBurst(
   options: {
     entityId: number;
     mobName: string;
+    heldItem?: string;
     protectedPartner?: string;
     store?: ObservationStore;
     isCancelled: () => boolean;
@@ -153,6 +154,9 @@ export async function meleeHostileBurst(
   let unsafeDrop = false;
   let screened = false;
   let interruptedForAid = false;
+  let weapon: string | null = null;
+  let weaponChanged = false;
+  let weaponUnavailable: string | undefined;
   const partner = options.protectedPartner?.toLowerCase();
   const partnerInjury = () => (partner ? store?.combat.recentInjury(partner) : undefined);
   const previousInjury = partnerInjury();
@@ -168,6 +172,10 @@ export async function meleeHostileBurst(
     unsafe_drop: unsafeDrop,
     screened_by_player: screened,
     interrupted_for_aid: interruptedForAid,
+    weapon,
+    weapon_changed: weaponChanged,
+    ...(weaponChanged ? { held_item: bot.heldItem?.name ?? null } : {}),
+    ...(weaponUnavailable ? { weapon_unavailable: weaponUnavailable } : {}),
   });
   if (!targetEntity || !selected() || !bot.entity || isCancelled()) return result();
   const nearbyThreats = () =>
@@ -185,10 +193,30 @@ export async function meleeHostileBurst(
     );
   const profile = getMobCombatProfile(mobName, entityHoldsAxe);
 
-  const bestMelee = await equipBestMeleeWeapon(bot, isCancelled, mobName);
+  const hand = await prepareMeleeHand(
+    bot,
+    isCancelled,
+    mobName,
+    options.heldItem,
+    store?.getServerItemRegistries(),
+  );
   if (isCancelled() || !bot.entity || !selected()) return result();
+  if (!hand.ok) {
+    weaponUnavailable = hand.reason;
+    return result();
+  }
+  weapon = hand.name;
+  const readyToStrike = () => {
+    if (isCancelled() || !bot.entity) return false;
+    if (!hand.ready()) {
+      weaponChanged = true;
+      store?.combat.recordMeleeInterruption(weapon, bot.heldItem?.name ?? null, Date.now());
+      return false;
+    }
+    return selected();
+  };
 
-  const attackCooldownMs = getWeaponAttackCooldownMs(bot.heldItem?.name ?? bestMelee);
+  const attackCooldownMs = getWeaponAttackCooldownMs(weapon);
   let shieldRaised = false;
   let lastAttackAtMs = store?.combat.lastSwingAt ?? 0;
   let lastFootworkEvalMs = 0;
@@ -226,7 +254,7 @@ export async function meleeHostileBurst(
   try {
     while (!isCancelled() && Date.now() < burstDeadlineMs && bot.entity) {
       const nowMs = Date.now();
-      if (!selected()) break;
+      if (!readyToStrike()) break;
       const liveEntity = targetEntity;
       const distance = liveEntity.position.distanceTo(bot.entity.position);
       const hitboxDist = eyeToHitboxDistance(meleeEye(bot), liveEntity);
@@ -366,7 +394,7 @@ export async function meleeHostileBurst(
         const contact = meleeAim(meleeEye(bot), melee, bystanders());
         if (!contact) continue;
         await aimImmediate(bot, contact);
-        if (isCancelled() || !bot.entity || !selected()) break;
+        if (!readyToStrike()) break;
         const origin = meleeEye(bot);
         if (
           !clearMeleeSegment(origin, contact, liveEntity, bystanders(), reach) ||

@@ -307,6 +307,7 @@ export function executeWorldQuery(
       const injuries = store.combat.recentPlayerDamage(now);
       const combat = store.combat.recentCombat(now);
       const damageTaken = store.combat.recentDamageTaken(now);
+      const interrupted = store.combat.recentMeleeInterruption(now);
       return page(
         "entities",
         entities,
@@ -314,6 +315,7 @@ export function executeWorldQuery(
           scope: "tracked entities",
           origin: params.center ?? bot.entity.position,
           ...(combat.length && { recent_combat: combat }),
+          ...(interrupted && { recent_melee_interruption: interrupted }),
           ...(damageTaken.length && { recent_damage_taken: damageTaken }),
           ...(injuries.length && { recent_player_damage: injuries }),
           ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),

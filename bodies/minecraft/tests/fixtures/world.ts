@@ -80,6 +80,9 @@ export function createFakeBot(overrides: Partial<Record<string, unknown>> = {}) 
     time: { timeOfDay: overrides["timeOfDay"] ?? 14_000 },
     game: { dimension: "overworld", minY: -64 },
     heldItem: invItems[0] ?? null,
+    setQuickBarSlot(slot: number) {
+      this.heldItem = this.inventory.slots[36 + slot] ?? null;
+    },
     world: {
       getBiome: () => (overrides["biomeId"] as number) ?? 27,
     },

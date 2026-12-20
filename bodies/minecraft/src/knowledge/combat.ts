@@ -387,6 +387,14 @@ export function getWeaponAttackCooldownMs(weaponName: string | null | undefined)
   return 420;
 }
 
+export function remainingMeleeCooldownMs(
+  weaponName: string | undefined,
+  lastSwingAt: number,
+  nowMs: number,
+) {
+  return Math.max(0, lastSwingAt + getWeaponAttackCooldownMs(weaponName) - nowMs);
+}
+
 export interface EnchantmentInfo {
   name: string;
   level: number;

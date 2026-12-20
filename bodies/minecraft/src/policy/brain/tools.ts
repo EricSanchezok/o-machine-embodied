@@ -512,7 +512,7 @@ async function handleAtomicActTool(
       : [];
   if (combat.length) {
     cleanSummary +=
-      " Across recent actions, the server recorded " +
+      ` Across recent actions (${combat[0]!.count_scope}), the server recorded ` +
       combat
         .map(
           (hit) =>

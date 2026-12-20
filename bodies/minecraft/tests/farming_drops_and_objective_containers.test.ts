@@ -673,7 +673,7 @@ describe("ADR 0034 Pillar 3: Objective Multi-Sign, Custom Name & Spatial nearby_
       craftableRecipes: [],
       craftableNow: [],
       smeltableNow: [],
-      bestWeapon: "iron_sword",
+      meleeEquipment: { weapon: { name: "iron_sword", count: 1, is_custom: false }, tool: undefined },
       bestPickaxe: { name: "iron_pickaxe", durabilityPct: 80 },
       threats: [],
       hostiles: [],

@@ -321,7 +321,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
       customItems: [],
       freeSlots: 30,
       bestPickaxe: null,
-      bestWeapon: null,
+      meleeEquipment: { weapon: undefined, tool: undefined },
       bestSafeFood: "golden_apple",
       torchesCount: 0,
       armorEquipped: [],
