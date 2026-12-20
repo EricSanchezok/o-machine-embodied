@@ -758,7 +758,9 @@ describe("melee equipment and live swing authority", () => {
       expect(choices().actions.get(option)).toMatchObject({
         operation: { kind: "act", params: { action: "melee", held_item: name, entity_id: 27 } },
       });
-      expect(choices().options.find((o) => o.id === option)?.label).toContain("wear");
+      const options = choices().options;
+      expect(options.find((o) => o.id === "melee:27")?.label).toContain("low damage");
+      expect(options.find((o) => o.id === option)?.label).toMatch(/slower.*tool wear/);
       await strike(name);
       expect(swing).toHaveBeenCalledOnce();
     },

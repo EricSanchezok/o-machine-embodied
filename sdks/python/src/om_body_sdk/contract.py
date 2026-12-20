@@ -215,6 +215,7 @@ class BodyProjection(BaseModel):
     decision_axes: list[DecisionAxisSpec] = Field(default_factory=list)
     topics: dict[str, BodyProjectionTopic] = Field(default_factory=dict)
     suppress_confidence_escalation: bool = False
+    request_directive_resume: bool | None = Field(default=None, strict=True)
 
 
 class BodyHandshake(BaseModel):

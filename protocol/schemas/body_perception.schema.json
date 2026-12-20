@@ -121,7 +121,8 @@
             }
           }
         },
-        "suppress_confidence_escalation": { "type": "boolean", "default": false }
+        "suppress_confidence_escalation": { "type": "boolean", "default": false },
+        "request_directive_resume": { "type": "boolean", "default": false }
       }
     }
   }

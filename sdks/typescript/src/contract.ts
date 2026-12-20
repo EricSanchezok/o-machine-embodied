@@ -218,6 +218,7 @@ export const BodyProjectionSchema = z.object({
   decision_axes: z.array(DecisionAxisSpecSchema).default([]),
   topics: z.record(z.string(), BodyProjectionTopicSchema).default({}),
   suppress_confidence_escalation: z.boolean().default(false),
+  request_directive_resume: z.boolean().optional(),
 });
 export type BodyProjection = z.input<typeof BodyProjectionSchema>;
 

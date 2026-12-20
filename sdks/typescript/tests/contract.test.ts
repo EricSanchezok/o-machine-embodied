@@ -62,6 +62,29 @@ describe("om-body/0-beta contracts & conformance", () => {
     expect(errs.some((e) => e.includes("Bad_Skill"))).toBe(true);
   });
 
+  it("preserves a typed request to resume without adding it to legacy frames", () => {
+    const frame = {
+      sequence: 4,
+      timestamp_ms: 1234,
+      control_revision: 1,
+      summary_text: "available",
+      projection: { directive_revision: 2 },
+    };
+    expect(toPerceptionWire(frame).projection).not.toHaveProperty("request_directive_resume");
+    for (const request of [true, false]) {
+      const wire = toPerceptionWire({
+        ...frame,
+        projection: { ...frame.projection, request_directive_resume: request },
+      });
+      expect(wire.projection).toMatchObject({ request_directive_resume: request });
+    }
+    const invalid = BodyPerceptionFrameSchema.safeParse({
+      ...frame,
+      projection: { ...frame.projection, request_directive_resume: "false" },
+    });
+    expect(invalid.success).toBe(false);
+  });
+
   it("validates structured BodyProjectionTopic and rejects oversized directive_params_schema", () => {
     const perc = BodyPerceptionFrameSchema.parse({
       sequence: 1,

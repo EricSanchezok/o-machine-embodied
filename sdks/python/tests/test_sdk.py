@@ -533,6 +533,20 @@ async def test_projection_context_rejects_superseded_assignment():
     assert installed == [(3, "Eric", 1_797_095_708_000)]
 
 
+def test_directive_resumption_is_optional_and_strictly_boolean() -> None:
+    from om_body_sdk import BodyProjection
+
+    proj = BodyProjection(directive_revision=2)
+    assert "request_directive_resume" not in proj.model_dump(exclude_none=True)
+    for request in (True, False):
+        sample = BodyProjection(directive_revision=2, request_directive_resume=request)
+        assert sample.model_dump(exclude_none=True)["request_directive_resume"] is request
+    with pytest.raises(ValidationError):
+        BodyProjection.model_validate(
+            {"directive_revision": 2, "request_directive_resume": "false"}
+        )
+
+
 def test_tool_blob_helpers_and_strict_event_urgency():
     import base64
     import json

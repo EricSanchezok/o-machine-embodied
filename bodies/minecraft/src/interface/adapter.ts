@@ -813,7 +813,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
               this.task,
               this.optionHistory,
               this.project,
-              this.arbiter.getActiveOptionId(),
+              this.cerebellum.activeChoice,
               (reason) => this.reporter.reportStall(reason),
             )
           : [],

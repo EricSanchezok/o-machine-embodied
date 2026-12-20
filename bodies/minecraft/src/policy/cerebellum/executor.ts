@@ -21,6 +21,7 @@ import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebell
 import { type ActionOutcomeDisposition } from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
 import { collectSelectedDrop } from "../../action/skills/mobility/collect.js";
+import { changesMeleeHand } from "./preflight.js";
 import { OptionHistory, type RetryScope } from "./option_history.js";
 
 export interface CerebellumRuntime {
@@ -102,8 +103,12 @@ export class CerebellumExecutor {
     }
   }
 
+  get activeChoice() {
+    return this.active?.id === this.arbiter.getActiveOptionId() ? this.active : null;
+  }
+
   get activeOperation() {
-    return this.active?.id === this.arbiter.getActiveOptionId() ? this.active.operation : undefined;
+    return this.activeChoice?.operation;
   }
 
   getMovement(now = Date.now()) {
@@ -188,7 +193,13 @@ export class CerebellumExecutor {
       (choice.target?.arrivalRange === undefined ||
         (this.active?.target?.arrivalRange === choice.target.arrivalRange &&
           this.active.target.pos.equals(choice.target.pos)));
-    if (!same && execution && !execution.stalled && !execution.interruptible) return "deferred";
+    if (
+      !same &&
+      execution &&
+      !execution.stalled &&
+      (!execution.interruptible || changesMeleeHand(this.activeChoice, choice))
+    )
+      return "deferred";
     if (
       !same &&
       execution &&

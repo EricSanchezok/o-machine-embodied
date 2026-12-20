@@ -163,6 +163,64 @@ describe("world evidence and policy progress", () => {
     expect(work.duplicateReason(params)).toBeUndefined();
   });
 
+  it("keeps one melee hand per burst while leaving target changes and retreat available", () => {
+    const { bot, store, work, history } = setup();
+    const task = assignment({ allowed: ["melee", "retreat"] });
+    const executor = new CerebellumExecutor(undefined, history);
+    const melee = (entity: number, ref: string, item?: string) => ({
+      id: "melee:" + entity + (item ? ":" + item : ""),
+      operation: {
+        kind: "act" as const,
+        params: { action: "melee" as const, entity_id: entity, held_item: item },
+      },
+      target: { entity, ref, pos: new Vec3(entity, 64, 0) },
+      urgent: true,
+    });
+    const unarmed = melee(2, "first");
+    const tool = melee(2, "first", "iron_pickaxe");
+    const replacement = melee(2, "second");
+    const other = melee(3, "third");
+    const retreat = {
+      id: "retreat",
+      operation: { kind: "act" as const, params: { action: "retreat" as const } },
+      urgent: true,
+    };
+    const runtime = {
+      worldRecord: store.worldRecord,
+      unreachable: new UnreachableBlocks(),
+      matches: () => true,
+      onActionFinished: () => {},
+      onCue: () => {},
+    };
+    const choose = (choice: typeof tool | typeof retreat) =>
+      executor.executeOption(bot, choice, {}, task.revision, runtime);
+    const actions = new Map([tool, unarmed, other, retreat].map((c) => [c.id, c]));
+    const candidates = [...actions.keys()].map((id) => ({ id, label: id }));
+    const available = () =>
+      availableChoices(
+        candidates,
+        actions,
+        Date.now(),
+        bot,
+        task,
+        history,
+        work,
+        executor.activeChoice,
+        () => {},
+      ).map((o) => o.id);
+    expect(available()).toContain(unarmed.id);
+    expect(choose(tool)).toBe("executed");
+    expect(available()).not.toContain(unarmed.id);
+    expect(available()).toEqual(expect.arrayContaining([tool.id, other.id, retreat.id]));
+    expect(choose(unarmed)).toBe("deferred");
+    expect(choose(tool)).toBe("executed");
+    expect(choose(replacement)).toBe("executed");
+    expect(choose(other)).toBe("executed");
+    expect(choose(retreat)).toBe("executed");
+    expect(available()).toContain(unarmed.id);
+    executor.arbiter.stopAll(bot);
+  });
+
   it("records a stable refusal once and a different precondition separately", () => {
     const { bot, pos, history, store } = setup();
     const executor = new CerebellumExecutor(undefined, history);

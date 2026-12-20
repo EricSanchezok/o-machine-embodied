@@ -176,8 +176,8 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const remaining = item?.durability_remaining;
     const delay = remainingMeleeCooldownMs(item?.name, view.lastSwingAt, view.nowMs);
     return [
-      item?.name ?? "unarmed",
-      spendsTool && "tool wear",
+      item?.name ?? "unarmed, low damage",
+      spendsTool && "harder hits than unarmed, slower, tool wear",
       remaining !== undefined && remaining + " durability left",
       delay > 0 && "ready in " + delay + "ms",
     ]

@@ -4,9 +4,9 @@ import { readPassage } from "../observation/read/passage.js";
 import { rejectAction } from "../action/evidence.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import { verifyActionPreflight } from "../policy/cerebellum/preflight.js";
+import { changesMeleeHand, verifyActionPreflight } from "../policy/cerebellum/preflight.js";
 import type { OptionHistory } from "../policy/cerebellum/option_history.js";
-import type { DecisionMenu, Target } from "../projection/cerebellum_menu.js";
+import type { ActionChoice, DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import type { Assignment } from "./assignment.js";
 import type { WorldProject } from "./project.js";
 
@@ -19,14 +19,15 @@ export function availableChoices(
   task: Assignment,
   history: OptionHistory,
   project: WorldProject,
-  active: string | null,
+  active: ActionChoice | null,
   report: (reason: string) => void,
 ) {
   const blocked = new Set<string>();
   const options = candidates.filter((candidate) => {
     const choice = actions.get(candidate.id);
     if (!choice || !task.permits(choice)) return false;
-    if (active === choice.id) return true;
+    if (active?.id === choice.id && active.target?.ref === choice.target?.ref) return true;
+    if (changesMeleeHand(active, choice)) return false;
     if (history.blocks(choice.id)) return false;
     if (choice.operation.kind === "act") {
       const { params } = choice.operation;

@@ -224,6 +224,7 @@ export function buildDecisionMenu(
   );
 
   return {
+    hasDanger,
     options,
     actions,
     axes,

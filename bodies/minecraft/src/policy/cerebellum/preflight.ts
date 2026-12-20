@@ -14,6 +14,20 @@ import { readInventory } from "../../observation/read/inventory.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { ActionChoice } from "../../projection/cerebellum_menu.js";
 
+/** Equipment is chosen for one burst. Other targets and tactics remain independent. */
+export function changesMeleeHand(active: ActionChoice | null, next: ActionChoice): boolean {
+  if (!active?.target?.ref || active.target.ref !== next.target?.ref) return false;
+  const current = active.operation;
+  const proposed = next.operation;
+  return (
+    current.kind === "act" &&
+    current.params.action === "melee" &&
+    proposed.kind === "act" &&
+    proposed.params.action === "melee" &&
+    current.params.held_item !== proposed.params.held_item
+  );
+}
+
 /**
  * Checks whether an `act` choice's concrete preconditions still hold immediately before execution.
  * Only checks the exact supplies required by this option (never locking on unrelated inventory changes).

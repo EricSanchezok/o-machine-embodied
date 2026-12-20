@@ -93,6 +93,7 @@ export interface ActionChoice {
 }
 
 export interface DecisionMenu {
+  hasDanger: boolean;
   actions: Map<string, ActionChoice>;
   gaze: Map<string, GazeTarget>;
   axes: DecisionAxisSpec[];

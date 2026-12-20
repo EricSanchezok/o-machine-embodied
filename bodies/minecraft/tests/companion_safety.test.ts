@@ -17,7 +17,11 @@ import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { projectBrainView } from "../src/projection/brain_view.js";
-import { buildProjectedWorldView, projectPerceptionFrame } from "../src/projection/perception_frame.js";
+import {
+  buildProjectedWorldView,
+  projectPerceptionFrame,
+  type ProjectionContext,
+} from "../src/projection/perception_frame.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 import { assignment } from "./fixtures/activity.js";
 import { createFakeBot } from "./fixtures/world.js";
@@ -206,6 +210,55 @@ it("keeps unknown sources unknown and bounds the visible injury history", () => 
   bot.entities[5] = { ...bot.entities[4]!, id: 5, uuid: "late" };
   expect(sense(guard).companionUnderAttack).toMatchObject({ observedHits: 12, attackerId: null });
   expect(sense(guard).hostiles.every((h) => !h.targeting_player)).toBe(true);
+});
+
+it("offers a handoff only for a live permitted intervention at a safe boundary", () => {
+  const { bot, sense, injury } = encounter();
+  const params = { activity: "follow", partner: "Morgan" };
+  const input = () => ({
+    snapshot: sense(params),
+    assignment: assignment(params).current,
+    redactor: new SecretRedactor(),
+    activeExecution: null,
+    controlRevision: 4,
+    blueprintProgress: null,
+  });
+  const distant = input();
+  injury(3, 4);
+  const intervention = input();
+  bot.entities[4]!.position.x = 2;
+  const danger = input();
+  const projects = (overrides: Partial<ProjectionContext>) =>
+    projectPerceptionFrame({ ...danger, ...overrides }).projection?.request_directive_resume;
+  expect(projects({})).toBe(true);
+  expect(projects({ assignment: undefined })).toBeFalsy();
+  expect(projects({ filterOptions: () => [] })).toBeFalsy();
+  expect(
+    projects({ filterOptions: (options) => options.filter((o) => o.id === "hold_position") }),
+  ).toBeFalsy();
+  expect(
+    projects({
+      activeExecution: {
+        action_id: "using-station",
+        interruptible: false,
+        stalled: false,
+        elapsed_ms: 1,
+      },
+    }),
+  ).toBeFalsy();
+  expect(projects({ snapshot: { ...danger.snapshot, usingItem: true } })).toBeFalsy();
+  expect(projects({ snapshot: { ...danger.snapshot, window: { id: 12, slots: [] } } })).toBeFalsy();
+  const approach: Pick<ProjectionContext, "filterOptions"> = {
+    filterOptions: (options) => options.filter((option) => option.id === "approach:Morgan"),
+  };
+  expect(projects({ ...distant, ...approach })).toBeFalsy();
+  expect(projects({ ...intervention, ...approach })).toBe(true);
+  const self = { ...params, protection: "self" };
+  expect(
+    projects({ ...intervention, ...approach, assignment: assignment(self).current }),
+  ).toBeFalsy();
+  expect(projects({ snapshot: { ...distant.snapshot, hostiles: [] } })).toBeFalsy();
+  expect(projectBrainView(danger, null).projection?.request_directive_resume).toBeFalsy();
 });
 
 it("marks the current exchange by identity and does not transfer it to a replacement", () => {

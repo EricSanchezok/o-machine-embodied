@@ -26,7 +26,12 @@ import {
   type DisconnectedWorldSnapshot,
   type WorldSnapshot,
 } from "../observation/read/snapshot.js";
-import type { ActionOutcomeDisposition, BlueprintProgress, HandoffEvidence } from "../shared/actions.js";
+import {
+  isSurvivalOptionId,
+  type ActionOutcomeDisposition,
+  type BlueprintProgress,
+  type HandoffEvidence,
+} from "../shared/actions.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import {
@@ -567,13 +572,26 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
       };
     }
   }
-  if (context.assignment)
+  if (context.assignment) {
+    // A pushed observation can end the gap between physical calls. Inspect
+    // only actions still available after permissions and effect checks.
+    const requestResume =
+      menu.hasDanger &&
+      !context.activeExecution &&
+      !snapshot.window &&
+      !snapshot.usingItem &&
+      menu.options.some(({ id }) => {
+        const choice = menu.actions.get(id);
+        return choice?.urgent && (choice.protection || isSurvivalOptionId(id));
+      });
     frame.projection = {
       directive_revision: context.assignment.directive_revision,
       decision_axes: menu.axes,
       topics: menu.topics,
       suppress_confidence_escalation: true,
+      ...(requestResume && { request_directive_resume: true }),
     };
+  }
   return frame;
 }
 
