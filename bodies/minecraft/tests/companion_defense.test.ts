@@ -27,6 +27,34 @@ function escortLane() {
 
 const peaceful = { activity: "follow", partner: "Morgan", allow_attacks: false };
 
+it("compares concurrent exposure without assigning every injury to the latest attacker", () => {
+  const { bot, menu, injury, store } = escortLane();
+  bot.entities[5] = {
+    ...bot.entities[4], name: "zombie", id: 5, uuid: "uuid-5",
+    position: new Vec3(4.5, 64, 0.5), equipment: [],
+  };
+  store.combat.updateEntityCombatMeta(4, { handActive: true });
+  const task = { ...peaceful, allow_attacks: true };
+  const label = (id: string) => menu(task).options.find(option => option.id === id)?.label;
+  injury(3, 4);
+  injury(3, 5);
+  injury(3, 4);
+  expect(label("melee:4")).toContain("hit Morgan ×2");
+  expect(label("melee:5")).toContain("hit Morgan ");
+  expect(label("melee:5")).not.toContain("×2");
+  expect(label("melee:5")).toContain("1 other open line to Morgan");
+  expect(label("shield:4")).toContain("Morgan");
+  expect(label("shield:4")).toContain("switching lowers");
+  expect(label("reposition")).toContain("Morgan");
+  const summary = menu(task).topics.danger?.summary;
+  expect(summary).toContain("hit Morgan");
+  expect(summary).toContain("drawing");
+  bot.entities[4] = { ...bot.entities[4], uuid: "replacement" };
+  expect(label("melee:4")).not.toContain("hit Morgan");
+  bot.__setBlock(7, 65, 0, "stone");
+  expect(label("melee:5")).not.toContain("other open line");
+});
+
 it("keeps protection available without permission to attack, including under an explicit job", () => {
   const { menu, sense } = escortLane();
   const options = menu(peaceful).actions;
@@ -115,9 +143,9 @@ it("recognizes a shield contact bound to this avatar across packet formats", () 
   heard(bot.entity.id, { data: { soundName: "mod:item.shield.block" } });
   heard(bot.entity.id, { data: { soundName: "minecraft:item.shield.break" } });
   captureSalientPacketStimulus(bot, store, "sound_effect", { x: 28, y: 512, z: 12, sound });
-  expect(sense({}).shieldBlockedAt).toBeUndefined();
+  expect(sense({}).recentDefense?.last_shield_block_at_ms).toBeUndefined();
   heard(bot.entity.id);
-  expect(sense({}).shieldBlockedAt).toBeGreaterThan(0);
+  expect(sense({}).recentDefense?.last_shield_block_at_ms).toBeGreaterThan(0);
 });
 
 function alignedEscort() {
@@ -162,6 +190,8 @@ it.each(["block", "hit", "neither"] as const)("reports alignment, blocks and com
       aligned: true, shield_raised: true, shield_blocked: event === "block", partner_damage_observed: event === "hit",
     });
     expect(result.ok).toBe(event === "block");
+    expect(result.disposition).toBe(event === "block" ? "ok" : "benign");
+    if (event !== "block") expect(result.effect).toBe("partial");
     expect(bot.activateItem).toHaveBeenCalledOnce();
     expect(bot.deactivateItem).toHaveBeenCalledOnce();
     expect(bot.attack).not.toHaveBeenCalled();

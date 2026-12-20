@@ -1,31 +1,19 @@
-/**
- * Tier-1 Substrate A Skill (`action/skills/survival.ts`) — Critical self-preservation,
- * S0/S1 physical rescue primitives (`startAscent`, `escapeLava`,
- * `executeShieldBrace`), fire/hazard extinguishing, always-edible consumables, tactical
- * reposition/retreat and companion healing aid.
- *
- * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
- */
+/** Emergency ascent, defence against incoming hits, hazard escape and tactical movement. */
 
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
-import { findBestSafeFood } from "../../../knowledge/items.js";
-import { beneficialSplash, extractItemRichInfo } from "../../../observation/decode/items.js";
-import { hasLineOfSightBetween } from "../../../observation/read/tactical_terrain.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
 import {
   findIncomingProjectiles,
-  findNearestHostiles,
   findUnblockableHazardPoints,
 } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { beginItemUse } from "../primitives/item_use.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, aimImmediate } from "../../kinematics.js";
-import { giveItemToPlayer } from "../logistics/inventory_ops.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { applyBucket } from "./cushion.js";
 import { withTerrainRole } from "../../terrain.js";
@@ -302,116 +290,4 @@ export async function changeCombatPosition(
     disposition: result.ok ? "ok" : "transient",
     data: { moved_m: result.movedM, ...result.evidence },
   };
-}
-
-/**
- * Companion emergency aid (`aid_heal:<player>`): splashes a healing/regeneration potion near an
- * injured teammate OR tosses surplus golden apple / high-saturation food directly to them.
- */
-export async function aidTeammate(
-  bot: Bot,
-  playerName: string,
-  options: {
-    store?: ObservationStore;
-    autonomous?: boolean;
-    isCancelled: () => boolean;
-    markProgress?: () => void;
-    onGiftTossed?: () => void;
-    onSubmitted?: () => void;
-    reserve?: Record<string, number>;
-  },
-): Promise<BlockActionOutcome> {
-  if (!bot.entity || options.isCancelled()) {
-    return { ok: false, summary: "Companion aid cancelled." };
-  }
-  const player = bot.players[playerName]?.entity;
-  if (!player) {
-    return { ok: false, summary: `Teammate ${playerName} is not visible nearby.` };
-  }
-
-  // An observation can stay visible for many frames. Consume its supply
-  // opportunity only at the first actual throw. Explicit gifts remain separate.
-  const currentInjury = () => {
-    const store = options.store;
-    const injury = store?.combat.recentInjury(playerName);
-    if (injury?.victimRef && store?.entityRef(player.id, player.uuid) !== injury.victimRef) return;
-    return injury;
-  };
-  const initial = currentInjury();
-  if (options.autonomous && (!initial || initial.aidSubmitted))
-    return { ok: false, summary: "No new injury needs supplies." };
-  let submitted = false;
-  function submitAid() {
-    if (submitted) return;
-    const injury = currentInjury();
-    if (options.autonomous && (!injury || injury.aidSubmitted))
-      throw Error("Aid already sent or injury no longer current.");
-    options.onSubmitted?.();
-    submitted = true;
-    if (injury) injury.aidSubmitted = true;
-  }
-
-  const carried = readCarriedItems(bot);
-  // 1. Prefer splash healing/regeneration potion if available and within 6m.
-  const safeSplash = (item: unknown) =>
-    beneficialSplash(extractItemRichInfo(item, undefined, 0, options.store?.getServerItemRegistries()));
-  const free = (name: string) =>
-    carried.reduce((n, i) => n + (i.name === name ? i.count : 0), 0) - (options.reserve?.[name] ?? 0);
-  const splashPotion = free("splash_potion") > 0 && carried.find(safeSplash);
-  if (splashPotion) {
-    if (player.position.distanceTo(bot.entity.position) > 4.5) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(player.position.x, player.position.y, player.position.z, 3.2),
-        { pace: "urgent", timeoutMs: 4_000, isCancelled: options.isCancelled },
-      );
-    }
-    if (options.isCancelled() || !bot.entity) return { ok: false, summary: "Companion aid interrupted." };
-    await bot.equip(splashPotion, "hand").catch(() => {});
-    if (options.isCancelled() || bot.players[playerName]?.entity !== player || !safeSplash(bot.heldItem))
-      return { ok: false, summary: "Could not verify a beneficial potion and recipient." };
-    const impact = player.position.offset(0, 0.3, 0);
-    await aimImmediate(bot, impact);
-    if (
-      options.isCancelled() ||
-      !bot.entity ||
-      bot.players[playerName]?.entity !== player ||
-      player.position.distanceTo(impact) > 1 ||
-      bot.entity.position.distanceTo(impact) > 4.5 ||
-      !safeSplash(bot.heldItem) ||
-      !hasLineOfSightBetween(bot, bot.entity.position.offset(0, 1.5, 0), impact) ||
-      findNearestHostiles(bot, 10, options.store).some((h) => h.pos.distanceTo(impact) <= 4)
-    )
-      return { ok: false, summary: "No clear, isolated splash area around the intended recipient." };
-    submitAid();
-    bot.activateItem();
-    options.markProgress?.();
-    return {
-      ok: true,
-      summary: `Threw a beneficial splash toward ${playerName}. Healing unconfirmed.`,
-      data: { player: playerName, item: "splash_potion", partial: true, healing_observed: false },
-    };
-  }
-
-  // 2. Otherwise toss surplus golden apple or best safe food directly to the teammate.
-  const foodToGive =
-    free("golden_apple") > 0
-      ? "golden_apple"
-      : findBestSafeFood(
-          bot,
-          carried.filter((item) => free(item.name) >= 2),
-        );
-  if (!foodToGive) {
-    return { ok: false, summary: "No healing potion or safe food available to share." };
-  }
-  return giveItemToPlayer(bot, {
-    player: playerName,
-    target: foodToGive,
-    count: 1,
-    store: options.store,
-    isCancelled: options.isCancelled,
-    markProgress: options.markProgress,
-    onGiftTossed: options.onGiftTossed,
-    onSubmitted: submitAid,
-  });
 }

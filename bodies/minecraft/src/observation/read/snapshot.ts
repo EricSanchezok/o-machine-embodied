@@ -32,7 +32,7 @@ import {
   isPlaceableItem,
   isValidFuel,
 } from "../../knowledge/items.js";
-import { beneficialSplash, restorativeEffect, type ItemRichInfo } from "../decode/items.js";
+import { restorativeEffect, type ItemRichInfo } from "../decode/items.js";
 import type {
   LastDeathRecord,
   ObservationStore,
@@ -47,6 +47,7 @@ import {
   type DecodedStatusEffect,
   type SelfMobilityState,
 } from "./self.js";
+import { clearSplash, readAidSupplies } from "./aid.js";
 import { DELIVERY_APPROACH_M, readDeliveryToss } from "./delivery_geometry.js";
 import type { NearbyPortalInfo } from "./chunk_scanner.js";
 import {
@@ -169,7 +170,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   recentMeleeInterruption?: ReturnType<ObservationStore["combat"]["recentMeleeInterruption"]>;
   recentDamageDealt: ReturnType<ObservationStore["combat"]["recentDamageDealt"]>;
   recentDamageTaken: ReturnType<ObservationStore["combat"]["recentDamageTaken"]>;
-  shieldBlockedAt?: number;
+  recentDefense?: ReturnType<ObservationStore["combat"]["recentDefense"]>;
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
   placeable: string[];
@@ -212,7 +213,8 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   combatConsumables: string[];
   remedies?: Array<{ slot: number; potion: string }>;
   hasShieldInInventory: boolean;
-  hasBeneficialSplash: boolean;
+  immediateAid?: ReturnType<typeof readAidSupplies>;
+  recentPartnerDamage?: ReturnType<ObservationStore["combat"]["recentInjuries"]>;
   hasTotemInInventory: boolean;
   hasWaterBucket: boolean;
   mountedVehicle: string | null;
@@ -466,12 +468,14 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
   const recent = typeof companion === "string" && input.store.combat.recentInjury(companion, nowMs);
-  const companionUnderAttack =
-    recent && recipient &&
+  const recentPartnerDamage = recent && recipient &&
     (!recent.victimRef || recent.victimRef === input.store.entityRef(recipient.id, recipient.uuid))
+      ? input.store.combat.recentInjuries(recent.playerUsername, nowMs)
+      : undefined;
+  const companionUnderAttack = recent && recentPartnerDamage
       ? {
           player: recent.playerUsername,
-          observedHits: input.store.combat.observedHits(recent.playerUsername, nowMs),
+          observedHits: recentPartnerDamage.length,
           ...(recent.aidSubmitted && { aidSubmitted: true }),
           attackerId: currentAttacker(bot, input.store, recent),
           attackerName: recent.attackerName,
@@ -482,9 +486,25 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
   const partner = players.find((p) => p.username === input.assignmentParams?.partner);
   const allowed = input.assignmentParams?.allowed;
-  if (partner && (recent || (Array.isArray(allowed) && allowed.includes("give")))) {
-    if (recipient && recipient.position.distanceTo(bot.entity.position) <= DELIVERY_APPROACH_M)
+  let immediateAid: ConnectedWorldSnapshot["immediateAid"];
+  if (partner && recipient) {
+    const needsAid = companionUnderAttack && !companionUnderAttack.aidSubmitted;
+    const nearby = recipient.position.distanceTo(bot.entity.position) <= DELIVERY_APPROACH_M;
+    if (nearby && (needsAid || (Array.isArray(allowed) && allowed.includes("give"))))
       partner.tossBlocked = !readDeliveryToss(bot, recipient);
+    if (needsAid) {
+      const { food, splash } = readAidSupplies(
+        bot,
+        { carried, totals: inventoryCounts },
+        input.assignmentParams?.reserve as Record<string, number> | undefined,
+      );
+      immediateAid = {
+        food: partner.tossBlocked === false ? food : undefined,
+        splash: splash && clearSplash(bot, recipient, recipient.position.offset(0, 0.3, 0), hostiles)
+          ? splash
+          : undefined,
+      };
+    }
   }
   const drops = findNearbyDrops(bot, input.store, 14);
 
@@ -743,7 +763,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     recentDamageDealt: input.store.combat.recentDamageDealt(nowMs),
     recentDamageTaken: input.store.combat.recentDamageTaken(nowMs),
     lastSwingAt: input.store.combat.lastSwingAt,
-    shieldBlockedAt: input.store.combat.lastShieldBlockAt || undefined,
+    recentDefense: input.store.combat.recentDefense(nowMs),
     breathing,
     velocity: bot.entity.velocity?.clone() ?? null,
     placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),
@@ -781,7 +801,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     combatConsumables,
     ...(remedies.length && { remedies }),
     hasShieldInInventory,
-    hasBeneficialSplash: carried.some(beneficialSplash),
+    immediateAid,
+    recentPartnerDamage,
     hasTotemInInventory,
     hasWaterBucket,
     mountedVehicle,

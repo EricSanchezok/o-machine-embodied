@@ -212,10 +212,30 @@ export class CombatTelemetryRecord {
       .map(({ targetRef, target, via, atMs }) => ({ target_ref: targetRef, target, via, at_ms: atMs }));
   }
 
+  /** Personal review is bounded like player damage. Shield feedback identifies
+   * this avatar, but it cannot identify a shooter or beneficiary. */
+  recentDefense(nowMs: number) {
+    const recent = (at: number) => at <= nowMs && nowMs - at <= COMBAT_HISTORY_MS;
+    const hits = this.recentSelfDamages.filter(hit => recent(hit.atMs));
+    const block = this.lastShieldBlockAt;
+    const blocked = block > 0 && recent(block);
+    if (!hits.length && !blocked) return;
+    return {
+      window_ms: COMBAT_HISTORY_MS,
+      damage_event_limit: MAX_PLAYER_INJURIES,
+      damage_events: hits.length,
+      ...(hits.length && {
+        first_damage_at_ms: hits[0]!.atMs,
+        last_damage_at_ms: hits[hits.length - 1]!.atMs,
+      }),
+      ...(blocked && { last_shield_block_at_ms: block }),
+    };
+  }
+
   recentDamageTaken(nowMs: number) {
     return this.recentSelfDamages
       .slice(-4)
-      .filter((hit) => nowMs - hit.atMs < EXCHANGE_WINDOW_MS)
+      .filter((hit) => hit.atMs <= nowMs && nowMs - hit.atMs < EXCHANGE_WINDOW_MS)
       .map(({ sourceRef, causeName, causeEntityId, directEntityId, atMs }) => ({
         source_ref: sourceRef ?? null,
         source: causeName,
@@ -268,7 +288,7 @@ export class CombatTelemetryRecord {
 
   recordSelfDamage(entry: SelfDamageRecord): void {
     this.recentSelfDamages.push(entry);
-    while (this.recentSelfDamages.length > 8) this.recentSelfDamages.shift();
+    while (this.recentSelfDamages.length > MAX_PLAYER_INJURIES) this.recentSelfDamages.shift();
   }
 
   recordCompanionAttack(entry: CompanionAttackRecord): void {
@@ -285,9 +305,10 @@ export class CombatTelemetryRecord {
     if (injury && injury.atMs <= nowMs && nowMs - injury.atMs <= INJURY_WINDOW_MS) return injury;
   }
 
-  observedHits(player: string, nowMs: number) {
+  recentInjuries(player: string, nowMs: number) {
     const hits = this.companionAttacks.get(player.toLowerCase()) ?? [];
-    return hits.filter((hit) => hit.atMs <= nowMs && nowMs - hit.atMs <= INJURY_WINDOW_MS).length;
+    return hits.filter((hit) => hit.atMs <= nowMs && nowMs - hit.atMs <= INJURY_WINDOW_MS)
+      .map(hit => ({ source_ref: hit.attackerRef ?? null, at_ms: hit.atMs }));
   }
 
   /** Longer-lived evidence for review does not confer permission to act. */

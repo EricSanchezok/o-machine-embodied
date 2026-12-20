@@ -165,7 +165,7 @@ export function buildDecisionMenu(
       const exposure = exposed?.get(h.id);
       if (exposure?.rangedLine) tags.push(`open line to ${exposure.player}`);
       if (h.targeting_player) tags.push(`hit ${h.targeting_player}`);
-      else if (h.is_charging_ranged) tags.push("drawing");
+      if (h.is_charging_ranged) tags.push("drawing");
       return `${h.display_name ?? h.name}@${h.distance.toFixed(0)}m(${tags.join(",")})`;
     });
     const injury = ctx.companionRisk?.hurt;

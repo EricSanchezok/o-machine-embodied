@@ -389,7 +389,7 @@ export function createMenuContext(
         ["drop", "chest", "window"].includes(action.action);
       if (
         (action.target &&
-          ["give", "drop", "equip", "use", "consume", "place", "smelt"].includes(action.action)) ||
+          ["give", "aid_heal", "drop", "equip", "use", "consume", "place", "smelt"].includes(action.action)) ||
         (action.action === "chest" && action.mode === "store" && action.target)
       ) {
         const name = action.target!;

@@ -64,6 +64,8 @@ export async function giveItemToPlayer(
     isCancelled: () => boolean;
     onCue?: (text: string) => void;
     onGiftTossed?: () => void;
+    approach?: boolean;
+    canSubmit?: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
   },
@@ -104,7 +106,13 @@ export async function giveItemToPlayer(
   const resolvedName = itemName!;
   const selection = selectDeliveryStack(bot, resolvedName, explicitSlot);
   if (!selection.ok) return selection;
+  const changed = (): AtomicActionOutcome => ({
+    ok: false, effect: "not_submitted",
+    disposition: options.approach === false ? "benign" : "blocked",
+    summary: `The recipient, supply or landing changed. Nothing tossed to ${username}.`,
+  });
   if (bot.entity.position.distanceTo(recipient.position) > DELIVERY_APPROACH_M) {
+    if (options.approach === false) return changed();
     await navigateToGoal(
       bot,
       new goals.GoalNear(
@@ -118,9 +126,10 @@ export async function giveItemToPlayer(
   }
   if (options.isCancelled() || !bot.entity) return { ok: false, summary: "give cancelled." };
 
-  if (stale()) return { ok: false, summary: "The handoff changed. Check the recipient again." };
+  if (stale()) return changed();
   const aim = readDeliveryToss(bot, recipient);
   if (!aim) {
+    if (options.approach === false) return changed();
     return {
       ok: false,
       summary: `No clear landing within reach of ${username}. Move to firm, open ground together. Nothing tossed.`,
@@ -166,6 +175,8 @@ export async function giveItemToPlayer(
   const receipt = observeDelivery(bot, recipient, selection.matches, requestedCount);
   let tossedDelta: number, slotRemaining: number;
   let received: number, returned: number, collectedByOthers: number;
+  const deliveryChanged = new Error("Handoff changed during a throw. Inspect inventory and recipient.");
+  let submitted = false;
   try {
     ({ dropped: tossedDelta, remaining: slotRemaining } = await tossItemStacksSafe(
       bot,
@@ -176,12 +187,10 @@ export async function giveItemToPlayer(
       explicitSlot,
       selection.matches,
       () => {
-        if (stale() || !readDeliveryToss(bot, recipient, sender)) {
-          throw new Error(
-            "Recipient moved or the toss path changed. Inspect inventory and recipient.",
-          );
-        }
+        if (stale() || !readDeliveryToss(bot, recipient, sender) || options.canSubmit?.() === false)
+          throw deliveryChanged;
         options.onSubmitted?.();
+        submitted = true;
         receipt.arm();
       },
     ));
@@ -195,6 +204,9 @@ export async function giveItemToPlayer(
       stale,
       tossedDelta === requestedCount ? 3200 : 0,
     ));
+  } catch (error) {
+    if (options.approach === false && !submitted && error === deliveryChanged) return changed();
+    throw error;
   } finally {
     receipt.dispose();
   }

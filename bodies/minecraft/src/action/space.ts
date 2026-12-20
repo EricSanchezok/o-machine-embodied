@@ -27,7 +27,8 @@ import { selectActionTarget, type ActionTarget } from "./target.js";
 import { meleeHostileBurst } from "./skills/combat/combat.js";
 import { shieldCompanion } from "./skills/combat/shield.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
-import { aidTeammate, changeCombatPosition, extinguishSelf } from "./skills/combat/survival.js";
+import { aidTeammate } from "./skills/combat/aid.js";
+import { changeCombatPosition, extinguishSelf } from "./skills/combat/survival.js";
 import { recoverCorpse } from "./skills/logistics/recovery.js";
 import {
   elytraTravelToTarget,
@@ -313,7 +314,7 @@ function unavailableTarget(
       effect: "not_submitted",
     };
   }
-  const label = params.entity_id ?? params.target ?? "no selection";
+  const label = params.entity_id ?? params.player ?? params.target ?? "no selection";
   const limit = selection.kind === "attack" ? ` within ${selection.reach}m` : "";
   return {
     ok: false,
@@ -449,18 +450,7 @@ async function dispatchCombatAndSurvivalAction(
       });
 
     case "aid_heal":
-      if (!params.player) {
-        return { ok: false, summary: "aid_heal requires 'player' username." };
-      }
-      return aidTeammate(bot, params.player, {
-        store,
-        autonomous: context.autonomous,
-        isCancelled,
-        markProgress,
-        onGiftTossed: context.onGiftTossed,
-        onSubmitted: context.onSubmitted,
-        reserve: context.reserve,
-      });
+      return aidTeammate(bot, params, context);
 
     default:
       return null;

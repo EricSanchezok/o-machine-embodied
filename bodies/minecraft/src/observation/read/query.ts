@@ -114,8 +114,10 @@ export function executeWorldQuery(
   }
 
   switch (kind) {
-    case "self":
-      return fields(readSelf(bot, store), "self");
+    case "self": {
+      const defense = store.combat.recentDefense(now);
+      return fields({ ...readSelf(bot, store), ...(defense && { recent_defense: defense }) }, "self");
+    }
     case "terrain": {
       const center = (
         params.center ? pointToVec3(params.center) : bot.entity.position
@@ -307,6 +309,7 @@ export function executeWorldQuery(
       const injuries = store.combat.recentPlayerDamage(now);
       const combat = store.combat.recentCombat(now);
       const damageTaken = store.combat.recentDamageTaken(now);
+      const defense = store.combat.recentDefense(now);
       const interrupted = store.combat.recentMeleeInterruption(now);
       return page(
         "entities",
@@ -317,6 +320,7 @@ export function executeWorldQuery(
           ...(combat.length && { recent_combat: combat }),
           ...(interrupted && { recent_melee_interruption: interrupted }),
           ...(damageTaken.length && { recent_damage_taken: damageTaken }),
+          ...(defense && { recent_defense: defense }),
           ...(injuries.length && { recent_player_damage: injuries }),
           ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),
         },

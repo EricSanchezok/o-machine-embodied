@@ -146,7 +146,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       ].filter(Boolean);
       const nearby = assistsPartner(ctx.params) ? partner?.username : undefined;
       const step = nearby
-        ? `Reposition yourself near ${nearby} (no strike)`
+        ? `Reposition yourself near ${nearby}. They may still be exposed, no strike`
         : "Reposition yourself (3–8m, no strike)";
       act(
         "reposition",
@@ -194,6 +194,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
 
   const injured = ctx.companionRisk?.hurt;
   const exposed = ctx.companionRisk?.exposureByThreat;
+  const openLines = exposed ? [...exposed.values()].filter(e => e?.rangedLine).length : 0;
   const candidates = view.hostiles.filter(
     (threat) =>
       !threat.is_neutral &&
@@ -214,14 +215,20 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   };
   for (const threat of candidates.sort((a, b) => urgency(b) - urgency(a))) {
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
-    const step = exposed?.get(threat.id)?.shieldStep;
+    const exposure = exposed?.get(threat.id);
+    const step = exposure?.shieldStep;
+    const otherLines = openLines - (exposure?.rangedLine ? 1 : 0);
+    const tradeoff = otherLines && partner
+      ? `${otherLines} other open line${otherLines > 1 ? "s" : ""} to ${partner.username}`
+      : "";
     if (step !== undefined && partner) {
       const name = partner.username;
       const approach = step ? "Step " + step + "m and shield " : "Hold your shield in front of ";
       act(
         "shield:" + threat.id,
         approach + name + " from " + (threat.display_name ?? threat.name) +
-          ". Risk taking the hit, no attack",
+          ". You risk a hit. Repeat to hold, switching lowers the shield" +
+          (tradeoff ? ". " + tradeoff : ""),
         { action: "shield", entity_id: threat.id, player: name },
         { ...target, recipient: { name, ref: partner.ref } },
         true,
@@ -243,8 +250,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       if (dealt?.length) tags.push(exchange("you hit it", dealt));
     }
     if (threat.is_ranged && threat.has_los) tags.push("open line to you");
-    if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
-    const exposure = exposed?.get(threat.id);
+    const onPartner = threat.ref
+      ? view.recentPartnerDamage?.filter(hit => hit.source_ref === threat.ref)
+      : undefined;
+    if (onPartner?.length && partner) tags.push(exchange("hit " + partner.username, onPartner));
+    else if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
+    if (tradeoff) tags.push(tradeoff);
     if (exposure) {
       const relation = exposure.rangedLine ? "open line to" : "from";
       tags.push(`${exposure.distance.toFixed(1)}m ${relation} ${exposure.player}`);
@@ -319,25 +330,28 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     }
   }
 
-  // Companion healing / supply aid when a nearby player just took damage and bot has surplus supplies.
-  const hurtCompanionName =
-    assistsPartner(ctx.params) &&
-    !view.companionUnderAttack?.aidSubmitted &&
-    view.companionUnderAttack?.player === ctx.params.partner
-      ? ctx.params.partner
-      : undefined;
-  if (hurtCompanionName) {
-    const mate = view.players.find((p) => p.username === hurtCompanionName);
-    const hasSplash = view.hasBeneficialSplash && available("splash_potion") > 0;
-    const hasFood =
-      available("golden_apple") > 0 ||
-      (view.bestSafeFood !== null && available(view.bestSafeFood) >= 2);
-    if (mate && mate.distance_m <= 16 && (hasSplash || (hasFood && !mate.tossBlocked))) {
+  // Approach is its own choice. Neither emergency action pursues a moving target.
+  if (partner && assistsPartner(ctx.params) && view.immediateAid) {
+    const name = partner.username;
+    const target = { player: name, ref: partner.ref, pos: point(partner.pos) };
+    const { food, splash } = view.immediateAid;
+    if (food) {
       act(
-        `aid_heal:${mate.username}`,
-        `Aid injured teammate ${mate.username} (${mate.distance_m.toFixed(1)}m) with healing/food supply`,
-        { action: "aid_heal", player: mate.username },
-        { player: mate.username, ref: mate.ref, pos: point(mate.pos) },
+        "aid_heal:" + name,
+        `Toss one ${food.name} to ${name} on clear ground. They must pick it up and eat it`,
+        { action: "aid_heal", player: name, target: food.name, slot: food.slot },
+        target,
+        true,
+        "aid",
+      );
+    }
+    if (splash?.potion) {
+      act(
+        "aid_heal:" + name + ":splash",
+        `Use one ${splash.potion} splash at ${name}'s feet. Clear line, no visible enemy in the area`,
+        { action: "aid_heal", player: name, target: splash.name, slot: splash.slot,
+          properties: { potion: splash.potion } },
+        target,
         true,
         "aid",
       );

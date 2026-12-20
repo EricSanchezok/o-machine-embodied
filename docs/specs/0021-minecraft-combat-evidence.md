@@ -15,6 +15,11 @@ Let the local policy judge an open line to a companion independently of its own 
 - Retain the time and instance of a melee hand interruption. Make it possible to tell which observations need refreshing. Give remaining and maximum durability for known damageable items, including effective component overrides. Keep rounded percentages for compatibility. A positive remainder must not read as zero percent and a worn item must not read as intact.
 - Keep existing tool names, action schemas and old fields. Stop, world changes and respawn retain the [activity contract](0019-minecraft-shared-activity-and-evidence.md). A request to [resume a directive](0020-body-directive-resumption.md) cannot authorize a new action or take control from another writer.
 
+- Let the Brain review damage taken after regeneration and the time of the latest confirmed shield contact. Report scope and timestamps. Do not infer an attacker, a saved companion, a damage amount or the number of blocks from shield signals. Keep short tactical evidence independent of the review window.
+- A short protective hold that reached its line can end without a shot. Keep the alignment and the missing confirmation visible without reporting a stall. Failed access and repeated ineffective movement must still be detectable.
+- Separate approach from an immediate autonomous handoff. Show whether food has a reachable landing or the recipient has an isolated splash area. Recheck the original recipient, usable supply and delivery geometry before spending it. An explicit request can include an approach. Optional item and carried slot constraints on aid bind the offered supply. An unsubmitted, newly invalid choice can yield without spending supplies.
+- Show competing threats to a partner in terms of exposure, observed hits, imminent contact and available ways to intervene. Distinguish movement of the avatar from protection of the partner. Leave the tradeoff to the decision maker.
+
 ## Plan
 
 Use one measurement for each hostile and player pair. Derive the public exposure summary and the local options from that measurement. Keep repeated damage, target identity and equipment evidence in the existing combat record. Reuse the inventory decoder for durability.
@@ -24,5 +29,7 @@ Use one measurement for each hostile and player pair. Derive the public exposure
 Rotate the protected pair relative to cover. Test clear sight, an accessible detour, an unknown or blocked ray, neutral entities, disabled assistance and no legal attack. Repeat the two delayed field poses under changed positions. Replay overlapping exchanges, more than twelve hits, disappearance, respawn, changed hands and a near-broken item. Check telemetry and combat decision cost with and without a crowd.
 
 ## Evidence
+
+[Immediate aid](../../bodies/minecraft/tests/companion_aid.test.ts) checks movement, isolated recipients, supply binding and reservations. [Defence](../../bodies/minecraft/tests/companion_defense.test.ts) checks multiple opposing lines, actual shield contact and concurrent injuries. See [ADR 0048](../decisions/0048-minecraft-immediate-assistance.md).
 
 [Companion safety](../../bodies/minecraft/tests/companion_safety.test.ts) varies cover, authority and competing damage reports. [Queue](../../bodies/minecraft/tests/dialogue_guard.test.ts) and [contact](../../bodies/minecraft/tests/combat_contact.test.ts) tests use replacements before and during execution. [Item](../../bodies/minecraft/tests/minecraft.test.ts), [observation](../../bodies/minecraft/tests/observation.test.ts) and [physical combat](../../bodies/minecraft/tests/orthogonal_combat_primitives.test.ts) tests verify hand changes, durability and expiry. See [ADR 0045](../decisions/0045-minecraft-target-evidence.md) and the [incident record](../postmortems/0006-minecraft-activity-and-progress.md).

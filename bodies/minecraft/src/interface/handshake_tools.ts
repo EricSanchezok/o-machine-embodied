@@ -118,7 +118,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
       surface: "cli_only",
       effect: { type: "read_only" },
       description:
-        "Inspect activity_progress, pending changes, terrain repairs and allowances, location, vitals, threats, recent_player_damage, recent_combat, gear, inventory, players, transport, blueprint, landmarks and connection state.",
+        "Inspect activity_progress, pending changes, terrain repairs and allowances, location, vitals, threats, recent_player_damage, recent_combat, recent_defense, gear, inventory, players, transport, blueprint, landmarks and connection state.",
       params_schema: {
         type: "object",
         properties: {
@@ -253,7 +253,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           target: {
             type: "string",
             description:
-              "Block, entity, recipe output, or item name (also matches custom item display names for equip/use). For equip, pass 'empty' to clear the chosen hand or take off the chosen armor into free storage. Use a named slot. For container transfers or 'consume', supply the item name here.",
+              "Block, entity, recipe output, or item name (also matches custom item display names for equip/use). For equip, pass 'empty' to clear the chosen hand or take off the chosen armor into free storage. Use a named slot. For container transfers or 'consume', supply the item name here. On aid_heal, optionally limit aid to a named food or splash_potion.",
           },
           player: {
             type: "string",
@@ -290,7 +290,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           slot: {
             type: ["string", "integer"],
             description:
-              "Equip in hand, off-hand, head, torso, legs or feet. Use both to clear both hands. An integer 9..45 selects a carried item for the main hand. For interact/use/consume/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For chest store or take, slot selects the item variant from a carried slot (9..44) or container slot, respectively. For window, use the container slot index.",
+              "Equip in hand, off-hand, head, torso, legs or feet. Use both to clear both hands. An integer 9..45 selects a carried item for the main hand. For aid_heal, 9..44 limits the choice to that carried slot. For interact/use/consume/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For chest store or take, slot selects the item variant from a carried slot (9..44) or container slot, respectively. For window, use the container slot index.",
           },
           fuel: {
             type: "string",

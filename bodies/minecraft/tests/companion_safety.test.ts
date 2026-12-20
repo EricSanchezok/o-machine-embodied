@@ -349,6 +349,50 @@ it("reports received hits even after health regenerates, without reassigning an 
   expect(query().recent_damage_taken).toBeUndefined();
 });
 
+it("retains bounded personal damage and shield evidence for review after the live exchange", () => {
+  vi.useFakeTimers();
+  try {
+    const { bot, store, sense, injury } = encounter();
+    const first = Date.now();
+    const query = () => executeWorldQuery({ kind: "entities" }, { bot, store }).data;
+    const status = (entityId: number) =>
+      handleCooldownAndStatusPacket(bot, store, "entity_status", { entityId, entityStatus: 29 }, {});
+    const read = () => projectBrainView({
+      snapshot: sense({}), controlRevision: 1, blueprintProgress: null, activeExecution: null,
+      redactor: new SecretRedactor(),
+    }, null).state;
+    status(3);
+    expect(query().recent_defense).toBeUndefined();
+    injury(bot.entity.id, 4);
+    vi.advanceTimersByTime(500);
+    injury(bot.entity.id);
+    vi.advanceTimersByTime(500);
+    status(bot.entity.id);
+    vi.advanceTimersByTime(8_000);
+    const review = {
+      window_ms: 30_000, damage_event_limit: 12, damage_events: 2, first_damage_at_ms: first,
+      last_damage_at_ms: first + 500, last_shield_block_at_ms: first + 1_000,
+    };
+    expect(read().recent_damage_taken).toBeUndefined();
+    expect(read().recent_defense).toEqual(review);
+    expect(query().recent_defense).toEqual(review);
+    expect(executeWorldQuery({ kind: "self" }, { bot, store }).data.recent_defense).toEqual(review);
+    expect(store.combat.recentDefense(first - 1)).toBeUndefined();
+    vi.advanceTimersByTime(21_501);
+    expect(query().recent_defense).toEqual({
+      window_ms: 30_000, damage_event_limit: 12, damage_events: 0, last_shield_block_at_ms: first + 1_000,
+    });
+    vi.advanceTimersByTime(500);
+    expect(query().recent_defense).toBeUndefined();
+    for (let i = 0; i < 15; i++) injury(bot.entity.id, 4);
+    expect(read().recent_defense).toMatchObject({ damage_events: 12 });
+    store.combat.resetForBody();
+    expect(read().recent_defense).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps delayed indirect hits visible without attributing them to a new swing", () => {
   const { bot, store, sense } = encounter();
   const ref = store.entityRef(4, bot.entities[4]!.uuid);
@@ -384,7 +428,8 @@ it("offers immediate aid within the intersection of protection and explicit perm
   const ordinary = menu(follow);
   expect(ordinary.actions.get("melee:4")).toMatchObject({ protection: true, urgent: true });
   expect(ordinary.topics.danger).toMatchObject({ urgency: "high", halt_cerebellum: false });
-  expect(ordinary.actions.has("aid_heal:Morgan")).toBe(true);
+  expect(ordinary.actions.has("aid_heal:Morgan")).toBe(false);
+  expect(ordinary.actions.get("approach:Morgan")).toMatchObject({ protection: true });
   for (const allowed of [["follow"], ["follow", "shoot"], ["hold"]]) {
     const actions = menu({ ...follow, allowed }).actions;
     expect(actions.has("melee:4")).toBe(false);
@@ -758,11 +803,11 @@ it("exposes a server-confirmed shield block separately from raising, cooldown or
     handleCooldownAndStatusPacket(bot, store, "entity_status", { entityId, entityStatus }, {});
   status(3, 29);
   status(bot.entity.id, 30);
-  expect(sense({}).shieldBlockedAt).toBeUndefined();
+  expect(sense({}).recentDefense?.last_shield_block_at_ms).toBeUndefined();
   status(bot.entity.id, 29);
-  expect(sense({}).shieldBlockedAt).toBeGreaterThan(0);
+  expect(sense({}).recentDefense?.last_shield_block_at_ms).toBeGreaterThan(0);
   store.resetBody();
-  expect(sense({}).shieldBlockedAt).toBeUndefined();
+  expect(sense({}).recentDefense?.last_shield_block_at_ms).toBeUndefined();
 });
 
 it("keeps an observed death separate from a despawn and from a reused entity ID", async () => {

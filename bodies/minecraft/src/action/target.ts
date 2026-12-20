@@ -68,6 +68,14 @@ export function selectActionTarget(
   store?: ObservationStore,
 ): ActionTarget | undefined {
   if (params.action === "shield") return { kind: "shield", target: selectShieldTarget(bot, params, store) };
+  if ((params.action === "aid_heal" || params.action === "give") && params.player) {
+    const name = params.player;
+    const recipient = bot.players[name]?.entity;
+    if (!recipient || recipient.username !== name) return { kind: "entity" };
+    const target = captureEntityTarget(bot, recipient, store);
+    const current = () => bot.players[name]?.entity === recipient && target.current();
+    return { kind: "entity", target: { ...target, current } };
+  }
   if (params.action === "consume" || params.action === "use") {
     const owner = bot.entity;
     const read = () => selectedUseItem(bot, params, store);

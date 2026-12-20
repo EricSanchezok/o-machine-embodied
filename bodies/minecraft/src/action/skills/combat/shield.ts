@@ -89,7 +89,9 @@ export async function shieldCompanion(
       injury && `${recipientName} took damage`,
       "protection unconfirmed",
     ].filter(Boolean).join(", "),
-    disposition: ok ? "ok" : "transient",
+    // A held line can end without a shot. Keep the partial evidence without
+    // interpreting a quiet interval as another failed approach.
+    disposition: ok ? "ok" : aligned ? "benign" : "transient",
     effect: ok ? "confirmed" : moved > 0 || raised ? "partial" : "no_effect",
     data: {
       moved_m: moved, shield_raised: raised, aligned, shield_blocked: blocked,

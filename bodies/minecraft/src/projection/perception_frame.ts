@@ -331,6 +331,7 @@ function formatWorldSnapshotToFrame(
   const meleeCooldownMs = remainingMeleeCooldownMs(
     view.meleeEquipment.weapon?.name, view.lastSwingAt, view.nowMs,
   );
+  const shieldBlock = view.recentDefense?.last_shield_block_at_ms;
   const rawState: Record<string, unknown> = {
     connected: true,
     revision: view.revision,
@@ -361,8 +362,8 @@ function formatWorldSnapshotToFrame(
       ...(view.freezing ? { freezing: true } : {}),
       ...(view.activeEffects.length > 0 ? { active_effects: view.activeEffects } : {}),
       ...(meleeCooldownMs > 0 ? { melee_cooldown_ms: meleeCooldownMs } : {}),
-      ...(view.shieldBlockedAt && view.nowMs - view.shieldBlockedAt < 3000
-        ? { shield_block_age_ms: Math.max(0, view.nowMs - view.shieldBlockedAt) }
+      ...(shieldBlock && view.nowMs - shieldBlock < 3000
+        ? { shield_block_age_ms: view.nowMs - shieldBlock }
         : {}),
       ...(view.shieldCooldownMs > 0 ? { shield_cooldown_ms: view.shieldCooldownMs } : {}),
       breathing: view.breathing,

@@ -12,6 +12,7 @@ import {
   resolveCarriedItem,
   selectedUseItem,
 } from "../observation/read/carried_item.js";
+import { aidPackets } from "../observation/read/aid.js";
 import { readHuntMethod } from "../observation/read/resources.js";
 import { unavailablePacket } from "../shared/packet_encoding.js";
 import type { AtomicActionOutcome } from "./space_types.js";
@@ -236,7 +237,7 @@ export function rejectAction(
   if (invalid) return invalid;
   const { action } = params;
   const mode = params.mode?.toLowerCase().trim();
-  const needs = new Set(actionPackets[action]);
+  const needs = new Set(action === "aid_heal" ? aidPackets(params.target) : actionPackets[action]);
   if (action === "hunt") {
     const method = readHuntMethod(bot, params.target ?? "");
     if (method.missingTool) return `Obtaining ${params.target} requires ${method.missingTool}.`;

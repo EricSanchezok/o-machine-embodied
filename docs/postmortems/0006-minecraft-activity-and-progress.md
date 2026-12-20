@@ -93,7 +93,11 @@ The immediate shield reflex repeated a trajectory that the slower observation pa
 
 The reflex, bow draw and melee loop also waited for three different impact deadlines. A projectile could be visible for eleven ticks, yet a short fixed deadline left too little time for network transit and raising the shield. Footwork repeated the forecast with a wider target. All four readers now use the same flight and check its path against observed terrain. The same bounded shield hold determines the intervention window.
 
+An escort trial with a moving recipient exposed three separate mistakes. The aid menu checked for an injury long before a toss could land. The throw then walked toward old coordinates. Reaching the line with a shield but seeing no contact could count toward a stall. Finally a review after regeneration lost damage that was still within the time available for reviewing outgoing hits. The same bounded combat record now serves both the immediate exchange and a longer review.
+
 ## Guardrails
+
+- [Immediate aid](../../bodies/minecraft/tests/companion_aid.test.ts) checks an unavailable landing, movement before and during execution, a newly occupied splash area and changes in reserves. Recheck an independent recipient's inventory in the field. Confirm that a held shield without a block provides partial evidence and that regeneration cannot erase the recent exchange. See [the decision](../decisions/0048-minecraft-immediate-assistance.md).
 
 - [Companion safety](../../bodies/minecraft/tests/companion_safety.test.ts) checks the [request to resume](../specs/0020-body-directive-resumption.md) against permitted options, danger, active physical work and open windows. [Assignment evidence](../../bodies/minecraft/tests/assignment_evidence.test.ts) exercises both the menu and late command admission without blocking withdrawal or a new opponent.
 

@@ -222,6 +222,7 @@ function buildServerStatusResult(
     hazards: snapshot.connected ? snapshot.hazards : [],
     ...(snapshot.connected && { mobility: snapshot.mobility }),
     ...(combat.length && { recent_combat: combat }),
+    ...(snapshot.connected && snapshot.recentDefense && { recent_defense: snapshot.recentDefense }),
     ...(injuries.length && { recent_player_damage: injuries }),
     ...(snapshot.connected && snapshot.recentMeleeInterruption && {
       recent_melee_interruption: snapshot.recentMeleeInterruption,
