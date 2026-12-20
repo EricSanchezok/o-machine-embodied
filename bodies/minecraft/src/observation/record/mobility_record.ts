@@ -1,7 +1,6 @@
 /**
  * Observation Record (`observation/record/mobility_record.ts`) — Cohesive sub-record owning
- * cross-dimension portal transition pairing, companion footsteps and failed route edges, and
- * intentional MLG-drop state (replacing any ad-hoc `bot.__*` monkey-patches).
+ * cross-dimension portal transition pairing, companion footsteps and failed route edges.
  */
 
 import { TransitRecord } from "./transit.js";
@@ -132,20 +131,16 @@ export class MobilityRecord {
   readonly companion = new CompanionTrail();
   /** Pending cross-dimension portal departure recorded immediately before dimension respawn. */
   pendingPortalDeparture: PendingPortalDeparture | null = null;
-  /** Set while `safeDescend` executes a deliberate controlled MLG drop so S0 reflex yields. */
-  intentionalMlgDropActive = false;
 
   resetForBody(): void {
     this.transit.enter();
     this.companion.reset();
     this.obstacles.clear();
-    this.intentionalMlgDropActive = false;
   }
 
   resetForWorld(): void {
     this.companion.reset();
     this.obstacles.clear();
-    this.intentionalMlgDropActive = false;
   }
 
   clearConnection(): void {

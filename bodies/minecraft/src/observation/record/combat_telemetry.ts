@@ -43,6 +43,7 @@ export interface CompanionAttackRecord {
 export interface EntityCombatMeta {
   creeperSwellDir?: number;
   creeperSwellSinceMs?: number | null;
+  creeperCoolUntilMs?: number | null;
   creeperIgnited?: boolean;
   creeperPowered?: boolean;
   handActive?: boolean;
@@ -54,6 +55,10 @@ export interface EntityCombatMeta {
   wardenAnger?: number;
   arrowInGround?: boolean;
   updatedAtMs: number;
+}
+
+export function hasActiveFuse(meta?: Partial<EntityCombatMeta>) {
+  return (meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited === true;
 }
 
 export interface LoadoutSnapshot {
@@ -242,6 +247,18 @@ export class CombatTelemetryRecord {
   ): EntityCombatMeta {
     const current = this.entityCombatMeta.get(entityId) ?? { updatedAtMs: nowMs };
     const next: EntityCombatMeta = { ...current, ...patch, updatedAtMs: nowMs };
+    // A reversing fuse unwinds by a tick per tick. A forced ignition can
+    // keep burning even while the AI reports a negative swell direction.
+    if (hasActiveFuse(next) !== hasActiveFuse(current)) {
+      if (hasActiveFuse(next)) {
+        const remaining = Math.max(0, (current.creeperCoolUntilMs ?? nowMs) - nowMs);
+        next.creeperSwellSinceMs = nowMs - remaining;
+        next.creeperCoolUntilMs = null;
+      } else {
+        next.creeperCoolUntilMs = nowMs + (nowMs - (current.creeperSwellSinceMs ?? nowMs));
+        next.creeperSwellSinceMs = null;
+      }
+    }
     this.entityCombatMeta.set(entityId, next);
     if (this.entityCombatMeta.size > 256) {
       for (const [id, meta] of this.entityCombatMeta) {

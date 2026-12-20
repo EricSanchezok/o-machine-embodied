@@ -35,6 +35,9 @@ export const PROJECTILE_PHYSICS_1_21_4: Readonly<Record<string, ProjectilePhysic
 
 /** Java 1.21.4 creeper safe fuse-reset radius (>7 blocks). */
 export const CREEPER_DEFUSE_DISTANCE = 7.4;
+export const CREEPER_BLAST_RADIUS = 6;
+export const CREEPER_FUSE_TICKS = 30;
+export const SHIELD_BRACE_LIMIT_MS = 650;
 
 export interface BallisticSolution {
   yaw: number;

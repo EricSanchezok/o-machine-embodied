@@ -23,18 +23,18 @@ import {
   evaluateLocalCombatStep,
   hostilesToTacticalThreats,
 } from "../../../observation/read/tactical_terrain.js";
-import { findIncomingProjectiles, findNearestHostiles } from "../../../observation/read/threats.js";
+import {
+  findExposedFuse,
+  findIncomingProjectiles,
+  findNearestHostiles,
+} from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { beginDraw } from "../primitives/draw.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { equipBestRangedWeapon, syncCombatEquipment } from "../primitives/loadout.js";
-import {
-  applyRelativeFootworkControls,
-  findUnblockableHazardPoints,
-  getNearbySwellingCreeper,
-  type CombatEffectCallbacks,
-} from "./combat.js";
+import { findUnblockableHazardPoints, type CombatEffectCallbacks } from "./combat.js";
+import { CombatMotion } from "./motion.js";
 import { repositionTactically } from "./tactical_reposition.js";
 
 export interface ShootBurstResult {
@@ -191,12 +191,13 @@ export async function shootHostileBurst(
   let abortedReason: string | null = null;
   const drawDurationMs = rangedWeapon.name === "crossbow" ? 1_260 : 1_020;
   bot.setControlState("sprint", false);
+  const motion = new CombatMotion(bot, store);
   const draw = beginDraw(bot);
   try {
     const drawDeadline = Date.now() + drawDurationMs;
     let lastFootworkMs = 0;
     while (!isCancelled() && Date.now() < drawDeadline && bot.entity) {
-      if (getNearbySwellingCreeper(bot, store, 4.4)) {
+      if (findExposedFuse(bot, store)) {
         abortedReason = "Aborted draw to avoid swelling creeper.";
         break;
       }
@@ -245,7 +246,7 @@ export async function shootHostileBurst(
           mode: "ranged",
           preferHighGround: true,
         });
-        applyRelativeFootworkControls(bot, step.cell, step.stayInPlace, false);
+        motion.step(step, false);
       }
 
       await delay(50);
@@ -298,7 +299,7 @@ export async function shootHostileBurst(
   } finally {
     if (!isCancelled() && bot.entity) {
       draw.cancel();
-      applyRelativeFootworkControls(bot, bot.entity.position.floored(), true, false);
+      motion.stop();
     }
   }
 }

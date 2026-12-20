@@ -10,7 +10,12 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-import { getMobCombatProfile, predictProjectileImpact } from "../../knowledge/combat.js";
+import {
+  CREEPER_BLAST_RADIUS,
+  CREEPER_FUSE_TICKS,
+  getMobCombatProfile,
+  predictProjectileImpact,
+} from "../../knowledge/combat.js";
 import {
   isHostileMob,
   isPassivelyNeutralMob,
@@ -21,6 +26,7 @@ import {
 import { getCompassDirectionFromDelta } from "../../shared/coords.js";
 import { getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
 import { extractEntityDisplayName, normalizeMobDisplayName } from "../decode/entities.js";
+import { hasActiveFuse } from "../record/combat_telemetry.js";
 import type { ObservationStore } from "../record/store.js";
 import { readSight } from "./sight.js";
 import {
@@ -88,6 +94,42 @@ export interface IncomingProjectileInfo {
   target: "self" | string;
   eta_ms: number;
   distance_m: number;
+}
+
+/** A nearby mob can be a target without exposing the avatar to an imminent blast. */
+export function findExposedFuse(
+  bot: Bot,
+  store: ObservationStore | undefined,
+  nowMs = Date.now(),
+  minRange = 0,
+) {
+  if (!bot.entity || !store) return null;
+  const origin = bot.entity.position;
+  const clock = store.server.get("set_ticking_state") as
+    | { tick_rate?: number; is_frozen?: boolean }
+    | undefined;
+  if (clock?.is_frozen) return null;
+  const rate = clock?.tick_rate;
+  const tickMs = rate && Number.isFinite(rate) && rate > 0 ? 1000 / rate : 50;
+  let threat: { entity: Bot["entity"]; distance: number; etaMs: number; blastRadius: number } | null =
+    null;
+  for (const entity of Object.values(bot.entities ?? {})) {
+    if (entity?.name !== "creeper" || entity.isValid === false) continue;
+    const meta = store.combat.getEntityCombatMeta(entity.id);
+    if (!meta || !hasActiveFuse(meta)) continue;
+    const distance = entity.position.distanceTo(origin);
+    const etaMs = CREEPER_FUSE_TICKS * tickMs - (nowMs - (meta.creeperSwellSinceMs ?? meta.updatedAtMs));
+    const blastRadius = CREEPER_BLAST_RADIUS * (meta.creeperPowered ? 2 : 1);
+    if (
+      distance > Math.max(minRange, blastRadius) ||
+      (threat && (etaMs > threat.etaMs || (etaMs === threat.etaMs && distance >= threat.distance)))
+    )
+      continue;
+    if (!store.mobility.transit.fresh(entity) || store.combat.observedDeath(entity)) continue;
+    if (!hasLineOfSightBetween(bot, origin.offset(0, 1.2, 0), entity.position.offset(0, 1, 0))) continue;
+    threat = { entity, distance, etaMs, blastRadius };
+  }
+  return threat;
 }
 
 function getRelativeDirection(bot: Bot, targetPosition: Vec3): string {
@@ -222,9 +264,7 @@ export function findNearestHostiles(
     }
     const confirmedAttackingPlayer = companionAttackers.get(entity.id) ?? null;
     const meta = store?.combat.getEntityCombatMeta(entity.id);
-    const isSwelling = Boolean(
-      entity.name === "creeper" && ((meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited),
-    );
+    const isSwelling = hasActiveFuse(meta);
     const swellElapsedMs =
       isSwelling && meta?.creeperSwellSinceMs
         ? Math.max(0, nowMs - meta.creeperSwellSinceMs)

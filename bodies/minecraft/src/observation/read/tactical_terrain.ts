@@ -22,6 +22,7 @@ import {
   isHandOpenableDoorLike,
 } from "../../knowledge/blocks.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
+import { blocksMelee, CONTACT_MARGIN, contactCost, knockbackRisk } from "./combat_geometry.js";
 import { stepObstacle } from "./clearance.js";
 import { firstObstruction } from "./sight.js";
 import type { NearbyInteractable } from "./sensors.js";
@@ -526,12 +527,7 @@ export function hostilesToTacticalThreats(
   }));
 }
 
-/**
- * Unified 3D Tactical Environmental Query System (EQS, < 0.25 ms) replacing legacy 2D
- * `planRetreatWaypoint`. Ranks reachable 3D positions continuously by threat clearance,
- * exit freedom (anti-pit/anti-cliff), high-ground advantage, true 3D LOS cover / sky clearance,
- * ally cohesion, and optional nearby physical doorway shelter.
- */
+/** Rank standing cells by exposure and freedom of movement. Navigation checks reachability. */
 export function evaluateTacticalPositions(
   bot: Bot,
   origin: Vec3,
@@ -609,7 +605,8 @@ export function evaluateTacticalPositions(
             Math.min(radiusCap, Math.max(12, desiredDistance)),
             Math.min(radiusCap, 14),
             Math.min(radiusCap, 10),
-            6,
+            Math.min(radiusCap, 6),
+            Math.min(radiusCap, 3),
           ]
         : [
             Math.min(radiusCap, Math.max(4, desiredDistance)),
@@ -661,12 +658,13 @@ export function evaluateTacticalPositions(
     const exits = countWalkableExits8Dir(bot, candidate);
     const dropEdges = countAdjacentDropEdges(bot, candidate);
     const overhead = classifyOverheadGeometry(bot, candidate, exits);
-    const candEye = candidate.offset(0.5, 1.62, 0.5);
+    const center = candidate.offset(0.5, 0, 0.5);
+    const candEye = center.offset(0, 1.62, 0);
 
     let minThreatDist = threats.length > 0 ? Number.POSITIVE_INFINITY : 12;
     let weightedClearance = 0;
     for (const threat of threats) {
-      const d = candidate.distanceTo(threat.pos);
+      const d = center.distanceTo(threat.pos);
       if (d < minThreatDist) minThreatDist = d;
       const mult = threat.is_swelling ? 2.8 : 1.0;
       weightedClearance += Math.min(16, d) * mult;
@@ -691,8 +689,7 @@ export function evaluateTacticalPositions(
     // Estimate whether reaching this higher cell likely requires a 1-2 block step-up from a pit.
     const needsStepUp = dyFromOrigin >= 2 && dyFromOrigin > horizFromOrigin * 0.9;
 
-    // Continuous physical utility scoring:
-    let score = 0;
+    let score = -contactCost(origin, center, threats);
     if (goalMode === "ranged_los") {
       score += hasClearTargetLos ? 16 : -14;
       score += overhead === "open_sky" ? 8 : overhead === "low_overhang" ? -10 : 0;
@@ -868,8 +865,8 @@ export function evaluateLocalCombatStep(
       const d = center.distanceTo(threat.pos);
       if (options.mode === "retreat") {
         score += Math.min(10, d) * (threat.is_swelling ? 2.4 : 1.1);
-      } else if (d < 4.5) {
-        score -= (4.5 - d) * (threat.is_swelling ? 3.5 : 1.7);
+      } else if (d < CONTACT_MARGIN) {
+        score -= (CONTACT_MARGIN - d) * (threat.is_swelling ? 3.5 : 1.7);
       }
     }
 
@@ -904,36 +901,4 @@ export function evaluateLocalCombatStep(
   }
 
   return best;
-}
-
-/** Test the same swing corridor when choosing a step and before contact.
- * All positions are at the feet. Allow a margin for movement between packets. */
-export function blocksMelee(origin: Vec3, target: Vec3, player: Vec3): boolean {
-  const dx = target.x - origin.x,
-    dz = target.z - origin.z;
-  const px = player.x - origin.x,
-    pz = player.z - origin.z;
-  const distance = Math.hypot(dx, dz);
-  if (distance < 0.1) return false;
-  const along = (px * dx + pz * dz) / distance;
-  if (along <= 0 || along > distance + 0.3) return false;
-  const height = origin.y + 1.62 + (target.y - origin.y - 0.62) * Math.min(1, along / distance);
-  return height >= player.y && height <= player.y + 1.8 && Math.abs(px * dz - pz * dx) / distance < 0.55;
-}
-
-/** Project the impact direction beyond the target. Avoid pushing a threat
- * through another player. The score vanishes for anyone behind the attacker,
- * beside the impact line or on another level. */
-export function knockbackRisk(origin: Vec3, target: Vec3, bystander: Vec3): number {
-  if (Math.abs(bystander.y - target.y) > 1.8) return 0;
-  const dx = target.x - origin.x,
-    dz = target.z - origin.z;
-  const ax = bystander.x - target.x,
-    az = bystander.z - target.z;
-  const distance = Math.hypot(dx, dz);
-  if (distance < 0.1 || Math.hypot(ax, az) > 4) return 0;
-  const along = (dx * ax + dz * az) / distance;
-  if (along <= 0) return 0;
-  const lateral = Math.abs(dx * az - dz * ax) / distance;
-  return Math.max(0, 1 - lateral / 1.8) * Math.min(1, along);
 }

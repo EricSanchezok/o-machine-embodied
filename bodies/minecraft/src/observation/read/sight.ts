@@ -21,7 +21,7 @@ export function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarge
   const steps = axes.map((axis) => Math.sign(direction[axis]));
   const stride = axes.map((axis) => 1 / Math.abs(direction[axis]));
   const next = axes.map((axis, i) =>
-    steps[i] === 0
+    cell[axis] === last[axis]
       ? Infinity
       : (cell[axis] + (steps[i]! > 0 ? 1 : 0) - eye[axis]) / direction[axis],
   );
@@ -41,7 +41,8 @@ export function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarge
     for (const [i, axis] of axes.entries()) {
       if (next[i] !== entry) continue;
       cell[axis] += steps[i]!;
-      next[i] = entry + stride[i]!;
+      // Freeze each axis on arrival so a tie at a corner cannot pass the target.
+      next[i] = cell[axis] === last[axis] ? Infinity : entry + stride[i]!;
     }
   }
   return { collision_blocked: null, unknown_at: cell };

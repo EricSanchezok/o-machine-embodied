@@ -12,7 +12,7 @@ import { classifySoundEvent } from "../../knowledge/sounds.js";
 import { reconcileServerSneakDesync } from "../../shared/mineflayer_ext.js";
 import { extractComponentPlainText } from "../decode/text.js";
 import { readLoadout } from "../read/inventory.js";
-import type { EntityCombatMeta } from "../record/combat_telemetry.js";
+import { hasActiveFuse, type EntityCombatMeta } from "../record/combat_telemetry.js";
 import type { ObservationStore, SalientStimulus } from "../record/store.js";
 
 export interface PacketHandlerCallbacks {
@@ -175,7 +175,6 @@ function ingestEntityCombatMetadata(
   const nowMs = Date.now();
   const prev = store.combat.getEntityCombatMeta(entityId);
   const patch: Partial<EntityCombatMeta> = {};
-  let creeperJustIgnited = false;
 
   for (const entry of entries) {
     if (typeof entry.key !== "number" || entry.key < 0 || entry.key >= metadataKeys.length) {
@@ -185,18 +184,8 @@ function ingestEntityCombatMetadata(
     const value = entry.value;
     if (field === "swell_dir" && typeof value === "number") {
       patch.creeperSwellDir = value;
-      if (value > 0) {
-        patch.creeperSwellSinceMs = prev?.creeperSwellSinceMs ?? nowMs;
-        if (!prev?.creeperSwellSinceMs) creeperJustIgnited = true;
-      } else {
-        patch.creeperSwellSinceMs = null;
-      }
     } else if (field === "is_ignited" && typeof value === "boolean") {
       patch.creeperIgnited = value;
-      if (value && !prev?.creeperIgnited) {
-        patch.creeperSwellSinceMs = prev?.creeperSwellSinceMs ?? nowMs;
-        creeperJustIgnited = true;
-      }
     } else if (field === "is_powered" && typeof value === "boolean") {
       patch.creeperPowered = value;
     } else if (field === "living_entity_flags" && typeof value === "number") {
@@ -223,11 +212,14 @@ function ingestEntityCombatMetadata(
     }
   }
 
-  if (Object.keys(patch).length > 0) {
-    store.combat.updateEntityCombatMeta(entityId, patch, nowMs);
-  }
-
-  if (creeperJustIgnited && bot.entity && entity.position.distanceTo(bot.entity.position) <= 14) {
+  if (!Object.keys(patch).length) return;
+  const next = store.combat.updateEntityCombatMeta(entityId, patch, nowMs);
+  if (
+    !hasActiveFuse(prev) &&
+    hasActiveFuse(next) &&
+    bot.entity &&
+    entity.position.distanceTo(bot.entity.position) <= 14
+  ) {
     const stimulus = store.recordStimulus({
       kind: "creeper_fuse",
       urgency: "alert",

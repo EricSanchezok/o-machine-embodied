@@ -38,6 +38,29 @@ it("distinguishes directed drops from climbs and incomplete exploration", () => 
   expect(hasOpenPathWithoutBarrier(cliff, low, high)).not.toBe(true);
   expect(hasOpenPathWithoutBarrier(cliff, high, low, 3)).toBeNull();
 });
+it.each([0, -7])("stops at the target on a mixed-direction voxel boundary from x=%i", (x) => {
+  const eye = new Vec3(x + 0.5, 2.2, 0.5);
+  const target = new Vec3(x + 3, 2, 0.5);
+  const open = world(() => 0, x + 4);
+  expect(hasLineOfSightBetween(open, eye, target)).toBe(true);
+  expect(hasLineOfSightBetween(open, eye.offset(0, 3, 0), target)).toBe(true);
+  expect(hasLineOfSightBetween(open, target, eye)).toBe(true);
+  expect(
+    hasLineOfSightBetween(
+      world(() => 0, x + 3),
+      eye,
+      target,
+    ),
+  ).toBeNull();
+  expect(
+    hasLineOfSightBetween(
+      world((px) => (px === x + 3 ? 2 : 0)),
+      eye,
+      target,
+    ),
+  ).toBe(false);
+});
+
 it("preserves unknown ray segments and path evidence", () => {
   const partial = world(() => 0, 2);
   expect(hasLineOfSightBetween(partial, low, low.offset(4, 0, 0))).toBeNull();

@@ -388,17 +388,18 @@ export async function executeScaffoldClear(
       markProgress: options.markProgress,
       isCancelled: options.isCancelled,
     });
-    // If perched on a finished upper roof/spire (>3 blocks above remaining scaffolds), delegate
-    // to Tier-0 `safeDescend` (prefers 0-HP step-down or MLG water bucket drop-and-scoop!).
     if (!res.ok && !options.isCancelled() && bot.entity && bot.entity.position.y > entry.pos.y + 3) {
-      await safeDescend(bot, {
+      const descended = await safeDescend(bot, {
         targetY: entry.pos.y,
-        preferNear: entry.pos,
-        searchRadius: 6,
         isCancelled: options.isCancelled,
         markProgress: options.markProgress,
       });
-      if (!options.isCancelled() && bot.entity) {
+      if (
+        descended &&
+        !options.isCancelled() &&
+        bot.entity &&
+        bot.blockAt(entry.pos)?.name === live.name
+      ) {
         options.unreachable.clear();
         res = await mineTargetBlock(bot, {
           target: live.name,

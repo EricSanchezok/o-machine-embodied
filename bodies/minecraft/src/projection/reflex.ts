@@ -3,11 +3,13 @@ import { Vec3 } from "vec3";
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../knowledge/blocks.js";
 import {
   getFallCushionPriority,
+  SHIELD_BRACE_LIMIT_MS,
   predictProjectileImpact,
 } from "../knowledge/combat.js";
 import { SHIELD_BLOCKABLE_PROJECTILE_NAMES } from "../knowledge/entities.js";
 import type { readBodyVolume, readBreathing } from "../observation/read/self.js";
 import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
+import { findExposedFuse } from "../observation/read/threats.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { getEntityPhysicsFlags, getMountedVehicle } from "../shared/mineflayer_ext.js";
 
@@ -111,15 +113,10 @@ export interface FallCushionReflexInput {
  * Triggers ONLY when airborne downward velocity guarantees >4.5-block fall damage and a solid
  * impact surface lies within <=360ms directly beneath the bot.
  */
-export function projectFallCushionInput(
-  bot: Bot,
-  fallPeakY: number | null,
-  store?: ObservationStore,
-): FallCushionReflexInput {
+export function projectFallCushionInput(bot: Bot, fallPeakY: number | null): FallCushionReflexInput {
   const entity = bot.entity;
   const physics = getEntityPhysicsFlags(entity);
   const wearingElytra = bot.inventory?.slots?.[6]?.name === "elytra";
-  const intentionalMlg = Boolean(store?.mobility.intentionalMlgDropActive);
   if (
     !entity ||
     entity.onGround ||
@@ -128,7 +125,6 @@ export function projectFallCushionInput(
     getMountedVehicle(bot) ||
     physics.elytraFlying ||
     wearingElytra ||
-    intentionalMlg ||
     bot.isSleeping
   ) {
     return { triggered: false };
@@ -199,9 +195,7 @@ export interface ImminentImpactBraceInput {
 
 /**
  * Pure geometric evidence check for millisecond offhand shield brace (Decision 1A).
- * Triggers ONLY when an unmistakable imminent impact (swelling creeper <=4.5m or airborne
- * projectile ETA <=350ms directly hitting the bot) is detected and a non-cooldown shield is ready
- * in offhand. Zero movement, routing, or offensive hijacking.
+ * Time a short offhand block to the predicted impact. Leave earlier intervention to S1.
  */
 export function projectImminentImpactBraceInput(
   bot: Bot,
@@ -218,24 +212,16 @@ export function projectImminentImpactBraceInput(
 
   const selfPos = entity.position;
 
-  // 1. Check swelling/ignited creeper inside blast range (30-tick fuse).
-  for (const other of Object.values(bot.entities ?? {})) {
-    if (!other || other === entity || other.name !== "creeper") continue;
-    const dist = other.position.distanceTo(selfPos);
-    if (dist > 4.6) continue;
-    const meta = store.combat.getEntityCombatMeta(other.id);
-    const swelling = (meta?.creeperSwellDir ?? 0) > 0 || meta?.creeperIgnited === true;
-    if (
-      swelling &&
-      hasLineOfSightBetween(bot, selfPos.offset(0, 1.2, 0), other.position.offset(0, 1.0, 0))
-    ) {
-      return {
-        triggered: true,
-        reason: "creeper_blast",
-        facePos: other.position.offset(0, 1.0, 0),
-        holdMs: 650,
-      };
-    }
+  // A full fuse outlasts the brace. Keep one local physics tick of margin
+  // after the expected blast instead of spending the entire hold at ignition.
+  const blast = findExposedFuse(bot, store, nowMs);
+  if (blast && blast.etaMs <= SHIELD_BRACE_LIMIT_MS - 50) {
+    return {
+      triggered: true,
+      reason: "creeper_blast",
+      facePos: blast.entity.position.offset(0, 1, 0),
+      holdMs: SHIELD_BRACE_LIMIT_MS,
+    };
   }
 
   // 2. Check shield-blockable airborne projectiles directly intersecting bot hitbox within 350ms.

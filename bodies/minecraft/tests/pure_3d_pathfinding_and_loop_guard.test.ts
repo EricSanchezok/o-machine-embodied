@@ -455,6 +455,25 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(completion(towerParams, towerSnap, null)).toBeUndefined();
   });
 
+  it("does not refresh progress on a path callback without motion", async () => {
+    const bot = makeVoxelBot({
+      pos: new Vec3(0.1, 64, 0.5),
+      blockAtName: (_, y) => (y < 64 ? "stone" : "air"),
+    });
+    const route = vi.fn(async (_goal: { isEnd(cell: Vec3): boolean }) => {});
+    const markProgress = vi.fn();
+    Object.assign(bot, { pathfinder: { setMovements: vi.fn(), setGoal: vi.fn(), goto: route } });
+    const result = await travel.travelToTarget(bot, new Vec3(2.9, 64, 0.5), {
+      arrivalRange: 2.4,
+      isCancelled: () => false,
+      markProgress,
+    });
+    expect(result.ok).toBe(false);
+    expect(markProgress).not.toHaveBeenCalled();
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(route.mock.calls[0]![0].isEnd(bot.entity.position.floored())).toBe(false);
+  });
+
   it("does not substitute the floor under a remote waypoint for a tight goal", async () => {
     for (const elevation of [65, 68, 73]) {
       const bot = makeVoxelBot({

@@ -12,16 +12,14 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { canHarvestBlockDynamic, HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
-import type { ObservationStore } from "../../../observation/record/store.js";
+import { canHarvestBlockDynamic, isAirBlock } from "../../../knowledge/blocks.js";
+import { stepObstacle } from "../../../observation/read/clearance.js";
 import { readPassage, isSafeTemporaryPlacementCell } from "../../../observation/read/passage.js";
-import { getEntityPhysicsFlags } from "../../../shared/mineflayer_ext.js";
-import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
 import { mayReclaim, passageMaterial, mayConstructPassage, withTerrainRole } from "../../terrain.js";
 import { readInventory } from "../../../observation/read/inventory.js";
 import { placeBlockAtPosition } from "./blocks.js";
-import { equipBestToolForBlock, equipFallCushionItem } from "./loadout.js";
+import { equipBestToolForBlock } from "./loadout.js";
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
@@ -80,190 +78,42 @@ export async function pillarUp(
   };
 }
 
-/**
- * Safely descends from an elevated roof, cliff, or 1x1 scaffold pillar toward `targetY`.
- * Strategy order (minimizing fall damage):
- * 1. Walkable step-down (`maxDropDown = 3`, 0 HP fall damage).
- * 2. Overworld MLG water-bucket drop onto an open landing pad, immediately scooping water back
- *    within 180ms so zero water spills across builds (0 HP fall damage).
- * 3. Bounded health-preserving ledge drop (`maxDropDown <= safeCeiling`, never lethal) as last resort.
- */
+/** Seek a lower foothold in a single walk-only search. A failed route never
+ * authorizes stepping into open air or spending a fall cushion. */
 export async function safeDescend(
   bot: Bot,
   options: {
     targetY: number;
-    preferNear?: Vec3;
-    searchRadius?: number;
-    store?: ObservationStore;
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
 ): Promise<boolean> {
   if (!bot.entity || options.isCancelled()) return false;
-  const botPos = bot.entity.position.floored();
-  if (botPos.y <= options.targetY + 3) return true;
-
-  const radius = Math.max(3, Math.min(8, options.searchRadius ?? 6));
-  const minScanY = Math.max(-64, Math.min(options.targetY - 2, botPos.y - 12));
-  const landings: Array<{ pos: Vec3; drop: number; score: number }> = [];
-
-  for (let dx = -radius; dx <= radius; dx++) {
-    for (let dz = -radius; dz <= radius; dz++) {
-      for (let y = botPos.y - 1; y >= minScanY; y--) {
-        const p = new Vec3(botPos.x + dx, y, botPos.z + dz);
-        const feet = bot.blockAt(p);
-        const head = bot.blockAt(p.offset(0, 1, 0));
-        const floor = bot.blockAt(p.offset(0, -1, 0));
-        if (
-          feet?.boundingBox !== "empty" ||
-          head?.boundingBox !== "empty" ||
-          !floor ||
-          floor.boundingBox !== "block" ||
-          HAZARD_BLOCK_NAMES.has(floor.name) ||
-          floor.name.endsWith("_wall") ||
-          floor.name.endsWith("_fence")
-        ) {
-          continue;
-        }
-        // Require an open vertical drop shaft so we never pick cells sealed beneath a roof.
-        let openShaft = true;
-        for (let cy = y + 2; cy <= botPos.y; cy++) {
-          if (bot.blockAt(new Vec3(p.x, cy, p.z))?.boundingBox !== "empty") {
-            openShaft = false;
-            break;
-          }
-        }
-        if (!openShaft) continue;
-        const drop = botPos.y - y;
-        const horiz = Math.hypot(dx, dz);
-        const nearBias = options.preferNear ? p.distanceTo(options.preferNear) * 0.45 : 0;
-        const fallPenalty = drop <= 3 ? 0 : (drop - 3) * 1.8;
-        landings.push({ pos: p, drop, score: horiz * 1.2 + nearBias + fallPenalty });
-        break;
-      }
-    }
-  }
-  if (landings.length === 0) return false;
-  landings.sort((a, b) => a.score - b.score);
-
-  // Pass 1: Zero-damage step-down (<= 3 blocks). Only return true when actually within 2 blocks of targetY!
-  for (const landing of landings.filter((l) => l.drop <= 3).slice(0, 3)) {
-    if (options.isCancelled() || !bot.entity) return false;
-    await navigateToGoal(
-      bot,
-      new goals.GoalBlock(landing.pos.x, landing.pos.y, landing.pos.z),
-      { maxDropDown: 3, timeoutMs: 3_500, isCancelled: options.isCancelled },
-    );
-    if (bot.entity && bot.entity.position.y <= options.targetY + 2) {
-      options.markProgress?.();
-      return true;
-    }
-  }
-
-  // Pass 2: Safe water-bucket MLG drop if carrying water_bucket in Overworld, or bounded drop.
-  const isNether = String(bot.game?.dimension ?? "").includes("nether");
-  const hasWaterBucket =
-    !isNether && (bot.inventory?.items?.() ?? []).some((i) => i.name === "water_bucket");
-  const safeMaxDrop = hasWaterBucket
-    ? 24
-    : Math.min(8, Math.max(3, Math.floor((bot.health ?? 20) - 4) + 3));
-
-  for (const landing of landings.filter((l) => l.drop > 3 && l.drop <= safeMaxDrop).slice(0, 4)) {
-    if (options.isCancelled() || !bot.entity) return false;
-    if (hasWaterBucket) {
-      await equipFallCushionItem(bot, bot.game?.dimension);
-    }
-    const startY = bot.entity.position.y;
-
-    // Walk toward the cliff edge directly overlooking `landing.pos`, then step off and execute
-    // a clean 20Hz MLG water-bucket catch + instant scoop (0 HP fall damage, 0 stray water)!
-    const edgeTarget = new Vec3(landing.pos.x + 0.5, startY, landing.pos.z + 0.5);
-    await navigateToGoal(
-      bot,
-      new goals.GoalNear(edgeTarget.x, startY, edgeTarget.z, 1.8),
-      { maxDropDown: 3, timeoutMs: 3_000, isCancelled: options.isCancelled },
-    );
-    if (options.isCancelled() || !bot.entity) return false;
-
-    if (bot.entity.position.y > landing.pos.y + 3) {
-      await aimImmediate(bot, new Vec3(landing.pos.x + 0.5, startY, landing.pos.z + 0.5));
-      bot.setControlState("forward", true);
-      let waterPlacedPos: Vec3 | null = null;
-      const dropDeadline = Date.now() + 4_500;
-      if (options.store) options.store.mobility.intentionalMlgDropActive = true;
-      try {
-        while (!options.isCancelled() && Date.now() < dropDeadline && bot.entity) {
-          const pos = bot.entity.position;
-          const horizToLanding = Math.hypot(
-            landing.pos.x + 0.5 - pos.x,
-            landing.pos.z + 0.5 - pos.z,
-          );
-          if (horizToLanding < 0.85 || !bot.entity.onGround) {
-            bot.setControlState("forward", horizToLanding > 0.65);
-          }
-          // Once airborne and falling toward the landing floor, pre-aim straight down & deploy water <= 4.35m!
-          if (!bot.entity.onGround && (bot.entity.velocity?.y ?? 0) < -0.15) {
-            const floorDist = pos.y - landing.pos.y;
-            await aimImmediate(bot, new Vec3(pos.x, landing.pos.y - 0.1, pos.z));
-            if (hasWaterBucket && !waterPlacedPos && floorDist <= 4.35 && floorDist > 0.1) {
-              const bucket = (bot.inventory?.items?.() ?? []).find(
-                (i) => i.name === "water_bucket",
-              );
-              if (bucket && bot.heldItem?.name !== "water_bucket") {
-                await bot.equip(bucket, "hand").catch(() => {});
-              }
-              bot.activateItem();
-              await delay(45);
-              bot.activateItem();
-              bot.deactivateItem();
-              waterPlacedPos = pos.floored();
-            }
-          }
-          if (
-            pos.y <= landing.pos.y + 1.2 &&
-            (bot.entity.onGround || getEntityPhysicsFlags(bot.entity).isInWater)
-          ) {
-            break;
-          }
-          await delay(35);
-        }
-      } finally {
-        if (options.store) options.store.mobility.intentionalMlgDropActive = false;
-        bot.setControlState("forward", false);
-      }
-
-      // Immediately scoop any MLG water placed on touchdown so zero water spills!
-      if (hasWaterBucket && bot.entity) {
-        await delay(90);
-        const searchCenters = [
-          bot.entity.position.floored(),
-          bot.entity.position.floored().offset(0, -1, 0),
-          landing.pos,
-        ];
-        for (const c of searchCenters) {
-          const wBlk = bot.blockAt(c);
-          if (wBlk?.name === "water") {
-            const emptyBucket = (bot.inventory?.items?.() ?? []).find((i) => i.name === "bucket");
-            if (emptyBucket && bot.heldItem?.name !== "bucket") {
-              await bot.equip(emptyBucket, "hand").catch(() => {});
-            }
-            await aimImmediate(bot, wBlk.position.offset(0.5, 0.2, 0.5));
-            bot.activateItem();
-            await delay(100);
-            bot.deactivateItem();
-            break;
-          }
+  const origin = bot.entity.position.floored();
+  const maxDrop = Math.min(3, origin.y - options.targetY);
+  const landings = [];
+  for (let dx = -6; dx <= 6; dx++) {
+    for (let dz = -6; dz <= 6; dz++) {
+      for (let drop = 1; drop <= maxDrop; drop++) {
+        const at = origin.offset(dx + 0.5, -drop, dz + 0.5);
+        if (!stepObstacle(bot, at, at)) {
+          const cell = at.floored();
+          landings.push(new goals.GoalBlock(cell.x, cell.y, cell.z));
         }
       }
     }
-
-    if (bot.entity && bot.entity.position.y <= options.targetY + 3) {
-      options.markProgress?.();
-      return true;
-    }
   }
-
-  return Boolean(bot.entity && bot.entity.position.y <= options.targetY + 3);
+  if (!landings.length) return false;
+  await navigateToGoal(bot, new goals.GoalCompositeAny(landings), {
+    maxDropDown: 3,
+    timeoutMs: 3_500,
+    isCancelled: options.isCancelled,
+  });
+  if (options.isCancelled() || !bot.entity?.onGround) return false;
+  const at = bot.entity.position;
+  if (at.y > origin.y - 1 || stepObstacle(bot, at, at)) return false;
+  options.markProgress?.();
+  return true;
 }
 
 /**

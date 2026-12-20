@@ -13,7 +13,7 @@ import type { Bot } from "mineflayer";
 import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
 import { canTraverseEdge, type StepLimits } from "../../../observation/read/clearance.js";
-import pathfinderPkg from "mineflayer-pathfinder";
+import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import {
@@ -37,8 +37,57 @@ import { aimImmediate } from "../../kinematics.js";
 
 const { Movements, goals } = pathfinderPkg;
 
+/** A* stops as soon as it expands a goal. A lower-value landing may also be
+ * the only way to a better one. Offer two outcomes for the same legal step:
+ * continue at its normal cost, or stop and pay the loss of choosing this exit.
+ * The physical route contains the step once in either case. */
+export class LandingGoal extends goals.Goal {
+  private readonly through = new WeakSet<Move>();
+  private readonly exits;
+
+  constructor(candidates: readonly { pos: Vec3; score: number }[]) {
+    super();
+    const best = Math.max(...candidates.map((candidate) => candidate.score));
+    this.exits = candidates.map(({ pos, score }) => ({
+      goal: new goals.GoalBlock(pos.x, pos.y, pos.z),
+      loss: best - score,
+    }));
+  }
+
+  offerStops(steps: Move[]) {
+    const stops: Move[] = [];
+    for (const step of steps) {
+      const exit = this.exits.find(({ goal }) => goal.isEnd(step));
+      if (!exit?.loss) continue;
+      this.through.add(step);
+      stops.push(
+        Object.assign(new Vec3(step.x, step.y, step.z), step, {
+          hash: step.hash + ":stop",
+          cost: step.cost + exit.loss,
+        }),
+      );
+    }
+    return steps.concat(stops);
+  }
+
+  override isEnd(node: Move) {
+    return !this.through.has(node) && this.exits.some(({ goal }) => goal.isEnd(node));
+  }
+
+  override heuristic(node: Move) {
+    let cost = Infinity;
+    for (const { goal, loss } of this.exits) {
+      if (goal.isEnd(node) && !this.through.has(node)) return 0;
+      cost = Math.min(cost, goal.heuristic(node) + loss);
+    }
+    return cost;
+  }
+}
+
 export interface MovementBuildOptions {
   obstacles?: RouteObstacles;
+  /** Nonnegative cost of one already traversable edge, in block equivalents. */
+  stepPenalty?: (from: Vec3, to: Vec3) => number;
   /** Allow opening closed hand-openable doors during intentional movement (default true). */
   allowOpenClosedDoors?: boolean;
   /** Allow routing through closed `*_fence_gate` blocks (default follows `allowOpenClosedDoors`; set false for pass-by/companion routing). */
@@ -95,12 +144,13 @@ export function buildDoorAwareMovements(
   bot: Bot,
   pace = "normal",
   options: MovementBuildOptions = {},
+  goal?: unknown,
 ): DoorAwareMovementInstance {
   const allowOpenClosedDoors = options.allowOpenClosedDoors ?? true;
   const allowOpenClosedFenceGates = options.allowOpenClosedFenceGates ?? allowOpenClosedDoors;
 
   const movements = new Movements(bot) as unknown as DoorAwareMovementInstance & {
-    getNeighbors: (node: PathNodeLike) => PathNodeLike[];
+    getNeighbors: (node: PathNodeLike) => Move[];
     getBlock: (pos: Vec3, dx: number, dy: number, dz: number) => PathfinderBlockLike;
   };
   movements.canDig = false;
@@ -178,29 +228,24 @@ export function buildDoorAwareMovements(
     const here = feet.floored();
     const from =
       here.x === node.x && here.z === node.z && Math.abs(feet.y - node.y) < 0.2 ? feet : nominal;
-    return neighbors(node).filter(
-      (
-        next: PathNodeLike & {
-          toBreak?: unknown[];
-          toPlace?: unknown[];
-          cost?: number;
-        },
-      ) => {
-        if (next.toBreak?.length || next.toPlace?.length) return false;
-        const to = center(next);
-        if (
-          !routeDeparture(bot, from, to, {
-            mayOpen: allowOpenClosedDoors,
-            maxDrop: movements.maxDropDown,
-            allowWater: true,
-          })
-        )
-          return false;
-        if (options.obstacles && next.cost !== undefined)
-          next.cost += options.obstacles.penalty(from, to);
-        return true;
-      },
-    );
+    const steps = neighbors(node).filter((next) => {
+      if (next.toBreak?.length || next.toPlace?.length) return false;
+      const to = center(next);
+      if (
+        !routeDeparture(bot, from, to, {
+          mayOpen: allowOpenClosedDoors,
+          maxDrop: movements.maxDropDown,
+          allowWater: true,
+        })
+      )
+        return false;
+      if (next.cost !== undefined) {
+        if (options.obstacles) next.cost += options.obstacles.penalty(from, to);
+        if (options.stepPenalty) next.cost += options.stepPenalty(from, to);
+      }
+      return true;
+    });
+    return goal instanceof LandingGoal ? goal.offerStops(steps) : steps;
   };
   return movements;
 }
@@ -472,12 +517,9 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
 export async function navigateToGoal(
   bot: Bot,
   goal: unknown,
-  options: {
+  options: MovementBuildOptions & {
     pace?: string;
     onFrontier?: (end: Vec3) => void;
-    obstacles?: RouteObstacles;
-    allowOpenClosedDoors?: boolean;
-    maxDropDown?: number;
     timeoutMs?: number;
     isCancelled?: () => boolean;
   } = {},
@@ -487,13 +529,7 @@ export async function navigateToGoal(
     return false;
   }
 
-  pathfinder.setMovements(
-    buildDoorAwareMovements(bot, options.pace ?? "normal", {
-      allowOpenClosedDoors: options.allowOpenClosedDoors ?? true,
-      maxDropDown: options.maxDropDown,
-      obstacles: options.obstacles,
-    }),
-  );
+  pathfinder.setMovements(buildDoorAwareMovements(bot, options.pace ?? "normal", options, goal));
 
   const timeoutMs = options.timeoutMs ?? 8_000;
   const origin = bot.entity.position.clone();

@@ -5,6 +5,7 @@ import {
   startAscent,
   startImminentShieldBrace,
 } from "../../action/skills/combat/survival.js";
+import { SHIELD_BRACE_LIMIT_MS } from "../../knowledge/combat.js";
 import { readBodyVolume, readBreathing } from "../../observation/read/self.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import {
@@ -132,7 +133,7 @@ export class BreathingReflex {
  * Strictly restricts local preemption to 3 pure-physics millisecond life-preservation reflexes
  * that a 300ms-RTT remote controller physically cannot beat:
  * 1. `FallCushionReflex`: Lethal high fall (>5m, <360ms to impact) -> 1-tick MLG water/block + instant scoop.
- * 2. `ImminentImpactBraceReflex`: Swelling creeper (<=4.6m) or inbound projectile (ETA <=350ms) -> <=650ms offhand shield brace, auto-release.
+ * 2. `ImminentImpactBraceReflex`: Predicted impact in range, with a bounded offhand shield hold.
  * 3. `BreathingReflex`: Imminent drowning with clear vertical ascent.
  *
  * Zero routing, attacking, or tactical lock-in; strictly respects `allowsLocalProtection`.
@@ -189,7 +190,7 @@ export class LocalProtectionCoordinator {
 
     // 1. Lethal High-Fall MLG Cushion Reflex (highest urgency).
     if (!this.fallSaveInFlight && !arbiter.isReflexActive() && now >= this.fallCushionCooldownUntilMs) {
-      const fallInput = projectFallCushionInput(bot, this.fallPeakY, store);
+      const fallInput = projectFallCushionInput(bot, this.fallPeakY);
       if (fallInput.triggered && fallInput.landingGroundPos) {
         let cancelled = false;
         const release = arbiter.startReflex(bot, "mlg_fall_cushion", () => () => {
@@ -224,11 +225,9 @@ export class LocalProtectionCoordinator {
         (braceInput.reason === "creeper_blast" && this.lastBraceReason !== "creeper_blast");
       if (braceInput.triggered && braceInput.facePos && cooldownOk) {
         const facePos = braceInput.facePos;
-        const holdMs = Math.min(650, Math.max(300, braceInput.holdMs ?? 550));
-        const release = arbiter.startReflex(
-          bot,
-          `shield_brace:${braceInput.reason ?? "impact"}`,
-          () => startImminentShieldBrace(bot, facePos),
+        const holdMs = Math.min(SHIELD_BRACE_LIMIT_MS, Math.max(300, braceInput.holdMs ?? 550));
+        const release = arbiter.startReflex(bot, `shield_brace:${braceInput.reason ?? "impact"}`, () =>
+          startImminentShieldBrace(bot, facePos),
         );
         if (release) {
           this.lastBraceReason = braceInput.reason ?? "impact";

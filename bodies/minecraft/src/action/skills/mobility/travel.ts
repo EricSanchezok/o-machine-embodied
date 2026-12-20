@@ -135,7 +135,7 @@ export async function travelToTarget(
           await navigateToGoal(
             bot,
             new goals.GoalBlock(climbBlk.position.x, climbBlk.position.y, climbBlk.position.z),
-            { pace: "normal", timeoutMs: 4_000, isCancelled: options.isCancelled },
+            { pace: "normal", timeoutMs: 4_000, isCancelled: stopForTravel },
           );
         }
         const climbed = await climbVerticalShaft(bot, destination.y, {
@@ -155,8 +155,13 @@ export async function travelToTarget(
           maxFrontierBlocks: 56,
         }).pos;
     const beforeHopPos = bot.entity.position.clone();
+    // GoalNear rounds both positions down. If the rounded goal already holds
+    // but our measured arrival does not, aim for the actual destination cell.
     const goal =
-      isFinalHop && (options.standExactCell || floorSeparates(bot, here, destination, arrivalRange))
+      isFinalHop &&
+      (options.standExactCell ||
+        here.floored().distanceTo(targetCell) <= arrivalRange ||
+        floorSeparates(bot, here, destination, arrivalRange))
         ? new goals.GoalBlock(Math.floor(hopTarget.x), Math.floor(hopTarget.y), Math.floor(hopTarget.z))
         : new goals.GoalNear(hopTarget.x, hopTarget.y, hopTarget.z, isFinalHop ? arrivalRange : 3.2);
     const hopPace = here.y - hopTarget.y > 2.5 ? "cautious" : "normal";
@@ -166,7 +171,7 @@ export async function travelToTarget(
       Math.max(hopDist > 30 ? 12_000 : 8_000, Math.min(18_000, deadline - Date.now())),
     );
     let frontier: Vec3 | undefined;
-    const navOk = await navigateToGoal(bot, goal, {
+    const routeEnded = await navigateToGoal(bot, goal, {
       onFrontier: (end) => {
         frontier = end;
       },
@@ -179,12 +184,17 @@ export async function travelToTarget(
       break;
     }
     if (options.isCancelled() || !bot.entity) break;
-    if (navOk || bot.entity.position.distanceTo(beforeHopPos) >= 2.0) {
+    const moved = bot.entity.position.distanceTo(beforeHopPos);
+    if (hasReachedTarget()) {
+      if (moved > 0) options.markProgress?.();
+      break;
+    }
+    if (moved >= 0.6) {
       consecutiveNoProgressHops = 0;
       options.markProgress?.();
-      if (hasReachedTarget()) break;
       continue;
     }
+    if (routeEnded) break;
 
     // --- Self-Healing 3D Recovery Ladder (only when local A* stalled / returned noPath!) ---
     const recordRecoveryProgress = (): boolean => {
@@ -210,8 +220,6 @@ export async function travelToTarget(
     if (bot.entity.position.y - destination.y > 3.2) {
       const descended = await safeDescend(bot, {
         targetY: Math.floor(destination.y),
-        preferNear: destination,
-        store: options.store,
         isCancelled: stopForTravel,
         markProgress: options.markProgress,
       });

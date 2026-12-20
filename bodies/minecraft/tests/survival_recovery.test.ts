@@ -130,7 +130,36 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     detach();
   });
 
-  it("S0 Decision 1A braces offhand shield on swelling creeper <=4.5m and auto-releases after holdMs", () => {
+  it("tracks a relit fuse and retains forced ignition across direction packets", () => {
+    const combat = new ObservationStore().combat;
+    const change = (at: number, direction: number) =>
+      combat.updateEntityCombatMeta(7, { creeperSwellDir: direction }, at).creeperSwellSinceMs;
+    expect(change(1000, 1)).toBe(1000);
+    expect(change(1500, -1)).toBeNull();
+    expect(change(1700, 1)).toBe(1400);
+    expect(change(2000, -1)).toBeNull();
+    expect(change(3000, 1)).toBe(3000);
+    combat.updateEntityCombatMeta(7, { creeperIgnited: true }, 3100);
+    expect(change(3200, -1)).toBe(3000);
+  });
+
+  it("applies the observed explosion radius to a charged source", () => {
+    const arbiter = new BodyArbiter();
+    const store = new ObservationStore();
+    const bot = makeMinimalBot();
+    Object.assign(bot.inventory.slots, { 45: { name: "shield", count: 1, slot: 45 } });
+    Object.assign(bot.entities, { 99: { id: 99, name: "creeper", position: new Vec3(0, 64, -8) } });
+    const coordinator = new LocalProtectionCoordinator(arbiter, store);
+    store.combat.updateEntityCombatMeta(99, { creeperSwellDir: 1 }, 1_000);
+    coordinator.update(bot, 2000);
+    expect(arbiter.isReflexActive()).toBe(false);
+    store.combat.updateEntityCombatMeta(99, { creeperPowered: true }, 2_025);
+    coordinator.update(bot, 2050);
+    expect(arbiter.isReflexActive()).toBe(true);
+    coordinator.update(bot, 3000);
+  });
+
+  it.each([10, 20, 30])("centers one short brace on impact at %i server ticks per second", (rate) => {
     const arbiter = new BodyArbiter();
     const store = new ObservationStore();
     const bot = makeMinimalBot();
@@ -144,13 +173,19 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     store.combat.updateEntityCombatMeta(99, { creeperSwellDir: 1, creeperSwellSinceMs: 1_000 }, 1_000);
 
     const coordinator = new LocalProtectionCoordinator(arbiter, store);
-    coordinator.update(bot, 1_100);
-    expect(arbiter.isReflexActive()).toBe(true);
+    store.server.set("set_ticking_state", { tick_rate: rate, is_frozen: false });
+    const impact = 1_000 + (30 * 1000) / rate;
+    coordinator.update(bot, 1_050);
+    expect(arbiter.isReflexActive()).toBe(false);
+    for (let now = 1_100; now <= impact; now += 50) {
+      coordinator.update(bot, now);
+      if (now >= impact - (5 * 1000) / rate) expect(arbiter.isReflexActive()).toBe(true);
+    }
     expect(arbiter.getActiveOptionId()).toBe("shield_brace:creeper_blast");
     expect(bot.activateItem).toHaveBeenCalledWith(true);
 
-    // Releases cleanly after 650ms hold without hijacking movement!
-    coordinator.update(bot, 1_800);
+    expect(bot.activateItem).toHaveBeenCalledTimes(1);
+    coordinator.update(bot, impact + 650);
     expect(arbiter.isReflexActive()).toBe(false);
     expect(bot.deactivateItem).toHaveBeenCalled();
   });

@@ -1,15 +1,25 @@
 import type { Bot } from "mineflayer";
+import pathfinderPkg, { type Movements } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { getMobCombatProfile, isAerialHostile, predictProjectileImpact } from "../src/knowledge/combat.js";
+import { buildDoorAwareMovements } from "../src/action/skills/primitives/navigation.js";
+import { safeDescend } from "../src/action/skills/primitives/traversal_primitives.js";
+import { tacticalGoal } from "../src/action/skills/combat/motion.js";
+import { repositionTactically } from "../src/action/skills/combat/tactical_reposition.js";
+import { meleeHostileBurst } from "../src/action/skills/combat/combat.js";
+import {
+  getMobCombatProfile,
+  isAerialHostile,
+  predictProjectileImpact,
+} from "../src/knowledge/combat.js";
+import { knockbackRisk } from "../src/observation/read/combat_geometry.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { evaluateActiveDanger, readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import {
   assessCurrentFooting,
   countAdjacentDropEdges,
   evaluateLocalCombatStep,
-  knockbackRisk,
   evaluateTacticalPositions,
   hasLineOfSightBetween,
   hasOpenPathWithoutBarrier,
@@ -112,6 +122,298 @@ function createVoxelArenaBot(options: {
 
   return bot;
 }
+
+describe("withdrawal under contact", () => {
+  function platform(origin: Vec3, width: number, overrides = new Map<string, string>()) {
+    for (let x = 0; x < width; x++) {
+      for (let z = 0; z < width; z++) overrides.set(`${x},99,${z}`, "stone");
+    }
+    return createVoxelArenaBot({ startPos: origin, floorY: 90, overrides });
+  }
+
+  it.each([0, 1, 2, 3])("gains separation before the far edge, rotation %i", (turns) => {
+    const rotate = (x: number, z: number) => {
+      for (let i = 0; i < turns; i++) [x, z] = [24 - z, x];
+      return new Vec3(x, 100, z);
+    };
+    const origin = rotate(9.18, 13.84);
+    const pos = rotate(10.75, 12.25);
+    const [target] = evaluateTacticalPositions(platform(origin, 24), origin, [{ pos }], {
+      goalMode: "retreat",
+    });
+    const course = target!.pos.offset(0.5, 0, 0.5).minus(origin).normalize();
+    expect(origin.plus(course).distanceTo(pos)).toBeGreaterThan(origin.distanceTo(pos));
+  });
+
+  it.each(["pursuing", "replaced", "distant", "isolated"])(
+    "measures the same opponent after travel when %s",
+    async (state) => {
+      const origin = new Vec3(8.5, 100, 8.5);
+      const changes = new Map<string, string>();
+      const bot = platform(origin, 24, changes);
+      const enemy = {
+        id: 7,
+        name: "zombie",
+        type: "mob",
+        isValid: true,
+        height: 1.8,
+        position: origin.offset(-2, 0, 0),
+      };
+      const store = new ObservationStore();
+      const progress = vi.fn();
+      const entities = { 7: enemy };
+      let costs = new Map<number, number>();
+      const pathfinder = {
+        setMovements(moves: { getNeighbors(node: Vec3): Array<Vec3 & { cost: number }> }) {
+          const cell = Object.assign(origin.floored(), { remainingBlocks: 0 });
+          const steps = moves.getNeighbors(cell).filter((step) => step.z === cell.z);
+          costs = new Map(steps.map((step) => [step.x - cell.x, step.cost]));
+        },
+        setGoal: vi.fn(),
+        goto: async () => {
+          bot.entity.position = origin.offset(8, 0, 0);
+          if (state === "pursuing") enemy.position = enemy.position.offset(8, 0, 0);
+          if (state === "replaced") entities[7] = { ...enemy };
+          if (state === "isolated") {
+            for (const [x, z] of [
+              [5, 8],
+              [7, 8],
+              [6, 7],
+              [6, 9],
+            ]) {
+              for (const y of [100, 101]) changes.set(`${x},${y},${z}`, "stone");
+            }
+          }
+          store.combat.recordSelfDamage({
+            atMs: Date.now(),
+            causeEntityId: 7,
+            causeName: "zombie",
+            directEntityId: 7,
+            sourcePos: null,
+          });
+        },
+      };
+      Object.assign(bot, { entities, pathfinder, on: vi.fn(), off: vi.fn() });
+      const outcome = await repositionTactically(bot, {
+        goalMode: "retreat",
+        store,
+        markProgress: progress,
+        isCancelled: () => false,
+      });
+      expect(costs.get(-1)).toBeGreaterThan(costs.get(1)!);
+      const improved = state === "distant" || state === "isolated";
+      expect(outcome).toMatchObject({
+        movedM: 8,
+        ok: improved,
+        evidence: { disengaged: state === "isolated", self_damage_observed: true },
+      });
+      expect(progress).toHaveBeenCalledTimes(improved ? 1 : 0);
+    },
+  );
+
+  it("reaches a second exit in one real search when a gap separates the preferred landing", () => {
+    const origin = new Vec3(4.5, 100, 4.5);
+    const blocks = new Map<string, string>();
+    const bot = platform(origin, 11, blocks);
+    Object.assign(bot, { on: vi.fn() });
+    pathfinderPkg.pathfinder(bot);
+    const preferred = new Vec3(15, 100, 4);
+    const alternative = new Vec3(7, 100, 9);
+    const search = () => {
+      const [base] = evaluateTacticalPositions(bot, origin, [], { goalMode: "retreat" });
+      const goal = tacticalGoal(origin, [
+        { ...base!, pos: preferred, score: 30 },
+        { ...base!, pos: alternative, score: 15 },
+        // Crossing a weak option en route to another one is not a reason to stop.
+        { ...base!, pos: origin.floored().offset(3, 0, 0), score: 2 },
+      ]);
+      const moves = buildDoorAwareMovements(bot, "normal", {}, goal) as Movements;
+      const steps = bot.pathfinder.getPathFromTo(moves, origin, goal!, { optimizePath: false });
+      const result = Array.from(steps).at(-1)!.result;
+      expect(result.status).toBe("success");
+      const end = result.path.at(-1)!;
+      return new Vec3(end.x, end.y, end.z);
+    };
+    for (let x = 14; x <= 16; x++) blocks.set(`${x},99,4`, "stone");
+    expect(search().distanceTo(alternative)).toBeLessThanOrEqual(1);
+    for (let x = 11; x <= 13; x++) blocks.set(`${x},99,4`, "stone");
+    expect(search().distanceTo(preferred)).toBeLessThanOrEqual(1);
+  });
+
+  it("treats stopping in a one-block passage as a choice, not an obstruction", () => {
+    const origin = new Vec3(0.5, 100, 0.5);
+    const floor = new Map<string, string>();
+    for (let x = 0; x <= 9; x++) floor.set(x + ",99,0", "stone");
+    const bot = createVoxelArenaBot({ startPos: origin, floorY: 80, overrides: floor });
+    Object.assign(bot, { on: vi.fn() });
+    pathfinderPkg.pathfinder(bot);
+    const [base] = evaluateTacticalPositions(platform(origin, 8), origin, [], { goalMode: "retreat" });
+    const goal = tacticalGoal(origin, [
+      { ...base!, needsStepUp: false, pos: new Vec3(8, 100, 0), score: 30 },
+      { ...base!, needsStepUp: false, pos: new Vec3(3, 100, 0), score: 3 },
+    ])!;
+    function walk() {
+      const moves = buildDoorAwareMovements(bot, "normal", {}, goal) as Movements;
+      const steps = bot.pathfinder.getPathFromTo(moves, origin, goal, { optimizePath: false });
+      const result = Array.from(steps).at(-1)!.result;
+      expect(result.status).toBe("success");
+      return result.path.map((p) => p.x);
+    }
+    expect(walk()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    floor.delete("5,99,0");
+    expect(walk()).toEqual([1, 2, 3]);
+  });
+
+  it("offers a short exit even without six blocks of runway", () => {
+    const origin = new Vec3(1.5, 100, 2.5);
+    const [target] = evaluateTacticalPositions(
+      platform(origin, 5),
+      origin,
+      [{ pos: origin.offset(-1, 0, 0) }],
+      { goalMode: "retreat" },
+    );
+    expect(target?.pos.x).toBeGreaterThan(origin.x);
+  });
+});
+
+describe("a high perch", () => {
+  function perch() {
+    const target = {
+      id: 2,
+      name: "zombie",
+      type: "mob",
+      isValid: true,
+      height: 1.8,
+      position: new Vec3(2.5, 100, 0.5),
+    };
+    const bot = createVoxelArenaBot({
+      startPos: new Vec3(0.5, 104, 0.5),
+      overrides: new Map([["0,103,0", "stone"]]),
+      entities: { 2: target },
+    });
+    const route = vi.fn(async () => {});
+    const controls = vi.fn();
+    const attack = vi.fn();
+    Object.assign(bot, {
+      attack,
+      setControlState: controls,
+      on: vi.fn(),
+      off: vi.fn(),
+      pathfinder: { goto: route, setGoal: vi.fn(), setMovements: vi.fn() },
+    });
+    return { bot, target, route, controls, attack };
+  }
+
+  it("hands an unsafe pursuit back before approaching the lip", async () => {
+    const { bot, target, route, controls, attack } = perch();
+    const outcome = await meleeHostileBurst(bot, {
+      entityId: target.id,
+      mobName: target.name,
+      isCancelled: () => route.mock.calls.length > 0,
+    });
+    expect(route).not.toHaveBeenCalled();
+    expect(controls).not.toHaveBeenCalledWith("forward", true);
+    expect(attack).not.toHaveBeenCalled();
+    expect(outcome.unsafe_drop).toBe(true);
+  });
+
+  it.each(["stationary", "airborne", "landed"])(
+    "requires contact at a lower step (%s)",
+    async (state) => {
+      const { bot, route } = perch();
+      const at = new Vec3(1.5, 102, 0.5);
+      const blockAt = bot.blockAt;
+      bot.blockAt = (pos) =>
+        pos.floored().equals(at.floored().offset(0, -1, 0))
+          ? blockAt(new Vec3(0, 103, 0))
+          : blockAt(pos);
+      route.mockImplementation(async () => {
+        if (state !== "stationary") bot.entity.position = at;
+        bot.entity.onGround = state === "landed";
+      });
+      const markProgress = vi.fn();
+      const descended = await safeDescend(bot, { targetY: 100, markProgress, isCancelled: () => false });
+      expect(route).toHaveBeenCalledTimes(1);
+      expect(descended).toBe(state === "landed");
+      expect(markProgress).toHaveBeenCalledTimes(state === "landed" ? 1 : 0);
+    },
+  );
+
+  it("does not deliberately start a damaging fall after a route fails", async () => {
+    const { bot, route, controls } = perch();
+    const descended = await safeDescend(bot, {
+      targetY: 100,
+      isCancelled: () => route.mock.calls.length > 0,
+    });
+    expect(route).not.toHaveBeenCalled();
+    expect(controls).not.toHaveBeenCalledWith("forward", true);
+    expect(descended).toBe(false);
+  });
+});
+
+describe("observed blast exposure", () => {
+  it.each([
+    { name: "idle", lit: false, barrier: false, attacks: 1 },
+    { name: "shielded by a wall", lit: true, barrier: true, attacks: 1 },
+    { name: "exposed", lit: true, barrier: false, attacks: 0 },
+  ])("checks melee decisions when the fuse is $name", async ({ lit, barrier, attacks }) => {
+    const startPos = new Vec3(0.5, 100, 0.5);
+    const source = {
+      id: 2,
+      name: "creeper",
+      type: "mob",
+      isValid: true,
+      height: 1.7,
+      position: startPos.offset(2.5, 0, 0),
+    };
+    const target = barrier
+      ? { ...source, id: 3, name: "zombie", position: startPos.offset(0, 0, 2.5) }
+      : source;
+    const overrides = new Map<string, string>();
+    if (barrier) {
+      for (let y = 100; y <= 102; y++) overrides.set(`1,${y},0`, "stone");
+    }
+    const bot = createVoxelArenaBot({
+      startPos,
+      overrides,
+      entities: { 2: source, [target.id]: target },
+    });
+    const store = new ObservationStore();
+    store.combat.updateEntityCombatMeta(2, { creeperSwellDir: lit ? 1 : -1 }, Date.now());
+    const attack = vi.fn();
+    const goals: unknown[] = [];
+    Object.assign(bot, {
+      attack,
+      setControlState: vi.fn(),
+      pathfinder: {
+        setGoal: (goal: unknown) => {
+          if (goal) goals.push(goal);
+        },
+        setMovements: vi.fn(),
+      },
+      inventory: { ...bot.inventory, items: () => [] },
+    });
+    vi.useFakeTimers();
+    try {
+      let cancelled = false;
+      const burst = meleeHostileBurst(bot, {
+        entityId: target.id,
+        mobName: target.name,
+        store,
+        isCancelled: () => cancelled,
+      });
+      await vi.advanceTimersByTimeAsync(275);
+      cancelled = true;
+      await vi.advanceTimersByTimeAsync(500);
+      await burst;
+      expect(attack).toHaveBeenCalledTimes(attacks);
+      if (attacks) expect(attack).toHaveBeenCalledWith(target);
+      expect(goals).toHaveLength(barrier ? 0 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 0027)", () => {
   it("provides accurate 1.21.4 combat profiles for phantom, aerial mobs, and axe-wielders", () => {
