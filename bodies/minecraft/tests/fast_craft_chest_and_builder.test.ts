@@ -8,6 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 import { searchAllRecipes } from "../src/knowledge/recipes.js";
 import { prepareStationHand } from "../src/action/skills/primitives/loadout.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
+import { bindTerrain, withTerrainAction } from "../src/action/terrain.js";
+import { TerrainJournal } from "../src/action/terrain_journal.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { executeBlueprintAdvance } from "../src/action/skills/building/builder_runner.js";
 import { findScaffoldBaseColumn, isScaffoldColumnClear } from "../src/action/skills/building/scaffolding.js";
@@ -735,6 +737,7 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
       entity: {
         id: 1,
         position: new Vec3(0.5, 64, 1.5),
+        onGround: true,
         velocity: new Vec3(0, 0, 0),
         yaw: 0,
         pitch: 0,
@@ -774,17 +777,25 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
         const held = (bot as { heldItem: MockItem | null }).heldItem;
         if (!held || held.count <= 0) throw new Error("No held item");
         held.count -= 1;
+        const support = bot.blockAt(refBlock.position)!.name;
+        observed(refBlock.position, support, support);
         worldBlocks.set(keyOf(target), { name: held.name, props: {} });
+        observed(target, "air", held.name);
       }),
       _placeBlockWithOptions: vi.fn(async (refBlock: { position: Vec3 }, faceVec: Vec3) => {
         const target = refBlock.position.plus(faceVec).floored();
         const held = (bot as { heldItem: MockItem | null }).heldItem;
         if (!held || held.count <= 0) throw new Error("No held item");
         held.count -= 1;
+        const support = bot.blockAt(refBlock.position)!.name;
+        observed(refBlock.position, support, support);
         worldBlocks.set(keyOf(target), { name: held.name, props: { facing: "west", half: "bottom" } });
+        observed(target, "air", held.name);
       }),
       dig: vi.fn(async (block: { position: Vec3 }) => {
+        const old = bot.blockAt(block.position)!.name;
         worldBlocks.delete(keyOf(block.position));
+        observed(block.position, old, "air");
       }),
       findBlocks: () => [],
       canDigBlock: () => true,
@@ -793,6 +804,35 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
 
     const store = new ObservationStore();
     const blueprints = new BlueprintBuilder();
+    const journal = new TerrainJournal(
+      bot,
+      store,
+      { grants: [], cells: {} },
+      (submit) => submit(),
+      () => {},
+    );
+    bindTerrain(bot, { journal, current: () => undefined, planned: () => false });
+    let revision = 0;
+    function observed(pos: Vec3, before: string, after: string) {
+      journal.observe(pos, before, after);
+      store.markBlockReplacement(pos, ++revision);
+      const held = bot.heldItem;
+      if (held && held.name === after)
+        store.inventory.confirmPlayerSlot(held.slot, {
+          name: held.name,
+          count: held.count,
+          is_custom: false,
+        });
+    }
+    const advance = () =>
+      withTerrainAction(bot, { role: "blueprint", cancelled: () => false }, () =>
+        executeBlueprintAdvance(bot, {
+          blueprints,
+          store,
+          unreachable: new UnreachableBlocks(),
+          isCancelled: () => false,
+        }),
+      );
     // Includes 1 directly supported roof stair (2,65,1) AND 1 diagonal overhang stair (3,66,1) with no 6-neighbor!
     blueprints.registerBlueprint(bot, {
       name: "overhang_eave",
@@ -809,12 +849,7 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
     });
 
     // Run 1: places the 3 supported stairs + auto-places 1 temporary acacia_planks backing + places the overhang stair!
-    const run1 = await executeBlueprintAdvance(bot, {
-      blueprints,
-      store,
-      unreachable: new UnreachableBlocks(),
-      isCancelled: () => false,
-    });
+    const run1 = await advance();
     expect(run1.ok).toBe(true);
     expect(worldBlocks.get("2,65,0")?.name).toBe("acacia_stairs");
     expect(worldBlocks.get("2,65,1")?.name).toBe("acacia_stairs");
@@ -823,24 +858,14 @@ describe("Fast stack-batch crafting, multi-item chest transfers, focused builder
 
     // Run 2 (if scaffold remains): dismantles tracked temporary scaffold backing so scaffoldCount becomes 0!
     if (blueprints.getScaffoldCells().size > 0) {
-      const run2 = await executeBlueprintAdvance(bot, {
-        blueprints,
-        store,
-        unreachable: new UnreachableBlocks(),
-        isCancelled: () => false,
-      });
+      const run2 = await advance();
       expect(run2.ok).toBe(true);
     }
     const finalProgress = blueprints.evaluateProgress(bot, store)!;
     expect(finalProgress.placed).toBe(4);
     expect(finalProgress.scaffoldCount).toBe(0);
     expect(finalProgress.complete).toBe(true);
-    const retry = await executeBlueprintAdvance(bot, {
-      blueprints,
-      store,
-      unreachable: new UnreachableBlocks(),
-      isCancelled: () => false,
-    });
+    const retry = await advance();
     expect(retry).toMatchObject({ ok: true, data: { complete: true, ops_done: 0 } });
   });
 

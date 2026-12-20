@@ -52,10 +52,17 @@ export const terrainSchema = z
   });
 
 export type TerrainData = z.infer<typeof terrainSchema>;
+const temporaryPurposes = new Set(["passage", "scaffold", "cushion"]);
 type CellState = z.infer<typeof blockState>;
 type CellChange = z.infer<typeof cellChange>;
-type Permit = { ref: string; allowance: string; state: CellState };
-type Event = { before: string; after?: string; multiple: boolean };
+type Permit = { ref: string; owner: string; state: CellState };
+type SupportClick = { target: string; echo?: Permit };
+type CellUpdate = {
+  before: string;
+  after?: string;
+  state?: CellState;
+  sequence: "changed" | "echoed" | "ambiguous";
+};
 
 function position(cell: string) {
   const [x, y, z] = cell.split(",").map(Number);
@@ -78,10 +85,15 @@ function matches(a: CellState | undefined, b: CellState | undefined) {
   );
 }
 
-function occupied(bot: Bot, pos: Vec3) {
-  return Object.values(bot.entities ?? {}).some(
+function occupied(bot: Bot, pos: Vec3, allowSelf: boolean) {
+  return [
+    ...Object.values(bot.entities ?? {}),
+    ...Object.values(bot.players ?? {}).map((player) => player.entity),
+    bot.entity,
+  ].some(
     (e) =>
       e?.position &&
+      (!allowSelf || e !== bot.entity) &&
       e.isValid !== false &&
       e.name !== "item" &&
       Math.abs(e.position.x - pos.x - 0.5) < 0.5 + (e.width || 0.6) / 2 &&
@@ -95,6 +107,8 @@ export interface Edit {
   attempt: string;
   purpose: string;
   pos: Vec3;
+  support?: Vec3;
+  item?: string;
   expected: string;
   dependents?: Vec3[];
   allowance?: Allowance;
@@ -105,8 +119,10 @@ export interface Edit {
  * support is stronger evidence and never survives a connection or life. */
 export class TerrainJournal {
   readonly grants: TerrainGrants;
+  private lifetime = 0;
   private readonly owned = new Map<string, Permit>();
-  private readonly events = new Map<string, Event>();
+  private readonly supportClicks = new Map<string, SupportClick>();
+  private readonly events = new Map<string, CellUpdate>();
   private readonly predicted = new Set<string>();
   private readonly writing = new Set<string>();
   private readonly unresolved = new Set<string>();
@@ -125,11 +141,31 @@ export class TerrainJournal {
   }
 
   revoke() {
+    this.lifetime++;
     this.owned.clear();
+    this.supportClicks.clear();
   }
 
-  async verifyPrediction(pos: Vec3, cancelled: () => boolean) {
-    const key = formatBlockKey(pos);
+  /** A matching block alone cannot tell us who placed it. Only a fresh
+   * server update of this hand slot can corroborate a temporary placement. */
+  private trackUse(item: string) {
+    const held = this.bot.heldItem;
+    if (held?.name !== item || !Number.isInteger(held.slot)) return;
+    const { slot, count } = held;
+    const slots = this.store.inventory.player;
+    const previous = slots.get(slot);
+    const lifetime = this.lifetime;
+    return () => {
+      const current = slots.get(slot);
+      if (lifetime !== this.lifetime || current === previous || current === undefined) return false;
+      if (count > 1) return current?.name === item && current.count === count - 1;
+      return item.endsWith("_bucket")
+        ? current?.name === "bucket" && current.count === 1
+        : current === null;
+    };
+  }
+
+  private async verifyPrediction(key: string, cancelled: () => boolean, used?: () => boolean) {
     // A correction to the old block can precede the actual block change.
     // Acknowledge the changed cell, never a predicted value or a sequence ack.
     const pending = this.data.cells[key]?.pending;
@@ -138,17 +174,31 @@ export class TerrainJournal {
       (pending &&
         this.events.get(key)?.after === pending.before.name &&
         pending.expected !== pending.before.name);
-    if (!waiting()) return;
     const end = Date.now() + Math.min(1200, 350 + (this.bot.player?.ping ?? 0) * 2);
     while (waiting() && Date.now() < end && !cancelled()) await delay(10);
     if (waiting())
       throw new Error("Waiting for server evidence at " + key + ". Do not repeat this change.");
+    // Paper can follow the block with an identical state and a delayed slot
+    // update. Missing hand evidence denies cleanup, never retries placement.
+    if (used && this.events.has(key)) {
+      const until = Math.min(end, Date.now() + 150 + (this.bot.player?.ping ?? 0));
+      while (!used() && !cancelled() && Date.now() < until) await delay(10);
+    }
   }
 
   observe(pos: Vec3, before: string, after?: string, server = true) {
     const key = formatBlockKey(pos);
     const cell = this.data.cells[key];
     if (!cell) return;
+    // Server placement replies may echo the clicked face before changing
+    // its neighbour. Suspend permission even for this echo until settlement.
+    const click = this.supportClicks.get(key);
+    if (click) {
+      click.echo =
+        server && before === after && !this.events.has(click.target)
+          ? this.permit(pos, snapshot(this.bot, pos))
+          : undefined;
+    }
     this.owned.delete(key);
     if (!server) {
       this.predicted.add(key);
@@ -156,18 +206,29 @@ export class TerrainJournal {
     }
     this.predicted.delete(key);
     if (cell.pending) {
-      this.events.set(key, { before, after, multiple: this.events.has(key) });
+      const first = this.events.get(key);
+      const state = snapshot(this.bot, pos);
+      if (!first) this.events.set(key, { before, after, state, sequence: "changed" });
+      else if (
+        this.writing.has(key) &&
+        first.sequence === "changed" &&
+        first.after === before &&
+        before === after &&
+        matches(state, first.state)
+      )
+        first.sequence = "echoed";
+      else this.events.set(key, { before, after, state, sequence: "ambiguous" });
     }
   }
 
-  owns(pos: Vec3, allowance?: Allowance) {
+  private permit(pos: Vec3, state: CellState | undefined) {
     const permit = this.owned.get(formatBlockKey(pos));
+    if (permit && this.store.blockRef(pos) === permit.ref && matches(state, permit.state)) return permit;
+  }
+
+  owns(pos: Vec3, owner: string, allowSelf = false) {
     return (
-      !!permit &&
-      permit.allowance === allowance?.reference &&
-      this.store.blockRef(pos) === permit.ref &&
-      matches(snapshot(this.bot, pos), permit.state) &&
-      !occupied(this.bot, pos)
+      this.permit(pos, snapshot(this.bot, pos))?.owner === owner && !occupied(this.bot, pos, allowSelf)
     );
   }
 
@@ -227,24 +288,43 @@ export class TerrainJournal {
       throw error;
     }
     for (const key of cells.keys()) this.writing.add(key);
+    const support = edit.support && formatBlockKey(edit.support);
+    const clicked = support && !cells.has(support) && this.owned.has(support) ? support : undefined;
+    if (clicked) this.supportClicks.set(clicked, { target: source });
+    const temporary = temporaryPurposes.has(edit.purpose);
+    const used = edit.item && (clicked || temporary) ? this.trackUse(edit.item) : undefined;
     let finished = false;
-    return (sent: boolean, continuous = true) => {
+    const finish = (sent: boolean, continuous: boolean) => {
       if (finished) return;
       finished = true;
-      if (!sent) rollback();
-      else
-        for (const key of cells.keys()) {
-          this.writing.delete(key);
-          this.unresolved.add(key);
-          this.reconcile(key, continuous);
-          if (!edit.retain && !previous.get(key) && !this.unresolved.has(key) && key === source)
-            delete this.data.cells[key];
+      const echo = clicked ? this.supportClicks.get(clicked)?.echo : undefined;
+      if (clicked) this.supportClicks.delete(clicked);
+      if (!sent) {
+        rollback();
+        this.changed();
+        return;
+      }
+      for (const key of cells.keys()) {
+        this.writing.delete(key);
+        this.unresolved.add(key);
+        const verified = this.reconcile(key, key === source && continuous && !!used?.());
+        if (verified && clicked && echo && edit.support) {
+          const ref = this.store.blockRef(edit.support);
+          if (ref && matches(snapshot(this.bot, edit.support), echo.state))
+            this.owned.set(clicked, { ...echo, ref });
         }
+        if (!edit.retain && !previous.get(key) && !this.unresolved.has(key) && key === source)
+          delete this.data.cells[key];
+      }
       this.changed();
+    };
+    return {
+      finish,
+      verify: (cancelled: () => boolean) => this.verifyPrediction(source, cancelled, used),
     };
   }
 
-  private reconcile(key: string, continuous: boolean) {
+  private reconcile(key: string, verifiedUse: boolean) {
     const cell = this.data.cells[key];
     const pending = cell?.pending;
     if (!pending || this.writing.has(key) || this.predicted.has(key)) return;
@@ -255,9 +335,10 @@ export class TerrainJournal {
       actual.name === pending.expected || (isAirBlock(pending.expected) && isAirBlock(actual.name));
     const event = this.events.get(key);
     const verified =
-      continuous &&
+      verifiedUse &&
       event &&
-      !event.multiple &&
+      event.sequence !== "ambiguous" &&
+      matches(actual, event.state) &&
       event.before === pending.before.name &&
       event.after === actual.name &&
       expected;
@@ -268,13 +349,20 @@ export class TerrainJournal {
       grant.used++;
     }
     const ref = this.store.blockRef(pos);
-    if (verified && grant?.purpose === "temporary_passage" && ref && isAirBlock(pending.before.name))
-      this.owned.set(key, { ref, allowance: grant.reference, state: actual });
+    const owner =
+      grant?.purpose === "temporary_passage"
+        ? grant.reference
+        : cell.purpose === "scaffold" || cell.purpose === "cushion"
+          ? cell.purpose
+          : undefined;
+    if (verified && owner && ref && isAirBlock(pending.before.name) && !isAirBlock(actual.name))
+      this.owned.set(key, { ref, owner, state: actual });
     cell.observed = actual;
     delete cell.pending;
     this.events.delete(key);
     this.unresolved.delete(key);
     this.changed();
+    return verified;
   }
 
   /** A review ends uncertainty. It cannot create ownership or return an unverified credit. */
@@ -311,7 +399,7 @@ export class TerrainJournal {
             ? "restored"
             : cell.observed && !matches(live, cell.observed)
               ? "changed_elsewhere"
-              : cell.purpose === "passage" && isAirBlock(cell.original.name)
+              : temporaryPurposes.has(cell.purpose) && isAirBlock(cell.original.name)
                 ? "temporary"
                 : !isAirBlock(live.name)
                   ? "substitute"
@@ -336,7 +424,7 @@ export class TerrainJournal {
       changes.push({
         cell: key,
         status,
-        ownership: this.owned.has(key) ? "verified" : "unverified",
+        ownership: this.permit(position(key), live) ? "verified" : "unverified",
         before: cell.original,
         live,
         attempt: cell.attempt,

@@ -131,6 +131,26 @@ export function findReachableBlocks(
   return reachable;
 }
 
+/** Submit against the selected face without scheduling another turn when
+ * the caller has already aimed. The caller owns the terrain reservation. */
+export function placeOnFace(
+  bot: Bot,
+  support: NonNullable<ReturnType<Bot["blockAt"]>>,
+  face: Vec3,
+  options: { aimed: boolean; half?: "top" | "bottom" },
+) {
+  if (!options.aimed && !options.half) return bot.placeBlock(support, face);
+  const oriented = bot as Bot & {
+    _placeBlockWithOptions: (
+      ...args: [...Parameters<Bot["placeBlock"]>, { half?: string; forceLook?: "ignore" }]
+    ) => Promise<void>;
+  };
+  return oriented._placeBlockWithOptions(support, face, {
+    half: options.half,
+    forceLook: options.aimed ? "ignore" : undefined,
+  });
+}
+
 const isThinOrInteractableSupport = (name: string): boolean =>
   classifyInteractableBlock(name) !== null ||
   isSignBlock(name) ||
@@ -524,6 +544,7 @@ export async function placeBlockAtPositionDetailed(
       bot,
       {
         pos: floored,
+        support: referenceBlock.position,
         item: itemName,
         expected: targetBlockName,
         cancelled: isCancelled,
@@ -532,19 +553,10 @@ export async function placeBlockAtPositionDetailed(
       },
       async () => {
         try {
-          if (!underfoot && !lookAngles && !clickHalf) {
-            await bot.placeBlock(referenceBlock, placementFace);
-          } else {
-            const oriented = bot as Bot & {
-              _placeBlockWithOptions: (
-                ...args: [...Parameters<Bot["placeBlock"]>, { half?: string; forceLook?: string }]
-              ) => Promise<void>;
-            };
-            await oriented._placeBlockWithOptions(referenceBlock, placementFace, {
-              half: clickHalf,
-              forceLook: underfoot || Boolean(lookAngles) ? "ignore" : undefined,
-            });
-          }
+          await placeOnFace(bot, referenceBlock, placementFace, {
+            aimed: underfoot || Boolean(lookAngles),
+            half: clickHalf,
+          });
           markProgress?.();
         } catch {
           await delay(140);

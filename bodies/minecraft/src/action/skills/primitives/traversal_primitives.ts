@@ -15,7 +15,7 @@ import { Vec3 } from "vec3";
 import { canHarvestBlockDynamic, isAirBlock } from "../../../knowledge/blocks.js";
 import { stepObstacle } from "../../../observation/read/clearance.js";
 import { readPassage, isSafeTemporaryPlacementCell } from "../../../observation/read/passage.js";
-import { aimImmediate } from "../../kinematics.js";
+import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { mayReclaim, passageMaterial, mayConstructPassage, withTerrainRole } from "../../terrain.js";
 import { readInventory } from "../../../observation/read/inventory.js";
 import { placeBlockAtPosition } from "./blocks.js";
@@ -23,6 +23,19 @@ import { equipBestToolForBlock } from "./loadout.js";
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
+
+/** A block acknowledgement can lead or lag the physics tick. Never act on
+ * another level until both the support and the avatar have reached it. */
+export async function waitForFooting(bot: Bot, cell: Vec3, cancelled: () => boolean) {
+  const deadline = Date.now() + 650;
+  while (!cancelled() && bot.entity && Date.now() < deadline) {
+    if (bot.entity.onGround && bot.entity.position.floored().equals(cell)) {
+      return !stepObstacle(bot, bot.entity.position, bot.entity.position);
+    }
+    await waitOnePhysicsTick(bot);
+  }
+  return false;
+}
 
 export interface PillarUpOptions {
   material: string;
@@ -70,6 +83,7 @@ export async function pillarUp(
     placedCells.push(placedPos);
     options.onBlockPlaced?.(placedPos);
     placed++;
+    if (!(await waitForFooting(bot, placedPos.offset(0, 1, 0), options.isCancelled))) break;
   }
   return {
     placed,

@@ -25,9 +25,10 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - A descent cut through four intact treads beside a usable staircase. An unrelated lava pocket masked failures anywhere in the search. One search blocked input processing for 253 ms. A missed dig receipt could lead to another attempt or a step into client-predicted air.
 - A later trial returned an all-sky JPEG. With the same position, heading and 25 nearby columns, a second exposure showed both wall markings. Recycling the drawing buffer between rendering and page capture reproduced the symptom above and below ground. A subsequent first exposure included floating signs with no wall. A mesh worker had answered an empty neighbour request before receiving its column. The client let that older reply clear newer work for the same section.
 - With the wall restored, two containers were still invisible at every zoom. Their registry entries specified a particle material but delegated the shape to a game-client renderer. A mesh receipt alone could not prove that these surfaces occluded the wall.
-
 - On a raised platform a retreat increased final separation but passed directly through an attacker. Other routes ended on an intermediate landing or aimed for an isolated ledge. Pursuit could step off before checking the drop. A stationary traveller also refreshed progress eight times on callbacks alone.
 - A nearby idle creeper repeatedly interrupted combat. During an actual ignition a short shield brace ended before the explosion.
+
+- On controlled falls the avatar used a bucket while the floor was still out of reach. A later click could pour again or collect a different source. An isolated overhang and a three-level column also revealed errors on both sides of cleanup. A coordinate could authorize dismantling a replacement, while an echo of the clicked support could strand genuine scaffolding. On short connections cleanup skipped a level before the avatar landed.
 
 ## Root cause
 
@@ -39,13 +40,15 @@ The tunnel heuristic valued early height changes above using the existing steps.
 
 The route planner ranked endpoints without accounting for the first stride or the cost of stopping en route. An independent descent routine could force forward movement and suppress the fall reflex. A rounded path goal could discharge before the real arrival condition. Combat inferred ignition from proximity and timed protection from the start of the fuse. At mixed-direction voxel corners the sight ray could also cross its endpoint and mistake a wall behind the target for cover.
 
+Block, slot and motion updates arrive independently. Paper can acknowledge the clicked face, the new block and that block again before updating the hand. An unsolicited update after settlement can look identical. The old cleanup path relied on a saved coordinate, and the fall reflex mistook time since takeoff for reach and successful placement.
+
 ## Guardrails
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
 - [Companion tests](../../bodies/minecraft/tests/companion_safety.test.ts) exercise new and existing threats, a falling target, current authority and actual damage receipts. Narrowed permissions are visible. An escort can report a shared stop while still following. A recent hit can inform another decision without granting new attack authority.
 - [Movement tests](../../bodies/minecraft/tests/accompany.test.ts) and [interruption tests](../../bodies/minecraft/tests/action_interruption.test.ts) cover lost contact, changes of plan and late input.
 - [Excavation tests](../../bodies/minecraft/tests/subterranean_mining_engine.test.ts) reverse the stairs, vary ceiling height and loaded data, interrupt searches and aim, and count both writes and movement after a missing receipt.
-- [Terrain tests](../../bodies/minecraft/tests/terrain_authority.test.ts) and [transfer tests](../../bodies/minecraft/tests/transfer_progress.test.ts) check authorization, conflicting edits and partial outcomes.
+- [Terrain tests](../../bodies/minecraft/tests/terrain_authority.test.ts) and [transfer tests](../../bodies/minecraft/tests/transfer_progress.test.ts) check authorization, conflicting edits and partial outcomes. Pair a support echo with the actual placement and confirmed hand change, then invalidate on a further update. Simulate a late or missing landing between levels. [Construction tests](../../bodies/minecraft/tests/fast_craft_chest_and_builder.test.ts) cover a complete overhang including removal. [Survival tests](../../bodies/minecraft/tests/survival_recovery.test.ts) require observed fire relief.
 - [Transit](../../bodies/minecraft/tests/transit.test.ts), [camera](../../bodies/minecraft/tests/capture_queue.test.ts) and [dialogue](../../bodies/minecraft/tests/dialogue_delivery.test.ts) tests keep stale signals from advancing current work.
 - [Window replay](../../bodies/minecraft/tests/inventory_window_arbiter.test.ts) verifies predictions and corrections in both grids. [Recovery](../../bodies/minecraft/tests/survival_recovery.test.ts) and [project tests](../../bodies/minecraft/tests/project.test.ts) cover unrelated storage, explicit targets and separate deaths.
 - [Resource selection](../../bodies/minecraft/tests/harvest_targets.test.ts) binds both position and source. [Recovery](../../bodies/minecraft/tests/drop_recovery.test.ts) and [receipt tests](../../bodies/minecraft/tests/physical_effects.test.ts) check partial stacks, missing packets, competing collectors and replacement entities.

@@ -8,6 +8,9 @@ import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import type { ActivityParams } from "../src/shared/activity.js";
 import { ActionAttempt } from "../src/action/evidence.js";
+import { executeScaffoldClear, scaffoldCoordKey } from "../src/action/skills/building/scaffolding.js";
+import { UnreachableBlocks } from "../src/action/reachability.js";
+import { executeFallCushion } from "../src/action/skills/combat/cushion.js";
 import { guardedDig } from "../src/action/removal.js";
 import { mayReclaim, withTerrainAction, withTerrainRole, writeTerrain } from "../src/action/terrain.js";
 import { createFakeBot } from "./fixtures/world.js";
@@ -27,7 +30,7 @@ function fixture() {
   dirs.push(dir);
   const bot = createFakeBot({
     invItems: [
-      { name: "dirt", count: 8 },
+      { name: "dirt", count: 8, slot: 9 },
       { name: "torch", count: 3 },
     ],
   });
@@ -49,12 +52,25 @@ function fixture() {
   const change = (pos: Vec3, name: string, properties = {}) => {
     const before = bot.blockAt(pos)!.name;
     bot.__setBlock(pos.x, pos.y, pos.z, name, 15, 0, properties);
-    store.markBlockReplacement(pos, ++revision);
     work.terrain!.observe(pos, before, name);
+    store.markBlockReplacement(pos, ++revision);
+  };
+  const debit = () => {
+    const item = bot.heldItem!;
+    item.count--;
+    store.inventory.confirmPlayerSlot(item.slot, {
+      name: item.name,
+      count: item.count,
+      is_custom: false,
+    });
+  };
+  const placeDirt = (pos: Vec3) => {
+    change(pos, "dirt");
+    debit();
   };
   const run = <T,>(execute: () => T) =>
     withTerrainAction(bot, { autonomous: true, cancelled: never }, execute);
-  const place = (pos: Vec3, submit = () => change(pos, "dirt"), beforeWrite?: () => void) =>
+  const place = (pos: Vec3, submit = () => placeDirt(pos), beforeWrite?: () => void) =>
     run(() =>
       withTerrainRole("passage", () =>
         writeTerrain(
@@ -77,6 +93,8 @@ function fixture() {
     store,
     run,
     place,
+    debit,
+    placeDirt,
     change,
     assign,
     report,
@@ -175,6 +193,180 @@ describe("terrain and recovery authority", () => {
     await f.place(c);
     expect(f.report().grants[0]).toMatchObject({ used: 3, reserved: 0 });
   });
+
+  it.each([
+    "one echo",
+    "no debit",
+    "other slot",
+    "different state",
+    "extra change",
+    "revoked",
+    "after settlement",
+  ])("requires one placement and a matching server debit for automatic cleanup (%s)", async (state) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.assign({ temporary_passage: grant });
+    const result = f.place(a, () => {
+      f.change(a, "dirt", { variant: 1 });
+      setTimeout(() => {
+        f.change(a, "dirt", { variant: state === "different state" ? 2 : 1 });
+        if (state === "extra change") f.change(a, "dirt", { variant: 1 });
+        if (state === "revoked") f.work.terrain!.revoke();
+        if (state === "other slot")
+          f.store.inventory.confirmPlayerSlot(10, { name: "dirt", count: 7, is_custom: false });
+        else if (state !== "no debit") f.debit();
+      }, 40);
+    });
+    await vi.advanceTimersByTimeAsync(350);
+    await result;
+    if (state === "after settlement") {
+      expect(f.owned(a)).toBe(true);
+      f.change(a, "dirt", { variant: 1 });
+    }
+    expect(f.owned(a)).toBe(state === "one echo");
+    expect(f.report().grants[0]).toMatchObject({ used: 1, reserved: 0 });
+  });
+
+  it.each([
+    "clicked face",
+    "other face",
+    "placed then echoed",
+    "extra echo",
+    "missing debit",
+    "replaced",
+    "rejected",
+  ])("keeps prior authority only across a verified placement on that support (%s)", async (state) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.assign({ temporary_passage: grant });
+    await f.place(a);
+    const write = f.run(() =>
+      withTerrainRole("passage", () =>
+        writeTerrain(
+          f.bot,
+          {
+            pos: b,
+            support: state === "other face" ? c : a,
+            item: "dirt",
+            expected: "dirt",
+            cancelled: never,
+          },
+          async () => {
+            if (state === "placed then echoed") f.change(b, "dirt");
+            if (state === "replaced") f.change(a, "air");
+            f.change(a, "dirt");
+            expect(f.owned(a)).toBe(false);
+            if (state === "extra echo") f.change(a, "dirt");
+            if (state !== "placed then echoed" && state !== "rejected") f.change(b, "dirt");
+            if (state !== "missing debit") f.debit();
+          },
+        ),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(450);
+    await write;
+    expect(f.owned(a)).toBe(state === "clicked face");
+    expect(f.owned(b)).toBe(state !== "missing debit" && state !== "rejected");
+    expect(f.report().grants[0]).toMatchObject({ used: state === "rejected" ? 1 : 2 });
+  });
+
+  it.each(["old coordinate", "same material", "reconnected", "shared", "floor removed", "owned"])(
+    "requires a live scaffold receipt and safe footing at removal (%s)",
+    async (state) => {
+      const f = fixture();
+      const scaffoldCells = new Set([scaffoldCoordKey(a)]);
+      const build = <T,>(op: () => T) =>
+        withTerrainAction(f.bot, { role: "blueprint", cancelled: never }, op);
+      if (state === "old coordinate") f.change(a, "dirt");
+      else
+        await build(() =>
+          withTerrainRole("scaffold", () =>
+            writeTerrain(f.bot, { pos: a, item: "dirt", expected: "dirt", cancelled: never }, async () =>
+              f.placeDirt(a),
+            ),
+          ),
+        );
+      if (state === "same material") f.change(a, "dirt");
+      if (state === "reconnected") f.reload();
+      f.bot.entity.position = a.offset(0.5, 1, 0.5);
+      f.bot.entity.onGround = true;
+      f.bot.entities[1] = f.bot.entity;
+      const dig = vi.fn(async () => {
+        f.change(a, "air");
+        f.bot.entity.position = a.offset(0.5, 0, 0.5);
+      });
+      Object.assign(f.bot, {
+        dig,
+        tool: {
+          equipForBlock: async () => {
+            if (state === "floor removed") f.change(a.offset(0, -1, 0), "air");
+            if (state === "shared") f.bot.entities[2] = { ...f.bot.entity, id: 2 };
+          },
+        },
+      });
+      const result = await build(() =>
+        executeScaffoldClear(f.bot, {
+          scaffoldCells,
+          unreachable: new UnreachableBlocks(),
+          isCancelled: never,
+        }),
+      );
+      const owned = state === "owned";
+      expect(dig).toHaveBeenCalledTimes(owned ? 1 : 0);
+      expect(result.ok).toBe(owned);
+      expect(scaffoldCells.size).toBe(owned ? 0 : 1);
+    },
+  );
+
+  it.each(["settled", "airborne", "blocked"])(
+    "never skips a level during a scaffold descent (%s)",
+    async (state) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      const build = <T,>(run: () => T) =>
+        withTerrainAction(f.bot, { role: "blueprint", cancelled: never }, run);
+      const cells = [a, a.offset(0, 1, 0), a.offset(0, 2, 0)];
+      for (const pos of cells)
+        await build(() =>
+          withTerrainRole("scaffold", () =>
+            writeTerrain(f.bot, { pos, item: "dirt", expected: "dirt", cancelled: never }, async () =>
+              f.placeDirt(pos),
+            ),
+          ),
+        );
+      const top = cells[2]!;
+      if (state === "blocked") f.change(top, "dirt");
+      const self = f.bot.entity;
+      self.position = top.offset(0.5, 1, 0.5);
+      self.onGround = true;
+      const order: number[] = [];
+      f.bot.dig = async (block) => {
+        const pos = block.position;
+        order.push(pos.y);
+        f.change(pos, "air");
+        self.onGround = false;
+        if (state === "settled")
+          setTimeout(() => {
+            self.position = pos.offset(0.5, 0, 0.5);
+            self.onGround = true;
+          }, 160);
+      };
+      const scaffoldCells = new Set(cells.map(scaffoldCoordKey));
+      const work = build(() =>
+        executeScaffoldClear(f.bot, {
+          scaffoldCells,
+          unreachable: new UnreachableBlocks(),
+          isCancelled: never,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(120);
+      expect(order).toEqual(state === "blocked" ? [] : [top.y]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await work;
+      expect(order).toEqual(state === "settled" ? [66, 65, 64] : state === "blocked" ? [] : [66]);
+      expect(scaffoldCells.size).toBe(3 - order.length);
+    },
+  );
 
   it("does not refund cleanup or remove occupied and replaced supports", async () => {
     const f = fixture();
@@ -291,6 +483,63 @@ describe("terrain and recovery authority", () => {
     f.change(torch, "torch");
     expect(f.report().total).toBe(0);
   });
+});
+
+describe("emergency landing", () => {
+  it.each(["settled", "stopped", "miss", "interrupted", "replaced", "shared", "recovered"])(
+    "waits for eye reach and never collects an unverified source (%s)",
+    async (state) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      const { bot } = f;
+      const hand = bot.heldItem!;
+      const hold = (name: string) => {
+        Object.assign(hand, { name, count: 1 });
+        f.store.inventory.confirmPlayerSlot(hand.slot, { name, count: 1, is_custom: false });
+      };
+      hold("water_bucket");
+      bot.entity.position = a.offset(0.5, 4, 0.5);
+      bot.entity.velocity = new Vec3(0, -0.8, 0);
+      bot.entity.onGround = false;
+      let cancelled = false;
+      const stopped = () => cancelled;
+      const use = vi.fn(() => {
+        if (state === "miss") return;
+        if (hand.name === "bucket") {
+          f.change(a, "air");
+          hold("water_bucket");
+          return;
+        }
+        f.change(a, "water");
+        hold("bucket");
+        setTimeout(() => {
+          if (state === "interrupted") cancelled = true;
+          if (state === "replaced") f.change(a, "water");
+          bot.entity.position = a.offset(0.5, 0, 0.5);
+          bot.entity.onGround = true;
+          if (state === "shared") bot.entities[9] = { ...bot.entity, id: 9 };
+        }, 100);
+      });
+      bot.activateItem = use;
+      const result = withTerrainAction(bot, { role: "cushion", cancelled: stopped }, () =>
+        executeFallCushion(bot, "water_bucket", stopped),
+      );
+      await vi.advanceTimersByTimeAsync(60);
+      expect(use).not.toHaveBeenCalled();
+      if (state === "stopped") cancelled = true;
+      if (state === "settled") bot.entity.onGround = true;
+      bot.entity.position = a.offset(0.5, 2, 0.5);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await result;
+      const before = state === "settled" || state === "stopped";
+      expect(use).toHaveBeenCalledTimes(before ? 0 : state === "recovered" ? 2 : 1);
+      expect(bot.blockAt(a)?.name).toBe(
+        before || state === "recovered" || state === "miss" ? "air" : "water",
+      );
+      if (state === "miss") expect(f.report().counts).toEqual({ unknown: 1 });
+      if (state === "recovered") expect(f.report().counts).toEqual({ restored: 1 });
+    },
+  );
 });
 
 describe("write-ahead evidence", () => {

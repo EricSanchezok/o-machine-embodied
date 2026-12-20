@@ -1,10 +1,8 @@
 import type { Bot } from "mineflayer";
+import { executeFallCushion } from "../../action/skills/combat/cushion.js";
+import { withTerrainAction } from "../../action/terrain.js";
 import type { BodyArbiter } from "../../action/arbiter.js";
-import {
-  executeMlgFallSave,
-  startAscent,
-  startImminentShieldBrace,
-} from "../../action/skills/combat/survival.js";
+import { startAscent, startImminentShieldBrace } from "../../action/skills/combat/survival.js";
 import { SHIELD_BRACE_LIMIT_MS } from "../../knowledge/combat.js";
 import { readBodyVolume, readBreathing } from "../../observation/read/self.js";
 import type { ObservationStore } from "../../observation/record/store.js";
@@ -132,7 +130,7 @@ export class BreathingReflex {
  * Bounded System-0 Local Protection Coordinator (Decision 1A):
  * Strictly restricts local preemption to 3 pure-physics millisecond life-preservation reflexes
  * that a 300ms-RTT remote controller physically cannot beat:
- * 1. `FallCushionReflex`: Lethal high fall (>5m, <360ms to impact) -> 1-tick MLG water/block + instant scoop.
+ * 1. `FallCushionReflex`: A high fall with a reachable landing face and an available cushion.
  * 2. `ImminentImpactBraceReflex`: Predicted impact in range, with a bounded offhand shield hold.
  * 3. `BreathingReflex`: Imminent drowning with clear vertical ascent.
  *
@@ -150,7 +148,6 @@ export class LocalProtectionCoordinator {
   constructor(
     private readonly arbiter: BodyArbiter,
     private readonly store: ObservationStore,
-    private readonly onTemporaryBlockPlaced?: (pos: import("vec3").Vec3) => void,
   ) {
     this.breathing = new BreathingReflex(arbiter, store);
   }
@@ -191,7 +188,7 @@ export class LocalProtectionCoordinator {
     // 1. Lethal High-Fall MLG Cushion Reflex (highest urgency).
     if (!this.fallSaveInFlight && !arbiter.isReflexActive() && now >= this.fallCushionCooldownUntilMs) {
       const fallInput = projectFallCushionInput(bot, this.fallPeakY);
-      if (fallInput.triggered && fallInput.landingGroundPos) {
+      if (fallInput.triggered) {
         let cancelled = false;
         const release = arbiter.startReflex(bot, "mlg_fall_cushion", () => () => {
           cancelled = true;
@@ -199,16 +196,14 @@ export class LocalProtectionCoordinator {
         if (release) {
           this.fallSaveInFlight = true;
           this.fallCushionCooldownUntilMs = now + FALL_CUSHION_COOLDOWN_MS;
-          const landingGroundPos = fallInput.landingGroundPos;
-          void executeMlgFallSave(bot, {
-            landingGroundPos,
-            isCancelled: () => cancelled,
-            onTemporaryBlockPlaced: this.onTemporaryBlockPlaced,
-          })
-            .catch(() => {})
-            .finally(() => {
+          const stopped = () => cancelled || !arbiter.control.allowsLocalProtection;
+          void withTerrainAction(bot, { role: "cushion", cancelled: stopped }, () =>
+            executeFallCushion(bot, fallInput.itemName, stopped),
+          )
+            .catch(() => false)
+            .then((observed) => {
               this.fallSaveInFlight = false;
-              if (!cancelled) release("landed");
+              if (!cancelled) release(observed ? "cushion_observed" : "unconfirmed");
             });
           return;
         }

@@ -11,7 +11,6 @@ import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 
 import {
-  getFallCushionPriority,
   scoreArmorPiece,
   scoreMeleeWeapon,
   scoreRangedWeapon,
@@ -687,26 +686,4 @@ export async function equipBestRangedWeapon(
     await bot.equip(best.item, "hand").catch(() => {});
   }
   return bot.heldItem?.name === best.name ? { name: best.name } : null;
-}
-
-/** Equips the highest-priority dimension-safe fall-cushion item (water_bucket / hay / slime / powder_snow). */
-export async function equipFallCushionItem(
-  bot: Bot,
-  dimension: string | null | undefined,
-): Promise<string | null> {
-  const priorities = getFallCushionPriority(dimension);
-  const items = readCarriedItems(bot);
-  for (const name of priorities) {
-    if (bot.heldItem?.name === name) return name;
-    const found = items.find((item) => item.name === name);
-    if (found) {
-      try {
-        await bot.equip(found, "hand");
-        return name;
-      } catch {
-        // Try next cushion candidate.
-      }
-    }
-  }
-  return null;
 }

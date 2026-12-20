@@ -7,7 +7,11 @@ import {
   predictProjectileImpact,
 } from "../knowledge/combat.js";
 import { SHIELD_BLOCKABLE_PROJECTILE_NAMES } from "../knowledge/entities.js";
-import type { readBodyVolume, readBreathing } from "../observation/read/self.js";
+import {
+  readCushionSupport,
+  type readBodyVolume,
+  type readBreathing,
+} from "../observation/read/self.js";
 import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
 import { findExposedFuse } from "../observation/read/threats.js";
 import type { ObservationStore } from "../observation/record/store.js";
@@ -100,19 +104,9 @@ export function projectReflexInput(
   };
 }
 
-export interface FallCushionReflexInput {
-  triggered: boolean;
-  itemName?: string;
-  landingGroundPos?: Vec3;
-  impactEtaMs?: number;
-  isWater?: boolean;
-}
+type FallCushionReflexInput = { triggered: false } | { triggered: true; itemName: string };
 
-/**
- * Pure geometric evidence check for lethal/heavy high-fall MLG cushioning (Decision 1A).
- * Triggers ONLY when airborne downward velocity guarantees >4.5-block fall damage and a solid
- * impact surface lies within <=360ms directly beneath the bot.
- */
+/** Prepare on approach. Use the live surface and eye reach again at contact. */
 export function projectFallCushionInput(bot: Bot, fallPeakY: number | null): FallCushionReflexInput {
   const entity = bot.entity;
   const physics = getEntityPhysicsFlags(entity);
@@ -136,24 +130,8 @@ export function projectFallCushionInput(bot: Bot, fallPeakY: number | null): Fal
     return { triggered: false };
   }
 
-  // Locate first solid landing surface 1..10 blocks below feet so WAN RTT has time to equip & aim.
   const pos = entity.position;
-  const fx = Math.floor(pos.x);
-  const fz = Math.floor(pos.z);
-  const startY = Math.floor(pos.y);
-  let groundPos: Vec3 | null = null;
-  for (let dy = 0; dy <= 10; dy++) {
-    const checkPos = new Vec3(fx, startY - dy, fz);
-    const blk = bot.blockAt(checkPos);
-    if (!blk) return { triggered: false }; // Unloaded column: refuse blind placement.
-    if (blk.name === "water" || blk.name === "cobweb" || blk.name === "powder_snow" || blk.name === "slime_block") {
-      return { triggered: false }; // Already landing on safe cushion/water.
-    }
-    if (blk.boundingBox === "block") {
-      groundPos = checkPos;
-      break;
-    }
-  }
+  const groundPos = readCushionSupport(bot)?.position;
   if (!groundPos) return { triggered: false };
 
   const distToImpact = pos.y - (groundPos.y + 1);
@@ -170,17 +148,8 @@ export function projectFallCushionInput(bot: Bot, fallPeakY: number | null): Fal
   const carried = bot.inventory?.items?.() ?? [];
   const offhand = bot.inventory?.slots?.[45];
   for (const candidate of priorities) {
-    if (
-      offhand?.name === candidate ||
-      carried.some((item) => item.name === candidate)
-    ) {
-      return {
-        triggered: true,
-        itemName: candidate,
-        landingGroundPos: groundPos,
-        impactEtaMs,
-        isWater: candidate === "water_bucket",
-      };
+    if (offhand?.name === candidate || carried.some((item) => item.name === candidate)) {
+      return { triggered: true, itemName: candidate };
     }
   }
   return { triggered: false };

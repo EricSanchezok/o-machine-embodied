@@ -865,16 +865,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       notify: (detail) => this.reporter.reportStall(detail),
       scope: () => removalScope(this.assignment, this.task.revision, this.observationStore),
     });
-    const reflex = new LocalProtectionCoordinator(
-      this.arbiter,
-      this.observationStore,
-      (tempPos) => {
-        if (this.blueprints.getActive()) {
-          this.blueprints.recordScaffoldCell(tempPos);
-          this.project.saveDesign(this.blueprints);
-        }
-      },
-    );
+    const reflex = new LocalProtectionCoordinator(this.arbiter, this.observationStore);
     let queued = false;
     const schedule = () => {
       if (queued) return;

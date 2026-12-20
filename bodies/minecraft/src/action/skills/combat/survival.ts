@@ -1,6 +1,6 @@
 /**
  * Tier-1 Substrate A Skill (`action/skills/survival.ts`) — Critical self-preservation,
- * S0/S1 physical rescue primitives (`startAscent`, `escapeLava`, `executeMlgFallSave`,
+ * S0/S1 physical rescue primitives (`startAscent`, `escapeLava`,
  * `executeShieldBrace`), fire/hazard extinguishing, always-edible consumables, tactical
  * reposition/retreat and companion healing aid.
  *
@@ -11,7 +11,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
 import { findBestSafeFood } from "../../../knowledge/items.js";
 import { beneficialSplash, extractItemRichInfo } from "../../../observation/decode/items.js";
 import { hasLineOfSightBetween } from "../../../observation/read/tactical_terrain.js";
@@ -19,10 +19,12 @@ import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
-import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
+import { aimAnglesImmediate, aimImmediate } from "../../kinematics.js";
 import { giveItemToPlayer } from "../logistics/inventory_ops.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
-import { equipFallCushionItem } from "../primitives/loadout.js";
+import { applyBucket } from "./cushion.js";
+import { withTerrainRole } from "../../terrain.js";
+import { readSelfCombatVitals } from "../../../observation/read/self.js";
 import { navigateToGoal } from "../primitives/navigation.js";
 import { findUnblockableHazardPoints } from "./combat.js";
 import { repositionTactically } from "./tactical_reposition.js";
@@ -63,144 +65,25 @@ export function startImminentShieldBrace(
   };
 }
 
-/**
- * High-precision MLG fall-cushion rescue (Decision 1A): aims straight down in 1 tick, deploys
- * `water_bucket` (Overworld) or `powder_snow_bucket`/`slime_block`/`hay_block` (Nether-safe)
- * onto `landingGroundPos`, and scoops placed water back within ~160ms of touchdown so zero
- * water floods builds or crops.
- */
-export async function executeMlgFallSave(
-  bot: Bot,
-  options: {
-    landingGroundPos: Vec3;
-    isCancelled: () => boolean;
-    onTemporaryBlockPlaced?: (pos: Vec3) => void;
-  },
-): Promise<boolean> {
-  if (!bot.entity || options.isCancelled()) return false;
-  // Stage 1 (pre-impact while >4.3m up): equip cushion & pre-aim straight down so WAN RTT is absorbed!
-  const itemName = await equipFallCushionItem(bot, bot.game?.dimension);
-  if (!itemName || options.isCancelled() || !bot.entity) return false;
-
-  const isBucket = itemName === "water_bucket" || itemName === "powder_snow_bucket";
-  await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
-  if (options.isCancelled() || !bot.entity) return false;
-
-  const findLiveGroundBelow = (): Vec3 => {
-    if (!bot.entity) return options.landingGroundPos;
-    const fx = Math.floor(bot.entity.position.x);
-    const fz = Math.floor(bot.entity.position.z);
-    const startY = Math.floor(bot.entity.position.y);
-    for (let dy = 0; dy <= 10; dy++) {
-      const candidate = new Vec3(fx, startY - dy, fz);
-      const blk = bot.blockAt(candidate);
-      if (blk && blk.boundingBox === "block") return candidate;
-    }
-    return options.landingGroundPos;
-  };
-
-  // Wait until inside vanilla 4.4-block placement reach before clicking!
-  const approachDeadline = Date.now() + 750;
-  while (!options.isCancelled() && Date.now() < approachDeadline && bot.entity) {
-    if (bot.entity.onGround || (bot.entity as { isInWater?: boolean }).isInWater) break;
-    const liveGround = findLiveGroundBelow();
-    const dist = bot.entity.position.y - (liveGround.y + 1);
-    if (dist <= 4.35) break;
-    await delay(25);
-  }
-  if (options.isCancelled() || !bot.entity) return false;
-
-  const finalGroundPos = findLiveGroundBelow();
-  const groundBlock = bot.blockAt(finalGroundPos);
-  if (!groundBlock) return false;
-
-  let deployed = false;
-  try {
-    await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
-    if (isBucket) {
-      bot.activateItem();
-      deployed = true;
-      await waitOnePhysicsTick(bot);
-      bot.deactivateItem();
-      // Insurance 2nd click if still airborne with water_bucket (handles WAN packet race).
-      if (
-        !options.isCancelled() &&
-        bot.entity &&
-        !bot.entity.onGround &&
-        bot.heldItem?.name === itemName
-      ) {
-        await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
-        bot.activateItem();
-        await waitOnePhysicsTick(bot);
-        bot.deactivateItem();
-      }
-    } else {
-      await bot.placeBlock(groundBlock, new Vec3(0, 1, 0));
-      deployed = true;
-      options.onTemporaryBlockPlaced?.(finalGroundPos.offset(0, 1, 0));
-    }
-  } catch {
-    // Best-effort MLG click; verify touchdown below.
-  }
-
-  // Wait up to 550ms for touchdown, then immediately scoop water back to leave zero residue!
-  if (isBucket && deployed) {
-    const waitDeadline = Date.now() + 550;
-    while (!options.isCancelled() && Date.now() < waitDeadline && bot.entity) {
-      if (
-        bot.entity.onGround ||
-        (bot.entity as { isInWater?: boolean }).isInWater ||
-        bot.blockAt(bot.entity.position.floored())?.name === "water"
-      ) {
-        break;
-      }
-      await delay(30);
-    }
-    if (!options.isCancelled() && bot.entity) {
-      await delay(90);
-      // Wait up to 300ms for server `set_slot` turning `water_bucket` -> `bucket` over WAN.
-      let emptyBucket = readCarriedItems(bot).find((i) => i.name === "bucket");
-      const bucketDeadline = Date.now() + 300;
-      while (!emptyBucket && !options.isCancelled() && Date.now() < bucketDeadline) {
-        await delay(40);
-        emptyBucket = readCarriedItems(bot).find((i) => i.name === "bucket");
-      }
-      const waterCell =
-        bot.blockAt(bot.entity.position.floored())?.name === "water"
-          ? bot.blockAt(bot.entity.position.floored())
-          : bot.blockAt(finalGroundPos.offset(0, 1, 0));
-      if (emptyBucket && waterCell && (waterCell.name === "water" || waterCell.name === "powder_snow")) {
-        await bot.equip(emptyBucket, "hand").catch(() => {});
-        await aimImmediate(bot, waterCell.position.offset(0.5, 0.25, 0.5));
-        bot.activateItem();
-        await delay(90);
-        bot.deactivateItem();
-      }
-    }
-  }
-  return deployed;
-}
-
-const LAVA_ESCAPE_CARDINALS = [
+const ESCAPE_DIRECTIONS = [
   [1, 0],
   [-1, 0],
   [0, 1],
   [0, -1],
+  [1, 1],
+  [-1, -1],
+  [1, -1],
+  [-1, 1],
 ] as const;
 
 function isPassableLandingCell(bot: Bot, point: Vec3): boolean {
   const block = bot.blockAt(point);
   if (!block) return false;
   if (HAZARD_BLOCK_NAMES.has(block.name)) return false;
-  return (
-    isAirBlock(block.name) ||
-    block.name === "water" ||
-    (REPLACEABLE_BLOCK_NAMES.has(block.name) && block.boundingBox === "empty") ||
-    block.boundingBox === "empty"
-  );
+  return isAirBlock(block.name) || block.name === "water" || block.boundingBox === "empty";
 }
 
-function isSafeLavaEscapeLanding(bot: Bot, feet: Vec3): boolean {
+function isSafeEscapeLanding(bot: Bot, feet: Vec3): boolean {
   const feetBlock = bot.blockAt(feet);
   if (!feetBlock || HAZARD_BLOCK_NAMES.has(feetBlock.name)) return false;
   if (feetBlock.name === "water") {
@@ -222,19 +105,19 @@ function findNearestLavaEscapeTarget(bot: Bot, origin: Vec3, maxRadius = 7): Vec
 
   while (queue.length > 0) {
     const current = queue.shift()!;
-    if (current.dist > 0 && isSafeLavaEscapeLanding(bot, current.pos)) {
+    if (current.dist > 0 && isSafeEscapeLanding(bot, current.pos)) {
       return current.pos;
     }
     if (current.dist >= maxRadius) continue;
 
-    for (const [dx, dz] of LAVA_ESCAPE_CARDINALS) {
+    for (const [dx, dz] of ESCAPE_DIRECTIONS) {
       for (const dy of [0, 1, -1]) {
         const next = current.pos.offset(dx, dy, dz);
         const k = key(next);
         if (visited.has(k)) continue;
         visited.add(k);
 
-        if (isSafeLavaEscapeLanding(bot, next)) {
+        if (isSafeEscapeLanding(bot, next)) {
           return next;
         }
         const nextBlock = bot.blockAt(next);
@@ -275,7 +158,7 @@ export async function escapeLava(bot: Bot, isCancelled: () => boolean): Promise<
   let controlsActive = false;
   try {
     while (!isCancelled() && Date.now() < deadline && bot.entity) {
-      if (!isSafeLavaEscapeLanding(bot, landing)) {
+      if (!isSafeEscapeLanding(bot, landing)) {
         landing = findNearestLavaEscapeTarget(bot, bot.entity.position.floored(), 7);
         if (!landing) return false;
       }
@@ -321,120 +204,88 @@ export async function escapeLava(bot: Bot, isCancelled: () => boolean): Promise<
   }
 }
 
-/**
- * Extinguishes fire or steps off hazardous contact blocks (`fire`, `campfire`, `magma_block`,
- * `cactus`, `sweet_berry_bush`, `powder_snow`). In Overworld, uses nearby water OR quick
- * `water_bucket` douse + immediate scoop-back; strictly skips water bucket in the Nether.
- */
+/** Physical escape, extinguishing and recovering a bucket each need their own evidence. */
 export async function extinguishSelf(
   bot: Bot,
   options: { isCancelled: () => boolean; markProgress?: () => void },
 ): Promise<BlockActionOutcome> {
-  if (!bot.entity || options.isCancelled()) {
-    return { ok: false, summary: "Extinguish cancelled." };
-  }
-  const feet = bot.entity.position.floored();
-  const feetBlk = bot.blockAt(feet);
-  const belowBlk = bot.blockAt(feet.offset(0, -1, 0));
+  const stopped = () => options.isCancelled() || !bot.entity;
+  const cancelled = { ok: false, summary: "Extinguish cancelled." };
+  if (stopped()) return cancelled;
+  const contact = () => {
+    const feet = bot.entity.position.floored();
+    return [feet, feet.offset(0, -1, 0)].some((pos) =>
+      HAZARD_BLOCK_NAMES.has(bot.blockAt(pos)?.name ?? ""),
+    );
+  };
+  const burning = () => readSelfCombatVitals(bot).on_fire;
+  const startedInContact = contact();
+  const startedOnFire = burning();
+  if (!startedInContact && !startedOnFire)
+    return { ok: true, summary: "No active fire or hazardous contact observed." };
 
-  // 1. Step off hazardous contact block first.
-  if (
-    (feetBlk && HAZARD_BLOCK_NAMES.has(feetBlk.name)) ||
-    (belowBlk && HAZARD_BLOCK_NAMES.has(belowBlk.name))
-  ) {
-    for (const [dx, dz] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-      [1, 1],
-      [-1, -1],
-    ] as const) {
-      const safe = feet.offset(dx, 0, dz);
-      const f = bot.blockAt(safe);
-      const h = bot.blockAt(safe.offset(0, 1, 0));
-      const g = bot.blockAt(safe.offset(0, -1, 0));
+  if (startedInContact) {
+    const feet = bot.entity.position.floored();
+    const exits = ESCAPE_DIRECTIONS.map(([dx, dz]) => feet.offset(dx, 0, dz))
+      .filter((pos) => isSafeEscapeLanding(bot, pos))
+      .map((pos) => new goals.GoalBlock(pos.x, pos.y, pos.z));
+    if (exits.length)
+      await navigateToGoal(bot, new goals.GoalCompositeAny(exits), {
+        pace: "urgent",
+        timeoutMs: 2_000,
+        isCancelled: stopped,
+      });
+    if (stopped()) return cancelled;
+  }
+
+  let water: { placed: boolean; recovered: boolean } | undefined;
+  if (burning() && !String(bot.game?.dimension).includes("nether")) {
+    const bucket = readCarriedItems(bot).find((i) => i.name === "water_bucket");
+    if (bucket && bot.entity.onGround) {
+      await bot.equip(bucket, "hand").catch(() => {});
+      if (stopped()) return cancelled;
+      await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
+      if (stopped()) return cancelled;
+      const feet = bot.entity.position.floored();
       if (
-        f?.boundingBox === "empty" &&
-        !HAZARD_BLOCK_NAMES.has(f.name) &&
-        h?.boundingBox === "empty" &&
-        g?.boundingBox === "block" &&
-        !HAZARD_BLOCK_NAMES.has(g.name)
+        burning() &&
+        bot.heldItem?.name === bucket.name &&
+        isAirBlock(bot.blockAt(feet)?.name) &&
+        bot.blockAt(feet.offset(0, -1, 0))?.boundingBox === "block"
       ) {
-        const moved = await navigateToGoal(bot, new goals.GoalBlock(safe.x, safe.y, safe.z), {
+        water = await withTerrainRole("cushion", () => applyBucket(bot, feet, bucket.name, stopped));
+      }
+    }
+    if (stopped()) return cancelled;
+    if (!water && burning()) {
+      const nearby = bot.findBlock({ matching: (b) => b?.name === "water", maxDistance: 8 });
+      if (nearby) {
+        const { x, y, z } = nearby.position;
+        await navigateToGoal(bot, new goals.GoalBlock(x, y, z), {
           pace: "urgent",
-          timeoutMs: 2_000,
-          isCancelled: options.isCancelled,
+          timeoutMs: 3_500,
+          isCancelled: stopped,
         });
-        if (moved) {
-          options.markProgress?.();
-          break;
-        }
       }
     }
   }
-
-  // 2. If still burning, use Overworld water_bucket douse-and-scoop or sprint to nearby water.
-  const isNether = String(bot.game?.dimension ?? "").includes("nether");
-  if (!isNether && !options.isCancelled() && bot.entity) {
-    const waterBucket = readCarriedItems(bot).find((i) => i.name === "water_bucket");
-    if (waterBucket) {
-      const ground = bot.entity.position.floored().offset(0, -1, 0);
-      if (bot.blockAt(ground)?.boundingBox === "block") {
-        await bot.equip(waterBucket, "hand").catch(() => {});
-        await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
-        bot.activateItem();
-        await delay(140);
-        bot.deactivateItem();
-        // Wait up to 300ms for WAN `set_slot` (`water_bucket` -> `bucket`), then scoop water back!
-        let emptyBucket = readCarriedItems(bot).find((i) => i.name === "bucket");
-        const bucketDeadline = Date.now() + 300;
-        while (!emptyBucket && !options.isCancelled() && Date.now() < bucketDeadline) {
-          await delay(40);
-          emptyBucket = readCarriedItems(bot).find((i) => i.name === "bucket");
-        }
-        if (emptyBucket && !options.isCancelled() && bot.entity) {
-          await bot.equip(emptyBucket, "hand").catch(() => {});
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const waterCell =
-              bot.blockAt(bot.entity.position.floored())?.name === "water"
-                ? bot.blockAt(bot.entity.position.floored())
-                : bot.findBlock({ matching: (b) => b?.name === "water", maxDistance: 3 });
-            if (waterCell) {
-              await aimImmediate(bot, waterCell.position.offset(0.5, 0.25, 0.5));
-            } else {
-              await aimAnglesImmediate(bot, bot.entity.yaw, -Math.PI / 2);
-            }
-            bot.activateItem();
-            await delay(100);
-            bot.deactivateItem();
-            await delay(80);
-            if (readCarriedItems(bot).some((i) => i.name === "water_bucket")) break;
-          }
-        }
-        options.markProgress?.();
-        return { ok: true, summary: "Extinguished fire with water bucket and scooped water back." };
-      }
-    }
-
-    const nearbyWater = bot.findBlock({
-      matching: (b) => b?.name === "water",
-      maxDistance: 8,
-    });
-    if (nearbyWater) {
-      const reached = await navigateToGoal(
-        bot,
-        new goals.GoalBlock(nearbyWater.position.x, nearbyWater.position.y, nearbyWater.position.z),
-        { pace: "urgent", timeoutMs: 3_500, isCancelled: options.isCancelled },
-      );
-      if (reached) {
-        options.markProgress?.();
-        return { ok: true, summary: "Extinguished fire in nearby water." };
-      }
-    }
-  }
-
-  return { ok: true, summary: "Stepped away from hazard block." };
+  if (stopped()) return cancelled;
+  const onFire = burning();
+  const exposed = contact();
+  if ((startedOnFire && !onFire) || (startedInContact && !exposed)) options.markProgress?.();
+  const outcome = onFire
+    ? "Still burning."
+    : exposed
+      ? "Still touching a hazard."
+      : "Clear of fire and contact hazards.";
+  const bucket = !water
+    ? ""
+    : water.recovered
+      ? " Recovered the water."
+      : water.placed
+        ? " Water placed. Recovery unconfirmed."
+        : " Water placement unconfirmed.";
+  return { ok: !onFire && !exposed, summary: outcome + bucket };
 }
 
 /** Reposition and retreat differ in objective and time budget, not success criteria. */

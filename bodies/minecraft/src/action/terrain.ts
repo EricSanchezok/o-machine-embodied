@@ -4,6 +4,7 @@ import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { isAirBlock, isLogBlock, isProtectedClearBlock } from "../knowledge/blocks.js";
 import { getBestTemporaryTraversalMaterial, isRawNaturalTerrainBlock } from "../knowledge/mobility.js";
+import { hasFloorAt } from "../observation/read/clearance.js";
 import { matchesResourceSource } from "../knowledge/resources.js";
 import { countInventoryItem } from "../observation/read/inventory.js";
 import type { ActivityParams } from "../shared/activity.js";
@@ -12,7 +13,17 @@ import { formatBlockKey } from "../shared/coords.js";
 import type { TerrainJournal } from "./terrain_journal.js";
 import type { Purpose } from "./terrain_grants.js";
 
-type Role = "emergency" | "blueprint" | "passage" | "cleanup" | "lighting" | "seal" | "access" | "work";
+type Role =
+  | "emergency"
+  | "cushion"
+  | "scaffold"
+  | "blueprint"
+  | "passage"
+  | "cleanup"
+  | "lighting"
+  | "seal"
+  | "access"
+  | "work";
 interface World {
   journal: TerrainJournal;
   current: () => ActivityParams | undefined;
@@ -68,6 +79,8 @@ export function withTerrainAction<T>(
 
 export function withTerrainRole<T>(role: Role, run: () => T): T {
   const action = actions.getStore();
+  if (role === "scaffold" && action && action.role !== "blueprint")
+    throw new Error("Scaffolding requires the active design.");
   return action ? actions.run({ ...action, role }, run) : run();
 }
 
@@ -141,7 +154,31 @@ export function mayReclaim(bot: Bot, pos: Vec3, material: string) {
   const action = current(bot);
   if (!action) return false;
   const grant = permitted(action, "temporary_passage", material, pos, true);
-  return action.world.journal.owns(pos, grant);
+  return !!grant && action.world.journal.owns(pos, grant.reference);
+}
+
+/** The avatar can descend its own tower one block at a time. A neighbour
+ * standing even partly over the same support still prevents removal. */
+export function canStepDownScaffold(bot: Bot, pos: Vec3) {
+  if (!bot.entity?.onGround || !bot.entity.position.floored().offset(0, -1, 0).equals(pos)) return false;
+  const feet = bot.entity.position.clone();
+  feet.y = pos.y;
+  return hasFloorAt(bot, feet);
+}
+
+export function mayRemoveScaffold(bot: Bot, pos: Vec3) {
+  const action = current(bot);
+  if (!action || (action.role !== "blueprint" && action.role !== "scaffold") || !bot.entity?.onGround)
+    return false;
+  const feet = bot.entity.position.floored();
+  const below = feet.x === pos.x && feet.z === pos.z && pos.y < feet.y;
+  if (below && !canStepDownScaffold(bot, pos)) return false;
+  return action.world.journal.owns(pos, "scaffold", below);
+}
+
+export function mayRecoverCushion(bot: Bot, pos: Vec3) {
+  const action = current(bot);
+  return action?.role === "cushion" && action.world.journal.owns(pos, "cushion", true);
 }
 
 function authorize(action: Authority, bot: Bot, pos: Vec3, before: string, item?: string) {
@@ -151,6 +188,14 @@ function authorize(action: Authority, bot: Bot, pos: Vec3, before: string, item?
   if (item && countInventoryItem(bot, item) <= (task?.reserve?.[item] ?? 0))
     throw new Error("No unreserved " + item + " remains.");
   if (role === "blueprint") return;
+  if (role === "scaffold" || role === "cushion") {
+    if (item && isAirBlock(before) && (role === "scaffold" || !action.world.planned(pos))) return;
+    if (!item && (role === "scaffold" ? mayRemoveScaffold(bot, pos) : mayRecoverCushion(bot, pos)))
+      return;
+    throw new Error(
+      "Temporary cell unavailable, occupied or no longer verified. Inspect it before making another change.",
+    );
+  }
   if (action.world.planned(pos)) throw new Error("This cell belongs to the active design.");
   if (
     autonomous &&
@@ -205,6 +250,7 @@ function authorize(action: Authority, bot: Bot, pos: Vec3, before: string, item?
 
 export interface TerrainWrite {
   pos: Vec3;
+  support?: Vec3;
   expected: string;
   item?: string;
   dependents?: Vec3[];
@@ -241,11 +287,13 @@ export async function writeTerrain<T>(
     (action.role !== "work" ||
       Boolean(dependents?.length) ||
       (item ? !isAirBlock(before.name) : !harvesting));
-  const finish = action.world.journal.begin(
+  const { finish, verify } = action.world.journal.begin(
     {
       attempt: action.attempt,
       purpose: action.role === "work" ? (action.operation?.action ?? "work") : action.role,
       pos,
+      item,
+      support: change.support,
       expected,
       allowance,
       dependents,
@@ -261,9 +309,9 @@ export async function writeTerrain<T>(
     if (change.cancelled() || !current(bot)) throw new Error("Cancelled before changing terrain.");
     sent = true;
     const result = await write();
-    await action.world.journal.verifyPrediction(pos, change.cancelled);
+    await verify(change.cancelled);
     return result;
   } finally {
-    finish(sent, !!current(bot));
+    finish(sent, !change.cancelled() && !!current(bot));
   }
 }

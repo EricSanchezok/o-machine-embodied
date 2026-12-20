@@ -1,5 +1,6 @@
 import { canSteer, passengerStatus } from "./passenger.js";
 import type { Bot } from "mineflayer";
+import { isAirBlock } from "../../knowledge/blocks.js";
 import type { Vec3 } from "vec3";
 import {
   getEntityMaxHealth,
@@ -180,6 +181,22 @@ export interface DecodedStatusEffect {
   name: string;
   amplifier: number;
   duration_s: number;
+}
+
+/** First solid face below the live feet. Never infer a landing across
+ * unloaded terrain, an occupied cell or an existing cushion. */
+export function readCushionSupport(bot: Bot) {
+  const feet = bot.entity?.position.floored();
+  if (!feet) return null;
+  for (let down = 0; down <= 10; down++) {
+    const block = bot.blockAt(feet.offset(0, -down, 0));
+    if (!block) return null;
+    if (isAirBlock(block.name)) continue;
+    if (block.boundingBox !== "block" || block.name === "slime_block" || block.name === "powder_snow")
+      return null;
+    return block;
+  }
+  return null;
 }
 
 export interface SelfCombatVitals {

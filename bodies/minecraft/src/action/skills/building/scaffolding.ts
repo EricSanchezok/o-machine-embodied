@@ -8,13 +8,15 @@
  * - Plan safe exterior/interior scaffold columns adjacent to elevated work cells (`y > feetY + 4`).
  * - Pillar-up cleanly using jump-and-place underfoot and register every placed block in the
  *   blueprint's persistent `scaffoldCells` ledger.
- * - Dismantle temporary scaffolds strictly top-down (never dropping > 3 blocks) once elevated work
- *   finishes so finished structures leave zero stray dirt pillars.
+ * - Dismantle verified temporary supports top-down, confirming each landing before moving on.
  *
  * Non-responsibility: Does NOT hold arbiter locks or mutate `WorldRecord`.
  */
 
+import { canStepDownScaffold, mayRemoveScaffold, withTerrainRole } from "../../terrain.js";
+import { analyzeDigSafety } from "../primitives/dig_safety.js";
 import { guardedDig } from "../../removal.js";
+import { stepObstacle } from "../../../observation/read/clearance.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -30,7 +32,7 @@ import { getToolPlugin } from "../../../shared/mineflayer_ext.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import { mineTargetBlock, type BlockActionOutcome } from "../primitives/blocks.js";
 import { navigateToGoal } from "../primitives/navigation.js";
-import { pillarUp, safeDescend } from "../primitives/traversal_primitives.js";
+import { pillarUp, safeDescend, waitForFooting } from "../primitives/traversal_primitives.js";
 
 const { goals } = pathfinderPkg;
 
@@ -80,9 +82,7 @@ export function pickScaffoldMaterial(
 }
 
 /**
- * Pure voxel-physics clearance check: verifies every cell in vertical column `(sx, sz)` from
- * `fromY` through `desiredStandY + 1` (headroom) is loaded replaceable air/grass and does not
- * collide with `solidBlueprintCells` up through `desiredStandY`.
+ * Only air may receive a support. The two cells above must admit the avatar.
  */
 export function isScaffoldColumnClear(
   bot: Bot,
@@ -94,7 +94,9 @@ export function isScaffoldColumnClear(
 ): boolean {
   for (let y = fromY; y <= desiredStandY + 1; y++) {
     const blk = bot.blockAt(new Vec3(sx, y, sz));
-    if (!blk || !REPLACEABLE_BLOCK_NAMES.has(blk.name)) return false;
+    if (!blk) return false;
+    const open = y < desiredStandY ? isAirBlock(blk.name) : REPLACEABLE_BLOCK_NAMES.has(blk.name);
+    if (!open) return false;
     if (y <= desiredStandY && solidBlueprintCells.has(scaffoldCoordKey({ x: sx, y, z: sz }))) {
       return false;
     }
@@ -154,7 +156,7 @@ export function findScaffoldBaseColumn(
 }
 
 /**
- * Climbs via temporary underfoot scaffolding toward `targetWorkPos.y - 2` (up to `maxSteps` blocks
+ * Climbs via temporary underfoot scaffolding toward `targetWorkPos.y - 1` (up to `maxSteps` blocks
  * per invocation) and records every placed temporary block in `scaffoldCells`.
  */
 export async function executeScaffoldClimb(
@@ -202,12 +204,11 @@ export async function executeScaffoldClimb(
   if (
     horizToTarget >= 1.0 &&
     horizToTarget <= 3.8 &&
-    !options.solidBlueprintCells.has(scaffoldCoordKey(currentFeet)) &&
     isScaffoldColumnClear(
       bot,
       currentFeet.x,
       currentFeet.z,
-      currentFeet.y + 1,
+      currentFeet.y,
       desiredStandY,
       options.solidBlueprintCells,
     )
@@ -242,18 +243,20 @@ export async function executeScaffoldClimb(
   if (bot.entity.position.floored().y >= desiredStandY) {
     return { ok: true, summary: "Reached working height on existing terrain.", data: { placed: 0 } };
   }
-  const { placed, finalFeet: nowFeet } = await pillarUp(bot, {
-    material,
-    targetStandY: desiredStandY,
-    maxSteps: options.maxSteps ?? 4,
-    forbiddenCells: options.solidBlueprintCells,
-    isCancelled: options.isCancelled,
-    markProgress: options.markProgress,
-    onBlockPlaced: (placedPos) => {
-      options.scaffoldCells.add(scaffoldCoordKey(placedPos));
-      options.onScaffoldChanged?.();
-    },
-  });
+  const { placed, finalFeet: nowFeet } = await withTerrainRole("scaffold", () =>
+    pillarUp(bot, {
+      material,
+      targetStandY: desiredStandY,
+      maxSteps: options.maxSteps ?? 4,
+      forbiddenCells: options.solidBlueprintCells,
+      isCancelled: options.isCancelled,
+      markProgress: options.markProgress,
+      onBlockPlaced: (placedPos) => {
+        options.scaffoldCells.add(scaffoldCoordKey(placedPos));
+        options.onScaffoldChanged?.();
+      },
+    }),
+  );
 
   if (placed === 0) {
     return {
@@ -320,7 +323,7 @@ export async function executeScaffoldClear(
   let cleared = 0;
 
   for (const entry of ordered) {
-    if (cleared >= maxSteps || options.isCancelled() || !bot.entity) break;
+    if (cleared >= maxSteps || options.isCancelled() || !bot.entity?.onGround) break;
     if ((bot.health ?? 20) < startHealth - 0.5) break;
     const live = bot.blockAt(entry.pos);
     if (!live || options.forbidden?.has(entry.key)) continue;
@@ -330,91 +333,80 @@ export async function executeScaffoldClear(
       continue;
     }
 
-    // A collaborator may have replaced the temporary support while we were away.
     if (!isScaffoldMaterial(live.name)) continue;
-    if (Object.values(bot.players ?? {}).some(p => p.entity && p.entity !== bot.entity &&
-        p.entity.position.floored().offset(0,-1,0).equals(entry.pos))) continue;
-    // If standing directly on top of this top scaffold block, check if stepping safely down 1 block
-    // (or stepping onto adjacent solid ground) is safe first; otherwise dig directly underneath ONLY
-    // when the block below it is solid (`drop == 1`).
-    const feetBelow = bot.entity.position.floored().offset(0, -1, 0);
-    if (feetBelow.equals(entry.pos)) {
-      const belowScaffold = bot.blockAt(entry.pos.offset(0, -1, 0));
-      const safeOneBlockDrop = Boolean(belowScaffold && belowScaffold.boundingBox === "block" && !HAZARD_BLOCK_NAMES.has(belowScaffold.name));
-      if (!safeOneBlockDrop) {
-        // Step onto adjacent walkable ground before clearing.
-        let steppedOff = false;
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-          const adj = entry.pos.offset(dx, 1, dz);
-          const f = bot.blockAt(adj);
-          const h = bot.blockAt(adj.offset(0, 1, 0));
-          const g = bot.blockAt(adj.offset(0, -1, 0));
-          if (f?.boundingBox === "empty" && h?.boundingBox === "empty" && g?.boundingBox === "block" && !HAZARD_BLOCK_NAMES.has(g.name)) {
-            steppedOff = await navigateToGoal(bot, new goals.GoalBlock(adj.x, adj.y, adj.z), {
-              timeoutMs: 2_500,
-              isCancelled: options.isCancelled,
-            });
-            if (steppedOff) break;
-          }
+    const underfoot = () => bot.entity?.position.floored().offset(0, -1, 0).equals(entry.pos);
+    if (underfoot() && !canStepDownScaffold(bot, entry.pos)) {
+      const exits = [];
+      for (const [dx, dz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const next = entry.pos.offset(dx, 1, dz);
+        if (!stepObstacle(bot, bot.entity.position, next.offset(0.5, 0, 0.5))) {
+          exits.push(new goals.GoalBlock(next.x, next.y, next.z));
         }
-        if (!steppedOff) continue;
-      } else {
-        // Safe 1-block controlled descent directly down our own scaffold tower!
-        const toolPlugin = getToolPlugin(bot);
-        await toolPlugin?.equipForBlock(live).catch(() => {});
-        if (options.isCancelled()) break;
-        try {
-          await guardedDig(bot, live, options.isCancelled);
-          options.markProgress?.();
-          const after = bot.blockAt(entry.pos);
-          if (after && isAirBlock(after.name)) {
-            options.scaffoldCells.delete(entry.key);
-            options.onScaffoldChanged?.();
-            cleared++;
-          }
-        } catch {
-          // Fall through to standard clear on next pass.
-        }
-        continue;
       }
+      if (!exits.length) continue;
+      await navigateToGoal(bot, new goals.GoalCompositeAny(exits), {
+        timeoutMs: 2_500,
+        isCancelled: options.isCancelled,
+      });
+      if (!bot.entity?.onGround || underfoot()) continue;
     }
 
-    if (options.isCancelled() || !bot.entity || bot.blockAt(entry.pos)?.name !== live.name) continue;
-    let res = await mineTargetBlock(bot, {
-      target: live.name,
-      pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
-      mode: "clear",
-      unreachable: options.unreachable,
-      markProgress: options.markProgress,
-      isCancelled: options.isCancelled,
-    });
-    if (!res.ok && !options.isCancelled() && bot.entity && bot.entity.position.y > entry.pos.y + 3) {
-      const descended = await safeDescend(bot, {
-        targetY: entry.pos.y,
-        isCancelled: options.isCancelled,
-        markProgress: options.markProgress,
-      });
-      if (
-        descended &&
-        !options.isCancelled() &&
-        bot.entity &&
-        bot.blockAt(entry.pos)?.name === live.name
-      ) {
-        options.unreachable.clear();
-        res = await mineTargetBlock(bot, {
+    const available = () =>
+      !options.isCancelled() &&
+      !!bot.entity &&
+      !options.forbidden?.has(entry.key) &&
+      mayRemoveScaffold(bot, entry.pos);
+    if (!available()) continue;
+
+    let submitted = false;
+    const remove = () =>
+      withTerrainRole("scaffold", () =>
+        mineTargetBlock(bot, {
           target: live.name,
-          pos: { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z },
+          pos: entry.pos,
           mode: "clear",
           unreachable: options.unreachable,
-          markProgress: options.markProgress,
           isCancelled: options.isCancelled,
-        });
+          onSubmitted: () => {
+            submitted = true;
+          },
+        }),
+      );
+    const steppingDown = underfoot();
+    try {
+      if (steppingDown) {
+        await getToolPlugin(bot)
+          ?.equipForBlock(live)
+          .catch(() => {});
+        if (!available() || !analyzeDigSafety(bot, entry.pos).safe) continue;
+        await withTerrainRole("scaffold", () => guardedDig(bot, live, options.isCancelled));
+      } else {
+        const result = await remove();
+        if (!result.ok && !submitted && available() && bot.entity.position.y > entry.pos.y + 3) {
+          const descended = await safeDescend(bot, {
+            targetY: entry.pos.y,
+            isCancelled: options.isCancelled,
+            markProgress: options.markProgress,
+          });
+          if (descended && available()) await remove();
+        }
       }
+    } catch {
+      // An interrupted or superseded placement remains on the inspection list.
+      continue;
     }
-    if (res.ok && isAirBlock(bot.blockAt(entry.pos)?.name ?? "unknown")) {
+    const after = bot.blockAt(entry.pos);
+    if (!options.isCancelled() && after && isAirBlock(after.name)) {
       options.scaffoldCells.delete(entry.key);
       options.onScaffoldChanged?.();
+      options.markProgress?.();
       cleared++;
+      if (steppingDown && !(await waitForFooting(bot, entry.pos, options.isCancelled))) break;
     }
   }
 
@@ -426,6 +418,6 @@ export async function executeScaffoldClear(
       }
     : {
         ok: false,
-        summary: `Could not clear remaining temporary scaffolds (${options.scaffoldCells.size} left).`,
+        summary: `Check access, support and ownership for ${options.scaffoldCells.size} remaining temporary scaffold block(s), starting at (${ordered[0]!.key}).`,
       };
 }

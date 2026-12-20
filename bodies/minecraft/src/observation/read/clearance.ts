@@ -113,7 +113,8 @@ export interface StepLimits {
  * cell, a thin door leaf or headroom at the joint can invalidate both ends. */
 function landingObstacle(bot: Bot, at: Vec3, limits: StepLimits): StepObstacle | null {
   const cell = at.floored();
-  const floor = bot.blockAt(cell.offset(0, -1, 0));
+  const below = cell.offset(0, -1, 0);
+  const floor = bot.blockAt(below);
   const feet = bot.blockAt(cell);
   const head = bot.blockAt(cell.offset(0, 1, 0));
   if (!floor || !feet || !head) return "unknown";
@@ -125,22 +126,37 @@ function landingObstacle(bot: Bot, at: Vec3, limits: StepLimits): StepObstacle |
     return "hazard";
   if (CLIMBABLE_BLOCK_NAMES.has(feet.name) || CLIMBABLE_BLOCK_NAMES.has(floor.name)) return null;
   if (feet.name === "water" || floor.name === "water") return limits.allowWater ? null : "unsupported";
+  return overlapsSupport(bot, at, below, floor, 0.6) || overlapsSupport(bot, at, cell, feet, 0.6)
+    ? null
+    : "unsupported";
+}
+
+function overlapsSupport(bot: Bot, at: Vec3, cell: Vec3, block: Block, tolerance: number) {
   const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
-  for (const block of [floor, feet]) {
-    const base = block === floor ? cell.y - 1 : cell.y;
-    for (const box of collisionBoxes(block)) {
-      const support = base + box[4]!;
-      if (Math.abs(support - at.y) > 0.6 || box[4]! > 1) continue;
-      if (
-        at.x + radius > cell.x + box[0]! &&
-        at.x - radius < cell.x + box[3]! &&
-        at.z + radius > cell.z + box[2]! &&
-        at.z - radius < cell.z + box[5]!
-      )
-        return null;
-    }
+  const { x, y, z } = cell;
+  for (const box of collisionBoxes(block)) {
+    if (Math.abs(y + box[4]! - at.y) > tolerance || box[4]! > 1) continue;
+    if (
+      at.x + radius > x + box[0]! &&
+      at.x - radius < x + box[3]! &&
+      at.z + radius > z + box[2]! &&
+      at.z - radius < z + box[5]!
+    )
+      return true;
   }
-  return "unsupported";
+  return false;
+}
+
+/** Only the floor below the cell will remain after removing the current support. */
+export function hasFloorAt(bot: Bot, feet: Vec3) {
+  const below = feet.floored().offset(0, -1, 0);
+  const floor = bot.blockAt(below);
+  return (
+    !!floor &&
+    floor.boundingBox === "block" &&
+    !HAZARD_BLOCK_NAMES.has(floor.name) &&
+    overlapsSupport(bot, feet, below, floor, 0.01)
+  );
 }
 
 /** The same geometry is checked on expansion, selection and immediately before

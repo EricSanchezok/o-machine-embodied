@@ -530,6 +530,7 @@ describe("Typed disposition filtering, social emote immunity, and deduplicated r
     });
     expect(outcome.ok).toBe(false);
     expect(outcome.summary).toContain("temporary scaffold");
+    expect(outcome.summary).toContain("1,90,0");
     expect(outcome.summary).not.toContain("No reachable blueprint action available");
   });
 });

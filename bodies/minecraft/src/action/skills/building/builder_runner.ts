@@ -15,11 +15,13 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, modify `WorldRecord`, or rank S1 menus.
  */
 
+import { withTerrainRole } from "../../terrain.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import {
+  isAirBlock,
   isContainerBlock,
   isFluidBlock,
   isFurnaceBlock,
@@ -148,7 +150,7 @@ async function placeTemporaryBackingForOverhang(
     if (solidFootprint.has(scaffoldCoordKey(supPos))) continue;
     if (isPlayerBlockingCell(bot, supPos) || overlapsBotHitbox(bot, supPos)) continue;
     const live = bot.blockAt(supPos);
-    if (!live || !REPLACEABLE_BLOCK_NAMES.has(live.name)) continue;
+    if (!live || !isAirBlock(live.name)) continue;
     if (!withinReach(supPos, 0.1)) continue;
     if (!selectPlacementFace(scaffoldMat, {}, isSolidSupportAt(supPos))) continue;
     // Verify the target blueprint cell can actually attach to `supPos` once placed!
@@ -163,14 +165,8 @@ async function placeTemporaryBackingForOverhang(
 
   for (const supPos of candidates) {
     if (isCancelled()) return false;
-    const placed = await placeBlockAtPositionDetailed(
-      bot,
-      supPos,
-      scaffoldMat,
-      isCancelled,
-      undefined,
-      {},
-      markProgress,
+    const placed = await withTerrainRole("scaffold", () =>
+      placeBlockAtPositionDetailed(bot, supPos, scaffoldMat, isCancelled, undefined, {}, markProgress),
     );
     if (placed.ok) {
       blueprints.recordScaffoldCell(supPos);
@@ -623,7 +619,7 @@ export async function executeBlueprintAdvance(
     : "";
   const scaffoldRemainder =
     finalProgress && finalProgress.placed === finalProgress.total && finalProgress.scaffoldCount > 0
-      ? `All ${finalProgress.placed}/${finalProgress.total} blueprint blocks on ${active.name} are placed, but ${finalProgress.scaffoldCount} temporary scaffold(s) could not be reached for cleanup.`
+      ? `All ${finalProgress.placed}/${finalProgress.total} blueprint blocks on ${active.name} are placed, but ${finalProgress.scaffoldCount} temporary scaffold block(s) still need review.`
       : "";
   return {
     ok: false,

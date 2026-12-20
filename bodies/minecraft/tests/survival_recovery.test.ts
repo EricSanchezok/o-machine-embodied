@@ -242,6 +242,22 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(bot.activateItem).not.toHaveBeenCalled();
   });
 
+  it.each(["the_nether", "overworld"])(
+    "reports persistent fire if no safe water is usable in %s",
+    async (dimension) => {
+      const bot = makeMinimalBot({ game: { dimension } });
+      if (dimension === "the_nether")
+        (bot.inventory.slots as any[])[9] = { name: "water_bucket", count: 1, slot: 9 };
+      const flags = bot.registry.entitiesByName.player!.metadataKeys.indexOf("shared_flags");
+      bot.entity.metadata[flags] = 1;
+      const progress = vi.fn();
+      const result = await extinguishSelf(bot, { isCancelled: () => false, markProgress: progress });
+      expect(result.ok).toBe(false);
+      expect(progress).not.toHaveBeenCalled();
+      expect(bot.activateItem).not.toHaveBeenCalled();
+    },
+  );
+
   it("exposes Decision 2A recover_corpse, always-edible golden_apple at 20/20 food, and focused build:advance", () => {
     const origin = new Vec3(0, 64, 0);
     const view = {
