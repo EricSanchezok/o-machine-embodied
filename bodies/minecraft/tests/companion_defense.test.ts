@@ -1,0 +1,217 @@
+import { expect, it, vi } from "vitest";
+import { Vec3 } from "vec3";
+import { BodyArbiter } from "../src/action/arbiter.js";
+import { executeAtomicAction } from "../src/action/space.js";
+import { selectActionTarget } from "../src/action/target.js";
+import { beginItemUse, hasItemUse } from "../src/action/skills/primitives/item_use.js";
+import { captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
+import { evaluateTacticalPositions } from "../src/observation/read/tactical_terrain.js";
+import { FOLLOW_DISTANCE } from "../src/shared/activity.js";
+import { assignment } from "./fixtures/activity.js";
+import { encounter } from "./fixtures/encounter.js";
+
+function escortLane() {
+  const trial = encounter();
+  const { bot } = trial;
+  bot.entity.position = new Vec3(3.5, 64, 1.5);
+  bot.players.Morgan.entity.position = new Vec3(2.5, 64, 0.5);
+  Object.assign(bot.entities[4], {
+    name: "skeleton", height: 1.99, position: new Vec3(11.5, 64, 0.5), equipment: [{ name: "bow" }],
+  });
+  for (let x = 0; x <= 12; x++) for (let z = -3; z <= 4; z++) bot.__setBlock(x, 63, z, "stone");
+  bot.inventory.slots[45] = { name: "shield", count: 1, slot: 45 };
+  return trial;
+}
+
+const peaceful = { activity: "follow", partner: "Morgan", allow_attacks: false };
+
+it("keeps protection available without permission to attack, including under an explicit job", () => {
+  const { menu, sense } = escortLane();
+  const options = menu(peaceful).actions;
+  expect([...options.keys()].filter(id => /^(shoot|melee):/.test(id))).toEqual([]);
+  expect(options.has("follow:Morgan")).toBe(true);
+  expect(options.get("shield:4")?.operation).toMatchObject({
+    kind: "act", params: { action: "shield", entity_id: 4, player: "Morgan" },
+  });
+  expect(assignment(peaceful).state).toMatchObject({ allow_attacks: false });
+  expect(sense(peaceful).hostiles[0]?.playerExposures?.[0]?.rangedLine).toBe(true);
+  const explicit = menu({ ...peaceful, allowed: ["follow", "shield", "melee", "shoot"] }).actions;
+  expect(explicit.has("shield:4")).toBe(true);
+  expect([...explicit.keys()].some(id => /^(shoot|melee):/.test(id))).toBe(false);
+});
+
+it("keeps a strict follow, self-only protection and absent or unsafe lines out of interposition", () => {
+  const { menu, bot } = escortLane();
+  const offered = (params: Record<string, unknown>) => menu(params).actions.has("shield:4");
+  expect(offered({ ...peaceful, allowed: ["follow"] })).toBe(false);
+  expect(offered({ ...peaceful, protection: "self" })).toBe(false);
+  expect(offered(peaceful)).toBe(true);
+  bot.__setBlock(6, 65, 0, "stone");
+  expect(offered(peaceful)).toBe(false);
+  bot.__setBlock(6, 65, 0, "air");
+  bot.__setBlock(3, 63, 0, "lava");
+  bot.__setBlock(4, 63, 0, "lava");
+  bot.__setBlock(5, 63, 0, "lava");
+  bot.__setBlock(6, 63, 0, "lava");
+  expect(offered(peaceful)).toBe(false);
+});
+
+it.each(["unarmed", "absent", "unknown", "magic", "distant"] as const)(
+  "does not offer a shield without a local blockable shot (%s)",
+  reason => {
+    const { menu, bot } = escortLane();
+    if (reason === "unarmed") bot.inventory.slots[45] = null;
+    if (reason === "absent") delete bot.players.Morgan.entity;
+    if (reason === "unknown") bot.entities[4].equipment = [];
+    if (reason === "magic") Object.assign(bot.entities[4], { name: "witch", equipment: [{ name: "potion" }] });
+    if (reason === "distant") bot.entity.position.z += 8;
+    expect(menu(peaceful).actions.has("shield:4")).toBe(false);
+  },
+);
+
+it.each([
+  { action: "melee", entity_id: 4 },
+  { action: "shoot", entity_id: 4 },
+  { action: "interact", mode: "raycast_left", entity_id: 4 },
+  { action: "hunt", target: "beef" },
+  { action: "use" },
+  { action: "use", slot: 36 },
+  { action: "interact", mode: "raycast_right", pos: { x: 3, y: 65, z: 3 } },
+] as const)("vetoes direct $action before taking any controls while attacks are disabled", async operation => {
+  const { bot } = escortLane();
+  const wake = vi.fn(() => Promise.reject(new Error("unexpected wake")));
+  const weapon = { name: "crossbow", count: 1, slot: 36 };
+  bot.inventory.slots[36] = weapon;
+  Object.assign(bot, { isSleeping: true, wake, heldItem: weapon });
+  const result = await executeAtomicAction(bot, operation, { isCancelled: () => false, allowAttacks: false });
+  expect(wake).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ ok: false, effect: "not_submitted", summary: expect.stringMatching(/attack/i) });
+});
+
+it.each([{ held_item: "crossbow" }, { slot: 36 }])(
+  "checks the selected hand for an air click even before equipping it (%o)", async hand => {
+    const { bot } = escortLane();
+    const equip = vi.fn();
+    Object.assign(bot, { heldItem: null, equip });
+    bot.inventory.slots[36] = { name: "crossbow", count: 1, slot: 36 };
+    bot.inventory.items().push(bot.inventory.slots[36]);
+    const request = { action: "interact", mode: "raycast_right", pos: { x: 7, y: 65, z: 2 }, ...hand } as const;
+    const result = await executeAtomicAction(bot, request, { isCancelled: () => false, allowAttacks: false });
+    expect(equip).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, effect: "not_submitted", summary: expect.stringMatching(/attack/i) });
+  },
+);
+
+const shield = { action: "shield", player: "Morgan", entity_id: 4 } as const;
+
+it("recognizes a shield contact bound to this avatar across packet formats", () => {
+  const { bot, store, sense } = escortLane();
+  const sound = { data: { soundName: "minecraft:item.shield.block" } };
+  const heard = (entityId: number, event = sound) =>
+    captureSalientPacketStimulus(bot, store, "entity_sound_effect", { entityId, sound: event });
+  heard(bot.players.Morgan.entity.id);
+  heard(bot.entity.id, { data: { soundName: "mod:item.shield.block" } });
+  heard(bot.entity.id, { data: { soundName: "minecraft:item.shield.break" } });
+  captureSalientPacketStimulus(bot, store, "sound_effect", { x: 28, y: 512, z: 12, sound });
+  expect(sense({}).shieldBlockedAt).toBeUndefined();
+  heard(bot.entity.id);
+  expect(sense({}).shieldBlockedAt).toBeGreaterThan(0);
+});
+
+function alignedEscort() {
+  const lane = escortLane();
+  const { bot } = lane;
+  bot.entity.position.z = 0.5;
+  Object.assign(bot, {
+    setControlState: vi.fn(), activateItem: vi.fn(), deactivateItem: vi.fn(), attack: vi.fn(),
+  });
+  return lane;
+}
+
+it.each(["source", "recipient", "avatar"] as const)("drops a queued shield if the %s changed", async changed => {
+  const { bot, store } = alignedEscort();
+  const selection = selectActionTarget(bot, shield, store);
+  if (changed === "source") bot.entities[4] = { ...bot.entities[4] };
+  if (changed === "recipient") bot.players.Morgan.entity = { ...bot.entities[3] };
+  if (changed === "avatar") bot.entity = { ...bot.entity };
+  const result = await executeAtomicAction(bot, shield, { selection, store, isCancelled: () => false });
+  expect(result.effect).toBe("not_submitted");
+  expect(bot.activateItem).not.toHaveBeenCalled();
+  expect(bot.setControlState).not.toHaveBeenCalled();
+});
+
+it.each(["block", "hit", "neither"] as const)("reports alignment, blocks and companion injury independently (%s)", async event => {
+  vi.useFakeTimers();
+  try {
+    const { bot, store, injury } = alignedEscort();
+    store.combat.lastShieldBlockAt = Date.now() - 1;
+    const outcome = executeAtomicAction(bot, shield, { store, isCancelled: () => false, allowAttacks: false });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(bot.activateItem).toHaveBeenCalledWith(true);
+    if (event === "block")
+      handleCooldownAndStatusPacket(bot, store, "entity_status", { entityId: bot.entity.id, entityStatus: 29 }, {});
+    if (event === "hit") injury(3, 4);
+    bot.usingHeldItem = false;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(hasItemUse(bot)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2350);
+    const result = await outcome;
+    expect(result.data).toMatchObject({
+      aligned: true, shield_raised: true, shield_blocked: event === "block", partner_damage_observed: event === "hit",
+    });
+    expect(result.ok).toBe(event === "block");
+    expect(bot.activateItem).toHaveBeenCalledOnce();
+    expect(bot.deactivateItem).toHaveBeenCalledOnce();
+    expect(bot.attack).not.toHaveBeenCalled();
+    expect(hasItemUse(bot)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("releases the actual hold on stop even if the driver loses the flag, ignoring late release", () => {
+  const { bot } = alignedEscort();
+  const old = beginItemUse(bot, "shield");
+  bot.usingHeldItem = false;
+  new BodyArbiter().stopAll(bot);
+  expect(bot.deactivateItem).toHaveBeenCalledOnce();
+  const next = beginItemUse(bot, "consume");
+  expect(old.release()).toBe(false);
+  expect(next.held).toBe(true);
+  expect(next.release()).toBe(true);
+  expect(bot.deactivateItem).toHaveBeenCalledTimes(2);
+});
+
+it("offers short repositioning near the companion separately from a long personal withdrawal", () => {
+  const { bot } = escortLane();
+  for (let x = -23; x < 27; x++) for (let z = -23; z < 27; z++) bot.__setBlock(x, 63, z, "stone");
+  const partner = new Vec3(7.5, 64, 2.5);
+  const origin = bot.entity.position;
+  const shots = [{ pos: bot.entities[4].position, is_ranged: true }];
+  const distances = (goalMode: "reposition" | "retreat") =>
+    evaluateTacticalPositions(bot, origin, shots, { companionPos: partner, goalMode })
+      .map(c => c.pos.offset(0.5, 0, 0.5).distanceTo(partner));
+  expect(distances("reposition").length).toBeGreaterThan(0);
+  expect(Math.max(...distances("reposition"))).toBeLessThanOrEqual(FOLLOW_DISTANCE);
+  expect(Math.max(...distances("retreat"))).toBeGreaterThan(FOLLOW_DISTANCE);
+});
+
+it("aborts a projectile draw started through generic use without firing on stop", () => {
+  const { bot } = alignedEscort();
+  Object.assign(bot, { quickBarSlot: 3, heldItem: { name: "bow" }, setQuickBarSlot: vi.fn() });
+  const previous = beginItemUse(bot, "use");
+  bot.usingHeldItem = false;
+  new BodyArbiter().stopAll(bot);
+  expect(bot.setQuickBarSlot).toHaveBeenCalledWith(4);
+  expect(bot.deactivateItem).not.toHaveBeenCalled();
+  expect(previous.release()).toBe(false);
+});
+
+it("checks for fresh player coordinates after relocation before offering a step", () => {
+  const { bot, store, menu } = escortLane();
+  const recipient = bot.players.Morgan.entity;
+  store.mobility.transit.invalidate({ [recipient.id]: recipient }, bot.entity.id);
+  expect(menu(peaceful).actions.has("shield:4")).toBe(false);
+  store.mobility.transit.refresh(recipient.id);
+  expect(menu(peaceful).actions.has("shield:4")).toBe(true);
+});

@@ -13,6 +13,7 @@ import {
   type readBreathing,
 } from "../observation/read/self.js";
 import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
+import { shieldReady } from "../observation/read/shield.js";
 import { findExposedFuse } from "../observation/read/threats.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { getEntityPhysicsFlags, getMountedVehicle } from "../shared/mineflayer_ext.js";
@@ -175,9 +176,7 @@ export function projectImminentImpactBraceInput(
   if (!entity || bot.isSleeping || bot.usingHeldItem || getEntityPhysicsFlags(entity).elytraFlying) {
     return { triggered: false };
   }
-  const offhand = bot.inventory?.slots?.[45];
-  if (!offhand || offhand.name !== "shield") return { triggered: false };
-  if (store.combat.getItemCooldownRemainingMs("shield", nowMs) > 0) return { triggered: false };
+  if (!shieldReady(bot, store, nowMs)) return { triggered: false };
 
   const selfPos = entity.position;
 

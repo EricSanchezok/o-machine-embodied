@@ -6,7 +6,7 @@ import type { AtomicActionParams } from "../shared/actions.js";
 import { floorPos } from "./space_types.js";
 
 /** Commands that only steer an ongoing controller have no persistent write to replay. */
-const inputs = new Set(["look", "move_to", "reposition", "retreat", "melee", "shoot", "glide"]);
+const inputs = new Set(["look", "move_to", "reposition", "retreat", "shield", "melee", "shoot", "glide"]);
 const transfers = new Set(["chest", "give", "drop", "trade", "smelt", "craft", "station"]);
 
 export function writesResources({ action, mode }: AtomicActionParams): boolean {

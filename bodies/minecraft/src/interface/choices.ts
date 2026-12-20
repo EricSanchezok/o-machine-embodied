@@ -33,7 +33,7 @@ export function availableChoices(
       const { params } = choice.operation;
       const conflict = project.conflict(params, bot);
       if (conflict?.attemptId) blocked.add(conflict.attemptId);
-      const rejection = conflict?.reason ?? rejectAction(bot, params);
+      const rejection = conflict?.reason ?? rejectAction(bot, params, task.activeParams?.allow_attacks);
       if (rejection) {
         if (
           !conflict?.attemptId &&
@@ -82,6 +82,11 @@ export function matchesTarget(bot: Bot, store: ObservationStore, target: Target)
     return (
       bot.blockAt(target.pos)?.name === target.block && currentRef !== null && currentRef === target.ref
     );
+  }
+  if (target.recipient) {
+    const recipient = bot.players[target.recipient.name]?.entity;
+    if (!recipient || !store.mobility.transit.fresh(recipient) ||
+        store.entityRef(recipient.id, recipient.uuid) !== target.recipient.ref) return false;
   }
   if (target.player || target.entity !== undefined) {
     const entity = target.player ? bot.players[target.player]?.entity : bot.entities[target.entity!];

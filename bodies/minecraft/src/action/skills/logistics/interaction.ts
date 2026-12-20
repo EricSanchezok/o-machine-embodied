@@ -23,6 +23,9 @@ import {
   isSignBlock,
 } from "../../../knowledge/blocks.js";
 import { isVehicleOrMount } from "../../../knowledge/entities.js";
+import { PROJECTILE_WEAPONS } from "../../../knowledge/items.js";
+import { ATTACK_EXCLUDED } from "../../evidence.js";
+import { beginItemUse } from "../primitives/item_use.js";
 import { isHangingEntityItem } from "../../../knowledge/placement.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { frameTransfer, selectDeliveryStack } from "./delivery.js";
@@ -138,6 +141,7 @@ async function prepareInteractionHands(
 }
 
 interface InteractionOptions {
+  allowAttacks?: boolean;
   target?: string;
   entityId?: number;
   pos?: { x: number; y: number; z: number };
@@ -367,6 +371,11 @@ export async function interactWithWorldTarget(
 
     const runClick = async () => {
       if (isCancelled() || !bot.entity) return;
+      // Recheck the real hand after equipping and aiming.
+      if (
+        rawMode === "raycast_right" && options.allowAttacks === false &&
+        bot.heldItem && PROJECTILE_WEAPONS.has(bot.heldItem.name)
+      ) return { ok: false, summary: ATTACK_EXCLUDED, effect: "not_submitted" as const };
       options.onSubmitted?.();
       if (rawMode === "raycast_right") {
         if (hitBlock && !isAirBlock(hitBlock.name) && faceHit) {
@@ -382,15 +391,11 @@ export async function interactWithWorldTarget(
             await bot.activateBlock(hitBlock);
           }
         } else {
-          bot.activateItem();
+          const hold = beginItemUse(bot, "use");
           try {
             await delay(60);
           } finally {
-            try {
-              bot.deactivateItem();
-            } catch {
-              // Ignore deactivate errors on instant air click.
-            }
+            if (!isCancelled()) hold.release();
           }
         }
       } else {
@@ -415,16 +420,15 @@ export async function interactWithWorldTarget(
       }
       await delay(220);
     };
-    if (options.sneak) {
-      try {
+    try {
+      if (options.sneak) {
         bot.setControlState("sneak", true);
         await waitOnePhysicsTick(bot);
-        await runClick();
-      } finally {
-        if (!isCancelled()) forceReleaseSneak(bot);
       }
-    } else {
-      await runClick();
+      const rejected = await runClick();
+      if (rejected) return rejected;
+    } finally {
+      if (options.sneak && !isCancelled()) forceReleaseSneak(bot);
     }
     if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
     options.markProgress?.();

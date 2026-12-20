@@ -20,6 +20,7 @@ import { Vec3 } from "vec3";
 import { getMobCombatProfile, solveBallisticLead } from "../../../knowledge/combat.js";
 import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
 import { nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
+import { shieldReady } from "../../../observation/read/shield.js";
 import { readSight } from "../../../observation/read/sight.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import { hostilesToTacticalThreats } from "../../../observation/read/tactical_terrain.js";
@@ -29,7 +30,7 @@ import {
   findNearestHostiles,
 } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { beginDraw } from "../primitives/draw.js";
+import { beginItemUse } from "../primitives/item_use.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { equipBestRangedWeapon, syncCombatEquipment } from "../primitives/loadout.js";
@@ -181,7 +182,7 @@ export async function shootHostileBurst(
   const drawDurationMs = rangedWeapon.name === "crossbow" ? 1_260 : 1_020;
   bot.setControlState("sprint", false);
   const motion = new CombatMotion(bot, store);
-  const draw = beginDraw(bot);
+  const draw = beginItemUse(bot, "draw");
   try {
     const drawDeadline = Date.now() + drawDurationMs;
     let lastFootworkMs = 0;
@@ -194,11 +195,7 @@ export async function shootHostileBurst(
       const blockableProj = findIncomingProjectiles(bot, store, 16).find(
         (p) => p.target === "self" && p.eta_ms <= 320 && isShieldBlockableProjectile(p.name),
       );
-      if (
-        blockableProj &&
-        bot.inventory.slots[45]?.name === "shield" &&
-        (store?.combat.getItemCooldownRemainingMs("shield") ?? 0) === 0
-      ) {
+      if (blockableProj && shieldReady(bot, store)) {
         abortedReason = `Aborted draw to brace incoming ${blockableProj.name}.`;
         break;
       }

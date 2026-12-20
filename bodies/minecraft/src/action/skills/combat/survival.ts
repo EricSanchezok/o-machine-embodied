@@ -18,6 +18,7 @@ import { hasLineOfSightBetween } from "../../../observation/read/tactical_terrai
 import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
+import { beginItemUse } from "../primitives/item_use.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, aimImmediate } from "../../kinematics.js";
 import { giveItemToPlayer } from "../logistics/inventory_ops.js";
@@ -47,22 +48,8 @@ export function startImminentShieldBrace(
   facePos: Vec3,
 ): () => void {
   void aimImmediate(bot, facePos);
-  let active = false;
-  try {
-    bot.activateItem(true);
-    active = true;
-  } catch {
-    active = false;
-  }
-  return () => {
-    if (!active) return;
-    active = false;
-    try {
-      bot.deactivateItem();
-    } catch {
-      // Ignore disconnect errors.
-    }
-  };
+  const shield = beginItemUse(bot, "shield");
+  return () => { shield.release(); };
 }
 
 const ESCAPE_DIRECTIONS = [

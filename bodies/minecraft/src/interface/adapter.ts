@@ -278,6 +278,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     return this.task.progress(this.project.terrain?.grants);
   }
 
+  get allowAttacks() {
+    return this.task.activeParams?.allow_attacks !== false;
+  }
+
   getProtectedPartner(): string | undefined {
     const params = this.task.activeParams;
     return params && assistsPartner(params) ? params.partner : undefined;
@@ -414,6 +418,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         blueprints: this.blueprints,
         inventoryTargets: assignment.params.until?.inventory,
         protectedPartner: this.getProtectedPartner(),
+        allowAttacks: this.allowAttacks,
         reserve: assignment.params.reserve,
         allowContainerDemolition: assignment.params.allow_container_demolition === true,
         saveDesign: () => this.project.saveDesign(this.blueprints),

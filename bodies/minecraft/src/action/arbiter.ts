@@ -1,6 +1,6 @@
 /** One actuator owner. Async continuations must still own their original execution. */
 import { type ActiveExecution, BodyControl, unixNowMs } from "@omachine/body-sdk";
-import { cancelDraw } from "./skills/primitives/draw.js";
+import { cancelItemUse } from "./skills/primitives/item_use.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import {
@@ -42,7 +42,7 @@ function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
     // Ignore when not digging.
   }
   try {
-    if (!cancelDraw(bot) && bot.usingHeldItem) bot.deactivateItem();
+    cancelItemUse(bot);
   } catch {
     // Ignore when no item active.
   }

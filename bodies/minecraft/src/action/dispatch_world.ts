@@ -61,6 +61,7 @@ export async function dispatchWorldAndInventoryAction(
   switch (params.action) {
     case "interact":
       return interactWithWorldTarget(bot, {
+        allowAttacks: context.allowAttacks,
         target: params.target,
         entityId: params.entity_id,
         pos: params.pos,

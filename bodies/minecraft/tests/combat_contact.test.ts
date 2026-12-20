@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ActionAttempt } from "../src/action/evidence.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { beginDraw } from "../src/action/skills/primitives/draw.js";
+import { beginItemUse } from "../src/action/skills/primitives/item_use.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { meleeBlocker, meleeLine } from "../src/observation/read/combat_geometry.js";
 import { evaluateLocalCombatStep } from "../src/observation/read/combat_footwork.js";
@@ -391,8 +391,8 @@ describe("hunt evidence", () => {
   it("observes a submission only when a held draw can actually be released", () => {
     const { bot, submitted } = scene();
     Object.assign(bot, { activateItem: vi.fn(), deactivateItem: vi.fn() });
-    const first = beginDraw(bot);
-    const next = beginDraw(bot);
+    const first = beginItemUse(bot, "draw");
+    const next = beginItemUse(bot, "draw");
     expect(first.release(submitted)).toBe(false);
     expect(submitted).not.toHaveBeenCalled();
     expect(next.release(submitted)).toBe(true);

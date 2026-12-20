@@ -156,6 +156,11 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
           description:
             "Set activity='follow' with partner to travel together, 'guard' with partner to cover from a post and return, or 'travel' with destination for one trip.",
         },
+        allow_attacks: {
+          type: "boolean",
+          description:
+            "Set false to avoid attacking even in self-defense. Following, shielding, aid and evasion stay available within the task. This restriction also applies to direct attacks until the task ends or changes.",
+        },
         protection: {
           type: "string",
           enum: ["assist", "self"],
@@ -206,7 +211,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
             enum: [...DIRECTIVE_ALLOWED_VERBS],
           },
           description:
-            "Hard limits. ['follow'] forbids attacks and aid. Omit for ordinary teamwork. Use activity to describe the job. Self-preservation remains.",
+            "Optional strict action list. ['follow'] excludes both attacks and aid. To avoid combat while still protecting someone use allow_attacks=false and omit this list. Self-preservation remains.",
         },
         quiet: {
           type: "boolean",

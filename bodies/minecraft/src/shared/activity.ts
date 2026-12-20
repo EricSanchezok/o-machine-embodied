@@ -27,6 +27,7 @@ export interface ActivityParams extends Record<string, unknown> {
   allowed?: string[];
   quiet?: boolean;
   protection?: "assist" | "self";
+  allow_attacks?: boolean;
   transfer?: "store" | "take";
   destination?: Position;
   radius?: number;
@@ -76,9 +77,14 @@ export function companionLimit(
   if (
     partner &&
     Array.isArray(params.allowed) &&
-    !params.allowed.some((verb) => verb === "melee" || verb === "shoot" || verb === "aid_heal")
+    !params.allowed.some(
+      (verb) =>
+        verb === "aid_heal" ||
+        verb === "shield" ||
+        (params.allow_attacks !== false && (verb === "melee" || verb === "shoot")),
+    )
   )
-    return `Attacks and aid for ${partner} are excluded by allowed. For ordinary teamwork set activity="follow" or activity="guard" with partner, and omit allowed. A name alone does not assign protection`;
+    return `Attacks and aid for ${partner} are excluded by allowed. For nonviolent escort use activity="follow" or "guard" with partner and allow_attacks=false. Omit allowed for ordinary teamwork. A name alone does not assign protection`;
   if (escort && !assistsPartner(params))
     return `No protection role assigned for ${escort}. For ordinary teamwork set activity="follow" with partner. Keep any explicit limits`;
   if (context.previous && params.activity === "guard" && !params.partner)

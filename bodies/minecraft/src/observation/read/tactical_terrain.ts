@@ -22,7 +22,8 @@ import {
   isHandOpenableDoorLike,
 } from "../../knowledge/blocks.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
-import { CONTACT_MARGIN, contactCost } from "./combat_geometry.js";
+import { FOLLOW_DISTANCE } from "../../shared/activity.js";
+import { CONTACT_MARGIN, contactCost, crowdsEntity } from "./combat_geometry.js";
 import { stepObstacle } from "./clearance.js";
 import { firstObstruction } from "./sight.js";
 import type { NearbyInteractable } from "./sensors.js";
@@ -554,17 +555,10 @@ export function evaluateTacticalPositions(
   const originExits = countWalkableExits8Dir(bot, feet);
   const originOverhead = classifyOverheadGeometry(bot, feet, originExits);
   const currentlyIndoors = originOverhead !== "open_sky";
-  const originMinThreatDist =
-    threats.length > 0
-      ? threats.reduce((min, t) => Math.min(min, origin.distanceTo(t.pos)), Number.POSITIVE_INFINITY)
-      : Number.POSITIVE_INFINITY;
-  const companionMinThreatDist =
-    options.companionPos && threats.length > 0
-      ? threats.reduce(
-          (min, t) => Math.min(min, options.companionPos!.distanceTo(t.pos)),
-          Number.POSITIVE_INFINITY,
-        )
-      : 0;
+  // A short escort step preserves proximity without forcing a charge to catch up.
+  // Withdrawal is a separate choice and can leave the companion behind.
+  const partner = goalMode === "reposition" ? options.companionPos : null;
+  const partnerRange = partner ? Math.max(FOLLOW_DISTANCE, origin.distanceTo(partner)) : Infinity;
 
   let repelX = 0;
   let repelZ = 0;
@@ -655,10 +649,13 @@ export function evaluateTacticalPositions(
 
   const scored: TacticalPositionCandidate[] = [];
   for (const { pos: candidate, isDoorwayShelter } of rawCells) {
+    const center = candidate.offset(0.5, 0, 0.5);
+    if (partner && (center.distanceTo(partner) > partnerRange || crowdsEntity(origin, center, partner))) {
+      continue;
+    }
     const exits = countWalkableExits8Dir(bot, candidate);
     const dropEdges = countAdjacentDropEdges(bot, candidate);
     const overhead = classifyOverheadGeometry(bot, candidate, exits);
-    const center = candidate.offset(0.5, 0, 0.5);
     const candEye = center.offset(0, 1.62, 0);
 
     let minThreatDist = threats.length > 0 ? Number.POSITIVE_INFINITY : 12;
@@ -756,12 +753,6 @@ export function evaluateTacticalPositions(
     // Slight preference for directly walkable exits over step-up climbs when both score well.
     if (needsStepUp) score -= 2.0;
 
-    if (options.companionPos) {
-      const allyDist = candidate.distanceTo(options.companionPos);
-      const allyIsSafer =
-        goalMode !== "retreat" || companionMinThreatDist > originMinThreatDist + 2.0;
-      if (allyIsSafer && allyDist >= 3 && allyDist <= 12) score += 1.8;
-    }
     if (isDoorwayShelter && goalMode !== "retreat" && (options.lowHealth || threats.length >= 3)) {
       score += 3.5;
     }

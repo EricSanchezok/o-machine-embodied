@@ -6,6 +6,12 @@ import {
   type AtomicActionParams,
   type AtomicActionName,
 } from "../shared/actions.js";
+import { PROJECTILE_WEAPONS } from "../knowledge/items.js";
+import {
+  parseNumericInventorySlot,
+  resolveCarriedItem,
+  selectedUseItem,
+} from "../observation/read/carried_item.js";
 import { readHuntMethod } from "../observation/read/resources.js";
 import { unavailablePacket } from "../shared/packet_encoding.js";
 import type { AtomicActionOutcome } from "./space_types.js";
@@ -191,6 +197,7 @@ const actionPackets: Partial<Record<AtomicActionName, readonly string[]>> = {
   dismount: ["player_input"],
   glide: ["entity_action"],
   melee: ["attack"],
+  shield: ["position", "look", "use_item", "block_dig"],
   mine: ["block_dig"],
   look: ["look"],
   consume: ["use_item"],
@@ -207,8 +214,24 @@ const stationPackets: Readonly<Record<string, string>> = {
   enchanting_table: "enchant_item",
 };
 
+export const ATTACK_EXCLUDED = "This task excludes attacks. You can move or assist without striking.";
+
+/** A right click aimed at a block can land in air and fire the selected hand. */
+function activationItem(bot: Bot, params: AtomicActionParams) {
+  if (params.action === "use") return selectedUseItem(bot, params);
+  if (params.action !== "interact" || params.mode?.trim().toLowerCase() !== "raycast_right" || !params.pos)
+    return;
+  const target = params.held_item?.trim();
+  const slot = parseNumericInventorySlot(params.slot);
+  return target || slot !== undefined ? resolveCarriedItem(bot, undefined, { target, slot }) : bot.heldItem;
+}
+
 /** Check known impossibilities before control takeover can close the current window. */
-export function rejectAction(bot: Bot, params: AtomicActionParams): string | undefined {
+export function rejectAction(
+  bot: Bot,
+  params: AtomicActionParams,
+  allowAttacks = true,
+): string | undefined {
   const invalid = invalidActionInput(params);
   if (invalid) return invalid;
   const { action } = params;
@@ -242,6 +265,13 @@ export function rejectAction(bot: Bot, params: AtomicActionParams): string | und
     if (packet) needs.add(packet);
     if (station === "anvil" && (params.properties?.name || params.properties?.new_name))
       needs.add("name_item");
+  }
+  if (!allowAttacks) {
+    // Check the resolved hunt method. Using a renewable resource tool is
+    // still possible, but losing the tool cannot silently enable a kill.
+    const item = activationItem(bot, params);
+    if (needs.has("attack") || action === "shoot" || (item && PROJECTILE_WEAPONS.has(item.name)))
+      return ATTACK_EXCLUDED;
   }
   if (!needs.size) return;
   const blocked = unavailablePacket(bot, needs);

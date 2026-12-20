@@ -88,7 +88,8 @@ export async function repositionTactically(
     ? hasLineOfSightBetween(bot, startPos.offset(0, 1.62, 0), options.primaryTargetPos)
     : false;
 
-  const companionEntity = options.partner ? bot.players[options.partner]?.entity : undefined;
+  const player = options.partner ? bot.players[options.partner]?.entity : undefined;
+  const companionEntity = player && options.store?.mobility.transit.fresh(player) !== false ? player : undefined;
   const resolvedMode = options.goalMode ?? "reposition";
   const isRetreat = resolvedMode === "retreat";
   const candidates = evaluateTacticalPositions(bot, bot.entity.position, threats, {

@@ -32,6 +32,7 @@ export interface CerebellumRuntime {
   reserve?: Record<string, number>;
   inventoryTargets?: Record<string, number>;
   protectedPartner?: string;
+  allowAttacks?: boolean;
   allowContainerDemolition?: boolean;
   saveDesign?: () => void;
   duplicateReason?: (
@@ -243,7 +244,8 @@ export class CerebellumExecutor {
     if (same) return "executed";
     if (operation.kind === "act") {
       const rejection =
-        rejectAction(bot, operation.params) ?? runtime.duplicateReason?.(operation.params);
+        rejectAction(bot, operation.params, runtime.allowAttacks) ??
+        runtime.duplicateReason?.(operation.params);
       if (rejection) {
         if (
           this.history.recordRejection(

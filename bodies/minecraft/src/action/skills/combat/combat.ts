@@ -32,6 +32,8 @@ import {
   meleeEye,
   meleeLine,
 } from "../../../observation/read/combat_geometry.js";
+import { ItemUse } from "../primitives/item_use.js";
+import { shieldReady } from "../../../observation/read/shield.js";
 import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
@@ -217,7 +219,7 @@ export async function meleeHostileBurst(
   };
 
   const attackCooldownMs = getWeaponAttackCooldownMs(weapon);
-  let shieldRaised = false;
+  const shield = new ItemUse(bot, "shield");
   let lastAttackAtMs = store?.combat.lastSwingAt ?? 0;
   let lastFootworkEvalMs = 0;
   let cachedStep: ReturnType<typeof evaluateLocalCombatStep> | null = null;
@@ -225,22 +227,13 @@ export async function meleeHostileBurst(
   let pursuitCheckAtMs = Date.now();
   let attemptedPitEscapeInBurst = false;
 
-  const canUseShieldNow = () =>
-    !profile.axeBreaksShield &&
-    bot.inventory.slots[45]?.name === "shield" &&
-    (store?.combat.getItemCooldownRemainingMs("shield") ?? 0) === 0;
-
+  const canUseShieldNow = () => !profile.axeBreaksShield && shieldReady(bot, store);
   const setShield = (raise: boolean) => {
     if (isCancelled() || (raise && !canUseShieldNow())) return;
-    if (shieldRaised === raise) return;
-    try {
-      if (raise) bot.activateItem(true);
-      else bot.deactivateItem();
-      shieldRaised = raise;
-      raisedShield ||= raise;
-      if (raise) callbacks?.markProgress?.();
-    } catch {
-      shieldRaised = false;
+    if (!raise) shield.release();
+    else if (shield.press()) {
+      raisedShield = true;
+      callbacks?.markProgress?.();
     }
   };
 

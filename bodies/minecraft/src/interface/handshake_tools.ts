@@ -239,7 +239,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
     {
       name: "act",
       description:
-        "Take one physical action. Covers resource, farming and economy tasks (mine, hunt, farm, trade, station, place, craft, smelt, chest, use, interact), orthogonal combat/survival (shoot, melee, reposition, retreat, extinguish, consume, equip_gear, recover_corpse, aid_heal), and mobility/items (move_to, look, give, drop, equip, window, mount, dismount, pearl, glide, portal). Pass items={ item: qty } on craft/chest to batch multiple items in one call. For ongoing travel, gathering, or building, use set_directive instead of repeating act. Check partial or unknown effects in server_status before retrying. See minecraft-ops for sub-modes.",
+        "Take one physical action. Covers resource, farming and economy tasks (mine, hunt, farm, trade, station, place, craft, smelt, chest, use, interact), orthogonal combat/survival (shoot, melee, shield, reposition, retreat, extinguish, consume, equip_gear, recover_corpse, aid_heal), and mobility/items (move_to, look, give, drop, equip, window, mount, dismount, pearl, glide, portal). Pass items={ item: qty } on craft/chest to batch multiple items in one call. For ongoing travel, gathering, or building, use set_directive instead of repeating act. Check partial or unknown effects in server_status before retrying. See minecraft-ops for sub-modes.",
       params_schema: {
         type: "object",
         required: ["action"],
@@ -248,7 +248,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
             type: "string",
             enum: [...ATOMIC_ACTION_NAMES],
             description:
-              "Atomic physical action to execute. Includes resource, farming, economy & workstation actions ('mine', 'hunt', 'farm', 'trade', 'station', 'place', 'craft', 'smelt', 'chest', 'use', 'interact'), orthogonal combat/survival actions ('shoot' for ranged-only bow/crossbow fire without melee chase, 'melee' for close-quarters engagement, 'reposition' for short in-fight stepping/cover/high-ground, 'retreat' for full disengagement out of danger, plus 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal'), and 3D mobility/vehicle/dimension actions ('mount', 'dismount', 'pearl', 'glide', 'portal').",
+              "Atomic physical action to execute. Includes resource, farming, economy & workstation actions ('mine', 'hunt', 'farm', 'trade', 'station', 'place', 'craft', 'smelt', 'chest', 'use', 'interact'), orthogonal combat/survival actions ('shoot' for ranged-only bow/crossbow fire without melee chase, 'melee' for close combat, 'shield' to step into a firing line with an offhand shield (player and shooter entity_id required, interception uncertain), 'reposition' for a short move toward cover or better footing, 'retreat' for full disengagement out of danger, plus 'extinguish', 'consume', 'equip_gear', 'recover_corpse', 'aid_heal'), and 3D mobility/vehicle/dimension actions ('mount', 'dismount', 'pearl', 'glide', 'portal').",
           },
           target: {
             type: "string",
@@ -257,7 +257,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           },
           player: {
             type: "string",
-            description: "Teammate username (for action='give', action='move_to', or action='aid_heal').",
+            description: "Player to help, follow or approach. Required for give, aid_heal and shield. On reposition, seek footing near this player.",
           },
           pos: {
             type: "object",
@@ -273,7 +273,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           },
           entity_id: {
             type: "integer",
-            description: "Exact entity ID for interact, mount, hunt, shoot, melee, or recover_corpse, when known.",
+            description: "For shield, identify the shooter. Otherwise the selected entity for interact, mount, hunt, shoot, melee or recover_corpse.",
           },
           count: {
             type: "integer",

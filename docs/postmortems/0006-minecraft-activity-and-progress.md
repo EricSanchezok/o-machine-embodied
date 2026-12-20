@@ -43,9 +43,13 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - In an escort trial, a food request coincided with an attack. The first hit took 5.338 seconds. The controlled replay displaced the avatar more than five blocks on a named request while a slot request kept it in place. The operator saw attack counts but missed player injuries when reviewing a pair of opponents.
 
+- A nonviolent escort honored a request to avoid attacking but selected a strict follow-only scope. An observer measured a separation over nineteen blocks. Controlled shots at a stationary companion landed forty times in twenty trials on the same build.
+
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request. Even after startup, applying a pose did not guarantee that the compositor displayed its pixels when the separate screenshot arrived.
+
+A restriction on attacks was expressible only by listing actions. Follow-only excluded assistance and a short change of footing could open the gap almost as far as a withdrawal. The driver's held-item flag also cleared on unrelated entity updates. A shield could be activated again while already in use.
 
 The movement task treated declared roles as the only evidence of travel. Resource work dropped the target when a position was given, and a disappearing item or an increase in total inventory could pass for recovery. An unrelated player's pickups could evict relevant receipts.
 
@@ -98,6 +102,7 @@ The old food skill selected cover and continued to withdraw throughout the hold.
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
 - [Handoff tests](../../bodies/minecraft/tests/delivery_geometry.test.ts) exercise shifted elevations, near and diagonal throws, unsafe landing areas, movement during aim, missing stack metadata, merged quantities, bystanders and recollection. Repeat against a server with an independent inventory at each end. Include a new action while the item is in flight.
+- [Escort defense tests](../../bodies/minecraft/tests/companion_defense.test.ts) separate nonviolence, assistance and strict scope. They cover changes of target, unsafe footing, held-item ownership and the difference between taking a position, blocking and observing injury.
 - [Companion tests](../../bodies/minecraft/tests/companion_safety.test.ts) exercise new and existing threats, a falling target, current authority and actual damage receipts. Narrowed permissions are visible. An escort can report a shared stop while still following. A recent hit can inform another decision without granting new attack authority.
 - [Movement tests](../../bodies/minecraft/tests/accompany.test.ts) and [interruption tests](../../bodies/minecraft/tests/action_interruption.test.ts) cover lost contact, changes of plan and late input.
 - [Excavation tests](../../bodies/minecraft/tests/subterranean_mining_engine.test.ts) reverse the stairs, vary ceiling height and loaded data, interrupt searches and aim, and count both writes and movement after a missing receipt.

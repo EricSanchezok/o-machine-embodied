@@ -45,6 +45,7 @@ export interface MinecraftToolHost {
   };
   getActivityProgress?(): Record<string, unknown> | undefined;
   getProtectedPartner?(): string | undefined;
+  readonly allowAttacks?: boolean;
   getBot(): Bot | null;
   getServerLabel(): string | null;
   getObservationStore(): ObservationStore;

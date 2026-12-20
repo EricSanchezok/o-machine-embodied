@@ -13,6 +13,7 @@ import { getMountedVehicle } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate } from "../../kinematics.js";
 import type { AtomicActionContext, AtomicActionOutcome } from "../../space_types.js";
+import { beginItemUse } from "../primitives/item_use.js";
 import { CombatMotion } from "../combat/motion.js";
 
 async function aimClearOfInteractables(bot: Bot, active: () => boolean) {
@@ -114,7 +115,7 @@ export async function consumeCarriedItem(
   // One activation even at full hunger. An unrelated slot event can settle
   // the driver's consume promise before the server finishes using the item.
   context.onSubmitted?.();
-  bot.activateItem();
+  const hold = beginItemUse(bot, "consume");
   try {
     const deadline = Date.now() + 3_200;
     let stepping = !!step;
@@ -133,7 +134,7 @@ export async function consumeCarriedItem(
     // Cancellation transfers input cleanup to the arbiter.
     if (active()) {
       motion?.stop();
-      if (bot.usingHeldItem) bot.deactivateItem();
+      hold.release();
     }
   }
   if (!alive() || !observed()) {

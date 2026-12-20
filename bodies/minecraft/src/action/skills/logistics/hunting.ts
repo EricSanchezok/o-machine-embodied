@@ -16,7 +16,7 @@ import { readSight } from "../../../observation/read/sight.js";
 import type { AtomicActionParams } from "../../../shared/actions.js";
 import { getEntityInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
-import { rejectAction } from "../../evidence.js";
+import { ATTACK_EXCLUDED, rejectAction } from "../../evidence.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate } from "../../kinematics.js";
 import type { AtomicActionContext, AtomicActionOutcome } from "../../space_types.js";
@@ -31,6 +31,7 @@ type HuntContext = Pick<
   | "onSubmitted"
   | "markProgress"
   | "protectedPartner"
+  | "allowAttacks"
   | "onCombatSwing"
   | "onArrowShot"
 >;
@@ -215,6 +216,8 @@ export async function huntForResource(
 
   const { entityNames, isDropQuery, tool, missingTool } = readHuntMethod(bot, target);
   if (missingTool) return { ok: false, summary: `Obtaining ${target} requires ${missingTool}.` };
+  if (!tool && context.allowAttacks === false)
+    return { ok: false, summary: ATTACK_EXCLUDED, effect: "not_submitted" };
   const id =
     exact ??
     scanHuntablePrey(bot, entityNames, {

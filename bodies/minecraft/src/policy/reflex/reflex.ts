@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { executeFallCushion } from "../../action/skills/combat/cushion.js";
 import { withTerrainAction } from "../../action/terrain.js";
 import type { BodyArbiter } from "../../action/arbiter.js";
+import { hasItemUse } from "../../action/skills/primitives/item_use.js";
 import { startAscent, startImminentShieldBrace } from "../../action/skills/combat/survival.js";
 import { SHIELD_BRACE_LIMIT_MS } from "../../knowledge/combat.js";
 import { readBodyVolume, readBreathing } from "../../observation/read/self.js";
@@ -213,7 +214,7 @@ export class LocalProtectionCoordinator {
     // 2. Imminent Blast / Projectile Millisecond Shield Brace Reflex (<=650ms, zero movement hijack).
     //    Lethal creeper blasts bypass a prior non-creeper brace cooldown (e.g. arrow -> creeper),
     //    while the same creeper blast still honors the post-brace release window cleanly.
-    if (!this.fallSaveInFlight && !arbiter.isReflexActive()) {
+    if (!this.fallSaveInFlight && !arbiter.isReflexActive() && !hasItemUse(bot)) {
       const braceInput = projectImminentImpactBraceInput(bot, store, now);
       const cooldownOk =
         now >= this.braceCooldownUntilMs ||

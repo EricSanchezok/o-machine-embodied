@@ -159,6 +159,10 @@ export function isSmeltableInFurnaceType(furnaceBlockName: string, inputName: st
   return getSmeltOutput(inputName) !== null;
 }
 
+/** Weapons which fire a projectile a shield can potentially intercept.
+ * Piercing, height and spread can still defeat a block. */
+export const PROJECTILE_WEAPONS: ReadonlySet<string> = new Set(["bow", "crossbow", "trident"]);
+
 /** Single-source arrow ammunition item names for bows and crossbows. */
 export const ARROW_ITEM_NAMES: ReadonlySet<string> = new Set([
   "arrow",

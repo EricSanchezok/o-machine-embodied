@@ -1,6 +1,6 @@
 /**
  * Projection Menu (`projection/menu/social.ts`) — Companion follow/spacing/gifts, orthogonal
- * combat options (`shoot:<id>`, `melee:<id>`, `reposition`, `retreat`), injured teammate aid,
+ * combat options (`shoot:<id>`, `melee:<id>`, `shield:<id>`, `reposition`, `retreat`), injured teammate aid,
  * and nearby item drops.
  */
 
@@ -127,6 +127,7 @@ function describeMelee(threat: HostileInfo) {
 
 export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const { view, danger, gaze, gazeChoices, available, move, act } = ctx;
+  const partner = view.players.find(player => player.username === ctx.params.partner);
 
   if (
     !view.isFlying &&
@@ -143,10 +144,14 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         footing?.overhead === "low_overhang" && "low ceiling",
         footing?.rangedLosThreatCount && `${footing.rangedLosThreatCount} open firing line(s)`,
       ].filter(Boolean);
+      const nearby = assistsPartner(ctx.params) ? partner?.username : undefined;
+      const step = nearby
+        ? `Reposition yourself near ${nearby} (no strike)`
+        : "Reposition yourself (3–8m, no strike)";
       act(
         "reposition",
-        ["Reposition yourself (3–8m, no strike)", ...conditions].join(", "),
-        { action: "reposition", player: ctx.params.partner },
+        [step, ...conditions].join(", "),
+        { action: "reposition", player: nearby },
         undefined,
         urgentReposition,
         "survival",
@@ -159,7 +164,8 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       (view.armorEquipped.length === 0 && danger.immediateThreats.length >= 2);
     act(
       "retreat",
-      `Retreat to break contact (aim for 12–24m, ${danger.immediateThreats.length} exposed threat(s))`,
+      `Retreat to break contact (aim for 12–24m, ${danger.immediateThreats.length} exposed threat(s))` +
+        (ctx.params.partner ? `. You may leave ${ctx.params.partner} exposed` : ""),
       { action: "retreat", player: ctx.params.partner },
       undefined,
       urgentRetreat,
@@ -207,8 +213,22 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     return label + (hits.length > 1 ? " ×" + hits.length + " recently, last " : " ") + ago + "s ago";
   };
   for (const threat of candidates.sort((a, b) => urgency(b) - urgency(a))) {
-    if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
+    const step = exposed?.get(threat.id)?.shieldStep;
+    if (step !== undefined && partner) {
+      const name = partner.username;
+      const approach = step ? "Step " + step + "m and shield " : "Hold your shield in front of ";
+      act(
+        "shield:" + threat.id,
+        approach + name + " from " + (threat.display_name ?? threat.name) +
+          ". Risk taking the hit, no attack",
+        { action: "shield", entity_id: threat.id, player: name },
+        { ...target, recipient: { name, ref: partner.ref } },
+        true,
+        "aid",
+      );
+    }
+    if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const elevNote =
       threat.height_diff >= 2
         ? `, +${threat.height_diff}m upstairs`

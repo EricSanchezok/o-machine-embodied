@@ -404,6 +404,13 @@ export function captureSalientPacketStimulus(
 
   if (kind === "sound_effect" || kind === "entity_sound_effect") {
     const soundName = resolveSoundResourceName(bot, packet);
+    if (kind === "entity_sound_effect" && packet.entityId === bot.entity.id) {
+      // A server can deliver a shield contact as a sound attached to this
+      // avatar instead of a status event. Nearby sounds have no such identity.
+      if (soundName === "item.shield.block" || soundName === "minecraft:item.shield.block")
+        store.combat.lastShieldBlockAt = Date.now();
+      return;
+    }
     const classified = classifySoundEvent(soundName);
     if (classified.category === "ignore") return;
 
@@ -419,7 +426,6 @@ export function captureSalientPacketStimulus(
       pos = new Vec3(packet.x / 8, packet.y / 8, packet.z / 8);
     } else if (kind === "entity_sound_effect" && typeof packet.entityId === "number") {
       entityId = packet.entityId;
-      if (bot.entity && entityId === bot.entity.id) return;
       const entity = bot.entities?.[entityId];
       if (entity?.position) {
         pos = entity.position.clone();

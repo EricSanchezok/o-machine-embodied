@@ -197,6 +197,12 @@ export const ATOMIC_ACTION_SPEC = {
     survivalAlways: false,
     directiveAllowedRank: 12,
   },
+  shield: {
+    cancelOnDamage: false,
+    dialogueGated: false,
+    survivalAlways: false,
+    directiveAllowedRank: 13,
+  },
   aid_heal: {
     cancelOnDamage: false,
     dialogueGated: false,
@@ -422,6 +428,8 @@ export function invalidActionInput(params: AtomicActionParams): string | undefin
   )
     return "Use reviewed_impact only for mining a specific reviewed position.";
   const mode = params.mode?.trim().toLowerCase();
+  if (action === "shield" && (!params.player?.trim() || !Number.isInteger(params.entity_id)))
+    return "Choose a player to protect and the entity_id of the shooter.";
   if (action === "consume" && !target?.trim() && params.slot === undefined)
     return "Choose the food or drink by item name or inventory slot.";
   if (

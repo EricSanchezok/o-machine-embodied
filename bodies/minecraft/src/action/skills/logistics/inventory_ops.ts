@@ -12,8 +12,10 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
 import { isAirBlock } from "../../../knowledge/blocks.js";
-import { isConsumableItem } from "../../../knowledge/items.js";
+import { ATTACK_EXCLUDED } from "../../evidence.js";
+import { isConsumableItem, PROJECTILE_WEAPONS } from "../../../knowledge/items.js";
 import type { AtomicActionParams } from "../../../shared/actions.js";
+import { beginItemUse } from "../primitives/item_use.js";
 import { consumeCarriedItem } from "./consume.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import {
@@ -586,13 +588,15 @@ export async function useCarriedItem(
   bot: Bot,
   params: AtomicActionParams,
   context: AtomicActionContext,
-): Promise<BlockActionOutcome> {
+): Promise<AtomicActionOutcome> {
   checkInventoryOpActive(context.isCancelled);
   const item = selectedUseItem(bot, params, context.store);
   if (!item) {
     return { ok: false, summary: "No unique match. Check the main hand or select an exact inventory slot." };
   }
   const resolvedName = item.name;
+  if (context.allowAttacks === false && PROJECTILE_WEAPONS.has(resolvedName))
+    return { ok: false, summary: ATTACK_EXCLUDED, effect: "not_submitted" };
   const owner = bot.entity;
   const matches = sameStackAs(item);
   const submit = () => {
@@ -638,11 +642,11 @@ export async function useCarriedItem(
 
   if (!usedOn) {
     submit();
-    bot.activateItem();
+    const hold = beginItemUse(bot, "use");
     try {
       await delay(320);
     } finally {
-      if (!context.isCancelled() && bot.entity === owner && bot.usingHeldItem) bot.deactivateItem();
+      if (!context.isCancelled() && bot.entity === owner) hold.release();
     }
   }
 

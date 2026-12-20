@@ -25,6 +25,7 @@ import { relativeOrientation } from "../observation/read/visual_geometry.js";
 import { clampPitch, normalizeAngle, smoothLookAngles, smoothLookAt } from "./kinematics.js";
 import { selectActionTarget, type ActionTarget } from "./target.js";
 import { meleeHostileBurst } from "./skills/combat/combat.js";
+import { shieldCompanion } from "./skills/combat/shield.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
 import { aidTeammate, changeCombatPosition, extinguishSelf } from "./skills/combat/survival.js";
 import { recoverCorpse } from "./skills/logistics/recovery.js";
@@ -69,7 +70,7 @@ export async function executeAtomicAction(
   if (!bot.entity) {
     return { ok: false, summary: "Not connected to a Minecraft server." };
   }
-  const rejected = rejectAction(bot, params);
+  const rejected = rejectAction(bot, params, context.allowAttacks);
   if (rejected) return { ok: false, summary: rejected, effect: "not_submitted" };
   const { isCancelled } = context;
 
@@ -407,6 +408,10 @@ async function dispatchCombatAndSurvivalAction(
 ): Promise<AtomicActionOutcome | null> {
   const { isCancelled, store, markProgress } = context;
   if (selection?.kind === "attack") return dispatchAttack(bot, params, context, selection);
+  if (selection?.kind === "shield")
+    return selection.target
+      ? shieldCompanion(bot, selection.target, context)
+      : unavailableTarget(params, selection);
   switch (params.action) {
     case "reposition":
     case "retreat":

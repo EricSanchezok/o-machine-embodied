@@ -70,6 +70,7 @@ export interface PlayerExposure {
   player: string;
   distance: number;
   rangedLine: boolean;
+  shieldStep?: number;
 }
 
 export interface HostileInfo {

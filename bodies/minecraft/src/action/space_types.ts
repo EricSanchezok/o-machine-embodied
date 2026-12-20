@@ -14,6 +14,7 @@ import type { ActionTarget } from "./target.js";
 
 export interface AtomicActionContext {
   selection?: ActionTarget;
+  allowAttacks?: boolean;
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
   store?: ObservationStore;

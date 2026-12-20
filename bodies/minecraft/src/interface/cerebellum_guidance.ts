@@ -19,7 +19,7 @@ export const MINECRAFT_CEREBELLUM_GUIDANCE = [
   "## Combat and survival",
   "- A clear shot, an open path and a target behind cover offer different opportunities. Unknown access means evidence is missing. Check vertical separation, actual exits, shield and weapon readiness, health, food and who might cross the shot.",
   "- Compare the time to interrupt an attack with the risk of closing. A melee action includes closing the gap and looking for a clear angle. Weigh unarmed damage against tool wear. Recheck your hand if an attack stops. A player can cross your shot. Estimate where pursuit or a dodge will leave your companion.",
-  "- Repositioning moves you alone. It can avoid an impact or find cover, but gives up time to strike. For sustained fire, compare interrupting the source with shelter and withdrawal. Check your exit and watch for pursuit. Losing sight leaves the outcome unknown.",
+  "- A shield between a shooter and a companion risks a hit to you. A block confirms contact. The intended target can remain unknown. Repositioning changes your footing. Withdrawal can leave someone exposed. Check your exit and watch for pursuit. Losing sight leaves the outcome unknown.",
   "- Check what changed after moving or striking. Regrouping closes a gap. An open firing line can still reach you both. Compare recent damage taken and dealt, even after healing. If the same move leaves you exposed, look for a better angle, an interruption or a way out. A swing can miss and a supply can land short.",
   "- Respond quickly to drowning, fire, suffocation, unstable ground or an imminent blast. Avoid opening a fall or a path for lava. Recover health, food and equipment when there is time and cover. Splash effects can pass a shield.",
   "",

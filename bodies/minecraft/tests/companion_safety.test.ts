@@ -6,14 +6,13 @@ import { Vec3 } from "vec3";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { ActionAttempt } from "../src/action/evidence.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { beginDraw } from "../src/action/skills/primitives/draw.js";
+import { beginItemUse } from "../src/action/skills/primitives/item_use.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { WorldProject } from "../src/interface/project.js";
 import {
   applyDamageEventPacket,
   handleCooldownAndStatusPacket,
 } from "../src/observation/ingest/packet_combat.js";
-import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { projectBrainView } from "../src/projection/brain_view.js";
@@ -25,60 +24,8 @@ import {
 } from "../src/projection/perception_frame.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 import { assignment } from "./fixtures/activity.js";
+import { encounter } from "./fixtures/encounter.js";
 import { createFakeBot } from "./fixtures/world.js";
-
-function encounter() {
-  const entity = (id: number, x: number, name: string, username?: string) => ({
-    id,
-    uuid: "uuid-" + id,
-    name,
-    username,
-    position: new Vec3(x, 64, 0),
-    isValid: true,
-    yaw: 0,
-    pitch: 0,
-    velocity: new Vec3(0, 0, 0),
-  });
-  const stranger = entity(2, -4, "player", "Sam");
-  const partner = entity(3, 9, "player", "Morgan");
-  const danger = entity(4, 10, "zombie");
-  const bot = createFakeBot({
-    entities: { 2: stranger, 3: partner, 4: danger },
-    players: {
-      Sam: { entity: stranger, username: "Sam" },
-      Morgan: { entity: partner, username: "Morgan" },
-    },
-  });
-  bot.entity.onGround = true;
-  const store = new ObservationStore();
-  function injury(victim: number, cause?: number) {
-    applyDamageEventPacket(
-      bot,
-      store,
-      { entityId: victim, sourceCauseId: cause ? cause + 1 : 0 },
-      {},
-      {},
-    );
-  }
-  function sense(params: Record<string, unknown>) {
-    const snap = readWorldSnapshot({
-      bot,
-      store,
-      sequence: 1,
-      serverLabel: "test",
-      assignmentParams: params,
-    });
-    if (!snap.connected) throw new Error("Missing world");
-    return snap;
-  }
-  function menu(params: Record<string, unknown>) {
-    return buildDecisionMenu(
-      { ...buildProjectedWorldView(sense(params), null), hasRangedBow: true },
-      assignment(params).current,
-    );
-  }
-  return { bot, store, sense, menu, injury };
-}
 
 it("never invents a damage source or grants rescue authority to a bystander or recipient", () => {
   const { menu, sense, injury } = encounter();
@@ -695,7 +642,7 @@ it("revokes an outstanding submission before a replacement takes input and cance
     bot,
     "mine",
     async ({ signal, isCancelled, finish }) => {
-      const draw = beginDraw(bot);
+      const draw = beginItemUse(bot, "draw");
       await action.run(async () => {
         action.submit(isCancelled);
         await wait;

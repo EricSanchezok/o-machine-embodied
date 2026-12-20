@@ -393,7 +393,8 @@ async function handleAtomicActTool(
     pitch: typeof args["pitch"] === "number" ? args["pitch"] : undefined,
   };
 
-  const rejected = rejectAction(bot, actionParams) ?? host.project.duplicateReason?.(actionParams);
+  const rejected =
+    rejectAction(bot, actionParams, host.allowAttacks) ?? host.project.duplicateReason?.(actionParams);
   if (rejected) return errorToolResult(command.call_id, rejected, { effect: "not_submitted" });
   const gated = DIALOGUE_GATED_ACTION_SET.has(action);
   const gate = watchDialogue(host, command, gated);
@@ -432,6 +433,7 @@ async function handleAtomicActTool(
             () =>
               executeAtomicAction(bot, actionParams, {
                 selection,
+                allowAttacks: host.allowAttacks,
                 worldRecord: observed.worldRecord,
                 unreachable: host.getUnreachableBlocks(),
                 store: observed,

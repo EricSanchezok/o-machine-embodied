@@ -112,6 +112,7 @@ export class Assignment {
     return (
       this.agreement && {
         revision: this.revision,
+        ...(this.agreement.params.allow_attacks === false && { allow_attacks: false }),
         ...(this.limit && { limit: this.limit }),
         ...(this.agreement.params.partner && {
           partner: this.agreement.params.partner,

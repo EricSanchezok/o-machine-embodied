@@ -13,6 +13,7 @@ import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
 import { isRawNaturalTerrainBlock } from "../../knowledge/mobility.js";
+import { readShieldLine } from "./shield.js";
 import { NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
@@ -450,17 +451,24 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const mobility = readSelfMobilityState(bot, input.store);
   const mountedVehicle = mobility.mounted?.name ?? null;
 
+  const companion = input.assignmentParams?.partner;
+  const recipient = typeof companion === "string" ? bot.players[companion]?.entity : undefined;
   const hostiles = findNearestHostiles(bot, 24, input.store);
   for (const hostile of hostiles) {
     hostile.melee = readMeleeOpening(bot, hostile);
+    if (!recipient || offhandItem !== "shield" || shieldCooldownMs > 0) continue;
+    const exposure = hostile.playerExposures?.find(e => e.player === companion && e.rangedLine);
+    const shooter = bot.entities[hostile.id];
+    if (exposure && shooter) {
+      const line = readShieldLine(bot, shooter, recipient);
+      if (line) exposure.shieldStep = line.aligned ? 0 : Math.ceil(line.distance * 10) / 10;
+    }
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
-  const companion = input.assignmentParams?.partner;
   const recent = typeof companion === "string" && input.store.combat.recentInjury(companion, nowMs);
-  const player = recent && bot.players[recent.playerUsername]?.entity;
   const companionUnderAttack =
-    recent && player &&
-    (!recent.victimRef || recent.victimRef === input.store.entityRef(player.id, player.uuid))
+    recent && recipient &&
+    (!recent.victimRef || recent.victimRef === input.store.entityRef(recipient.id, recipient.uuid))
       ? {
           player: recent.playerUsername,
           observedHits: input.store.combat.observedHits(recent.playerUsername, nowMs),
@@ -475,7 +483,6 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const partner = players.find((p) => p.username === input.assignmentParams?.partner);
   const allowed = input.assignmentParams?.allowed;
   if (partner && (recent || (Array.isArray(allowed) && allowed.includes("give")))) {
-    const recipient = bot.players[partner.username]?.entity;
     if (recipient && recipient.position.distanceTo(bot.entity.position) <= DELIVERY_APPROACH_M)
       partner.tossBlocked = !readDeliveryToss(bot, recipient);
   }

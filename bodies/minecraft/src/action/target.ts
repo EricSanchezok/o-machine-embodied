@@ -26,9 +26,34 @@ export function captureEntityTarget(bot: Bot, entity: Bot["entity"], store?: Obs
 
 export type EntityTarget = ReturnType<typeof captureEntityTarget>;
 
+export interface ShieldTarget {
+  shooter: Bot["entity"];
+  recipient: Bot["entity"];
+  recipientName: string;
+  current: () => boolean;
+}
+
+function selectShieldTarget(bot: Bot, params: AtomicActionParams, store?: ObservationStore): ShieldTarget | undefined {
+  const name = params.player;
+  const shooter = params.entity_id !== undefined ? bot.entities[params.entity_id] : undefined;
+  const recipient = name && bot.players[name]?.entity;
+  if (!name || !shooter || !recipient || recipient.username !== name) return;
+  const avatar = bot.entity;
+  const source = captureEntityTarget(bot, shooter, store);
+  const partner = captureEntityTarget(bot, recipient, store);
+  return {
+    shooter,
+    recipient,
+    recipientName: name,
+    current: () =>
+      bot.entity === avatar && bot.players[name]?.entity === recipient && source.current() && partner.current(),
+  };
+}
+
 export type ActionTarget =
   | { kind: "item"; target: { current: () => boolean } }
   | { kind: "entity"; target?: EntityTarget }
+  | { kind: "shield"; target?: ShieldTarget }
   | { kind: "attack"; target?: EntityTarget; reviewRef: string | null; reach: number };
 
 function canAttack(bot: Bot, entity: Bot["entity"]) {
@@ -42,6 +67,7 @@ export function selectActionTarget(
   params: AtomicActionParams,
   store?: ObservationStore,
 ): ActionTarget | undefined {
+  if (params.action === "shield") return { kind: "shield", target: selectShieldTarget(bot, params, store) };
   if (params.action === "consume" || params.action === "use") {
     const owner = bot.entity;
     const read = () => selectedUseItem(bot, params, store);

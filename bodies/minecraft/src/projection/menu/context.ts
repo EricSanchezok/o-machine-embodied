@@ -55,6 +55,7 @@ export type Target = {
   arrivalRange?: number;
   entity?: number;
   player?: string;
+  recipient?: { name: string; ref: string | null };
 };
 
 export type GazeTarget = Target | { direction: { yaw: number; pitch: number } };
@@ -293,6 +294,7 @@ export function createMenuContext(
           : operation.kind === "build_advance"
             ? "place"
             : operation.kind;
+    if (params.allow_attacks === false && (verb === "shoot" || verb === "melee")) return;
     // Life-preserving inputs are independent of offensive and world-write authority.
     const isSurvivalOption =
       isSurvivalOptionId(id) ||
