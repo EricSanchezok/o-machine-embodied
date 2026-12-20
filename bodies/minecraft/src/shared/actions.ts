@@ -1,4 +1,18 @@
 import type { Vec3 } from "vec3";
+import type { ActivityParams } from "./activity.js";
+
+export type ActionEffect = "not_submitted" | "no_effect" | "unknown" | "partial" | "confirmed";
+
+/** A world observation, independent of which controller currently owns movement. */
+export interface HandoffEvidence {
+  attempt_id: string;
+  at_ms: number;
+  activity_at_submission?: ActivityParams["activity"];
+  action: "give" | "aid_heal";
+  player: string;
+  effect: ActionEffect;
+  detail?: string;
+}
 
 /**
  * Semantic severity of a System-1 action outcome:

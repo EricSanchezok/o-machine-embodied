@@ -8,7 +8,7 @@ import { Vec3 } from "vec3";
 
 import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
-import type { ActionOutcomeDisposition, AtomicActionParams } from "../shared/actions.js";
+import type { ActionEffect, ActionOutcomeDisposition, AtomicActionParams } from "../shared/actions.js";
 import type { UnreachableBlocks } from "./reachability.js";
 
 export interface AtomicActionContext {
@@ -40,7 +40,7 @@ export interface AtomicActionContext {
 }
 
 export interface AtomicActionOutcome {
-  effect?: import("./evidence.js").ActionEffect;
+  effect?: ActionEffect;
   ok: boolean;
   summary: string;
   data?: Record<string, unknown>;

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
 import {
   invalidActionInput,
+  type ActionEffect,
   type AtomicActionParams,
   type AtomicActionName,
 } from "../shared/actions.js";
@@ -9,7 +10,6 @@ import { readHuntMethod } from "../observation/read/resources.js";
 import { unavailablePacket } from "../shared/packet_encoding.js";
 import type { AtomicActionOutcome } from "./space_types.js";
 
-export type ActionEffect = "not_submitted" | "no_effect" | "unknown" | "partial" | "confirmed";
 export type SettleAttempt = ((
   confirmed: boolean,
   summary: string,

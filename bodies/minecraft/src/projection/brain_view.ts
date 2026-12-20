@@ -138,6 +138,7 @@ export function projectBrainView(
         last_interruption: context.interruption,
         pending: context.pendingEffects?.slice(-4),
         recent_outcomes: context.recentOutcomes?.slice(-4),
+        ...(context.recentHandoffs?.length && { recent_handoffs: context.recentHandoffs }),
         last_death: s.lastDeath ? projectLastDeathSummary(s.lastDeath) : death,
         active_blueprint: plan && {
           name: plan.name,
@@ -166,6 +167,7 @@ export function projectBrainView(
     "inventory",
     "last_death",
     "active_blueprint",
+    "recent_handoffs",
     "pending",
     "constraints",
     "settings",

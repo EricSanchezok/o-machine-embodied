@@ -514,6 +514,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         interruption: this.arbiter.lastInterruption ?? undefined,
         pendingEffects: this.project.pendingEffects(),
         recentOutcomes: this.optionHistory.getRecentOutcomes(),
+        recentHandoffs: this.project.recentHandoffs(),
         blueprintProgress: freshBot?.entity
           ? evaluateActiveBlueprintProgress({
               bot: freshBot,
@@ -792,6 +793,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       activeExecution: execution,
       interruption: this.arbiter.lastInterruption ? { ...this.arbiter.lastInterruption } : undefined,
       recentOutcomes,
+      recentHandoffs: this.project.recentHandoffs(snapshot.nowMs),
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
       isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),

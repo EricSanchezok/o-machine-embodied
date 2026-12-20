@@ -715,6 +715,7 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
     const host = {
       project: {
         summary: () => ({}),
+        recentHandoffs: () => [],
         update: () => {},
         submit: () => () => {},
         saveDesign: () => {},

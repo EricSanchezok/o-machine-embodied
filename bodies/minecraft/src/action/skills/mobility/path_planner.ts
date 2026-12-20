@@ -18,21 +18,14 @@ import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import {
   canTraverseEdge,
-  hasClearance,
   resolveStride,
   stepObstacle,
 } from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
-import {
-  getBlockShapes,
-  getPathfinderEx,
-  type PathfinderResultLike,
-} from "../../../shared/mineflayer_ext.js";
+import { getPathfinderEx, type PathfinderResultLike } from "../../../shared/mineflayer_ext.js";
 import { type DoorAwareMovementInstance, routePositions } from "../primitives/navigation.js";
-
-const PATH_MOVEMENT_HAZARDS = new Set<string>(HAZARD_BLOCK_NAMES);
 
 export function clearStep(bot: Bot, delta: Vec3): boolean {
   const feet = bot.entity.position;
@@ -50,29 +43,6 @@ export function clearStep(bot: Bot, delta: Vec3): boolean {
     if (distance >= reach) return true;
     from = to;
   }
-}
-
-/** A voxel route starts at the top of a solid cell even when our feet still
- * occupy its lower tread. Find a supported step before turning into the next cell. */
-export function approachUpperTread(bot: Bot, here: Vec3, next: Vec3): Vec3 | undefined {
-  const climb = next.y - here.y;
-  if (!bot.entity.onGround || climb <= 0) return;
-  const cell = here.floored();
-  const foot = bot.blockAt(cell);
-  if (!foot || PATH_MOVEMENT_HAZARDS.has(foot.name)) return;
-  const shapes = getBlockShapes(foot);
-  if (!shapes || shapes.length < 2) return;
-  // Even a half-step needs a separate approach when turning past a projecting corner.
-  if (climb <= 0.6 && hasClearance(bot, here, next)) return;
-  const candidates: Vec3[] = [];
-  for (const shape of shapes) {
-    const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
-    const rise = cell.y + h - here.y;
-    if (rise <= 0.001 || rise > 0.6) continue;
-    const pt = cell.offset((x0 + x1 + 1) / 4, h, (z0 + z1 + 1) / 4);
-    if (hasClearance(bot, here, pt) && hasClearance(bot, pt, next, true)) candidates.push(pt);
-  }
-  return candidates.sort((a, b) => a.distanceTo(next) - b.distanceTo(next))[0];
 }
 
 /**
@@ -234,8 +204,6 @@ function finalizePathResult(
   }
 
   const path = routePositions(bot, rawPath);
-  const tread = approachUpperTread(bot, startPos, path[0]!);
-  if (tread && status === "success") path.unshift(tread);
   const endPos = path[path.length - 1]!;
   const endDist = endPos.distanceTo(goalPos);
   const netGainM = startDist - endDist;
@@ -526,8 +494,8 @@ export function canSwimToward(bot: Bot, delta: Vec3): boolean {
     if (
       !feet ||
       !below ||
-      PATH_MOVEMENT_HAZARDS.has(feet.name) ||
-      PATH_MOVEMENT_HAZARDS.has(below.name)
+      HAZARD_BLOCK_NAMES.has(feet.name) ||
+      HAZARD_BLOCK_NAMES.has(below.name)
     ) {
       return false;
     }
@@ -538,7 +506,7 @@ export function canSwimToward(bot: Bot, delta: Vec3): boolean {
     );
     for (let y = 1; y <= climb; y++) {
       const cell = bot.blockAt(next.offset(0, y, 0));
-      if (!cell || PATH_MOVEMENT_HAZARDS.has(cell.name)) return false;
+      if (!cell || HAZARD_BLOCK_NAMES.has(cell.name)) return false;
       if (cell.boundingBox !== "empty") return false;
     }
     if (

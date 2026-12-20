@@ -26,13 +26,13 @@ import type { ActivityParams } from "../shared/activity.js";
 import { affectedResources, writesResources } from "../action/resources.js";
 import { floorPos } from "../action/space_types.js";
 import path from "node:path";
-import { hasMatchedReceipt, type ActionEffect, type SettleAttempt } from "../action/evidence.js";
+import { hasMatchedReceipt, type SettleAttempt } from "../action/evidence.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { getRawClient } from "../shared/mineflayer_ext.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import type { AtomicActionParams } from "../shared/actions.js";
+import type { ActionEffect, AtomicActionParams, HandoffEvidence } from "../shared/actions.js";
 
 const RECONCILE_WINDOW_MS = 15_000;
 const MAX_PENDING_ENTRIES = 32;
@@ -46,6 +46,7 @@ interface Effect {
   beforeBlock?: { name: string; stateId: number };
   reported?: boolean;
   optionId?: string;
+  activity_at_submission?: ActivityParams["activity"];
   at: number;
   inFlight?: boolean;
   status?:
@@ -404,6 +405,27 @@ export class WorldProject {
     }
   }
 
+  /** Read the same attempts that prevent duplicate writes. Late evidence belongs
+   * to the original attempt, even after the controller has resumed travelling. */
+  recentHandoffs(nowMs = Date.now()): HandoffEvidence[] {
+    const handoffs: HandoffEvidence[] = [];
+    for (const entry of [...this.data.recent, ...this.data.pending]) {
+      const { action, player } = entry.operation;
+      if (!player || (action !== "give" && action !== "aid_heal")) continue;
+      if (entry.at > nowMs || nowMs - entry.at > 30_000) continue;
+      handoffs.push({
+        attempt_id: entry.attempt_id,
+        at_ms: entry.at,
+        activity_at_submission: entry.activity_at_submission,
+        action,
+        player,
+        effect: entry.effect ?? "unknown",
+        detail: entry.outcome,
+      });
+    }
+    return handoffs.sort((a, b) => a.at_ms - b.at_ms).slice(-3);
+  }
+
   pendingEffects() {
     return this.data.pending.map((entry) => ({
       optionId: entry.optionId ?? entry.key,
@@ -532,7 +554,9 @@ export class WorldProject {
     const { action, pos } = operation;
     const beforeBlock =
       pos && (action === "mine" || action === "place") ? bot.blockAt(floorPos(pos)) : null;
+    const agreement = this.currentTask();
     const effect: Effect = {
+      ...(agreement?.activity && { activity_at_submission: agreement.activity }),
       resources,
       beforeBlock: beforeBlock ? { name: beforeBlock.name, stateId: beforeBlock.stateId } : undefined,
       attempt_id: attemptId,
@@ -556,7 +580,6 @@ export class WorldProject {
     }
     this.scheduleCommit();
 
-    const agreement = this.currentTask();
     const settle: SettleAttempt = (confirmed, summary, result, data) => {
       if (record !== this.data) return;
       const late = !effect.inFlight;

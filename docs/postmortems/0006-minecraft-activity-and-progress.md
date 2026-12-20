@@ -32,6 +32,7 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - In a live escort trial the first defensive hit followed the companion’s injury by half a second. The first and last hits were 110 seconds apart in a narrow passage. An intervening hunt sent no attack, yet left a pending action. With a player between the attacker and the target, all twenty stationary replays failed to make contact.
 - On December 21 local time an autonomous escort completed four hits in three seconds. An item was still in flight when a new travel request turned from the edge of a cell into a narrow passage. The Body exited on the next physics tick. The recipient picked up the item after disconnection. A turn without combat or delivery reproduced the exit.
 - Across three server configurations the recipient collected 54 of 80 individual throws. In a separate replay the recipient collected all 83 items in eight split transfers. The Body attributed only eight.
+- In an escort and guard trial the observer confirmed three handoffs. The agent had to inspect project history to discover them and associated the first with the wrong activity. One return from aid also stalled on the lower rim of a small obstacle. A separate orientation reproduced a stall on a different shape beside an inside corner.
 
 ## Root cause
 
@@ -51,6 +52,10 @@ A path update exposes the array that the native navigator will execute. The cent
 
 Aiming at a player’s torso put the resting item outside their pickup box. The original stack size also ceased to identify the transferred amount when multiple new entities merged into one. Landing estimates now guide a throw, while matching pickup events and inventory changes settle it.
 
+The controller can yield before a handoff finishes. Its recent actions omit cancelled work by design, while the world project can still receive the pickup. The original activity was missing from the stored evidence.
+
+Search rounded the feet up to a voxel node that cleared the turn. The departing body was lower. The steering check also assumed that only full-width shapes could provide a small step, even when the feet already overlapped the lower face of a compound shape.
+
 ## Guardrails
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
@@ -66,5 +71,6 @@ Aiming at a player’s torso put the resting item outside their pickup box. The 
 - [Combat contact](../../bodies/minecraft/tests/combat_contact.test.ts) rotates a blocked approach, moves a player during aim and replaces the selected entity. Check actual submission order, missing drops, premature loss of tracking, and an unrelated gain before striking. The project tests reopen settled partial and uncertain effects separately.
 - [Combat routes](../../bodies/minecraft/tests/tactical_combat_3d.test.ts) pair open and cut passages, verify the closest approach and require supported descent. [Sight lines](../../bodies/minecraft/tests/spatial_evidence.test.ts) end at the target. [Reflex timing](../../bodies/minecraft/tests/survival_recovery.test.ts) checks re-ignition and shield coverage at different tick rates.
 - [Destination tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) compare direct and delegated goals above open ground, on stacked floors, after an edited landing and after a player replacement. The same suite checks final cell entry, mirrored turns over gaps and the return of a shortcut after support is restored. Run native path updates through the installed client physics engine from both sides of a narrow turn. Require actual arrival with no placement or digging. [Wire tests](../../bodies/minecraft/tests/wire_effects.test.ts) exercise selective verification on the first request for each packet.
+- [Route tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) check a low rim, mirrored turns, unsupported steps and headroom at the raised height. [Companion tests](../../bodies/minecraft/tests/companion_safety.test.ts) switch activities while an item is in flight and check that both perceptions and social queries show the same attempt. [Project tests](../../bodies/minecraft/tests/project.test.ts) reject future, stale and cross-world evidence.
 
 See the [decision](../decisions/0043-minecraft-activity-and-effects.md) and [contract](../specs/0019-minecraft-shared-activity-and-evidence.md).

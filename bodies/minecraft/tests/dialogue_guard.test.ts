@@ -75,6 +75,7 @@ function makeToolHost(bot: Bot, store: ObservationStore, options: {
   return {
     project: {
       summary: () => ({}),
+      recentHandoffs: () => [],
       update: vi.fn(),
       submit: vi.fn(() => vi.fn()),
       saveDesign: vi.fn(),

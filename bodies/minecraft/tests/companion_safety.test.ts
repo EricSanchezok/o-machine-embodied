@@ -16,7 +16,9 @@ import {
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
-import { buildProjectedWorldView } from "../src/projection/perception_frame.js";
+import { projectBrainView } from "../src/projection/brain_view.js";
+import { buildProjectedWorldView, projectPerceptionFrame } from "../src/projection/perception_frame.js";
+import { SecretRedactor } from "../src/shared/redaction.js";
 import { assignment } from "./fixtures/activity.js";
 import { createFakeBot } from "./fixtures/world.js";
 
@@ -707,6 +709,44 @@ it.each([
     ]);
   },
 );
+
+it("shows one interrupted handoff in both perceptions and social reads without claiming healing", () => {
+  const { bot, store, sense } = encounter();
+  let activity: "guard" | "follow" = "follow";
+  const project = new WorldProject("", "test", () => ({ activity, partner: "Morgan" }));
+  const submit = project.submit(bot, { action: "aid_heal", player: "Morgan" }, "aid_heal:Morgan");
+  submit(false, "Interrupted.", "unknown");
+  activity = "guard";
+  expect(project.recentHandoffs()).toMatchObject([{ effect: "unknown", player: "Morgan" }]);
+  submit(true, "Morgan picked up bread.", "confirmed", { receipt_confirmed: true });
+  const recentHandoffs = project.recentHandoffs();
+  expect(recentHandoffs).toEqual([{
+    attempt_id: submit.attemptId,
+    at_ms: expect.any(Number),
+    action: "aid_heal",
+    activity_at_submission: "follow",
+    player: "Morgan",
+    effect: "confirmed",
+    detail: "Morgan picked up bread.",
+  }]);
+  const input = {
+    snapshot: sense({ activity }),
+    controlRevision: 3,
+    blueprintProgress: null,
+    activeExecution: null,
+    redactor: new SecretRedactor(),
+    recentHandoffs,
+  };
+  expect(projectBrainView(input, store.lastDeath).state.recent_handoffs).toEqual(recentHandoffs);
+  expect(projectPerceptionFrame(input).state.recent_handoffs).toEqual(recentHandoffs);
+  for (const kind of ["entities", "players"]) {
+    const result = executeWorldQuery({ kind }, { bot, store, recentHandoffs });
+    expect(result.data.recent_handoffs).toEqual(recentHandoffs);
+  }
+  expect(project.recentHandoffs(Date.now() + 31_000)).toEqual([]);
+  expect(project.summary().pending).toEqual([]);
+  expect(project.summary().recent).toHaveLength(1);
+});
 
 it("reports real joint travel on a name-only assignment without silently granting protection", () => {
   const { bot, sense, menu, injury, store } = encounter();

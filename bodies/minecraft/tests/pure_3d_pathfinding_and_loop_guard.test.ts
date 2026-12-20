@@ -13,7 +13,6 @@ import {
   GoalProgressGuard,
   advancePathCarrot,
   clearStep,
-  approachUpperTread,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
 import { observeFootstep } from "../src/observation/ingest/footsteps.js";
@@ -869,7 +868,11 @@ it.each(["north", "south", "east", "west"])(
     const [dx, dz] = facingAxis;
     const center = new Vec3(0.5, 64.5, 0.5);
     const here = center.offset(-dx * 0.32, 0, -dz * 0.32);
-    const bot = makeVoxelBot({ pos: here, blockAtName: (_, y) => (y < 64 ? "stone" : "air") });
+    const next = center.offset(dx + dz, 1.5, dz - dx);
+    const bot = makeVoxelBot({
+      pos: here,
+      blockAtName: (x, y, z) => y < 64 || (x === Math.floor(next.x) && z === Math.floor(next.z) && y < next.y) ? "stone" : "air",
+    });
     const get = bot.blockAt.bind(bot);
     const stair = factory.fromProperties(
       "stone_stairs",
@@ -883,12 +886,12 @@ it.each(["north", "south", "east", "west"])(
     );
     stair.position = center.floored();
     bot.blockAt = (p) => (p.floored().equals(stair.position) ? stair : get(p));
-    const next = center.offset(dx + dz, 1.5, dz - dx);
-    const tread = approachUpperTread(bot, here, next)!;
+    const tread = routePositions(bot, [next])[0]!;
     expect(tread.y).toBe(65);
     expect(tread.minus(center).dot(new Vec3(dx, 0, dz))).toBeGreaterThan(0);
     expect(hasClearance(bot, here, tread)).toBe(true);
-    expect(approachUpperTread(bot, tread, next)).toBeUndefined();
+    bot.entity.position = tread;
+    expect(routePositions(bot, [next])).toEqual([next]);
   },
 );
 
@@ -908,12 +911,13 @@ it("keeps the last half-step when cutting across the landing would clip a corner
   stair.position = here.floored();
   bot.blockAt = p => p.floored().equals(stair.position) ? stair : get(p);
   expect(hasClearance(bot, here, landing)).toBe(false);
-  const tread = approachUpperTread(bot, here, landing)!;
+  const tread = routePositions(bot, [landing])[0]!;
   expect(tread?.y).toBe(landing.y);
   expect(hasClearance(bot, here, tread)).toBe(true);
   expect(hasClearance(bot, tread, landing)).toBe(true);
   expect(advancePathCarrot(bot, here, [tread, landing], 0).carrot).toEqual(tread);
-  expect(approachUpperTread(bot, here, here.offset(0, 0.5, -1))).toBeUndefined();
+  const straight = here.offset(0, 0.5, -1);
+  expect(routePositions(bot, [straight])).toEqual([straight]);
 });
 
 it.each([
@@ -1060,6 +1064,68 @@ it("accounts for shallow support without stepping through a low ceiling", async 
   expect(hasClearance(bot, from, to)).toBe(true);
   ceiling = true;
   expect(hasClearance(bot, from, to)).toBe(false);
+});
+
+it.each(["1.21.4", "26.1"])("steps off a compound support from its lower rim on %s", async (version) => {
+  const blocks = (await import("prismarine-block")).default(version);
+  const from = new Vec3(-0.75, 32.4375, -0.03);
+  const exit = from.offset(0, -0.4375, -1);
+  const support = blocks.fromProperties("lantern", { hanging: false, waterlogged: false }, 0);
+  support.position = from.floored();
+  const bot = makeVoxelBot({ pos: from, blockAtName: (_, y) => y < 32 ? "stone" : "air" });
+  const read = bot.blockAt.bind(bot);
+  bot.blockAt = (p) => p.floored().equals(support.position) ? support : read(p);
+  expect(stepObstacle(bot, from, exit)).toBeNull();
+  expect(resolveStride(bot, from, exit.minus(from), true)).toEqual(exit.minus(from));
+});
+
+it.each([1, -1])("plans the first turn at the actual height of a narrow support (%i)", async (side) => {
+  const blocks = (await import("prismarine-block")).default("1.21.4");
+  const here = new Vec3(0.5 + side * 0.2, 32.375, 0.64);
+  const bot = makeVoxelBot({
+    pos: here,
+    attachRealPathfinder: true,
+    blockAtName: (x, y, z) => y < 32 || (x === side && y === 32 && z === 0) ? "stone" : "air",
+  });
+  const pot = blocks.fromProperties("flower_pot", {}, 0);
+  pot.position = here.floored();
+  const read = bot.blockAt.bind(bot);
+  bot.blockAt = (p) => p.floored().equals(pot.position) ? pot : read(p);
+  const movements = buildDoorAwareMovements(bot, "cautious");
+  const steps = (movements as typeof bot.pathfinder.movements)
+    .getNeighbors(Object.assign(new Vec3(0, 33, 0), {
+      remainingBlocks: 0, cost: 0, toBreak: [], toPlace: [], parkour: false, hash: "0,33,0",
+    }));
+  expect(steps.some(p => p.x === side && p.z === 1)).toBe(false);
+  expect(steps.some(p => p.x === 0 && p.z === 1)).toBe(true);
+  const goal = new Vec3(side, 32, 7);
+  const plan = new Incremental3DPathPlanner().step(bot, movements, here, goal, { goalRange: 0 });
+  if (plan.state !== "ready") throw Error("No route past the corner");
+  const step = advancePathCarrot(bot, here, plan.path, 0).carrot!;
+  expect(step.z).toBeGreaterThan(here.z);
+  expect(resolveStride(bot, here, step.minus(here), true)).not.toBeNull();
+});
+
+it("rechecks the entire raised body over a narrow lip and rejects unsupported steps", () => {
+  const from = new Vec3(0.1, 64.125, 0.5);
+  const to = new Vec3(1.5, 64, 0.5);
+  let ceiling = false;
+  const bot = makeVoxelBot({
+    pos: from,
+    blockAtName: (_, y) => y < 64 || (ceiling && y === 66) ? "stone" : "air",
+  });
+  const read = bot.blockAt.bind(bot);
+  const support = read(from.floored());
+  support.shapes = [[0, 0, 0, 1, 0.125, 1], [0.5, 0.125, 0.25, 0.75, 0.5, 0.75]];
+  bot.blockAt = (p) => p.floored().equals(support.position) ? support : read(p);
+  expect(stepObstacle(bot, from, to)).toBeNull();
+  ceiling = true;
+  expect(stepObstacle(bot, from, to)).toBe("collision");
+  ceiling = false;
+  support.shapes[1]![4] = 0.875;
+  expect(stepObstacle(bot, from, to)).toBe("collision");
+  support.shapes = [[0.5, 0.125, 0.25, 0.75, 0.5, 0.75]];
+  expect(stepObstacle(bot, from, to)).toBe("collision");
 });
 
 it("walks out from under a low beam before ascending, without walking through barriers", () => {

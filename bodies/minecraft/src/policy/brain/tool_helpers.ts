@@ -10,7 +10,7 @@ import type { BodyArbiter } from "../../action/arbiter.js";
 import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import type { ObservationStore } from "../../observation/record/store.js";
-import type { AtomicActionParams } from "../../shared/actions.js";
+import type { AtomicActionParams, HandoffEvidence } from "../../shared/actions.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 
 export interface JoinServerParams {
@@ -30,6 +30,7 @@ export interface MinecraftToolHost {
   project: {
     readonly viewDirectory?: string;
     summary(terrainOffset?: number): unknown;
+    recentHandoffs(): HandoffEvidence[];
     pendingEffects(): readonly { attemptId: string }[];
     update(note: string, reviewed?: string): void;
     duplicateReason?(params: AtomicActionParams): string | undefined;

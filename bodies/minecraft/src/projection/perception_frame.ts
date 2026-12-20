@@ -25,7 +25,7 @@ import {
   type DisconnectedWorldSnapshot,
   type WorldSnapshot,
 } from "../observation/read/snapshot.js";
-import type { ActionOutcomeDisposition, BlueprintProgress } from "../shared/actions.js";
+import type { ActionOutcomeDisposition, BlueprintProgress, HandoffEvidence } from "../shared/actions.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import {
@@ -78,6 +78,7 @@ export interface ProjectionContext {
   blueprintProgress: BlueprintProgress | null;
   activeExecution: ActiveExecution | null;
   recentOutcomes?: readonly ProjectedOutcomeRecord[];
+  recentHandoffs?: readonly HandoffEvidence[];
   lastGiftTossAtMs?: number;
   redactor: SecretRedactor;
   /** Optional policy-layer candidate menu filter (e.g. Cerebellum failure tabu suppression). */
@@ -494,6 +495,7 @@ function formatWorldSnapshotToFrame(
     landmarks,
     ...(view.portalLinks.length > 0 ? { portal_links: view.portalLinks } : {}),
     recent_outcomes: recentOutcomes,
+    ...(metadata.recentHandoffs?.length && { recent_handoffs: metadata.recentHandoffs }),
     unconfirmed: metadata.pendingEffects?.map((effect) => effect.detail) ?? [],
     ...(metadata.activityProgress && { activity_progress: metadata.activityProgress }),
     active_option: metadata.activeExecution?.action_id ?? null,

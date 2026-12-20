@@ -53,7 +53,8 @@ export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false):
     for (let x = Math.floor(Math.min(from.x, to.x) - radius); x <= maxX; x++) {
       for (let z = Math.floor(Math.min(from.z, to.z) - radius); z <= maxZ; z++) {
         for (let y = Math.floor(base) - 1; y < top; y++) {
-          const block = bot.blockAt(new Vec3(x, y, z));
+          const cell = new Vec3(x, y, z);
+          const block = bot.blockAt(cell);
           if (!block) return false;
           const shapes = collisionBoxes(block);
           if (!shapes?.length) continue;
@@ -78,15 +79,16 @@ export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false):
                 z + far + radius,
               )
             ) {
+              // A narrow raised face is a step only when another face of
+              // this same block already supports the departing footprint.
+              const fullTread = left === 0 && right === 1 && near === 0 && far === 1;
               if (
                 base === feet &&
                 y + bottom <= feet &&
                 y + high <= feet + 0.6 &&
-                left === 0 &&
-                right === 1 &&
-                near === 0 &&
-                far === 1 &&
-                high < 1
+                high < 1 &&
+                !HAZARD_BLOCK_NAMES.has(block.name) &&
+                (fullTread || (from.y === feet && overlapsSupport(bot, from, cell, block, 0.001)))
               ) {
                 support = Math.max(support, y + high);
                 continue;
@@ -131,7 +133,7 @@ function landingObstacle(bot: Bot, at: Vec3, limits: StepLimits): StepObstacle |
     : "unsupported";
 }
 
-function overlapsSupport(bot: Bot, at: Vec3, cell: Vec3, block: Block, tolerance: number) {
+function overlapsSupport(bot: Bot, at: Point, cell: Vec3, block: Block, tolerance: number) {
   const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
   const { x, y, z } = cell;
   for (const box of collisionBoxes(block)) {
@@ -230,4 +232,44 @@ export function canTraverseEdge(bot: Bot, from: Vec3, to: Vec3, limits: StepLimi
   if (blocked !== "collision" || to.y <= from.y || Math.abs(to.y - from.y) <= 0.35) return false;
   if (Math.hypot(to.x - from.x, to.z - from.z) > 1.5) return false;
   return !!resolveStride(bot, from, to.minus(from), true, limits);
+}
+
+/** A voxel route starts at the top of a solid cell even when our feet still
+ * occupy its lower tread. Find a supported step before turning into the next cell. */
+function approachUpperTread(bot: Bot, here: Vec3, next: Vec3, limits: StepLimits) {
+  const climb = next.y - here.y;
+  if (!bot.entity.onGround || climb <= 0) return;
+  const cell = here.floored();
+  const foot = bot.blockAt(cell);
+  if (!foot || HAZARD_BLOCK_NAMES.has(foot.name)) return;
+  const shapes = collisionBoxes(foot);
+  if (shapes.length < 2) return;
+  // Even a half-step needs a separate approach when turning past a projecting corner.
+  if (climb <= 0.6 && canTraverseEdge(bot, here, next, limits)) return;
+  const candidates: Vec3[] = [];
+  for (const shape of shapes) {
+    const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
+    const rise = cell.y + h - here.y;
+    if (rise <= 0.001 || rise > 0.6) continue;
+    const tread = cell.offset((x0 + x1 + 1) / 4, h, (z0 + z1 + 1) / 4);
+    if (canTraverseEdge(bot, here, tread, limits) && canTraverseEdge(bot, tread, next, limits)) {
+      candidates.push(tread);
+    }
+  }
+  return candidates.sort((a, b) => a.distanceTo(next) - b.distanceTo(next))[0];
+}
+
+/** A voxel node describes a whole cell. A turn that clips the inside corner from
+ * the actual feet can still be reached by crossing the same cell in two clear legs. */
+export function routeDeparture(bot: Bot, from: Vec3, to: Vec3, limits: StepLimits) {
+  if (from.equals(bot.entity.position)) {
+    const tread = approachUpperTread(bot, from, to, limits);
+    if (tread) return tread;
+  }
+  if (canTraverseEdge(bot, from, to, limits)) return from;
+  const center = new Vec3(Math.floor(from.x) + 0.5, from.y, Math.floor(from.z) + 0.5);
+  if (center.distanceTo(from) < 0.05) return null;
+  return canTraverseEdge(bot, from, center, limits) && canTraverseEdge(bot, center, to, limits)
+    ? center
+    : null;
 }

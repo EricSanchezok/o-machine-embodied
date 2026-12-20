@@ -3,6 +3,7 @@ import { type BinaryMediaAttachment, MediaKindByte } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import { searchAllRecipes } from "../../knowledge/recipes.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import type { HandoffEvidence } from "../../shared/actions.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
 import { readMapSlice, renderAsciiSlices, renderTerrainHeightmap } from "../view/slice.js";
@@ -24,6 +25,7 @@ type Fields = Record<string, unknown>;
 export interface QueryContext {
   bot: Bot;
   store: ObservationStore;
+  recentHandoffs?: readonly HandoffEvidence[];
 }
 export interface QueryResult {
   summary: string;
@@ -50,7 +52,10 @@ function describeResult(data: Fields): QueryResult {
   return { summary: parts.join(" "), data };
 }
 
-export function executeWorldQuery(input: unknown, { bot, store }: QueryContext): QueryResult {
+export function executeWorldQuery(
+  input: unknown,
+  { bot, store, recentHandoffs }: QueryContext,
+): QueryResult {
   const params = parseQuery(input);
   const { kind, limit = 40, query, ref, detail } = params;
   if (params.cursor) return describeResult(store.pages.next(kind, params.cursor, limit));
@@ -265,6 +270,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
         "players",
         players.filter((player) => matches([player.username, player.display_name, player.team])),
         {
+          ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),
           listed: players.filter((player) => player.listed).length,
           other_listed: players.filter((player) => player.listed && !player.self).length,
           other_tracked: players.filter((player) => player.tracked && !player.self).length,
@@ -304,6 +310,7 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
           scope: "tracked entities",
           origin: params.center ?? bot.entity.position,
           ...(combat.length && { recent_combat: combat }),
+          ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),
         },
         "tracked entities",
       );

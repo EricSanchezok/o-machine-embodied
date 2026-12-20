@@ -688,6 +688,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     const host: MinecraftToolHost = {
       project: {
         summary: () => ({}),
+        recentHandoffs: () => [],
         update: vi.fn(),
         submit: () => vi.fn(),
         saveDesign: vi.fn(),

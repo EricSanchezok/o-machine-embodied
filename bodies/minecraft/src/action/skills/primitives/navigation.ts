@@ -12,7 +12,7 @@ import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import type { Bot } from "mineflayer";
 import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
-import { canTraverseEdge, type StepLimits } from "../../../observation/read/clearance.js";
+import { routeDeparture } from "../../../observation/read/clearance.js";
 import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -125,17 +125,6 @@ export interface DoorAwareMovementInstance {
   exclusionAreasStep: Array<(block: PathfinderBlockLike) => number>;
 }
 
-/** A voxel node describes a whole cell. A turn that clips the inside corner from
- * the actual feet can still be reached by crossing the same cell in two clear legs. */
-function routeDeparture(bot: Bot, from: Vec3, to: Vec3, limits: StepLimits) {
-  if (canTraverseEdge(bot, from, to, limits)) return from;
-  const center = new Vec3(Math.floor(from.x) + 0.5, from.y, Math.floor(from.z) + 0.5);
-  if (center.distanceTo(from) < 0.05) return null;
-  return canTraverseEdge(bot, from, center, limits) && canTraverseEdge(bot, center, to, limits)
-    ? center
-    : null;
-}
-
 /**
  * Constructs a `Movements` instance with global `canDig = false` (zero wall tunneling) and
  * clean wooden-door / fence-gate / trapdoor passability.
@@ -226,8 +215,10 @@ export function buildDoorAwareMovements(
     const nominal = center(node);
     const feet = bot.entity.position;
     const here = feet.floored();
-    const from =
-      here.x === node.x && here.z === node.z && Math.abs(feet.y - node.y) < 0.2 ? feet : nominal;
+    // The solver starts one cell above a partial floor. That cell's
+    // centre can clear a corner that the real departing body cannot.
+    const atFeet = node.y === here.y || (bot.entity.onGround && node.y === Math.ceil(feet.y));
+    const from = here.x === node.x && here.z === node.z && atFeet ? feet : nominal;
     const steps = neighbors(node).filter((next) => {
       if (next.toBreak?.length || next.toPlace?.length) return false;
       const to = center(next);

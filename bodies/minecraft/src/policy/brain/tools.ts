@@ -181,7 +181,11 @@ async function handleCommunicationTool(
   }
 
   if (command.tool_name === "query") {
-    const result = executeWorldQuery(args, { bot, store: host.getObservationStore() });
+    const result = executeWorldQuery(args, {
+      bot,
+      store: host.getObservationStore(),
+      recentHandoffs: host.project.recentHandoffs(),
+    });
     const attachments = result.attachments;
     const mediaParts: BodyToolPart[] = (attachments ?? []).map((att) =>
       mediaPart({

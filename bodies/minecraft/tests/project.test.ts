@@ -26,6 +26,22 @@ function setup() {
   }
   return { open, bot };
 }
+it("bounds handoff evidence by world, age and submission, independent of the current task", () => {
+  const { bot, open } = setup();
+  const { work } = open();
+  for (const player of ["Sky", "Lee", "Alex", "Elliot"]) {
+    const finish = work.submit(bot, { action: "give", player, target: "torch", count: 1 });
+    finish(false, "Picked it up again.", "no_effect");
+  }
+  const current = work.recentHandoffs();
+  expect(current.map(h => h.player)).toEqual(["Lee", "Alex", "Elliot"]);
+  expect(current.every(h => h.effect === "no_effect" && !h.activity_at_submission)).toBe(true);
+  expect(work.recentHandoffs(0)).toEqual([]);
+  work.flushSync();
+  expect(open("other").work.recentHandoffs()).toEqual([]);
+  expect(open().work.recentHandoffs()).toEqual(current);
+});
+
 it("binds to the logged-in identity independently of tab-list timing", () => {
   const { bot, open } = setup();
   Object.assign(bot, { _client: { uuid: "player-one" } });
