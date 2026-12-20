@@ -276,10 +276,14 @@ export function clearWaypointCenter(shapes: readonly number[][] | undefined): [n
 }
 
 /**
- * Fixes `mineflayer-pathfinder`'s `postProcessPath` bug where `getPositionOnTopOf` lifts a
- * door waypoint's Y coordinate by `+1` onto the top of the door leaf.
+ * Shift waypoints off thin collision shapes after pathfinding. Only the
+ * owner of the route can construct an additional step for its executor.
  */
-export function normalizeRouteWaypoints(bot: Bot, pathNodes: PathNodeLike[]): void {
+function alignRoute<T extends PathNodeLike>(
+  bot: Bot,
+  pathNodes: T[],
+  makeTurn: (point: Vec3, next: T) => T,
+): void {
   for (const [index, node] of pathNodes.entries()) {
     const floorX = Math.floor(node.x);
     const floorY = Math.floor(node.y);
@@ -320,7 +324,29 @@ export function normalizeRouteWaypoints(bot: Bot, pathNodes: PathNodeLike[]): vo
     maxDrop: 3,
     allowWater: true,
   });
-  if (departure && departure !== feet) pathNodes.unshift(departure);
+  if (departure && departure !== feet) pathNodes.unshift(makeTurn(departure, first));
+}
+
+/** The local steering controller needs positions without pathfinder actions.
+ * Give it its own copy so aligning it cannot change a resumable search. */
+export function routePositions(bot: Bot, nodes: readonly PathNodeLike[]): Vec3[] {
+  const positions = nodes.map(({ x, y, z }) => new Vec3(x, y, z));
+  alignRoute(bot, positions, (point) => point);
+  return positions;
+}
+
+/** The native executor consumes the same array it publishes on path_update.
+ * A turn inside the current cell is a walk, with no block work of its own. */
+function centeringMove(point: Vec3, next: Move): Move {
+  const { x, y, z } = point.floored();
+  return Object.assign(point, {
+    hash: `${x},${y},${z}`,
+    cost: 0,
+    remainingBlocks: next.remainingBlocks,
+    toBreak: [],
+    toPlace: [],
+    parkour: false,
+  });
 }
 
 export interface OpenedFenceGateRecord extends DoorState {
@@ -464,9 +490,9 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
   const openedFenceGates = new Map<string, OpenedFenceGateRecord>();
   const doorState = { openingInFlight: false, lastPruneMs: 0 };
 
-  const onPathUpdate = (results: { path?: PathNodeLike[] } | undefined) => {
+  const onPathUpdate = (results: { path?: Move[] } | undefined) => {
     if (!results?.path || !Array.isArray(results.path)) return;
-    normalizeRouteWaypoints(bot, results.path);
+    alignRoute(bot, results.path, centeringMove);
     latestPath = results.path;
   };
 

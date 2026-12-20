@@ -30,7 +30,7 @@ import {
   getPathfinderEx,
   type PathfinderResultLike,
 } from "../../../shared/mineflayer_ext.js";
-import { type DoorAwareMovementInstance, normalizeRouteWaypoints } from "../primitives/navigation.js";
+import { type DoorAwareMovementInstance, routePositions } from "../primitives/navigation.js";
 
 const PATH_MOVEMENT_HAZARDS = new Set<string>(HAZARD_BLOCK_NAMES);
 
@@ -233,8 +233,7 @@ function finalizePathResult(
     };
   }
 
-  normalizeRouteWaypoints(bot, rawPath);
-  const path = rawPath.map((n) => new Vec3(n.x, n.y, n.z));
+  const path = routePositions(bot, rawPath);
   const tread = approachUpperTread(bot, startPos, path[0]!);
   if (tread && status === "success") path.unshift(tread);
   const endPos = path[path.length - 1]!;

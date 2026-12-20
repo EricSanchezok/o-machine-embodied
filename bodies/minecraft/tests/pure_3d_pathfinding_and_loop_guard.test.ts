@@ -1,4 +1,5 @@
 import { completion } from "./fixtures/activity.js";
+import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
@@ -28,8 +29,9 @@ import {
   stepObstacle,
 } from "../src/observation/read/clearance.js";
 import {
+  attachDoorNavigationHelper,
   buildDoorAwareMovements,
-  normalizeRouteWaypoints,
+  routePositions,
 } from "../src/action/skills/primitives/navigation.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
@@ -932,15 +934,59 @@ it.each([
     },
   });
   expect(hasClearance(bot, here, exit)).toBe(false);
-  const path = [exit];
-  normalizeRouteWaypoints(bot, path);
+  const path = routePositions(bot, [exit]);
   expect(path).toEqual([turn, exit]);
   expect(advancePathCarrot(bot, here, path, 0).carrot).toEqual(turn);
   wall = true;
-  const sealed = [exit];
-  normalizeRouteWaypoints(bot, sealed);
+  const sealed = routePositions(bot, [exit]);
   expect(sealed).toEqual([exit]);
 });
+
+it.each([1, -1])(
+  "executes a centering step through the native pathfinder tick from side %i",
+  (direction) => {
+    const bot = makeVoxelBot({
+      pos: new Vec3(0.5 + direction * 0.455, 64, 0.5),
+      attachRealPathfinder: true,
+      blockAtName: (x, y, z) => (y < 64 || (z > 0 && x !== 0) ? "stone" : "air"),
+    });
+    // Use the physics engine installed with the client, including native stride checks.
+    const client = createRequire(import.meta.url).resolve("mineflayer");
+    const { Physics, PlayerState } = createRequire(client)("prismarine-physics");
+    const world = { getBlock: (pos: Vec3) => bot.blockAt(pos) };
+    const physics = Physics(bot.registry, world);
+    Object.assign(bot.entity, { effects: {}, attributes: {} });
+    Object.assign(bot, {
+      physics,
+      jumpTicks: 0,
+      jumpQueued: false,
+      fireworkRocketDuration: 0,
+      dig: vi.fn(),
+      placeBlock: vi.fn(),
+    });
+    const detach = attachDoorNavigationHelper(bot);
+    const reached = vi.fn();
+    bot.on("goal_reached", reached);
+    try {
+      bot.pathfinder.setMovements(buildDoorAwareMovements(bot) as typeof bot.pathfinder.movements);
+      bot.pathfinder.setGoal(new pathfinderPkg.goals.GoalBlock(0, 64, 2));
+      bot.emit("physicsTick");
+      expect(bot.controlState.forward).toBe(true);
+      expect(Math.sign(bot.entity.yaw)).toBe(direction);
+      for (let tick = 0; tick < 48 && !reached.mock.calls.length; tick++) {
+        physics.simulatePlayer(new PlayerState(bot, { ...bot.controlState }), world).apply(bot);
+        bot.emit("physicsTick");
+      }
+      expect(bot.entity.position.floored()).toEqual(new Vec3(0, 64, 2));
+      expect(reached).toHaveBeenCalledTimes(1);
+      expect(bot.controlState.forward).toBe(false);
+      expect(bot.dig).not.toHaveBeenCalled();
+      expect(bot.placeBlock).not.toHaveBeenCalled();
+    } finally {
+      detach();
+    }
+  },
+);
 
 it("keeps a nearby final waypoint until the feet enter its cell from every direction", () => {
   const landing = new Vec3(-0.5, 64, 0.5);
@@ -1070,9 +1116,10 @@ describe("evidence for departing a cell", () => {
       if (block?.name === "ladder") block.shapes = [[0.875, 0, 0, 1, 1, 1]];
       return block;
     };
-    const path = [65, 66, 67, 68, 69].map((y) => new Vec3(0.93, y, 0.5));
-    path.push(new Vec3(1.5, 69, 0.5));
-    normalizeRouteWaypoints(bot, path);
+    const search = [65, 66, 67, 68, 69].map((y) => new Vec3(0.93, y, 0.5));
+    search.push(new Vec3(1.5, 69, 0.5));
+    const path = routePositions(bot, search);
+    expect(search[0]).toEqual(new Vec3(0.93, 65, 0.5));
     expect(path.slice(0, 5).map((p) => p.x)).toEqual([0.5, 0.5, 0.5, 0.5, 0.5]);
     expect(path.map((p) => p.y)).toEqual([64, 65, 66, 67, 68, 69]);
     const climb = new Vec3(0.1, 3, 0);
