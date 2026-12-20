@@ -60,22 +60,11 @@ function paintHorizon(frame, scene, columns, sky) {
   for (const batch of batches.values()) if (batch.mesh?.parent === scene) drawn+=batch.parts.length;
   return {sections:drawn, outer_section_blocks:data.farthest, detail:"approximate terrain, may be incomplete or outdated"};
 }
-// For an explicit distant view only, compare the requested crop with and without
-// the retained terrain in the same browser turn. A loaded tile behind a wall
-// contributes no pixels. The presented frame always has its normal material.
-function drawWithHorizonCheck(region, draw) {
-  const source = document.querySelector('canvas');
-  if (!source || !material) { draw(); return false; }
-  const [x,y,r,b] = region;
-  const left = Math.floor(x*source.width), top = Math.floor(y*source.height);
-  const target = document.createElement('canvas');
-  const w = target.width = Math.ceil(r*source.width)-left;
-  const h = target.height = Math.ceil(b*source.height)-top;
-  const ctx = target.getContext('2d', {willReadFrequently:true});
-  function pixels(){
-    ctx.drawImage(source,left,top,w,h,0,0,w,h);
-    return new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);
-  }
+// Compare the exact crop that will be encoded. A loaded tile behind a
+// wall contributes no visible evidence. Leave the full draw in the crop.
+function drawWithHorizonCheck(draw, crop) {
+  const {width, height} = crop.canvas;
+  const pixels = () => new Uint32Array(crop.getImageData(0, 0, width, height).data.buffer);
   let nearby;
   try {
     material.visible = false;
@@ -86,7 +75,7 @@ function drawWithHorizonCheck(region, draw) {
     draw();
   }
   const full = pixels();
-  for(let i=0;i<full.length;i++) if(nearby[i]!==full[i]) return true;
+  for (let i=0; i<full.length; i++) if (nearby[i] !== full[i]) return true;
   return false;
 }
 

@@ -55,6 +55,17 @@ export interface CapturedVisionFrame {
   height: number;
 }
 
+interface RenderedPose {
+  captureId: number;
+  jpeg: string;
+  columns: number;
+  aspect: number;
+  verticalFov: number;
+  terrain?: EyeView["terrain"];
+  horizonMs: number;
+  jpegMs: number;
+}
+
 export interface VisionCapturerOptions {
   chromeBin?: string;
   idleShutdownMs?: number;
@@ -358,13 +369,13 @@ export class MinecraftVisionCapturer {
           }
           await this.resize(this.width, this.height);
           if (expired()) return [];
-          const jpeg = await this.captureSingleStream(
+          const jpeg = await this.captureObserver(
             bot,
             viewer,
             streamId,
+            deadline,
             atm.label,
             biomeLabel,
-            Math.max(1_500, maxCaptureMs),
           );
           if (jpeg && jpeg.byteLength > 0) {
             frames.push({
@@ -572,30 +583,37 @@ export class MinecraftVisionCapturer {
     this.viewportHeight = height;
   }
 
-  private async aim(
+  private async capturePose(
     viewer: ViewerHandle,
     pose: VirtualCameraPose,
-    deadline = performance.now() + 8500,
-    verifyRegion?: ViewOptions["region"],
+    deadline: number,
+    quality: number,
+    clip = { left: 0, top: 0, width: this.viewportWidth, height: this.viewportHeight },
+    verifyHorizon = false,
   ) {
     const captureId = ++this.captureId;
     const browser = this.cdp;
     if (!browser) return;
+    const shot = {
+      width: this.viewportWidth,
+      height: this.viewportHeight,
+      quality,
+      clip,
+      verifyHorizon,
+    };
+    const capture = `window.__omCapture?.(${captureId},${JSON.stringify(shot)})`;
     let submitted = false;
     while (this.cdp === browser && performance.now() < deadline) {
-      const result = await browser.send<{
-        result?: { value?: boolean | { aspect: number; verticalFov: number; terrain?: EyeView["terrain"]; horizonMs?: number; columns?: number } };
-      }>(
+      const reply = await browser.send<{ result?: { value?: boolean | RenderedPose } }>(
         "Runtime.evaluate",
-        {
-          expression: submitted ? `window.__omReady?.(${captureId},${JSON.stringify(verifyRegion)})` : "window.__omStreamReady",
-          returnByValue: true,
-        },
+        { expression: submitted ? capture : "window.__omStreamReady", returnByValue: true },
         4500,
       );
-      const value = result.result?.value;
-      if (value && typeof value === "object") return value;
-      if (!submitted && value) {
+      if (this.cdp !== browser || performance.now() >= deadline) return;
+      const value = reply.result?.value;
+      if (value && typeof value === "object" && value.captureId === captureId && value.jpeg)
+        return value;
+      if (!submitted && value === true) {
         submitted = viewer.setClientCamera(this.clientId, { ...pose, captureId });
         if (!submitted) return;
       }
@@ -659,26 +677,30 @@ export class MinecraftVisionCapturer {
     const eyePos = { x: p.x, y: p.y + eyeHeight(bot), z: p.z };
     const capturedAtMs = Date.now();
     const renderStart = performance.now();
-    const camera = await this.aim(viewer, { eyePos, yaw, pitch, showSelf: false }, deadline,
-      options.requireHorizon ? region : undefined);
-    if (!camera || browser !== this.cdp || performance.now() >= deadline) return;
-    const jpegStart = performance.now();
     const [x, y, right, bottom] = region;
     const left = Math.floor(w * x),
       top = Math.floor(h * y);
     const width = Math.ceil(w * right) - left,
       height = Math.ceil(h * bottom) - top;
-    const { data } = await this.cdp.send<{ data?: string }>("Page.captureScreenshot", {
-      format: "jpeg",
-      quality: resolution === "detail" ? 92 : 84,
-      clip: { x: left, y: top, width, height, scale: 1 },
-    });
-    if (!data) return;
+    const camera = await this.capturePose(
+      viewer,
+      { eyePos, yaw, pitch, showSelf: false },
+      deadline,
+      resolution === "detail" ? 0.92 : 0.84,
+      { left, top, width, height },
+      options.requireHorizon,
+    );
+    if (!camera) return;
     return {
       streamId: "pov_first_person",
-      jpeg: Buffer.from(data, "base64"),
-      timing: {queue_ms:0,browser_ms:0, ready_ms:Math.round(jpegStart-renderStart),
-        horizon_ms: camera.horizonMs ?? 0, jpeg_ms: Math.round(performance.now() - jpegStart)},
+      jpeg: Buffer.from(camera.jpeg, "base64"),
+      timing: {
+        queue_ms: 0,
+        browser_ms: 0,
+        ready_ms: Math.round(performance.now() - renderStart - camera.jpegMs),
+        horizon_ms: Math.round(camera.horizonMs * 10) / 10,
+        jpeg_ms: Math.round(camera.jpegMs),
+      },
       width,
       height,
       eye: {
@@ -686,8 +708,14 @@ export class MinecraftVisionCapturer {
         yaw,
         pitch,
         capturedAtMs,
-        coverage: { near_columns: camera.columns, distant: camera.terrain?.visible ? "approximate" :
-            camera.terrain?.sections && camera.terrain.visible === undefined ? "unverified" : "missing" },
+        coverage: {
+          near_columns: camera.columns,
+          distant: camera.terrain?.visible
+            ? "approximate"
+            : camera.terrain?.sections && camera.terrain.visible === undefined
+              ? "unverified"
+              : "missing",
+        },
         ...(camera.terrain ? { terrain: camera.terrain } : {}),
         aspect: camera.aspect,
         verticalFov: camera.verticalFov,
@@ -696,13 +724,13 @@ export class MinecraftVisionCapturer {
     };
   }
 
-  private async captureSingleStream(
+  private async captureObserver(
     bot: Bot,
     viewer: ViewerHandle,
-    streamId: MinecraftVisionStreamId,
+    streamId: Exclude<MinecraftVisionStreamId, "pov_first_person">,
+    deadline: number,
     atmosphereLabel: string,
     biomeLabel?: string,
-    timeoutMs = 7_500,
   ): Promise<Buffer | null> {
     const currentEyeHeight = eyeHeight(bot);
     const browser = this.cdp;
@@ -710,8 +738,8 @@ export class MinecraftVisionCapturer {
 
     if (streamId === "pov_overview") {
       const pose = computeThirdPersonPose(bot, "overview");
-      if (!(await this.aim(viewer, pose)) || this.cdp !== browser) return null;
-      return this.snapJpeg(84, timeoutMs);
+      const camera = await this.capturePose(viewer, pose, deadline, 0.84);
+      return camera ? Buffer.from(camera.jpeg, "base64") : null;
     }
 
     const pos = bot.entity.position;
@@ -732,13 +760,10 @@ export class MinecraftVisionCapturer {
         pitch: -0.08,
         showSelf: false,
       };
-      if (this.cdp !== browser || !(await this.aim(viewer, pose)) || this.cdp !== browser) return null;
-      const b64 = await this.snapBase64(76, timeoutMs);
-      if (b64) {
-        panelsB64.push({ label: q.label, b64 });
-      }
+      const camera = await this.capturePose(viewer, pose, deadline, 0.76);
+      if (!camera || this.cdp !== browser) return null;
+      panelsB64.push({ label: q.label, b64: camera.jpeg });
     }
-    if (this.cdp !== browser || panelsB64.length !== quadrants.length) return null;
 
     const banner = biomeLabel
       ? `360° Surround · ${atmosphereLabel} · ${biomeLabel}`
@@ -789,28 +814,10 @@ export class MinecraftVisionCapturer {
         awaitPromise: true,
         returnByValue: true,
       },
-      timeoutMs,
+      Math.max(1, deadline - performance.now()),
     );
     const outB64 = evalRes.result?.value;
     return outB64 ? Buffer.from(outB64, "base64") : null;
-  }
-
-  private async snapBase64(quality: number, timeoutMs = 7_500): Promise<string | null> {
-    if (!this.cdp) return null;
-    const res = await this.cdp.send<{ data?: string }>(
-      "Page.captureScreenshot",
-      {
-        format: "jpeg",
-        quality,
-      },
-      timeoutMs,
-    );
-    return res.data ?? null;
-  }
-
-  private async snapJpeg(quality: number, timeoutMs = 7_500): Promise<Buffer | null> {
-    const b64 = await this.snapBase64(quality, timeoutMs);
-    return b64 ? Buffer.from(b64, "base64") : null;
   }
 }
 

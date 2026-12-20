@@ -103,7 +103,7 @@ export function buildCustomIndexHtml(): string {
             return super.postMessage(data, ...rest);
           }
         };
-        window.__omReady = (id, verifyRegion) => {
+        window.__omCapture = (id, shot) => {
           const request = window.__omRequested;
           const scene = window.__omScene;
           if (!scene || !request || request.captureId !== id || !meshed.size || !window.__omDraw) return false;
@@ -116,22 +116,40 @@ export function buildCustomIndexHtml(): string {
           };
           if ([...pending].some(local) || ![...meshed].some(local)) return false;
           if (!scene.children.some(obj => obj.material?.map?.image?.src?.includes('/textures/'))) return false;
-          if (window.__omCamera?.captureId === id) return window.__omCamera;
-          // Draw only after local geometry has settled. applyGimbal acknowledges
-          // the applied pose on the next animation frame, after presentation.
-          if(!request.prepared) {
-            request.prepared=true;
-            request.columns = columns.size;
-            const started = performance.now();
-            try { request.terrain=paintHorizon(request,scene,columns,window.__omSkyRgb); } catch { paintHorizon({},scene,columns); }
-            request.horizonMs = Math.round((performance.now()-started)*10)/10;
-          }
-          if (verifyRegion && request.terrain?.sections && request.terrain.visible === undefined) {
-            request.terrain.visible = drawWithHorizonCheck(verifyRegion, window.__omDraw);
-          } else {
+          const source = document.querySelector('canvas');
+          if (!source || source.width !== shot.width || source.height !== shot.height) return false;
+          const gl = source.getContext('webgl2') || source.getContext('webgl');
+          if (!gl || gl.isContextLost()) return false;
+
+          const started = performance.now();
+          let terrain;
+          try { terrain = paintHorizon(request, scene, columns, window.__omSkyRgb); }
+          catch { paintHorizon({}, scene, columns); }
+          const horizonMs = performance.now() - started;
+          const target = document.createElement('canvas');
+          const {left, top, width, height} = shot.clip;
+          target.width = width;
+          target.height = height;
+          const verify = Boolean(shot.verifyHorizon && terrain?.sections);
+          const crop = target.getContext('2d', {willReadFrequently: verify});
+          crop.filter = source.style.filter || 'none';
+          // The page compositor may still show a previous pose. Copy the WebGL
+          // buffer before yielding, while this exact draw owns its pixels.
+          function draw() {
+            request.applied = null;
             window.__omDraw();
+            crop.drawImage(source, left, top, width, height, 0, 0, width, height);
           }
-          return false;
+          if (verify) terrain.visible = drawWithHorizonCheck(draw, crop);
+          else draw();
+          if (!request.applied || gl.isContextLost()) return false;
+          const encodeStart = performance.now();
+          const jpeg = target.toDataURL('image/jpeg', shot.quality).split(',')[1];
+          if (!jpeg) return false;
+          return {
+            ...request.applied, jpeg, columns: columns.size, terrain,
+            horizonMs, jpegMs: performance.now() - encodeStart
+          };
         };
       }
 
@@ -244,11 +262,6 @@ export function buildCustomIndexHtml(): string {
           var dt = gimbal.lastRenderMs > 0 ? Math.min(0.1, Math.max(0.001, (now - gimbal.lastRenderMs) / 1000)) : 0.016;
           gimbal.lastRenderMs = now;
 
-          if (f.captureId && f.prepared && window.__omCamera?.captureId !== f.captureId) {
-            if (f.horizon && camera.far < 2304) { camera.far=2304; camera.updateProjectionMatrix(); }
-            const info = { columns:f.columns, horizonMs:f.horizonMs, terrain:f.terrain, captureId: f.captureId, eyePos: f.eyePos, aspect: camera.aspect, verticalFov: camera.fov };
-            requestAnimationFrame(() => { if (window.__omRequested === f) window.__omCamera = info; });
-          }
           if (f.instant || !gimbal.hasState) {
             gimbal.curEye = { x: f.eyePos.x, y: f.eyePos.y, z: f.eyePos.z };
             if (f.lookAt) {
@@ -267,6 +280,10 @@ export function buildCustomIndexHtml(): string {
             gimbal.modeBlendRemaining = 0;
             camera.position.set(gimbal.curEye.x, gimbal.curEye.y, gimbal.curEye.z);
             camera.rotation.set(gimbal.curPitch, gimbal.curYaw, 0, 'ZYX');
+            if (f.captureId) {
+              if (f.horizon && camera.far < 2304) { camera.far=2304; camera.updateProjectionMatrix(); }
+              f.applied = { captureId: f.captureId, aspect: camera.aspect, verticalFov: camera.fov };
+            }
             camera.matrixWorldNeedsUpdate = true;
             return;
           }

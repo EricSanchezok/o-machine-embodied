@@ -118,6 +118,37 @@ it.runIf(chrome).each([
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(await evaluate("window.idleFrames")).toBe(0);
       expect(colors(a!.jpeg)).toEqual(["blue", "red"]);
+      // A pending compositor frame can still contain only the sky. Recycle the
+      // WebGL drawing buffer between the requested draw and the next paint.
+      await evaluate(`(() => {
+        const scene = window.__omScene, update = scene.updateMatrixWorld;
+        const canvas = document.querySelector('canvas');
+        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+        scene.updateMatrixWorld = function(...args) {
+          queueMicrotask(() => gl.clear(gl.COLOR_BUFFER_BIT));
+          return update.apply(this,args);
+        };
+        window.restoreScene = () => { scene.updateMatrixWorld = update; };
+      })()`);
+      const [beforePaint] = await camera.captureStreams(bot, viewer, streams, undefined, 4000);
+      await evaluate("window.restoreScene()");
+      expect(colors(beforePaint!.jpeg)).toEqual(["blue", "red"]);
+      // A legitimately featureless sky is still evidence. Observe a narrow
+      // upward crop, then alternate spectator views without changing the eyes.
+      bot.entity.pitch = Math.PI / 2;
+      const [sky] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
+        region: [0.45, 0.45, 0.55, 0.55],
+      });
+      expect(colors(sky!.jpeg)).toEqual(["blue", "blue"]);
+      bot.entity.pitch = 0;
+      const views = ["pov_overview", "pov_surround"];
+      const observer = await camera.captureStreams(bot, viewer, views, undefined, 5500);
+      expect(observer.map((frame) => frame.streamId)).toEqual(views);
+      for (const frame of observer) {
+        expect(frame.eye).toBeUndefined();
+        expect(frame.jpeg.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+      }
+      expect(bot.entity.pitch).toBe(0);
       // Place an opaque elevated surface behind the wall. Its presence must
       // neither replace a loaded column nor paint over the wall in front.
       const cells = Buffer.alloc(32 * 32 * 5);
@@ -145,17 +176,17 @@ it.runIf(chrome).each([
       // Feed the real renderer identical retained tiles in two directions. A loaded
       // tile hidden by a wool wall must not satisfy a distant-view request.
       await evaluate(`(() => {
-        const ready=window.__omReady;
-        window.__omReady=(id,region)=>{
+        const capture=window.__omCapture;
+        window.__omCapture=(id,shot)=>{
           const frame=window.__omRequested;
-          if(frame && !frame.prepared) {
+          if(frame?.captureId===id) {
             const north=${JSON.stringify(land)};
             const west={...north,x:-1,z:0};
             frame.horizon={add:[north,west],remove:[],floor:${y - 13},farthest:64};
           }
-          return ready(id,region);
+          return capture(id,shot);
         };
-        window.removeHorizonFixture=()=>window.__omReady=ready;
+        window.removeHorizonFixture=()=>window.__omCapture=capture;
       })()`);
       const distant = () =>
         camera.captureStreams(bot, viewer, streams, undefined, 4000, {
