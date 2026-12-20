@@ -15,6 +15,8 @@ import type { ActionTarget } from "./target.js";
 export interface AtomicActionContext {
   selection?: ActionTarget;
   allowAttacks?: boolean;
+  /** Only fresh repetitions of the current sustained choice extend this hold. */
+  lastSelectedAtMs?: () => number;
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
   store?: ObservationStore;

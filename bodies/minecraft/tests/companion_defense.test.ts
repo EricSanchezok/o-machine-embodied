@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
+import { UnreachableBlocks } from "../src/action/reachability.js";
+import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { selectActionTarget } from "../src/action/target.js";
@@ -214,4 +216,73 @@ it("checks for fresh player coordinates after relocation before offering a step"
   expect(menu(peaceful).actions.has("shield:4")).toBe(false);
   store.mobility.transit.refresh(recipient.id);
   expect(menu(peaceful).actions.has("shield:4")).toBe(true);
+});
+
+function escortController() {
+  const { bot, store, menu } = alignedEscort();
+  const controller = new CerebellumExecutor();
+  const runtime = {
+    store,
+    worldRecord: store.worldRecord,
+    unreachable: new UnreachableBlocks(),
+    matches: () => true,
+    onActionFinished: vi.fn(),
+    onCue: vi.fn(),
+  };
+  const choose = (id: string, partner = peaceful.partner) => {
+    const choice = menu({ ...peaceful, partner }).actions.get(id)!;
+    return controller.executeOption(bot, choice, {}, 5, runtime);
+  };
+  return { bot, controller, choose };
+}
+
+it.each(["expire", "switch", "stop", "lost"] as const)(
+  "renews one held input on a matching choice and releases on %s", async reason => {
+    vi.useFakeTimers();
+    const { bot, controller, choose } = escortController();
+    try {
+      expect(choose("shield:4")).toBe("executed");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(choose("shield:4")).toBe("executed");
+      if (reason === "switch") {
+        expect(choose("hold_position")).toBe("executed");
+      } else if (reason === "stop") {
+        controller.stop(bot);
+      } else if (reason === "lost") {
+        bot.players.Morgan.entity = { ...bot.players.Morgan.entity };
+      } else {
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(bot.deactivateItem).not.toHaveBeenCalled();
+        expect(controller.activeChoice?.id).toBe("shield:4");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(controller.activeChoice).toBeFalsy();
+      }
+      await vi.advanceTimersByTimeAsync(80);
+      expect(bot.activateItem).toHaveBeenCalledOnce();
+      expect(bot.deactivateItem).toHaveBeenCalledOnce();
+      expect(hasItemUse(bot)).toBe(false);
+    } finally {
+      controller.stop(bot);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("starts a new input when the exposed player changes under the same shooter", async () => {
+  vi.useFakeTimers();
+  const { bot, controller, choose } = escortController();
+  try {
+    expect(choose("shield:4", "Morgan")).toBe("executed");
+    await vi.advanceTimersByTimeAsync(350);
+    bot.players.Sam.entity.position = new Vec3(1.8, 64, 0.5);
+    expect(choose("shield:4", "Sam")).toBe("executed");
+    await vi.advanceTimersByTimeAsync(180);
+    expect(controller.activeChoice?.target?.recipient?.name).toBe("Sam");
+    expect(bot.deactivateItem).toHaveBeenCalledOnce();
+    expect(bot.activateItem).toHaveBeenCalledTimes(2);
+    expect(hasItemUse(bot)).toBe(true);
+  } finally {
+    controller.stop(bot);
+    vi.useRealTimers();
+  }
 });

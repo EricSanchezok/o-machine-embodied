@@ -38,14 +38,14 @@ export async function shieldCompanion(
 
   const combat = store?.combat;
   const started = Date.now();
+  const selectedAt = context.lastSelectedAtMs ?? (() => started);
   let lastBlock = 0;
-  const blockObserved = () => shield.held && (combat?.lastShieldBlockAt ?? 0) > lastBlock;
   let aligned = false;
   let blocked = false;
   let raised = false;
   context.onSubmitted?.();
   try {
-    while (plan && Date.now() - started < 2_400) {
+    while (plan && Date.now() - selectedAt() < 2_400) {
       await aimImmediate(bot, plan.face);
       plan = line();
       if (!plan || plan.position.distanceTo(start) > FOLLOW_DISTANCE) break;
@@ -62,7 +62,12 @@ export async function shieldCompanion(
         context.markProgress?.();
       }
       await delay(50);
-      blocked ||= blockObserved();
+      const contact = combat?.lastShieldBlockAt ?? 0;
+      if (shield.held && contact > lastBlock) {
+        lastBlock = contact;
+        blocked = true;
+        context.markProgress?.();
+      }
       plan = line();
     }
   } finally {

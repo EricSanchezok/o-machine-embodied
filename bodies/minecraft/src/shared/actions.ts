@@ -40,6 +40,8 @@ export interface AtomicActionSpec {
   readonly dialogueGated: boolean;
   /** Whether this action is exempt from `params.allowed` stripping and always offered under danger. */
   readonly survivalAlways: boolean;
+  /** Consecutive matching choices can maintain one interruptible physical input. */
+  readonly sustained?: boolean;
   /** Whether this action intentionally triggers a cross-dimension `respawn` (must survive world transitions). */
   readonly survivesWorldTransition?: boolean;
   /**
@@ -198,6 +200,7 @@ export const ATOMIC_ACTION_SPEC = {
     directiveAllowedRank: 12,
   },
   shield: {
+    sustained: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
@@ -245,6 +248,10 @@ export const ATOMIC_ACTION_SPEC = {
 export type AtomicActionName = keyof typeof ATOMIC_ACTION_SPEC;
 
 const ACTION_SPEC_TABLE: Readonly<Record<AtomicActionName, AtomicActionSpec>> = ATOMIC_ACTION_SPEC;
+
+export function sustainsInput(name: AtomicActionName) {
+  return ACTION_SPEC_TABLE[name].sustained === true;
+}
 
 export const ATOMIC_ACTION_NAMES = Object.keys(ATOMIC_ACTION_SPEC) as AtomicActionName[];
 

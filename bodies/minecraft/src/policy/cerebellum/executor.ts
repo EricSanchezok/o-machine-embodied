@@ -18,7 +18,7 @@ import { nextFootstep } from "../../observation/read/footsteps.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
-import { type ActionOutcomeDisposition } from "../../shared/actions.js";
+import { sustainsInput, type ActionOutcomeDisposition } from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
 import { collectSelectedDrop } from "../../action/skills/mobility/collect.js";
 import { changesMeleeHand } from "./preflight.js";
@@ -73,7 +73,7 @@ export class CerebellumExecutor {
   private allowAmbientDrift = false;
   private hasDanger = false;
   private gazeSince = 0;
-  private active?: ActionChoice;
+  private active?: { choice: ActionChoice; revision: number; selectedAtMs: number };
   private changes: Array<{
     since: number;
     action: string;
@@ -105,7 +105,8 @@ export class CerebellumExecutor {
   }
 
   get activeChoice() {
-    return this.active?.id === this.arbiter.getActiveOptionId() ? this.active : null;
+    const choice = this.active?.choice;
+    return choice?.id === this.arbiter.getActiveOptionId() ? choice : null;
   }
 
   get activeOperation() {
@@ -187,34 +188,40 @@ export class CerebellumExecutor {
       return "deferred";
     const execution = this.arbiter.getActiveExecution();
     const { id, operation } = choice;
+    const previous = this.active;
+    const current = this.activeChoice;
+    const bound = current?.target;
     const same =
       execution?.action_id === id &&
       !execution.stalled &&
-      this.active?.target?.ref === choice.target?.ref &&
+      previous?.revision === directiveRevision &&
+      bound?.ref === choice.target?.ref &&
+      bound?.recipient?.ref === choice.target?.recipient?.ref &&
+      bound?.recipient?.name === choice.target?.recipient?.name &&
       (choice.target?.arrivalRange === undefined ||
-        (this.active?.target?.arrivalRange === choice.target.arrivalRange &&
-          this.active.target.pos.equals(choice.target.pos)));
+        (bound?.arrivalRange === choice.target.arrivalRange && bound.pos.equals(choice.target.pos)));
     if (
       !same &&
       execution &&
       !execution.stalled &&
-      (!execution.interruptible || changesMeleeHand(this.activeChoice, choice))
+      (!execution.interruptible || changesMeleeHand(current, choice))
     )
       return "deferred";
     if (
       !same &&
       execution &&
-      this.active?.operation.kind === "act" &&
+      current?.operation.kind === "act" &&
+      !sustainsInput(current.operation.params.action) &&
       !choice.urgent &&
       !execution.stalled &&
-      (this.active.continuation?.length || execution.elapsed_ms < 2200)
+      (current.continuation?.length || execution.elapsed_ms < 2200)
     )
       return "deferred";
     if (
       !same &&
       execution &&
-      this.active?.operation.kind === "move" &&
-      this.active.operation.mode === "exit" &&
+      current?.operation.kind === "move" &&
+      current.operation.mode === "exit" &&
       operation.kind === "surface" &&
       execution.elapsed_ms < 1800
     )
@@ -241,7 +248,10 @@ export class CerebellumExecutor {
     } else {
       this.axisChoices = {};
     }
-    if (same) return "executed";
+    if (same) {
+      previous.selectedAtMs = now;
+      return "executed";
+    }
     if (operation.kind === "act") {
       const rejection =
         rejectAction(bot, operation.params, runtime.allowAttacks) ??
@@ -261,7 +271,8 @@ export class CerebellumExecutor {
       }
     }
     this.history.admit(id);
-    this.active = choice;
+    const selection = { choice, revision: directiveRevision, selectedAtMs: now };
+    this.active = selection;
     let retryScope: RetryScope | undefined = operation.kind === "act" &&
       (operation.params.action === "shoot" || operation.params.action === "melee")
         ? "encounter" : undefined;
@@ -446,6 +457,7 @@ export class CerebellumExecutor {
                       ...runtime,
                       attemptId: attempt.id,
                       autonomous: true,
+                      lastSelectedAtMs: sustainsInput(params.action) ? () => selection.selectedAtMs : undefined,
                       arrivalRange: step.target?.arrivalRange,
                       markProgress,
                       isCancelled: interrupted,
