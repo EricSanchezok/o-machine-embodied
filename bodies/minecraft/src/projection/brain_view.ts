@@ -82,6 +82,7 @@ export function projectBrainView(
           : {}),
         threats: projectThreats(s.hostiles, 8),
         ...(s.recentDamageDealt?.length && { recent_damage_dealt: s.recentDamageDealt }),
+        ...(s.recentDamageTaken?.length && { recent_damage_taken: s.recentDamageTaken }),
         ...(s.tacticalFooting
           ? { tactical_footing: projectTacticalFooting(s.tacticalFooting, s.food) }
           : {}),

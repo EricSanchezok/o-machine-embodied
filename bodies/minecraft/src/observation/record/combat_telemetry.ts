@@ -23,6 +23,7 @@ export interface OffhandSlotSnapshot {
 export interface SelfDamageRecord {
   atMs: number;
   causeEntityId: number | null;
+  sourceRef?: string | null;
   causeName: string | null;
   directEntityId: number | null;
   sourcePos: Vec3 | null;
@@ -78,6 +79,7 @@ interface DamageDealt {
 }
 
 const INJURY_WINDOW_MS = 10_000;
+const EXCHANGE_WINDOW_MS = 5_000;
 const SLOT_CLEAR_BURST_MS = 250;
 
 export class CombatTelemetryRecord {
@@ -118,6 +120,7 @@ export class CombatTelemetryRecord {
         target_ref: string;
         target: string;
         hits_by_you: number;
+        first_hit_at_ms: number;
         last_hit_at_ms: number;
         death_observed_at_ms?: number;
       }
@@ -130,6 +133,7 @@ export class CombatTelemetryRecord {
         target_ref: hit.targetRef,
         target: hit.target,
         hits_by_you: (report?.hits_by_you ?? 0) + 1,
+        first_hit_at_ms: report?.first_hit_at_ms ?? hit.atMs,
         last_hit_at_ms: hit.atMs,
         ...(hit.deathAtMs !== undefined && { death_observed_at_ms: hit.deathAtMs }),
       });
@@ -146,8 +150,22 @@ export class CombatTelemetryRecord {
   recentDamageDealt(nowMs: number) {
     return this.damageDealt
       .slice(-4)
-      .filter((event) => nowMs - event.atMs < 5_000)
+      .filter((event) => nowMs - event.atMs < EXCHANGE_WINDOW_MS)
       .map(({ targetRef, target, via, atMs }) => ({ target_ref: targetRef, target, via, at_ms: atMs }));
+  }
+
+  recentDamageTaken(nowMs: number) {
+    return this.recentSelfDamages
+      .slice(-4)
+      .filter((hit) => nowMs - hit.atMs < EXCHANGE_WINDOW_MS)
+      .map(({ sourceRef, causeName, causeEntityId, directEntityId, atMs }) => ({
+        source_ref: sourceRef ?? null,
+        source: causeName,
+        via: causeEntityId === null || directEntityId === null
+          ? "unknown"
+          : causeEntityId === directEntityId ? "direct" : "indirect",
+        at_ms: atMs,
+      }));
   }
 
   readonly companionAttacks = new Map<string, CompanionAttackRecord>();

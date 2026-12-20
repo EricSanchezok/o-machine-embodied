@@ -145,6 +145,57 @@ describe("withdrawal under contact", () => {
     expect(origin.plus(course).distanceTo(pos)).toBeGreaterThan(origin.distanceTo(pos));
   });
 
+  it.each([0, 1, 2, 3])("steps across open fire and prefers a nearby barrier, facing %i", (turn) => {
+    const origin = new Vec3(12.5, 100, 12.5);
+    const angle = turn * Math.PI / 2;
+    const front = new Vec3(Math.round(Math.cos(angle)), 0, Math.round(Math.sin(angle)));
+    const side = new Vec3(-front.z, 0, front.x);
+    const wall = new Map<string, string>();
+    const bot = platform(origin, 25, wall);
+    const pos = origin.plus(front.scaled(6));
+    const pick = () => evaluateTacticalPositions(bot, origin, [{ pos, is_ranged: true, has_los: true }], {
+      goalMode: "reposition", desiredDistance: 8,
+    })[0]!;
+    const dodge = pick().pos.offset(0.5, 0, 0.5).minus(origin);
+    expect(Math.abs(dodge.dot(side))).toBeGreaterThan(Math.abs(dodge.dot(front)));
+    expect(dodge.norm()).toBeLessThan(5);
+    for (const depth of [2, 3, 4]) {
+      const cell = origin.plus(front).plus(side.scaled(depth)).floored();
+      for (const y of [100, 101, 102]) wall.set([cell.x, y, cell.z].join(","), "stone");
+    }
+    expect(pick()).toMatchObject({ breaksRangedLos: true, needsStepUp: false });
+  });
+
+  it.each([
+    { distance: 4, blocked: false },
+    { distance: 4, blocked: true },
+    { distance: 15, blocked: false },
+  ])("rechecks the ray across distance thresholds at $distance, blocked $blocked", async ({ distance, blocked }) => {
+    const origin = new Vec3(10.5, 100, 10.5);
+    const wall = new Map<string, string>();
+    const bot = platform(origin, 25, wall);
+    const enemy = {
+      id: 7, name: "skeleton", type: "mob", height: 1.8, isValid: true,
+      position: origin.offset(-distance, 0, 0), heldItem: { name: "bow" },
+    };
+    const progress = vi.fn();
+    Object.assign(bot, {
+      entities: { 7: enemy }, on: vi.fn(), off: vi.fn(),
+      pathfinder: {
+        setMovements: vi.fn(), setGoal: vi.fn(),
+        goto: async () => {
+          bot.entity.position = origin.offset(4, 0, 0);
+          if (blocked) for (const y of [100, 101, 102]) wall.set("12," + y + ",10", "stone");
+        },
+      },
+    });
+    const result = await repositionTactically(bot, {
+      goalMode: "reposition", markProgress: progress, isCancelled: () => false,
+    });
+    expect(result).toMatchObject({ ok: blocked, evidence: { ranged_lines: blocked ? 0 : 1 } });
+    expect(progress).toHaveBeenCalledTimes(blocked ? 1 : 0);
+  });
+
   it.each(["pursuing", "replaced", "distant", "isolated"])(
     "measures the same opponent after travel when %s",
     async (state) => {

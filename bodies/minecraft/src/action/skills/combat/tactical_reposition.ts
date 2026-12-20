@@ -49,26 +49,12 @@ interface TacticalRepositionResult {
   };
 }
 
-function minDistanceToThreats(pos: Vec3, threats: readonly TacticalThreatInput[]): number {
-  if (threats.length === 0) return Number.POSITIVE_INFINITY;
-  let best = Number.POSITIVE_INFINITY;
-  for (const t of threats) {
-    const d = pos.distanceTo(t.pos);
-    if (d < best) best = d;
-  }
-  return best;
+function nearestDistance(threats: readonly HostileInfo[]) {
+  return threats.reduce((nearest, threat) => Math.min(nearest, threat.distance), Infinity);
 }
 
-function countRangedLosHits(bot: Bot, pos: Vec3, threats: readonly TacticalThreatInput[]): number {
-  const eye = pos.offset(0, 1.62, 0);
-  let count = 0;
-  for (const t of threats) {
-    if (!t.is_ranged) continue;
-    if (hasLineOfSightBetween(bot, eye, t.pos.offset(0, 1.35, 0)) !== false) {
-      count++;
-    }
-  }
-  return count;
+function contactDistance(threats: readonly HostileInfo[]) {
+  return nearestDistance(threats.filter((threat) => !threat.is_ranged || threat.is_swelling));
 }
 
 function exposedToAvatar(hostile: HostileInfo) {
@@ -100,8 +86,8 @@ export async function repositionTactically(
       ? options.threats
       : hostilesToTacticalThreats(liveHostiles);
   const footingBefore = assessCurrentFooting(bot, startPos, liveHostiles);
-  const minThreatBefore = minDistanceToThreats(startPos, threats);
-  const rangedLosBefore = countRangedLosHits(bot, startPos, threats);
+  const contactBefore = contactDistance(liveHostiles.filter(exposedToAvatar));
+  const rangedLinesBefore = footingBefore.rangedLosThreatCount;
   const targetLosBefore = options.primaryTargetPos
     ? hasLineOfSightBetween(bot, startPos.offset(0, 1.62, 0), options.primaryTargetPos)
     : false;
@@ -149,20 +135,17 @@ export async function repositionTactically(
     (footingBefore.isPitOrPocket && !footingAfter.isPitOrPocket) ||
     (footingBefore.overhead === "low_overhang" && footingAfter.overhead !== "low_overhang") ||
     (footingBefore.walkableExits8Dir <= 2 && footingAfter.walkableExits8Dir >= 4);
-  const minThreatAfter = minDistanceToThreats(endPos, exposed);
-  const threatDelta =
-    Number.isFinite(minThreatBefore) && Number.isFinite(minThreatAfter)
-      ? minThreatAfter - minThreatBefore
-      : 0;
-  const rangedLines = countRangedLosHits(bot, endPos, exposed);
+  const nearestAfter = nearestDistance(exposed);
+  const contactAfter = contactDistance(exposed);
+  const rangedLinesAfter = footingAfter.rangedLosThreatCount;
   const comparable =
     tracked.length > 0 &&
-    observed.every((h) => h.access !== "unknown") &&
+    observed.every((h) => h.access !== "unknown" && (!h.is_ranged || h.has_los !== null)) &&
     tracked.every(
       (entity) =>
         entity && bot.entities[entity.id] === entity && observed.some((h) => h.id === entity.id),
     );
-  const brokeRangedLos = comparable && rangedLines < rangedLosBefore;
+  const reducedExposure = comparable && rangedLinesAfter < rangedLinesBefore;
   const lastHit = options.store?.combat.recentSelfDamages.at(-1);
   const damageObserved = !!lastHit && lastHit !== priorHit;
   const gainedTargetLos =
@@ -175,17 +158,22 @@ export async function repositionTactically(
     comparable &&
     liveHostiles.some(exposedToAvatar) &&
     observed.every((h) => h.access === "blocked_by_barrier");
-  const openedGap = comparable && threatDelta >= 1.5 && rangedLines <= rangedLosBefore;
+  // Distance can buy time against a pursuer. An open shot remains open after backing up.
+  const openedGap =
+    comparable &&
+    Number.isFinite(contactAfter) &&
+    contactAfter - contactBefore >= 1.5 &&
+    rangedLinesAfter <= rangedLinesBefore;
   const ok =
-    movedM > 0.25 && (escapedPit || brokeRangedLos || gainedTargetLos || openedGap || disengaged);
+    movedM > 0.25 && (escapedPit || reducedExposure || gainedTargetLos || openedGap || disengaged);
   if (ok) options.markProgress?.();
   const partnerDistance = companionEntity ? endPos.distanceTo(companionEntity.position) : undefined;
   const evidence = {
     exposed: exposed.length,
     self_damage_observed: damageObserved,
-    ranged_lines: rangedLines,
+    ranged_lines: rangedLinesAfter,
     exits: footingAfter.walkableExits8Dir,
-    nearest_m: Number.isFinite(minThreatAfter) ? Number(minThreatAfter.toFixed(1)) : null,
+    nearest_m: Number.isFinite(nearestAfter) ? Number(nearestAfter.toFixed(1)) : null,
     partner_m: partnerDistance === undefined ? undefined : Number(partnerDistance.toFixed(1)),
     disengaged,
   };
@@ -194,7 +182,9 @@ export async function repositionTactically(
     escapedPit && "left confined footing",
     damageObserved && "took damage en route",
     gainedTargetLos && "gained line of sight",
-    brokeRangedLos && "reduced ranged exposure",
+    openedGap && "increased distance from a close threat",
+    reducedExposure && "reduced ranged exposure",
+    rangedLinesAfter > 0 && `${rangedLinesAfter} open firing line(s)`,
     `${evidence.exposed} reachable threats, ${evidence.exits} exits`,
     evidence.nearest_m !== null && `nearest ${evidence.nearest_m}m away`,
     evidence.partner_m !== undefined && `partner ${evidence.partner_m}m away`,

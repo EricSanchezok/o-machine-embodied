@@ -83,17 +83,61 @@ it("never invents a damage source or grants rescue authority to a bystander or r
   const snap = sense(follow);
   expect(snap.companionUnderAttack).toMatchObject({ player: "Morgan", attackerId: null });
   expect(snap.hostiles[0]?.targeting_player).toBeNull();
-  expect(menu(follow).actions.has("cover:Morgan")).toBe(true);
+  expect(menu(follow).actions.get("approach:Morgan")).toMatchObject({ protection: true, urgent: true });
   for (const params of [
     { partner: "Morgan", material: "bread" },
     { ...follow, protection: "self" },
   ]) {
     const actions = menu(params).actions;
     for (const name of ["Sam", "Morgan"]) {
-      expect(actions.has("cover:" + name)).toBe(false);
+      expect(actions.get("approach:" + name)?.protection).not.toBe(true);
       expect(actions.has("aid_heal:" + name)).toBe(false);
     }
   }
+});
+
+it("keeps regrouping distinct from taking cover and interrupting an attack", () => {
+  const { bot, menu, injury } = encounter();
+  const guard = { activity: "guard", partner: "Morgan" };
+  const danger = bot.entities[4]!;
+  Object.assign(danger, { name: "skeleton", heldItem: { name: "bow" } });
+  const next = menu(guard);
+  expect(next.actions.get("approach:Morgan")).toMatchObject({
+    protection: true, urgent: false, operation: { kind: "move", mode: "approach" },
+  });
+  expect(next.options.filter((option) => option.id.endsWith(":Morgan"))).toContainEqual(
+    expect.objectContaining({ id: "approach:Morgan", preempt_hysteresis: false }),
+  );
+  expect(next.actions.has("cover:Morgan")).toBe(false);
+  expect(next.options.find((option) => option.id === "melee:4")?.label).toMatch(/close/i);
+  injury(3, 4);
+  expect(menu(guard).actions.get("approach:Morgan")?.urgent).toBe(true);
+  expect(menu({ ...guard, allowed: ["hold"] }).actions.has("approach:Morgan")).toBe(false);
+  expect(menu({ ...guard, protection: "self" }).actions.has("approach:Morgan")).toBe(false);
+});
+
+it("reports received hits even after health regenerates, without reassigning an old source", () => {
+  const { bot, store, sense } = encounter();
+  const ref = store.entityRef(4, bot.entities[4]!.uuid);
+  applyDamageEventPacket(bot, store, {
+    entityId: bot.entity.id, sourceCauseId: 5, sourceDirectId: 22,
+  }, {}, {});
+  bot.entities[4] = { ...bot.entities[4]!, uuid: "new-source" };
+  const input = {
+    snapshot: sense({}),
+    controlRevision: 3,
+    blueprintProgress: null,
+    activeExecution: null,
+    redactor: new SecretRedactor(),
+  };
+  const receipt = [{ source_ref: ref, source: "zombie", via: "indirect", at_ms: expect.any(Number) }];
+  expect(projectPerceptionFrame(input).state.recent_damage_taken).toEqual(receipt);
+  expect(projectBrainView(input, store.lastDeath).state.recent_damage_taken).toEqual(receipt);
+  const query = () => executeWorldQuery({ kind: "entities" }, { bot, store }).data;
+  expect(query().recent_damage_taken).toEqual(receipt);
+  expect(store.combat.recentDamageTaken(Date.now() + 5_000)).toEqual([]);
+  store.combat.resetForBody();
+  expect(query().recent_damage_taken).toBeUndefined();
 });
 
 it("keeps delayed indirect hits visible without attributing them to a new swing", () => {
@@ -151,7 +195,7 @@ it("offers a freshly identified attacker without reviving stale companion coordi
   const actions = menu(params).actions;
   expect(actions.get("melee:4")).toMatchObject({ protection: true, urgent: true });
   expect(actions.has("follow:Morgan")).toBe(false);
-  expect(actions.has("cover:Morgan")).toBe(false);
+  expect(actions.has("approach:Morgan")).toBe(false);
   expect(menu({ ...params, protection: "self" }).actions.has("melee:4")).toBe(false);
   expect(menu({ ...params, allowed: ["follow"] }).actions.has("melee:4")).toBe(false);
   store.combat.companionAttacks.clear();
@@ -410,6 +454,21 @@ it("revokes an outstanding submission before a replacement takes input and cance
   await Promise.resolve();
   expect(finished).not.toHaveBeenCalled();
   expect(arbiter.isReflexActive()).toBe(true);
+});
+
+it("distinguishes two partial combat windows with the same count", () => {
+  const { store } = encounter();
+  for (const atMs of [1000, 1700, 18000, 18700]) {
+    store.combat.recordDamageDealt({ targetId: 4, targetRef: "v", target: "wolf", atMs, via: "direct" });
+  }
+  const review = (now: number) => store.combat.recentCombat(now)[0];
+  expect(review(19_000)).toMatchObject({
+    hits_by_you: 4, first_hit_at_ms: 1000, last_hit_at_ms: 18700,
+  });
+  expect(review(32_000)).toMatchObject({
+    hits_by_you: 2, first_hit_at_ms: 18000, last_hit_at_ms: 18700,
+  });
+  expect(review(49_000)).toBeUndefined();
 });
 
 it("exposes a server-confirmed shield block separately from raising, cooldown or breakage", () => {
@@ -753,7 +812,7 @@ it("reports real joint travel on a name-only assignment without silently grantin
   const params = { partner: "Morgan" };
   injury(3);
   const actions = menu(params).actions;
-  expect(actions.has("cover:Morgan")).toBe(false);
+  expect(actions.get("approach:Morgan")?.protection).not.toBe(true);
   expect(actions.has("aid_heal:Morgan")).toBe(false);
   const follow = actions.get("follow:Morgan")!.operation;
   store.combat.companionAttacks.clear();

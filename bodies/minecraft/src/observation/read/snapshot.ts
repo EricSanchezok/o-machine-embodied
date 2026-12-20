@@ -164,6 +164,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   shieldCooldownMs: number;
   meleeCooldownMs: number;
   recentDamageDealt: ReturnType<ObservationStore["combat"]["recentDamageDealt"]>;
+  recentDamageTaken: ReturnType<ObservationStore["combat"]["recentDamageTaken"]>;
   shieldBlockedAt?: number;
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
@@ -725,6 +726,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hasNegativeEffect,
     shieldCooldownMs,
     recentDamageDealt: input.store.combat.recentDamageDealt(nowMs),
+    recentDamageTaken: input.store.combat.recentDamageTaken(nowMs),
     meleeCooldownMs: Math.max(
       0,
       input.store.combat.lastSwingAt + getWeaponAttackCooldownMs(bestWeapon) - nowMs,

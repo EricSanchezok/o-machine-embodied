@@ -19,7 +19,7 @@ export const MINECRAFT_CEREBELLUM_GUIDANCE = [
   "## Combat and survival",
   "- A clear shot, an open path and a target behind cover offer different opportunities. Unknown access means evidence is missing. Check vertical separation, actual exits, shield and weapon readiness, health, food and who might cross the shot.",
   "- Choose melee if you can safely close and interrupt the threat. Shoot from cover with a clear line. Move sideways to break crossfire or avoid splash damage. Check for an exit before retreating and check for pursuit afterward. Losing sight of an enemy leaves its fate unknown.",
-  "- Check what changed after moving or striking. A swing may miss, and a thrown supply may still be on the ground. Reconsider the approach if the same move repeatedly leaves you stuck.",
+  "- Check what changed after moving or striking. Regrouping closes a gap. An open firing line can still reach you both. Compare recent damage taken and dealt, even after healing. If the same move leaves you exposed, look for a better angle, an interruption or a way out. A swing can miss and a supply can land short.",
   "- Respond quickly to drowning, fire, suffocation, unstable ground or an imminent blast. Avoid opening a fall or a path for lava. Recover health, food and equipment when there is time and cover. Splash effects can pass a shield.",
   "",
   "## Progress and changes to the world",

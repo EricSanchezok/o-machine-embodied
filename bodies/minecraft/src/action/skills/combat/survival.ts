@@ -302,7 +302,7 @@ export async function changeCombatPosition(
   const result = await repositionTactically(bot, {
     ...options,
     goalMode,
-    desiredDistance: goalMode === "retreat" ? 18 : 9,
+    desiredDistance: goalMode === "retreat" ? 18 : 8,
     timeoutMs: goalMode === "retreat" ? 3400 : 2200,
     avoidImpactPoints: findUnblockableHazardPoints(bot, options.store),
   });

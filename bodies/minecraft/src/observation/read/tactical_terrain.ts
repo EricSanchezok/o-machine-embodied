@@ -22,7 +22,7 @@ import {
   isHandOpenableDoorLike,
 } from "../../knowledge/blocks.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
-import { contactCost } from "./combat_geometry.js";
+import { CONTACT_MARGIN, contactCost } from "./combat_geometry.js";
 import { stepObstacle } from "./clearance.js";
 import { firstObstruction } from "./sight.js";
 import type { NearbyInteractable } from "./sensors.js";
@@ -472,9 +472,10 @@ export function assessCurrentFooting(
     }
   }
 
-  const activeHostiles = hostiles.filter(
-    (h) => (!h.is_neutral || h.is_provoked) && h.distance <= 18 && h.access !== "blocked_by_barrier",
+  const exposed = hostiles.filter(
+    (h) => (!h.is_neutral || h.is_provoked) && h.access !== "blocked_by_barrier",
   );
+  const activeHostiles = exposed.filter((h) => h.distance <= 18);
   let elevationVsThreats: TacticalElevationBand = "level";
   if (activeHostiles.length > 0) {
     const avgDy =
@@ -482,7 +483,8 @@ export function assessCurrentFooting(
     if (avgDy >= 1.5) elevationVsThreats = "high_ground";
     else if (avgDy <= -1.5) elevationVsThreats = "low_ground";
   }
-  const rangedLosThreatCount = activeHostiles.filter((h) => h.is_ranged && h.has_los).length;
+  // Crossing the local elevation radius does not block a shot.
+  const rangedLosThreatCount = exposed.filter((h) => h.is_ranged && h.has_los).length;
 
   return {
     walkableExits8Dir,
@@ -515,6 +517,15 @@ export function hostilesToTacticalThreats(
   }));
 }
 
+/** A short step across a firing line changes the angle. Backing down that line
+ * only increases distance. Keep a full withdrawal a separate movement goal. */
+function lateralFraction(origin: Vec3, destination: Vec3, source: Vec3): number {
+  const step = destination.minus(origin);
+  const line = source.minus(origin);
+  const scale = Math.hypot(step.x, step.z) * Math.hypot(line.x, line.z);
+  return scale ? Math.abs(step.x * line.z - step.z * line.x) / scale : 0;
+}
+
 /** Rank standing cells by exposure and freedom of movement. Navigation checks reachability. */
 export function evaluateTacticalPositions(
   bot: Bot,
@@ -539,6 +550,7 @@ export function evaluateTacticalPositions(
   const maxDrop = Math.max(1, Math.min(3, options.maxDropDown ?? 2));
   const hasAerialThreat = threats.some((t) => Boolean(t.name && getMobCombatProfile(t.name).isAerial));
   const rangedThreats = threats.filter((t) => t.is_ranged);
+  const seekCover = (goalMode === "reposition" || goalMode === "cover") && rangedThreats.length > 0;
   const originExits = countWalkableExits8Dir(bot, feet);
   const originOverhead = classifyOverheadGeometry(bot, feet, originExits);
   const currentlyIndoors = originOverhead !== "open_sky";
@@ -650,12 +662,16 @@ export function evaluateTacticalPositions(
     const candEye = center.offset(0, 1.62, 0);
 
     let minThreatDist = threats.length > 0 ? Number.POSITIVE_INFINITY : 12;
+    let minContactDistance = minThreatDist;
     let weightedClearance = 0;
     for (const threat of threats) {
       const d = center.distanceTo(threat.pos);
       if (d < minThreatDist) minThreatDist = d;
       const mult = threat.is_swelling ? 2.8 : 1.0;
-      weightedClearance += Math.min(16, d) * mult;
+      const contact =
+        seekCover && threat.is_ranged && !threat.is_swelling ? Math.min(CONTACT_MARGIN, d) : d;
+      minContactDistance = Math.min(minContactDistance, contact);
+      weightedClearance += Math.min(16, contact) * mult;
     }
 
     const dyFromOrigin = candidate.y - feet.y;
@@ -698,10 +714,17 @@ export function evaluateTacticalPositions(
         score += overhead === "high_cover" ? 5.0 : overhead === "low_overhang" ? -6.0 : 1.0;
       }
     } else {
-      score += Math.min(15, minThreatDist) * 2.4 + weightedClearance * 0.45;
-      if (goalMode === "cover" || rangedThreats.length > 0) {
+      score += Math.min(15, minContactDistance) * 2.4 + weightedClearance * 0.45;
+      if (seekCover) {
+        const across = rangedThreats.reduce(
+          (sum, source) => sum + lateralFraction(origin, center, source.pos),
+          0,
+        );
+        score += (CONTACT_MARGIN * across) / rangedThreats.length - horizFromOrigin;
+      }
+      if (rangedThreats.length > 0) {
         score += brokenRangedCount * (goalMode === "cover" ? 14.0 : 10.5);
-        if (brokenRangedCount === rangedThreats.length && rangedThreats.length > 0) {
+        if (brokenRangedCount === rangedThreats.length) {
           score += 8.0;
         }
       }

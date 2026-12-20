@@ -394,6 +394,7 @@ function formatWorldSnapshotToFrame(
     online_players: view.onlinePlayers,
     threats: projectThreats(view.hostiles, 6),
     ...(view.recentDamageDealt?.length && { recent_damage_dealt: view.recentDamageDealt }),
+    ...(view.recentDamageTaken?.length && { recent_damage_taken: view.recentDamageTaken }),
     ...(view.tacticalFooting
       ? { tactical_footing: projectTacticalFooting(view.tacticalFooting, view.food) }
       : {}),

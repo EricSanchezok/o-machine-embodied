@@ -58,17 +58,7 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         ? `Focus directly on ${name}, already ahead of you`
         : `Turn to glance at ${name} (${player.relative_dir})`;
     gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
-    const assisting = Boolean(ctx.companionRisk && params.partner === name);
-    if (assisting && player.distance_m > 2.6) {
-      move(
-        "approach",
-        "cover:" + name,
-        `Move within cover distance of ${name} (${player.distance_m}m). Keep a retreat open`,
-        target,
-        true,
-        "aid",
-      );
-    }
+    const exposure = params.partner === name ? ctx.companionRisk : undefined;
     if ((!params.partner || params.partner === name) && params.activity !== "guard") {
       move(
         "follow",
@@ -78,8 +68,18 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
       );
     }
     const horizDist = Math.hypot(player.pos.x - view.position.x, player.pos.z - view.position.z);
-    if (!assisting && (horizDist > 2.6 || Math.abs(player.height_diff) > 1.7)) {
-      move("approach", "approach:" + name, "Get within talking distance of " + name, target);
+    if (horizDist > 2.6 || Math.abs(player.height_diff) > 1.7) {
+      // This walk ends near the player. It neither intercepts attacks nor finds shelter.
+      move(
+        "approach",
+        "approach:" + name,
+        exposure
+          ? `Regroup with ${name} (${player.distance_m}m away). Movement only, they may still be exposed`
+          : "Get within talking distance of " + name,
+        target,
+        Boolean(exposure?.hurt),
+        exposure ? "aid" : undefined,
+      );
     }
     if (player.distance_m < 10.5) {
       move("away", "away:" + name, "Give " + name + " more space", target);
@@ -123,7 +123,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       : footing?.overhead === "low_overhang"
         ? " — step clear of low overhang"
         : footing && footing.rangedLosThreatCount > 0
-          ? " — break ranged/potion line of sight or take cover"
+          ? " — sidestep or seek a barrier. Check whether the shot is still open"
           : "";
     const urgentReposition = swellingCount > 0 || view.incomingProjectiles.length > 0;
     if (urgentReposition || !view.repositionCoolingDown) {
@@ -247,7 +247,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     ) {
       act(
         "melee:" + threat.id,
-        `Melee ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness})${detail}`,
+        `Close on ${threat.display_name ?? threat.name} and strike in reach (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness})${detail}`,
         { action: "melee", entity_id: threat.id, target: threat.name },
         target,
         imminent,

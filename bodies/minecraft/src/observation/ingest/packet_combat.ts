@@ -258,7 +258,9 @@ function ingestDamageEventAttribution(
       : (attackerEntity?.position?.clone() ?? null);
 
   if (victimId === bot.entity.id) {
+    const sourceRef = attackerEntity ? store.entityRef(attackerEntity.id, attackerEntity.uuid) : null;
     store.combat.recordSelfDamage({
+      sourceRef,
       atMs: nowMs,
       causeEntityId: causeId,
       causeName: attackerName,
@@ -274,7 +276,7 @@ function ingestDamageEventAttribution(
       label: attackerName ? `hit by ${attackerName}` : "took damage",
       pos: sourcePos ?? bot.entity.position.clone(),
       entityId: attackerId ?? undefined,
-      entityRef: attackerId !== null ? store.entityRef(attackerId, attackerEntity?.uuid) : null,
+      entityRef: sourceRef,
     });
     if (stimulus) callbacks.onSalientStimulus?.(stimulus);
     callbacks.onSelfUpdate?.();

@@ -222,6 +222,8 @@ function buildServerStatusResult(
     threats: snapshot.connected ? projectThreats(snapshot.hostiles, 6) : [],
     ...(snapshot.connected &&
       snapshot.recentDamageDealt?.length && { recent_damage_dealt: snapshot.recentDamageDealt }),
+    ...(snapshot.connected &&
+      snapshot.recentDamageTaken?.length && { recent_damage_taken: snapshot.recentDamageTaken }),
     ...(snapshot.connected && snapshot.tacticalFooting
       ? { tactical_footing: projectTacticalFooting(snapshot.tacticalFooting, snapshot.food) }
       : {}),
