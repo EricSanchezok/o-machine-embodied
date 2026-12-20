@@ -223,6 +223,7 @@ export function rejectAction(bot: Bot, params: AtomicActionParams): string | und
     if (station === "anvil" && (params.properties?.name || params.properties?.new_name))
       needs.add("name_item");
   }
+  if (!needs.size) return;
   const blocked = unavailablePacket(bot, needs);
   if (blocked)
     return `Cannot run ${action} on this connection. ${blocked} is unavailable. Reconnect with a verified protocol or choose a different action.`;

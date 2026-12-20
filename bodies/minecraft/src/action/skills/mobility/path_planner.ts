@@ -37,6 +37,10 @@ export function clearStep(bot: Bot, delta: Vec3): boolean {
   const feet = bot.entity.position;
   const length = Math.hypot(delta.x, delta.z);
   if (length < 0.05 || Math.abs(delta.y) > 0.6) return false;
+  // The lookahead samples the corridor. The controller takes a specific
+  // stride there, which can land in a different cell between two samples.
+  if (!resolveStride(bot, feet, delta, false)) return false;
+  if (length <= 0.45) return true;
   const reach = Math.min(length, 3.2);
   let from = feet;
   for (let distance = 0.45; ; distance += 0.45) {
@@ -90,6 +94,9 @@ export function advancePathCarrot(
     const reachedVertical = Math.abs(dy) <= 0.35;
     if (!reachedVertical || horiz >= 1.45) break;
     const next = activePath[idx + 1];
+    // A short path can consist of just the next cell. Dropping that cell
+    // before entry leaves no steering target and repeats the same search.
+    if (!next && !here.floored().equals(node.floored())) break;
     // If we already passed `node` along the horizontal segment toward `next`, skip monotonically.
     if (horiz >= 0.72) {
       if (!next) break;

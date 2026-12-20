@@ -5,6 +5,7 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import type { Vec3 } from "vec3";
 
 import { CLIMBABLE_BLOCK_NAMES, ELYTRA_MIN_TAKEOFF_DURABILITY } from "../../../knowledge/mobility.js";
+import { floorSeparates } from "../../../observation/read/destination.js";
 import { readSelfMobilityState } from "../../../observation/read/self.js";
 import { resolveStandableTarget } from "../../../observation/read/terrain_graph.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
@@ -50,7 +51,10 @@ export async function travelToTarget(
     if (options.standExactCell) {
       return bot.entity.position.floored().equals(targetCell);
     }
-    return bot.entity.position.distanceTo(destination) <= arrivalRange;
+    return (
+      bot.entity.position.distanceTo(destination) <= arrivalRange &&
+      !floorSeparates(bot, bot.entity.position, destination, arrivalRange)
+    );
   };
 
   if (options.store?.mobility.transit.journey?.phase === "unknown")
@@ -152,18 +156,9 @@ export async function travelToTarget(
         }).pos;
     const beforeHopPos = bot.entity.position.clone();
     const goal =
-      isFinalHop && options.standExactCell
-        ? new goals.GoalBlock(
-            Math.floor(hopTarget.x),
-            Math.floor(hopTarget.y),
-            Math.floor(hopTarget.z),
-          )
-        : new goals.GoalNear(
-            hopTarget.x,
-            hopTarget.y,
-            hopTarget.z,
-            isFinalHop ? arrivalRange : 3.2,
-          );
+      isFinalHop && (options.standExactCell || floorSeparates(bot, here, destination, arrivalRange))
+        ? new goals.GoalBlock(Math.floor(hopTarget.x), Math.floor(hopTarget.y), Math.floor(hopTarget.z))
+        : new goals.GoalNear(hopTarget.x, hopTarget.y, hopTarget.z, isFinalHop ? arrivalRange : 3.2);
     const hopPace = here.y - hopTarget.y > 2.5 ? "cautious" : "normal";
     const hopDist = Math.hypot(hopTarget.x - here.x, hopTarget.z - here.z);
     const hopTimeoutMs = Math.min(

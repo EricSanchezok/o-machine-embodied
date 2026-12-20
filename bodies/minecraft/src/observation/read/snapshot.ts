@@ -72,7 +72,8 @@ import {
 } from "./sensors.js";
 import { scanOreVeinsCached, type OreVeinCluster } from "./resources.js";
 import { assessCurrentFooting, type TacticalFootingAssessment } from "./tactical_terrain.js";
-import { detectForwardWaterCrossing, resolveStandableTarget } from "./terrain_graph.js";
+import { readGroundDestination } from "./destination.js";
+import { detectForwardWaterCrossing } from "./terrain_graph.js";
 import {
   findIncomingProjectiles,
   findNearbyPlayers,
@@ -81,7 +82,11 @@ import {
   type IncomingProjectileInfo,
   type NearbyPlayerFact,
 } from "./threats.js";
-import { getCompassDirectionFromDelta } from "../../shared/coords.js";
+import {
+  destinationRadius,
+  getCompassDirectionFromDelta,
+  type DestinationReading,
+} from "../../shared/coords.js";
 import {
   type AvatarPosture,
   decodeSelfPosture,
@@ -104,7 +109,7 @@ export interface WorldSnapshotInput {
   includeTacticalFooting?: boolean;
 }
 
-export interface ConnectedWorldSnapshot {
+export interface ConnectedWorldSnapshot extends DestinationReading {
   connected: true;
   sequence: number;
   nowMs: number;
@@ -122,11 +127,6 @@ export interface ConnectedWorldSnapshot {
   blockedCompassDirs?: string[];
   deepOreVeins?: OreVeinCluster[];
   tacticalFooting?: TacticalFootingAssessment | null;
-  /** Present ONLY when `assignmentParams.destination` is loaded and ground-snapped from a mid-air/solid target. */
-  resolvedDestination?: { pos: Vec3; snappedFromY: number; snapDeltaY: number };
-  /** True when `assignmentParams.destination` is loaded but buried inside solid terrain with no adjacent standable cell. */
-  destinationBuried?: boolean;
-  destinationUnverified?: boolean;
   /** True when a torch/lantern already sits within 6 blocks so S1 avoids spamming redundant torches. */
   nearbyLightFixture?: boolean;
   /** True while the server has placed the avatar in flight (`abilities` flags & 0x02). */
@@ -614,9 +614,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const rawDest = input.assignmentParams?.destination as
     | { x?: number; y?: number; z?: number }
     | undefined;
-  let resolvedDestination: ConnectedWorldSnapshot["resolvedDestination"];
-  let destinationBuried = false;
-  let destinationUnverified = false;
+  let destination: DestinationReading = {};
   if (
     rawDest &&
     typeof rawDest.x === "number" &&
@@ -629,36 +627,17 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     const destVec = new Vec3(rawDest.x, rawDest.y, rawDest.z);
     if (mobility.carried_boats.length && !mobility.mounted)
       mobility.crossing = detectForwardWaterCrossing(bot, position, destVec) ?? undefined;
-    if (mobility.mounted) {
+    if (mobility.mounted || input.store.serverFlying || mobility.elytra.flying) {
       // The seat may be on rails, afloat, or moving above the terrain.
       // The requested position must be loaded, with no snap to a nearby floor.
-      destinationUnverified = !bot.blockAt(destVec.floored());
+      if (!bot.blockAt(destVec.floored())) destination.destinationUnverified = true;
     } else {
-      const resolved = resolveStandableTarget(bot, position, destVec, {
-        maxVerticalSnap: 12,
-        allowAdjacentSnap: true,
-      });
-      destinationUnverified =
-        resolved.isFrontier ||
-        !resolved.targetLoaded ||
-        (!resolved.originalStandable && !resolved.snapped);
-      if (resolved.targetLoaded && resolved.snapped && !resolved.isFrontier) {
-        resolvedDestination = {
-          pos: resolved.pos,
-          snappedFromY: rawDest.y,
-          snapDeltaY: resolved.snapDeltaY,
-        };
-      } else if (
-        resolved.targetLoaded &&
-        !resolved.originalStandable &&
-        !resolved.snapped &&
-        !resolved.isFrontier
-      ) {
-        const destBlk = bot.blockAt(destVec.floored());
-        if (destBlk && destBlk.boundingBox === "block") {
-          destinationBuried = true;
-        }
-      }
+      destination = readGroundDestination(
+        bot,
+        position,
+        destVec,
+        destinationRadius(input.assignmentParams!),
+      );
     }
   }
   return {
@@ -685,9 +664,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     blockedCompassDirs,
     deepOreVeins,
     tacticalFooting,
-    ...(resolvedDestination ? { resolvedDestination } : {}),
-    ...(destinationBuried ? { destinationBuried } : {}),
-    ...(destinationUnverified ? { destinationUnverified } : {}),
+    ...destination,
     nearbyLightFixture: hasNearbyLightFixture(bot, position, neighborhood.lightPositions),
     isFlying: input.store.serverFlying,
     controls: {

@@ -203,7 +203,9 @@ export class Assignment {
       !choice.primary ||
       !this.agreement.params.once ||
       this.agreement.params.until ||
-      this.agreement.params.transfer
+      this.agreement.params.transfer ||
+      // Ending a route cannot confirm a landing. Inspect the current world.
+      (this.agreement.params.destination && choice.target?.arrivalRange !== undefined)
     )
       return;
     return this.transition("complete", detail);
@@ -241,7 +243,8 @@ export class Assignment {
           : "")
       : "";
     let satisfied = true;
-    if (until?.distance !== undefined || activity === "travel") {
+    const oneTrip = params.once && params.destination && !activity && !until;
+    if (until?.distance !== undefined || activity === "travel" || oneTrip) {
       if (arrival) facts.push(arrival);
       else satisfied = false;
     }

@@ -20,9 +20,11 @@ import { Vec3 } from "vec3";
 
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
 import {
+  isStandableCell,
   resolveStandableTarget,
   type ResolvedStandableTarget,
 } from "../../../observation/read/terrain_graph.js";
+import { floorSeparates } from "../../../observation/read/destination.js";
 import { distanceBetween } from "../../../shared/coords.js";
 import { delay } from "../../../shared/timing.js";
 import type { PartnerSpatialState } from "../../eqs.js";
@@ -335,7 +337,9 @@ export async function moveContinuously(
         : explicitRange === undefined
           ? distance > stop || Math.abs(delta.y) > 1.6
           : distanceBetween(here, effectiveDestinationPos) > explicitRange ||
-            (!bot.entity.onGround && !inWater);
+            (!bot.entity.onGround && !inWater) ||
+            !isStandableCell(bot, effectiveDestinationPos.floored()) ||
+            floorSeparates(bot, here, effectiveDestinationPos, explicitRange);
       stepping =
         mode === "exit" ||
         (mode === "hold" && allowHoldStep) ||

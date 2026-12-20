@@ -90,7 +90,9 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
   }
   const approach = measureDestination(ctx.params, view);
   const hasUnreachedDestination = Boolean(
-    destination && !(approach?.reached ?? isAlreadyAtPoint(view.position, destination)),
+    destination &&
+      !approach?.gap &&
+      !(approach?.reached ?? isAlreadyAtPoint(view.position, destination)),
   );
   if (destination && hasUnreachedDestination) {
     if (view.mobility?.mounted) {
@@ -99,22 +101,24 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
           "drive:" + coordinate(point(destination)),
           `Drive ${view.mobility.mounted.name} toward ${coordinate(point(destination))}`,
           { action: "move_to", pos: destination },
-          { pos: point(destination), ref: null, arrivalRange: approach?.radius },
+          { pos: point(destination), ref: null, arrivalRange: approach?.routeRadius },
         );
     } else {
       const destPoint = point(destination);
       const destCell = destPoint.floored();
-      const snappedNote = view.destinationBuried
-        ? " (buried, use a walkable approach only)"
-        : view.resolvedDestination
-          ? ` (ground below y=${view.resolvedDestination.snappedFromY})`
-          : "";
+      const snappedNote = view.resolvedDestination
+        ? ` (landing for requested y=${view.resolvedDestination.snappedFromY})`
+        : "";
       move(
         "travel",
         "visit:" + coordinate(destCell),
-        "Go to " + coordinate(destCell) + snappedNote +
-          (approach ? ` (within ${approach.radius} blocks, ${approach.distance.toFixed(2)} away)` : ""),
-        { pos: destPoint, ref: null, arrivalRange: approach?.radius },
+        "Go to " +
+          coordinate(destCell) +
+          snappedNote +
+          (approach
+            ? ` (within ${approach.radius} blocks, ${approach.distance.toFixed(2)} away${view.destinationSeparated ? ", on another floor" : ""})`
+            : ""),
+        { pos: destPoint, ref: null, arrivalRange: approach?.routeRadius },
       );
     }
   }

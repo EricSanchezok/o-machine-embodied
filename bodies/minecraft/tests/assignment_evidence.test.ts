@@ -236,6 +236,22 @@ describe("world evidence and policy progress", () => {
     expect(history.isTabu("reposition")).toBe(false);
   });
 
+  it("uses the next stable observation for once with a destination, even if movement reports success", () => {
+    const { snapshot } = setup();
+    for (const params of [
+      { destination: snapshot.position, once: true },
+      { destination: snapshot.position, once: true, activity: "travel" },
+    ]) {
+      const task = assignment(params);
+      const step = { id: "visit:0,64,0", primary: true, target: { arrivalRange: 1.05 } };
+      expect(task.confirmed(step, "Reached destination.")).toBeUndefined();
+      expect(task.observe({ ...snapshot, destinationSeparated: true }, null)).toBeUndefined();
+      expect(task.observe({ ...snapshot, destinationUnverified: true }, null)).toBeUndefined();
+      expect(task.observe(snapshot, null)?.terminal).toBe(true);
+      expect(task.observe(snapshot, null)).toBeUndefined();
+    }
+  });
+
   it("never treats an incidental action or stale revision as a terminal observation", () => {
     const { snapshot } = setup();
     const task = assignment({ once: true, until: { inventory: { stone: 2 } } });

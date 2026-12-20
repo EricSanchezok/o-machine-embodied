@@ -2,15 +2,28 @@ import type { Vec3 } from "vec3";
 
 export type Position = Pick<Vec3, "x" | "y" | "z">;
 
+export interface DestinationReading {
+  /** A nearby landing or a suggestion if the requested point has no support. */
+  resolvedDestination?: { pos: Vec3; snappedFromY: number; snapDeltaY: number };
+  destinationUnverified?: boolean;
+  destinationGap?: string;
+  destinationSeparated?: boolean;
+}
+
 export const TRAVEL_RADIUS = 1.05;
+
+export function destinationRadius(params: Record<string, unknown>) {
+  const requested = (params.until as { distance?: number } | undefined)?.distance;
+  if (requested !== undefined) return requested;
+  if (params.activity !== "guard") return TRAVEL_RADIUS;
+  return typeof params.radius === "number" ? params.radius : 2;
+}
 
 /** A directive's radius is measured from the same resolved point on all three axes. */
 export function measureDestination(
   params: Record<string, unknown>,
-  view: {
+  view: DestinationReading & {
     position: Position;
-    resolvedDestination?: { pos: Position };
-    destinationUnverified?: boolean;
     controls?: { grounded: boolean };
     hazards?: readonly string[];
     isFlying?: boolean;
@@ -22,9 +35,7 @@ export function measureDestination(
     };
   },
 ) {
-  const radius =
-    (params.until as { distance?: number } | undefined)?.distance ??
-    (params.activity === "guard" ? (params.radius ?? 2) : TRAVEL_RADIUS);
+  const radius = destinationRadius(params);
   if (!params.destination || typeof radius !== "number" || !Number.isFinite(radius)) return;
   const goal = view.resolvedDestination?.pos ?? (params.destination as Position);
   const distance = distanceBetween(view.position, goal);
@@ -36,13 +47,15 @@ export function measureDestination(
       distanceBetween(journey.passenger_position, view.position) < 0.5
     : (view.controls?.grounded !== false || flying || view.hazards?.includes("in_water")) &&
       (!landing || (landing.phase === "stable" && (landing.supported || flying)));
-  const verified = !view.destinationUnverified && journey?.phase !== "unknown";
+  const verified = !view.destinationGap && !view.destinationUnverified && journey?.phase !== "unknown";
   return {
     goal,
     radius,
+    gap: view.destinationGap,
+    routeRadius: view.destinationSeparated ? Math.min(TRAVEL_RADIUS, radius) : radius,
     distance,
     verified,
-    reached: Boolean(verified && stable && distance <= radius),
+    reached: Boolean(verified && stable && !view.destinationSeparated && distance <= radius),
   };
 }
 

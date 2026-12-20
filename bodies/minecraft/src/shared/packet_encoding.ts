@@ -37,14 +37,17 @@ function entityActions(schema?: PacketSchema): Record<string, string> | undefine
   return Array.isArray(action) && action[0] === "mapper" ? action[1]?.mappings : undefined;
 }
 
+function hasAttackPacket(bot: Bot, schema?: PacketSchema) {
+  return !!schema?.play?.toServer?.types?.packet_attack || !!bot.supportFeature?.("attackUsesOwnPacket");
+}
+
 export function connectionEncoding(bot: Bot) {
   const schema = (bot.registry as { protocol?: PacketSchema } | undefined)?.protocol;
   const interact = packetFields(schema, "use_entity");
   const cursor = packetFields(schema, "window_click").get("cursorItem");
   const hashed = Array.isArray(cursor) && cursor[0] === "option" && cursor[1] === "HashedSlot";
   const location = interact.has("location") || bot.supportFeature?.("useEntityHasLocation");
-  const separateAttack =
-    !!schema?.play?.toServer?.types?.packet_attack || bot.supportFeature?.("attackUsesOwnPacket");
+  const separateAttack = hasAttackPacket(bot, schema);
   const mappedHands = new Set(
     ["arm_animation", "block_place", "use_item", "use_entity"].filter((name) => {
       const type = packetFields(schema, name).get("hand");
@@ -104,7 +107,7 @@ export function connectionEncoding(bot: Bot) {
   };
 }
 
-const verified = new WeakMap<object, Set<string>>();
+const verified = new WeakMap<PacketSchema, Map<string, boolean>>();
 const handWritten = [
   "window_click",
   "close_window",
@@ -165,20 +168,26 @@ export function unavailablePacket(bot: Bot, required: Iterable<string>): string 
     if (bot.protocolVersion) for (const name of required) return name;
     return;
   }
-  let allowed = verified.get(registry);
-  if (!allowed) {
-    allowed = new Set();
-    const baselines = ["1.21.4", "26.1"].map(
-      (version) => (minecraftData(version) as unknown as { protocol: PacketSchema }).protocol,
-    );
-    for (const packet of handWritten) {
-      const key = "packet_" + packet;
-      const actual = schema.play.toServer.types[key];
-      if (actual && baselines.some((b) => sameLayout(schema, b, key))) allowed.add(packet);
-    }
-    if (!bot.supportFeature?.("attackUsesOwnPacket") && allowed.has("use_entity"))
-      allowed.add("attack");
-    verified.set(registry, allowed);
+  // Load a second protocol only when the first known layout differs. A look
+  // should never have to parse every inventory, combat and movement packet.
+  let checked = verified.get(schema);
+  if (!checked) {
+    checked = new Map();
+    verified.set(schema, checked);
   }
-  for (const name of required) if (!allowed.has(name)) return name;
+  for (const name of required) {
+    const packet = name === "attack" && !hasAttackPacket(bot, schema) ? "use_entity" : name;
+    if (!checked.has(packet)) {
+      const key = "packet_" + packet;
+      const matches =
+        (handWritten as readonly string[]).includes(packet) &&
+        !!schema.play.toServer.types[key] &&
+        ["1.21.4", "26.1"].some((version) => {
+          const baseline = (minecraftData(version) as unknown as { protocol: PacketSchema }).protocol;
+          return sameLayout(schema, baseline, key);
+        });
+      checked.set(packet, matches);
+    }
+    if (!checked.get(packet)) return name;
+  }
 }

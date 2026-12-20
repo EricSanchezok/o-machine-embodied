@@ -2,7 +2,7 @@
 
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
-import { distanceBetween, measureDestination } from "../../shared/coords.js";
+import { distanceBetween, measureDestination, type DestinationReading } from "../../shared/coords.js";
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
   isSurvivalOptionId,
@@ -142,7 +142,8 @@ export class OptionHistory {
   /** An accepted hold can outlive a route failure and never emit an action completion. */
   observeDestinationHold(
     params: BodyProjectionContext["params"] | null,
-    snapshot: Pick<ConnectedWorldSnapshot, "position" | "resolvedDestination" | "connection" | "world" | "nowMs">,
+    snapshot: DestinationReading &
+      Pick<ConnectedWorldSnapshot, "position" | "connection" | "world" | "nowMs">,
     revision: number,
   ): void {
     const approach = params && measureDestination(params, snapshot);
@@ -156,6 +157,15 @@ export class OptionHistory {
       return;
     }
     const { position, world, connection, nowMs } = snapshot;
+    if (approach.gap) {
+      this.waiting = undefined;
+      this.heldDestination = {
+        summary: approach.gap,
+        directiveRevision: revision,
+        expiresAtMs: nowMs + 5000,
+      };
+      return;
+    }
     const { goal, radius, distance } = approach;
     const key = [connection, world, revision, goal.x, goal.y, goal.z, radius].join(",");
     if (this.waiting?.key !== key || distanceBetween(position, this.waiting.position) > 0.4) {
@@ -164,7 +174,7 @@ export class OptionHistory {
     }
     const elapsed = nowMs - this.waiting.since;
     if (elapsed < 15_000) return;
-    const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, still ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). Arrival requires ${radius} or less. Inspect the approach or choose an intermediate waypoint.`;
+    const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, still ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). Arrival requires ${radius} or less${snapshot.destinationSeparated ? " on the requested floor" : ""}. Inspect the approach or choose an intermediate waypoint.`;
     this.heldDestination = { summary, directiveRevision: revision, expiresAtMs: nowMs + 5_000 };
   }
 

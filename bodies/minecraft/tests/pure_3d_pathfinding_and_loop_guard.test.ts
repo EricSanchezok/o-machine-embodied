@@ -6,10 +6,12 @@ import { Vec3 } from "vec3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AttentionController } from "../src/action/attention.js";
+import * as travel from "../src/action/skills/mobility/travel.js";
 import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
 import {
   GoalProgressGuard,
   advancePathCarrot,
+  clearStep,
   approachUpperTread,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
@@ -453,6 +455,125 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(completion(towerParams, towerSnap, null)).toBeUndefined();
   });
 
+  it("does not substitute the floor under a remote waypoint for a tight goal", async () => {
+    for (const elevation of [65, 68, 73]) {
+      const bot = makeVoxelBot({
+        pos: new Vec3(0.5, 64, 0.5),
+        blockAtName: (_x, y) => (y < 64 ? "stone" : "air"),
+      });
+      const store = new ObservationStore();
+      const destination = { x: 0, y: elevation, z: 0 };
+      const params = { activity: "travel", destination };
+      const snap = readWorldSnapshot({
+        bot,
+        store,
+        sequence: 1,
+        serverLabel: "test",
+        assignmentParams: params,
+      });
+      if (!snap.connected) throw new Error("no body");
+      const result = await executeAtomicAction(
+        bot,
+        { action: "move_to", pos: destination },
+        { store, isCancelled: () => false },
+      );
+      const reached = elevation === 65;
+      expect(result.ok).toBe(reached);
+      expect(Boolean(completion(params, snap, null))).toBe(reached);
+      const history = new OptionHistory();
+      history.observeDestinationHold(params, snap, 1);
+      if (!reached) {
+        expect(history.getActiveStallNotice(1, snap.nowMs)).toContain("floor");
+        const menu = buildDecisionMenu(buildProjectedWorldView(snap, null), {
+          intent: "Travel",
+          params,
+          rules: [],
+          directive_revision: 1,
+        });
+        expect(menu.options.some((o) => o.id.startsWith("visit:"))).toBe(false);
+      }
+    }
+  });
+
+  it("keeps the route open across stacked floors even inside the requested radius in either direction", () => {
+    for (const [start, goal] of [
+      [64, 67],
+      [67, 64],
+    ] as const) {
+      const bot = makeVoxelBot({
+        pos: new Vec3(0.5, start, 0.5),
+        blockAtName: (_x, y) => (y < 64 || y === 66 ? "stone" : "air"),
+      });
+      const params = {
+        activity: "travel",
+        destination: { x: 0, y: goal, z: 0 },
+        until: { distance: 4 },
+      };
+      const store = new ObservationStore();
+      const sense = () => {
+        const snap = readWorldSnapshot({
+          bot,
+          store,
+          sequence: 1,
+          serverLabel: "test",
+          assignmentParams: params,
+        });
+        if (!snap.connected) throw new Error("no body");
+        return snap;
+      };
+      const view = sense();
+      expect(completion(params, view, null)).toBeUndefined();
+      const menu = buildDecisionMenu(buildProjectedWorldView(view, null), {
+        intent: "Go upstairs or down",
+        params,
+        rules: [],
+        directive_revision: 1,
+      });
+      expect(menu.options.some((o) => o.id.startsWith("visit:"))).toBe(true);
+      bot.entity.position.y = goal;
+      expect(completion(params, sense(), null)).toBeTruthy();
+    }
+  });
+
+  it("requires live footing and the same player at the end of direct travel", async () => {
+    let floor = true;
+    const pos = new Vec3(4.5, 64, 0.5);
+    const mate = { id: 5, uuid: "mate", position: pos.clone() };
+    const bot = makeVoxelBot({
+      pos: new Vec3(0.5, 64, 0.5),
+      blockAtName: (_x, y) => (floor && y === 63 ? "stone" : "air"),
+      players: { Sam: { entity: mate, username: "Sam" } },
+    });
+    const step = vi.spyOn(travel, "travelToTarget").mockImplementation(async () => {
+      bot.entity.position = pos.clone();
+      floor = false;
+      return { ok: true, summary: "Path ended." };
+    });
+    const direct = (args: { player?: string; pos?: Vec3 }) =>
+      executeAtomicAction(bot, { action: "move_to", ...args }, { isCancelled: () => false });
+    try {
+      expect(await direct({ pos })).toMatchObject({ ok: false, data: { arrived: false } });
+      floor = true;
+      bot.entity.position.set(0.5, 64, 0.5);
+      step.mockImplementation(async () => {
+        bot.entity.position = pos.clone();
+        delete bot.players.Sam;
+        return { ok: true, summary: "Path ended." };
+      });
+      expect((await direct({ player: "Sam" })).ok).toBe(false);
+      bot.players.Sam = { username: "Sam", entity: mate } as unknown as Bot["players"][string];
+      bot.entity.position.set(0.5, 64, 0.5);
+      step.mockImplementation(async () => {
+        bot.entity.position = pos.clone();
+        bot.players.Sam!.entity = { ...mate, id: 8, uuid: "other" } as unknown as Bot["entity"];
+        return { ok: true, summary: "Path ended." };
+      });
+      expect((await direct({ player: "Sam" })).ok).toBe(false);
+    } finally {
+      step.mockRestore();
+    }
+  });
+
   it("5. snaps 1-block floating targets above flowers cleanly and fast-fails high mid-air targets (>2m) in <100ms with suggested_pos", async () => {
     const bot = makeVoxelBot({
       pos: new Vec3(-2380.5, 76, -2530.5),
@@ -802,6 +923,46 @@ it.each([
   const sealed = [exit];
   normalizeRouteWaypoints(bot, sealed);
   expect(sealed).toEqual([exit]);
+});
+
+it("keeps a nearby final waypoint until the feet enter its cell from every direction", () => {
+  const landing = new Vec3(-0.5, 64, 0.5);
+  const bot = makeVoxelBot({ pos: landing, blockAtName: (_x, y) => (y < 64 ? "stone" : "air") });
+  for (const [dx, dz] of [
+    [0.52, 0],
+    [-0.52, 0],
+    [0, 0.52],
+    [0, -0.52],
+  ] as const) {
+    const here = landing.offset(dx, 0, dz);
+    bot.entity.position = here;
+    expect(advancePathCarrot(bot, here, [landing], 0)).toMatchObject({ pathIndex: 0, carrot: landing });
+    const inside = landing.offset(dx / 2, 0, dz / 2);
+    bot.entity.position = inside;
+    expect(advancePathCarrot(bot, inside, [landing], 0)).toEqual({ pathIndex: 1, carrot: null });
+  }
+});
+
+it("only looks past a ledge if the actual next stride has support", () => {
+  for (const dx of [-1, 1])
+    for (const dz of [-1, 1]) {
+      const here = new Vec3(0.08 * dx, 64, 0.48 * dz);
+      const turn = new Vec3(1.5 * dx, 64, 1.5 * dz);
+      const far = new Vec3(2.5 * dx, 64, 1.5 * dz);
+      let filled = false;
+      const bot = makeVoxelBot({
+        pos: here,
+        blockAtName: (x, y, z) => {
+          const voidCell = Math.floor(1.5 * dx) === x && Math.floor(0.5 * dz) === z;
+          return y < 64 && (filled || !voidCell) ? "stone" : "air";
+        },
+      });
+      expect(resolveStride(bot, here, far.minus(here), true)).toBeNull();
+      expect(clearStep(bot, far.minus(here))).toBe(false);
+      expect(advancePathCarrot(bot, here, [turn, far], 0).carrot).toEqual(turn);
+      filled = true;
+      expect(advancePathCarrot(bot, here, [turn, far], 0).carrot).toEqual(far);
+    }
 });
 
 it("retains a turn until a direct stride can clear the inside wall", () => {

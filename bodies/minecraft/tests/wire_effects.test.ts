@@ -179,3 +179,23 @@ it("keeps reads available when the negotiated connection lacks a serverbound sch
   expect(rejectAction(bot, { action: "window", mode: "inspect" })).toBeUndefined();
   expect(rejectAction(bot, { action: "window", mode: "click" })).toContain("window_click");
 });
+
+it("checks only requested packets and never falls back to interaction on a distinct attack layout", () => {
+  const data = minecraftData("26.1");
+  const protocol = structuredClone((data as any).protocol);
+  const packets = protocol.play.toServer.types;
+  const attack = packets.packet_attack;
+  let attackReads = 0;
+  Object.defineProperty(packets, "packet_attack", {
+    get() {
+      attackReads++;
+      return [attack[0], [...attack[1], { name: "extension", type: "i32" }]];
+    },
+  });
+  const bot = { registry: { protocol } } as unknown as Bot;
+  expect(rejectAction(bot, { action: "look", yaw: 0 })).toBeUndefined();
+  expect(attackReads).toBe(0);
+  expect(rejectAction(bot, { action: "melee", entity_id: 5 })).toContain("attack");
+  expect(attackReads).toBeGreaterThan(0);
+  expect(rejectAction(bot, { action: "look", yaw: 1 })).toBeUndefined();
+});

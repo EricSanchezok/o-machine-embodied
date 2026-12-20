@@ -499,6 +499,7 @@ it("reports the actual scope for any restricted companion activity without chang
 it("can escort with an authorized delivery, then reports the work area and verified transfer separately", () => {
   const { bot, sense, menu } = encounter();
   delete bot.entities[4];
+  bot.__setBlock(22, 63, 0, "stone");
   const target = new Vec3(24, 64, 0);
   const params = {
     activity: "follow",
@@ -516,7 +517,7 @@ it("can escort with an authorized delivery, then reports the work area and verif
   expect(menu({ ...params, allowed: ["chest"] }).actions.has("follow:Morgan")).toBe(false);
   expect(task.observe(sense(params), null)).toBeUndefined();
   bot.entity.position = new Vec3(22, 64, 0);
-  const here = { ...sense(params), destinationUnverified: false, resolvedDestination: undefined };
+  const here = sense(params);
   expect(task.observe(here, null)).toMatchObject({
     terminal: false,
     evidence: expect.stringMatching(/work area/),

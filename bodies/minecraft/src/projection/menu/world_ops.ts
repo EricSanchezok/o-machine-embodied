@@ -301,7 +301,11 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   // During active construction, still allow harvesting whenever blueprint materials are short.
   if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
   const hasUnreachedDestination = Boolean(
-    ctx.destination && !measureDestination({ ...params, destination: ctx.destination }, view)?.reached,
+    ctx.destination &&
+      !measureDestination(
+        params.destination ? params : { ...params, destination: ctx.destination },
+        view,
+      )?.reached,
   );
   // Scope is a property of the assignment, independent of the current shortage.
   // Satisfying a need or handing goods over must never unlock unrelated terrain.

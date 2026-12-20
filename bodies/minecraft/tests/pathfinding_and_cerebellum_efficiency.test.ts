@@ -9,6 +9,7 @@ import {
   openClosedDoorAlongPath,
 } from "../src/action/skills/primitives/navigation.js";
 import { executeAtomicAction } from "../src/action/space.js";
+import { rejectAction } from "../src/action/evidence.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import { ObservationStore } from "../src/observation/record/store.js";
@@ -273,6 +274,24 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
     });
     expect(res.ok).toBe(false);
     expect(gotoCalls).toBeLessThanOrEqual(4);
+  });
+
+  it("does not load the packet catalog for actions without manual packet requirements", () => {
+    const bot = createTestWorldBot({ startPos: new Vec3(0.5, 64, 0.5), floorY: 64 });
+    let reads = 0;
+    Object.defineProperty(bot, "registry", {
+      value: {
+        get protocol() {
+          reads++;
+          return null;
+        },
+      },
+    });
+    Object.defineProperty(bot, "protocolVersion", { value: 769 });
+    expect(rejectAction(bot, { action: "move_to", pos: { x: 0, y: 68, z: 0 } })).toBeUndefined();
+    expect(reads).toBe(0);
+    expect(rejectAction(bot, { action: "look", yaw: 1 })).toContain("unavailable");
+    expect(reads).toBeGreaterThan(0);
   });
 
   it("4. act(move_to) fast-fails in <50ms on floating mid-air targets and returns suggested_pos on solid ground", async () => {

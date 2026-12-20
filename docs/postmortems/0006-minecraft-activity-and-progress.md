@@ -18,6 +18,8 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - An isolated grave plugin accepted eight moves without echoing the changed slots. The server counted 163 items while the agent still saw zero. A separate control recovered all nine items from an unrelated chest even when the original loadout was already complete.
 - In a live agent trial, an initial movement restriction excluded protection. A later guard assignment omitted the companion. Almost nine seconds elapsed between the first injury and the first defensive hit. With explicit coverage, that interval was under a second in a second encounter. The agent still could not see hits from a previous decision or tell when work was due after a shared stop.
 - The browser camera also missed its first frame on the deployed host. An isolated trial with the same memory limit reproduced an out-of-memory exit during concurrent scene preparation.
+- A separate replay placed an unsupported waypoint four blocks above the avatar. Direct travel rejected it. Delegated travel projected it onto the current floor and immediately reported success. A second replay reached the numerical radius across a solid ceiling. An intervening floor removal could also turn a successful route into an unsupported landing.
+- In a later tunnel test, the controller discarded the last waypoint while the avatar was still in the next cell. It received a path 68 times without stepping into it. On a raised platform a shortcut passed the sampled corridor check but its actual next stride landed over the edge.
 
 ## Root cause
 
@@ -32,5 +34,6 @@ Each layer could advance using its own proxy for success. Time could release a r
 - [Transit](../../bodies/minecraft/tests/transit.test.ts), [camera](../../bodies/minecraft/tests/capture_queue.test.ts) and [dialogue](../../bodies/minecraft/tests/dialogue_delivery.test.ts) tests keep stale signals from advancing current work.
 - [Window replay](../../bodies/minecraft/tests/inventory_window_arbiter.test.ts) verifies predictions and corrections in both grids. [Recovery](../../bodies/minecraft/tests/survival_recovery.test.ts) and [project tests](../../bodies/minecraft/tests/project.test.ts) cover unrelated storage, explicit targets and separate deaths.
 - [Browser tests](../../bodies/minecraft/tests/vision_browser.test.ts) exercise a short first deadline and the next capture on the same renderer. Keep mesh concurrency bounded in the headless camera.
+- [Destination tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) compare direct and delegated goals above open ground, on stacked floors, after an edited landing and after a player replacement. The same suite checks final cell entry, mirrored turns over gaps and the return of a shortcut after support is restored. [Wire tests](../../bodies/minecraft/tests/wire_effects.test.ts) exercise selective verification on the first request for each packet.
 
 See the [decision](../decisions/0043-minecraft-activity-and-effects.md) and [contract](../specs/0019-minecraft-shared-activity-and-evidence.md).
