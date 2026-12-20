@@ -17,10 +17,8 @@ import {
 } from "../src/action/skills/mobility/path_planner.js";
 import { observeFootstep } from "../src/observation/ingest/footsteps.js";
 import { nextFootstep } from "../src/observation/read/footsteps.js";
-import {
-  assessCurrentFooting,
-  evaluateLocalCombatStep,
-} from "../src/observation/read/tactical_terrain.js";
+import { evaluateLocalCombatStep } from "../src/observation/read/combat_footwork.js";
+import { assessCurrentFooting } from "../src/observation/read/tactical_terrain.js";
 import { readDoor, sameDoor, toggleDoor } from "../src/action/skills/primitives/doorway.js";
 import { bindRemovalRules } from "../src/action/removal.js";
 import {

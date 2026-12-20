@@ -1,5 +1,7 @@
-/** Immediate combat distances. All coordinates are world positions at the feet. */
+/** Immediate combat distances. Entity positions refer to the feet. Aim rays start at the live eye. */
+import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { segmentEntry } from "./spatial.js";
 
 export const CONTACT_MARGIN = 4.5;
 
@@ -28,19 +30,88 @@ export function contactCost(
   return cost;
 }
 
-/** Test the same swing corridor when choosing a step and before contact.
- * All positions are at the feet. Allow a margin for movement between packets. */
-export function blocksMelee(origin: Vec3, target: Vec3, player: Vec3): boolean {
-  const dx = target.x - origin.x,
-    dz = target.z - origin.z;
-  const px = player.x - origin.x,
-    pz = player.z - origin.z;
-  const distance = Math.hypot(dx, dz);
-  if (distance < 0.1) return false;
-  const along = (px * dx + pz * dz) / distance;
-  if (along <= 0 || along > distance + 0.3) return false;
-  const height = origin.y + 1.62 + (target.y - origin.y - 0.62) * Math.min(1, along / distance);
-  return height >= player.y && height <= player.y + 1.8 && Math.abs(px * dz - pz * dx) / distance < 0.55;
+/** Every nearby player matters for a clear shot, regardless of assignment. */
+export function nearbyPlayerPositions(bot: Bot, center: Vec3, range: number): Vec3[] {
+  return Object.values(bot.players ?? {}).flatMap(({ username, entity }) =>
+    username !== bot.username &&
+    entity &&
+    entity !== bot.entity &&
+    entity.isValid !== false &&
+    entity.position.distanceTo(center) <= range
+      ? [entity.position]
+      : [],
+  );
+}
+
+interface MeleeTarget {
+  position: Vec3;
+  width?: number;
+  height?: number;
+}
+
+export interface MeleeApproach {
+  target: MeleeTarget;
+  reach: number;
+  heightRatio: number;
+}
+
+export function meleeCenter({ target, heightRatio }: MeleeApproach) {
+  return target.position.offset(0, (target.height || 1.8) * heightRatio, 0);
+}
+
+/** Only the path up to first contact matters. A player behind the target can
+ * affect knockback but cannot obscure a surface facing the attacker. */
+export function clearMeleeSegment(
+  eye: Vec3,
+  aim: Vec3,
+  target: MeleeTarget,
+  players: readonly Vec3[],
+  reach: number,
+): boolean {
+  const half = (target.width || 0.6) / 2;
+  const hit = segmentEntry(
+    eye,
+    aim,
+    target.position.offset(-half, 0, -half),
+    target.position.offset(half, target.height || 1.8, half),
+  );
+  if (hit === null || hit * eye.distanceTo(aim) > reach) return false;
+  return players.every((pos) => {
+    // Include a small margin around a standing player for movement between ticks.
+    const entry = segmentEntry(
+      eye,
+      aim,
+      pos.offset(-0.38, -0.08, -0.38),
+      pos.offset(0.38, 1.88, 0.38),
+    );
+    return entry === null || entry > hit;
+  });
+}
+
+/** An exposed edge may permit contact while the center is screened. */
+export function meleeAim(
+  eye: Vec3,
+  approach: MeleeApproach,
+  players: readonly Vec3[],
+): Vec3 | null {
+  const { target, reach } = approach;
+  const center = meleeCenter(approach);
+  if (clearMeleeSegment(eye, center, target, players, reach)) return center;
+  const inset = (target.width || 0.6) * 0.4;
+  for (const dx of [-inset, inset]) {
+    for (const dz of [-inset, inset]) {
+      const point = center.offset(dx, 0, dz);
+      if (clearMeleeSegment(eye, point, target, players, reach)) return point;
+    }
+  }
+  return null;
+}
+
+/** A step can approach another body without crossing its occupied space.
+ * If bodies already overlap, let the avatar step away. */
+export function crowdsEntity(from: Vec3, to: Vec3, other: Vec3): boolean {
+  const hit = segmentEntry(from, to, other.offset(-0.6, -1.8, -0.6), other.offset(0.6, 1.8, 0.6));
+  return hit !== null && (hit > 0 || to.minus(from).dot(from.minus(other)) <= 0);
 }
 
 /** Project the impact direction beyond the target. Avoid pushing a threat

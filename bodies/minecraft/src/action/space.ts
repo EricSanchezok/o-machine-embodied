@@ -404,6 +404,7 @@ async function dispatchCombatAndSurvivalAction(
         contact.flank_exposed && "new threat in reach",
         contact.interrupted_for_aid && "companion hurt by another threat",
         contact.unsafe_drop && "target below a drop",
+        contact.screened_by_player && "a player blocks the swing",
       ]
         .filter(Boolean)
         .join(", ");

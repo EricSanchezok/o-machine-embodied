@@ -434,7 +434,8 @@ async function handleAtomicActTool(
                     : undefined,
                 markProgress,
                 attemptId: attempt.id,
-                onSubmitted: () => attempt.submit(() => isCancelled() || (gated && gate.changed())),
+                onSubmitted: (resolved) =>
+                  attempt.submit(() => isCancelled() || (gated && gate.changed()), resolved),
                 isCancelled,
                 shouldYieldForDialogue,
                 onCue: (text) => host.pushCue(text),
@@ -521,7 +522,10 @@ async function handleAtomicActTool(
         .join(", ") +
       ".";
   }
-  if (attempt.attemptId && (effect === "partial" || effect === "unknown")) {
+  if (
+    attempt.attemptId &&
+    host.project.pendingEffects().some((entry) => entry.attemptId === attempt.attemptId)
+  ) {
     cleanSummary += ` Check attempt ${attempt.attemptId} before repeating (${effect}).`;
   }
   const feedback = visibleFeedback(readChanges);

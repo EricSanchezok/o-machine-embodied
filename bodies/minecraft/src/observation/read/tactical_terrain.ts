@@ -22,7 +22,7 @@ import {
   isHandOpenableDoorLike,
 } from "../../knowledge/blocks.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
-import { blocksMelee, CONTACT_MARGIN, contactCost, knockbackRisk } from "./combat_geometry.js";
+import { contactCost } from "./combat_geometry.js";
 import { stepObstacle } from "./clearance.js";
 import { firstObstruction } from "./sight.js";
 import type { NearbyInteractable } from "./sensors.js";
@@ -92,31 +92,19 @@ export interface TacticalPositionCandidate {
   isDoorwayShelter: boolean;
 }
 
-export type LocalCombatStepMode = "kite" | "press" | "ranged" | "retreat";
-
-export interface LocalCombatStepDecision {
-  cell: Vec3;
-  stayInPlace: boolean;
-  score: number;
-  walkableExits: number;
-}
-
-const COMPASS_8: ReadonlyArray<readonly [number, number]> = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-  [1, 1],
-  [1, -1],
-  [-1, 1],
-  [-1, -1],
-];
-
 const CARDINAL_4: ReadonlyArray<readonly [number, number]> = [
   [1, 0],
   [-1, 0],
   [0, 1],
   [0, -1],
+];
+
+export const COMPASS_8: ReadonlyArray<readonly [number, number]> = [
+  ...CARDINAL_4,
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
 ];
 
 function isCellPassableForStanding(block: ReturnType<Bot["blockAt"]>): boolean {
@@ -770,135 +758,4 @@ export function evaluateTacticalPositions(
 
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, options.maxResults ?? 6);
-}
-
-/**
- * 20 Hz local combat footwork EQS: selects the highest-value adjacent
- * standing cell (or hold in place) for anti-pit kiting, multi-mob anti-surround, high-ground
- * holding, and safe retreat while consuming food.
- */
-export function evaluateLocalCombatStep(
-  bot: Bot,
-  origin: Vec3,
-  options: {
-    primaryTargetPos: Vec3 | null;
-    allThreats: readonly TacticalThreatInput[];
-    allyPositions?: readonly Vec3[];
-    avoidImpactPoints?: readonly Vec3[];
-    mode: LocalCombatStepMode;
-    preferHighGround?: boolean;
-  },
-): LocalCombatStepDecision {
-  const feet = origin.floored();
-  const candidates: Vec3[] = [feet];
-
-  for (const [dx, dz] of COMPASS_8) {
-    for (const dy of [0, 1, -1, -2]) {
-      const next = feet.offset(dx, dy, dz);
-      if (!isSafeStandingCell(bot, next) || stepObstacle(bot, origin, next.offset(0.5, 0, 0.5)))
-        continue;
-      const nextExits = dy <= -2 ? countWalkableExits8Dir(bot, next) : 0;
-      // Anti-pit invariant: NEVER drop >=2 blocks into a pocket/pit with < 5 walkable exits!
-      if (dy <= -2 && nextExits < 5) continue;
-      candidates.push(next);
-      break;
-    }
-  }
-
-  const idealDist =
-    options.mode === "kite"
-      ? 2.85
-      : options.mode === "press"
-        ? 2.45
-        : options.mode === "ranged"
-          ? 10.5
-          : 9.0;
-
-  let best: LocalCombatStepDecision = {
-    cell: feet,
-    stayInPlace: true,
-    score: Number.NEGATIVE_INFINITY,
-    walkableExits: countWalkableExits8Dir(bot, feet),
-  };
-
-  for (const cell of candidates) {
-    // Holding preserves the real sub-block position, not the cell center.
-    const center = cell.equals(feet) ? origin : cell.offset(0.5, 0, 0.5);
-    const exits = countWalkableExits8Dir(bot, cell);
-    const drops = countAdjacentDropEdges(bot, cell);
-
-    let score = exits * 0.65 - drops * 2.0;
-    if (exits <= 2) score -= 5.0;
-
-    if (options.primaryTargetPos) {
-      const dist = Math.hypot(
-        center.x - options.primaryTargetPos.x,
-        center.z - options.primaryTargetPos.z,
-      );
-      if (options.mode === "retreat") {
-        score += Math.min(10, dist) * 2.2;
-      } else {
-        score -= Math.abs(dist - idealDist) * (options.mode === "ranged" ? 0.6 : 1.9);
-      }
-      // High-ground & downhill knockback advantage (never cede uphill footing to melee mobs).
-      const dyVsTarget = Math.max(-2, Math.min(2, cell.y - options.primaryTargetPos.y));
-      score += dyVsTarget * (options.preferHighGround !== false ? 1.15 : 0.4);
-      if (options.mode === "ranged") {
-        const clear = hasLineOfSightBetween(
-          bot,
-          cell.offset(0.5, 1.62, 0.5),
-          options.primaryTargetPos,
-        );
-        score += clear ? 4.0 : -4.0;
-      }
-    }
-
-    // Secondary threat anti-surround repulsion: never strafe sideways INTO another melee mob!
-    for (const threat of options.allThreats) {
-      if (
-        options.primaryTargetPos &&
-        threat.pos.distanceTo(options.primaryTargetPos) < 0.8 &&
-        options.mode !== "retreat"
-      ) {
-        continue;
-      }
-      const d = center.distanceTo(threat.pos);
-      if (options.mode === "retreat") {
-        score += Math.min(10, d) * (threat.is_swelling ? 2.4 : 1.1);
-      } else if (d < CONTACT_MARGIN) {
-        score -= (CONTACT_MARGIN - d) * (threat.is_swelling ? 3.5 : 1.7);
-      }
-    }
-
-    // Dodge unblockable splash potion landing points and lingering area_effect_cloud hazards.
-    for (const impact of options.avoidImpactPoints ?? []) {
-      const id = Math.hypot(center.x - impact.x, center.z - impact.z);
-      if (id < 3.8) score -= (3.8 - id) * 5.0;
-    }
-
-    // Approaching from a side leaves room for a knockback to separate
-    // the target from another player. It must not override cliffs or hazards.
-    for (const allyPos of options.allyPositions ?? []) {
-      const ad = Math.hypot(center.x - allyPos.x, center.z - allyPos.z);
-      if (ad < 1.2) score -= 2.5;
-      if (options.primaryTargetPos && (options.mode === "press" || options.mode === "kite")) {
-        const target = options.primaryTargetPos;
-        score -= blocksMelee(center, target, allyPos) ? 5 : 5 * knockbackRisk(center, target, allyPos);
-      }
-    }
-
-    // Slight hysteresis for current cell to avoid micro-jitter when already in optimal band.
-    if (cell.equals(feet)) score += 0.25;
-
-    if (score > best.score) {
-      best = {
-        cell,
-        stayInPlace: cell.equals(feet),
-        score,
-        walkableExits: exits,
-      };
-    }
-  }
-
-  return best;
 }

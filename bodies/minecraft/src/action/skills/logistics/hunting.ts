@@ -1,274 +1,310 @@
-/**
- * Tier-1 Logistics Skill (`action/skills/logistics/hunting.ts`) — Combat & renewable mob-drop
- * resource acquisition (`hunt` verb).
- *
- * Responsibility:
- * - Resolve drop item names (`bone`, `string`, `leather`, `wool`, `milk_bucket`, etc.) or mob
- *   names into valid non-protected wild targets via `scanHuntablePrey`,
- * - Prefer renewable non-lethal extraction (`shears` on `sheep`, `bucket` on `cow`) when possible,
- * - Delegate hostile combat 100% to Substrate A (`meleeHostileBurst` / `shootHostileBurst`) + sweep loot drops cleanly.
- *
- * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
- */
-
+/** Resolve one resource target. Combat owns all attacks, including the last
+ * check for a clear line. Loss of tracking is never a death or a pickup. */
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 
-import { resolveMobTargetsForItemOrEntity } from "../../../knowledge/resources.js";
-import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
-import { scanHuntablePrey } from "../../../observation/read/resources.js";
-import type { ObservationStore } from "../../../observation/record/store.js";
+import { getMobCombatProfile } from "../../../knowledge/combat.js";
+import { trackInventory } from "../../../observation/read/inventory.js";
+import {
+  isHuntablePrey,
+  readHuntMethod,
+  scanHuntablePrey,
+} from "../../../observation/read/resources.js";
+import { findNearbyDrops } from "../../../observation/read/sensors.js";
+import { readSight } from "../../../observation/read/sight.js";
+import type { AtomicActionParams } from "../../../shared/actions.js";
+import { getEntityInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
+import { rejectAction } from "../../evidence.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate } from "../../kinematics.js";
-import { meleeHostileBurst, type CombatEffectCallbacks } from "../combat/combat.js";
+import type { AtomicActionContext, AtomicActionOutcome } from "../../space_types.js";
+import { meleeHostileBurst } from "../combat/combat.js";
 import { shootHostileBurst } from "../combat/ranged.js";
-import type { BlockActionOutcome } from "../primitives/blocks.js";
-import { equipBestMeleeWeapon, syncCombatEquipment } from "../primitives/loadout.js";
 import { collectNearbyDrops, navigateToGoal } from "../primitives/navigation.js";
 
-const { goals } = pathfinderPkg;
+type HuntContext = Pick<
+  AtomicActionContext,
+  | "store"
+  | "isCancelled"
+  | "onSubmitted"
+  | "markProgress"
+  | "protectedPartner"
+  | "onCombatSwing"
+  | "onArrowShot"
+>;
 
-const HOSTILE_HUNT_MOBS = new Set([
-  "skeleton",
-  "stray",
-  "bogged",
-  "spider",
-  "cave_spider",
-  "creeper",
-  "zombie",
-  "husk",
-  "drowned",
-  "enderman",
-  "blaze",
-  "ghast",
-  "magma_cube",
-  "slime",
-  "phantom",
-  "guardian",
-  "elder_guardian",
-  "witch",
-  "pillager",
-  "vindicator",
-  "hoglin",
-  "piglin_brute",
-  "wither_skeleton",
-  "breeze",
-]);
+/** Count changes from the first actual use, never from the approach. Restrict
+ * collection to new drops near that target. An inventory delta is not proof
+ * that a particular attacker caused the death. */
+function startHarvest(bot: Bot, resource?: string) {
+  const existing = new Set(Object.values(bot.entities).filter((entity) => entity?.name === "item"));
+  const changes = trackInventory(bot);
+  const matches = (name: string) =>
+    !resource || name === resource || (resource === "wool" && name.endsWith("_wool"));
+  const gained = () =>
+    Math.max(
+      0,
+      Object.entries(changes()).reduce((n, [name, delta]) => (matches(name) ? n + delta : n), 0),
+    );
 
-/**
- * Acquires mob-drop resources (`bone`, `string`, `leather`, `wool`, `milk_bucket`, `ender_pearl`,
- * etc.) or hunts a named mob species while strictly protecting named pets, tamed/leashed/baby
- * animals, villagers, golems, and fenced farm pens.
- */
-export async function huntForResource(
-  bot: Bot,
-  options: {
-    target?: string;
-    entityId?: number;
-    store?: ObservationStore;
-    isCancelled: () => boolean;
-    onSubmitted?: () => void;
-    callbacks?: CombatEffectCallbacks;
-  },
-): Promise<BlockActionOutcome> {
-  if (!bot.entity) return { ok: false, summary: "Not connected." };
-  const { isCancelled, store } = options;
-  const rawTarget = options.target?.trim();
-  if (!rawTarget && options.entityId === undefined) {
-    return {
-      ok: false,
-      summary:
-        "hunt requires 'target' (mob name like 'skeleton'/'cow' or drop item like 'bone'/'leather') or 'entity_id'.",
-    };
-  }
-
-  let entity: Bot["entities"][number] | undefined;
-  let extractItem: string | undefined;
-
-  if (options.entityId !== undefined) {
-    entity = bot.entities[options.entityId];
-    if (!entity || !entity.isValid) {
-      return { ok: false, summary: `Entity id=${options.entityId} is no longer nearby.` };
-    }
-  } else {
-    const resolved = resolveMobTargetsForItemOrEntity(rawTarget!);
-    extractItem = resolved.extractItem;
-    const canExtractRenewable = Boolean(extractItem && countInventoryItem(bot, extractItem) > 0);
-    const candidates = scanHuntablePrey(bot, resolved.entityNames, {
-      maxDistance: 48,
-      maxResults: 6,
-      extractItem: canExtractRenewable ? extractItem : undefined,
-      allowNonLethalProtected: canExtractRenewable,
-    });
-    if (candidates.length === 0) {
-      return {
-        ok: false,
-        summary: `No valid wild prey matching '${rawTarget}' (${resolved.entityNames.join("/")}) found within 48m (named pets, babies, and fenced pens are protected).`,
-      };
-    }
-    entity = bot.entities[candidates[0]!.entity_id];
-  }
-
-  if (!entity || !entity.isValid) {
-    return { ok: false, summary: `Target '${rawTarget ?? options.entityId}' disappeared.` };
-  }
-
-  const mobName = (entity.name ?? "mob").toLowerCase();
-
-  // 1. Renewable non-lethal extraction (milk cow / shear sheep) when holding required tool.
-  if (extractItem && countInventoryItem(bot, extractItem) > 0) {
-    if (bot.entity.position.distanceTo(entity.position) > 3.0) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(entity.position.x, entity.position.y, entity.position.z, 2.2),
-        { timeoutMs: 9_000, isCancelled },
-      );
-    }
-    if (isCancelled() || !bot.entity || !entity.isValid) {
-      return { ok: false, summary: "Renewable resource extraction cancelled." };
-    }
-    const tool = readCarriedItems(bot).find((i) => i.name === extractItem);
-    if (tool) {
-      await bot.equip(tool, "hand");
-      await aimImmediate(bot, entity.position.offset(0, (entity.height ?? 1.2) * 0.6, 0));
-      options.onSubmitted?.();
-      await bot.activateEntity(entity);
-      await delay(260);
-      options.callbacks?.markProgress?.();
-      await syncInventoryWithServer(bot, 220);
-      await collectNearbyDrops(bot, entity.position, {
-        store,
-        maxRadius: 6,
-        timeoutMs: 5_000,
-        isCancelled,
-        markProgress: options.callbacks?.markProgress,
-      });
-      return {
-        ok: true,
-        summary: `Renewably harvested from ${mobName} using ${extractItem} (non-lethal).`,
-        data: { entity_id: entity.id, mob: mobName, mode: "renewable_extract", tool: extractItem },
-      };
-    }
-  }
-
-  // 2. Hostile mob hunting: reuse Substrate A (`shootHostileBurst` for aerial/ranged prey, `meleeHostileBurst` for CQC) + drop sweep!
-  const lastKnownPos = entity.position.clone();
-  if (HOSTILE_HUNT_MOBS.has(mobName)) {
-    let killed = false;
-    let engagedBursts = 0;
-    const preferRangedHunt = mobName === "ghast" || mobName === "phantom" || mobName === "blaze";
-    for (let burst = 0; burst < 6 && !isCancelled() && entity.isValid; burst++) {
-      if (bot.health <= 8) {
-        return {
-          ok: false,
-          summary: `Aborted hunting ${mobName} at low health (${Math.round(bot.health)}/20) to recover safely.`,
-          data: { mob: mobName, hp: Math.round(bot.health), aborted_low_hp: true },
-        };
+  async function collect(entity: Bot["entity"], context: HuntContext) {
+    if (context.isCancelled() || !bot.entity) return;
+    const center = entity.position.clone();
+    const targets = new Set<Bot["entity"]>();
+    for (const drop of findNearbyDrops(bot, context.store, 11)) {
+      const live = bot.entities[drop.id];
+      if (
+        live &&
+        !existing.has(live) &&
+        matches(drop.item_name ?? "") &&
+        drop.pos.distanceTo(center) <= 4
+      ) {
+        targets.add(live);
       }
-      if (!preferRangedHunt && bot.entity.position.distanceTo(entity.position) > 8) {
-        await navigateToGoal(
-          bot,
-          new goals.GoalNear(entity.position.x, entity.position.y, entity.position.z, 4.5),
-          { timeoutMs: 8_000, isCancelled },
-        );
-      }
-      if (isCancelled() || !entity.isValid) break;
-      lastKnownPos.set(entity.position.x, entity.position.y, entity.position.z);
-      options.onSubmitted?.();
-      let engaged = false;
-      if (preferRangedHunt && bot.entity.position.distanceTo(entity.position) > 5) {
-        const ranged = await shootHostileBurst(bot, {
-          entityId: entity.id,
-          mobName,
-          store,
-          isCancelled,
-          callbacks: options.callbacks,
-        });
-        engaged = ranged.ok;
-      }
-      if (!engaged && entity.isValid && !isCancelled()) {
-        const contact = await meleeHostileBurst(bot, {
-          entityId: entity.id,
-          mobName,
-          store,
-          isCancelled,
-          callbacks: options.callbacks,
-        });
-        engaged = contact.damage_observed || contact.swings > 0;
-      }
-      if (engaged) engagedBursts++;
-      if (!entity.isValid) {
-        killed = true;
-        break;
-      }
-      if (!engaged) break;
     }
-
-    await delay(280);
-    await collectNearbyDrops(bot, lastKnownPos, {
-      store,
+    if (!targets.size) return;
+    await collectNearbyDrops(bot, center, {
+      targets,
+      store: context.store,
       maxRadius: 9,
       timeoutMs: 8_000,
-      isCancelled,
-      markProgress: options.callbacks?.markProgress,
+      isCancelled: context.isCancelled,
+      markProgress: context.markProgress,
     });
-    await syncInventoryWithServer(bot, 220);
+    if (!context.isCancelled()) await syncInventoryWithServer(bot, 220);
+  }
+  return { gained, collect };
+}
 
+async function approach(bot: Bot, entity: Bot["entity"], range: number, context: HuntContext) {
+  const { x, y, z } = entity.position;
+  await navigateToGoal(bot, new pathfinderPkg.goals.GoalNear(x, y, z, range), {
+    timeoutMs: 8_000,
+    isCancelled: context.isCancelled,
+  });
+}
+
+async function extract(
+  bot: Bot,
+  entity: Bot["entity"],
+  tool: NonNullable<Bot["heldItem"]>,
+  resource: string,
+  context: Omit<HuntContext, "onSubmitted"> & {
+    onSubmitted: () => ReturnType<typeof startHarvest>;
+  },
+): Promise<AtomicActionOutcome> {
+  const { isCancelled } = context;
+  if (bot.entity.position.distanceTo(entity.position) > 2.8)
+    await approach(bot, entity, 2, context);
+  if (isCancelled()) return { ok: false, summary: "Extraction interrupted before use." };
+  await bot.equip(tool, "hand");
+  if (isCancelled()) return { ok: false, summary: "Extraction interrupted before use." };
+  const aim = () => entity.position.offset(0, (entity.height || 1.2) * 0.6, 0);
+  await aimImmediate(bot, aim());
+  if (isCancelled()) return { ok: false, summary: "Extraction interrupted before use." };
+  const sight = readSight(bot, aim(), false);
+  if (
+    bot.heldItem?.name !== tool.name ||
+    sight.collision_blocked !== false ||
+    sight.distance_m > getEntityInteractionRange(bot)
+  ) {
+    return { ok: false, summary: "The selected animal is out of reach or the tool changed." };
+  }
+  const harvest = context.onSubmitted();
+  await bot.activateEntity(entity);
+  context.markProgress?.();
+  await delay(260);
+  if (!harvest.gained()) await harvest.collect(entity, context);
+  const gained = harvest.gained();
+  return {
+    ok: gained > 0,
+    summary: gained
+      ? `Gained ${gained} ${resource}.`
+      : `Used ${tool.name}. No increase in ${resource} observed.`,
+    data: {
+      entity_id: entity.id,
+      mob: entity.name,
+      mode: "renewable_extract",
+      tool: tool.name,
+      items_gained: gained,
+    },
+  };
+}
+
+/** Losing the prey ends pursuit. Only loss of control prevents the combat
+ * primitive from releasing its own inputs in its finally block. */
+async function engage(
+  bot: Bot,
+  entity: Bot["entity"],
+  mobName: string,
+  context: HuntContext,
+  revoked: () => boolean,
+) {
+  const profile = getMobCombatProfile(mobName);
+  const combat = {
+    entityId: entity.id,
+    mobName,
+    store: context.store,
+    callbacks: context,
+    isCancelled: revoked,
+  };
+  let bursts = 0;
+  let swings = 0;
+  let shots = 0;
+  let damageObserved = false;
+  let lowHealth: number | undefined;
+  let screened = false;
+  for (let attempt = 0; attempt < 6 && !context.isCancelled(); attempt++) {
+    if (bot.health <= 8) {
+      lowHealth = Math.round(bot.health);
+      break;
+    }
+    const distance = bot.entity.position.distanceTo(entity.position);
+    if (
+      profile.isAerial &&
+      profile.allowArrows &&
+      distance > profile.rangedMinDist &&
+      !rejectAction(bot, { action: "shoot", entity_id: entity.id })
+    ) {
+      const shot = await shootHostileBurst(bot, combat);
+      if (shot.ok) {
+        shots++;
+        bursts++;
+        continue;
+      }
+    } else if (distance > 8) {
+      await approach(bot, entity, 4, context);
+    }
+    if (context.isCancelled()) break;
+    const contact = await meleeHostileBurst(bot, {
+      ...combat,
+      protectedPartner: context.protectedPartner,
+    });
+    swings += contact.swings;
+    damageObserved ||= contact.damage_observed;
+    if (contact.swings) bursts++;
+    screened = contact.screened_by_player;
+    if (
+      !contact.swings ||
+      contact.flank_exposed ||
+      contact.unsafe_drop ||
+      contact.interrupted_for_aid
+    )
+      break;
+  }
+  return { bursts, swings, shots, damageObserved, lowHealth, screened };
+}
+
+export async function huntForResource(
+  bot: Bot,
+  params: AtomicActionParams,
+  context: HuntContext,
+): Promise<AtomicActionOutcome> {
+  const { store } = context;
+  const named = params.target
+    ?.trim()
+    .toLowerCase()
+    .replace(/^minecraft:/, "");
+  const exact = params.entity_id;
+  const target = named || (exact !== undefined && bot.entities[exact]?.name);
+  if (!target) return { ok: false, summary: "Choose a visible animal, mob or resource." };
+
+  const { entityNames, isDropQuery, tool, missingTool } = readHuntMethod(bot, target);
+  if (missingTool) return { ok: false, summary: `Obtaining ${target} requires ${missingTool}.` };
+  const id =
+    exact ??
+    scanHuntablePrey(bot, entityNames, {
+      maxResults: 1,
+      allowNonLethalProtected: !!tool,
+    })[0]?.entity_id;
+  const entity = id === undefined ? undefined : bot.entities[id];
+  if (
+    !entity?.name ||
+    !entityNames.includes(entity.name) ||
+    entity.position.distanceTo(bot.entity.position) > 48 ||
+    !isHuntablePrey(bot, entity, !!tool)
+  ) {
     return {
-      ok: killed || engagedBursts > 0,
-      summary: killed
-        ? `Hunted ${mobName} and swept drops at (${Math.floor(lastKnownPos.x)},${Math.floor(lastKnownPos.y)},${Math.floor(lastKnownPos.z)}).`
-        : `Engaged ${mobName} (${engagedBursts} burst(s)); target still alive.`,
-      data: { mob: mobName, killed, bursts: engagedBursts, pos: lastKnownPos },
+      ok: false,
+      summary: `No eligible ${target} within 48m. Protected animals are excluded from hunting.`,
     };
   }
 
-  // 3. Wild passive animal hunt (cow/pig/chicken/sheep/squid — already filtered for pets/babies/pens!).
-  await syncCombatEquipment(bot, isCancelled, { preserveElytra: true });
-  await equipBestMeleeWeapon(bot, isCancelled, mobName);
-
-  let swings = 0;
-  const deadline = Date.now() + 14_000;
-  while (!isCancelled() && bot.entity && entity.isValid && Date.now() < deadline) {
-    lastKnownPos.set(entity.position.x, entity.position.y, entity.position.z);
-    const dist = bot.entity.position.distanceTo(entity.position);
-    if (dist > 2.9) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(entity.position.x, entity.position.y, entity.position.z, 2.0),
-        { timeoutMs: 3_500, isCancelled },
-      );
-      if (isCancelled() || !entity.isValid) break;
+  const ref = store?.entityRef(entity.id, entity.uuid);
+  const dead = () => !!store?.combat.observedDeath(entity);
+  const tracked = () =>
+    entity.isValid &&
+    bot.entities[entity.id] === entity &&
+    !dead() &&
+    (!store || store.mobility.transit.fresh(entity)) &&
+    (!ref || store?.entityRef(entity.id, entity.uuid) === ref);
+  const isCancelled = () => context.isCancelled() || !bot.entity || !tracked();
+  let harvest: ReturnType<typeof startHarvest> | undefined;
+  const onSubmitted = () => {
+    if (isCancelled() || !isHuntablePrey(bot, entity, !!tool)) {
+      throw new Error("The selected animal is no longer available or is protected.");
     }
-    if (bot.entity.position.distanceTo(entity.position) <= 3.4) {
-      await aimImmediate(bot, entity.position.offset(0, (entity.height ?? 1.0) * 0.55, 0));
-      options.onSubmitted?.();
-      bot.attack(entity);
-      swings++;
-      options.callbacks?.markProgress?.();
-      await delay(620);
-    } else {
-      await delay(150);
-    }
-  }
+    if (harvest) return harvest;
+    context.onSubmitted?.({ ...params, entity_id: entity.id });
+    harvest = startHarvest(bot, isDropQuery ? target : undefined);
+    return harvest;
+  };
+  const guarded = { ...context, isCancelled, onSubmitted };
+  if (isCancelled()) return { ok: false, summary: "The selected target is no longer visible." };
+  if (tool) return extract(bot, entity, tool, target, guarded);
 
-  const killed = !entity.isValid;
-  await delay(280);
-  await collectNearbyDrops(bot, lastKnownPos, {
-    store,
-    maxRadius: 9,
-    timeoutMs: 8_000,
-    isCancelled,
-    markProgress: options.callbacks?.markProgress,
-  });
-  await syncInventoryWithServer(bot, 220);
-
+  const mobName = entity.name;
+  const { bursts, swings, shots, damageObserved, lowHealth, screened } = await engage(
+    bot,
+    entity,
+    mobName,
+    guarded,
+    context.isCancelled,
+  );
+  const submitted = !!harvest;
+  if (submitted && !context.isCancelled()) await delay(280);
+  const killed = dead();
+  if (killed) await harvest?.collect(entity, context);
+  const gained = isDropQuery ? (harvest?.gained() ?? 0) : 0;
+  const ok = submitted && killed && (!isDropQuery || gained > 0);
+  const state = killed
+    ? "Death observed"
+    : tracked()
+      ? "Target still visible"
+      : "Lost sight of target";
+  const summary = [
+    lowHealth !== undefined && `Low health (${lowHealth}/20)`,
+    screened && "A player blocks the swing",
+    submitted ? `${swings} swings and ${shots} shots at ${mobName}` : "No attack sent",
+    damageObserved && "Damage confirmed",
+    state,
+    isDropQuery && `Gained ${gained} ${target}`,
+  ]
+    .filter(Boolean)
+    .join(". ");
   return {
-    ok: killed || swings > 0,
-    summary: killed
-      ? `Hunted wild ${mobName} and collected drops.`
-      : `Attacked wild ${mobName} (${swings} strike(s)); target escaped.`,
-    data: { mob: mobName, killed, swings },
+    ok,
+    summary,
+    effect: !submitted
+      ? "not_submitted"
+      : ok
+        ? "confirmed"
+        : damageObserved || killed
+          ? "partial"
+          : "unknown",
+    data: {
+      entity_id: entity.id,
+      mob: mobName,
+      pos: entity.position.clone(),
+      bursts,
+      swings,
+      shots,
+      killed,
+      damage_observed: damageObserved,
+      ...(lowHealth !== undefined && { aborted_low_hp: true, hp: lowHealth }),
+      ...(isDropQuery && { items_gained: gained }),
+      ...(killed && !context.isCancelled() && { receipt_confirmed: true }),
+    },
   };
 }

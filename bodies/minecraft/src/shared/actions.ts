@@ -405,6 +405,14 @@ export function invalidActionInput(params: AtomicActionParams): string | undefin
   )
     return "Use reviewed_impact only for mining a specific reviewed position.";
   const mode = params.mode?.trim().toLowerCase();
+  if (
+    action === "interact" &&
+    (mode === "raycast_left" || mode === "raycast_right") &&
+    params.pos &&
+    params.entity_id !== undefined
+  ) {
+    return "Choose pos for a block or entity_id for an entity. A stationary click has one target.";
+  }
   if (action === "smelt") {
     if (mode && !["start", "check", "collect", "batch_smelt", "collect_all"].includes(mode))
       return "Choose start, batch_smelt, check, collect or collect_all.";

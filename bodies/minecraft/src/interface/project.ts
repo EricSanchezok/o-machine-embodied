@@ -588,14 +588,16 @@ export class WorldProject {
         result !== "not_submitted"
       )
         this.onTransfer?.(agreement, operation, effect.transferred ?? {}, resources);
-      const settledTransfer =
+      // A completed physical effect may leave part of the task unfinished.
+      // Archive the receipt without promoting the task to success.
+      const settledPartial =
         result === "partial" &&
-        effect.transferred &&
         !data?.unconfirmed &&
-        Object.keys(effect.transferred).length > 0;
+        (data?.receipt_confirmed === true ||
+          (effect.transferred && Object.keys(effect.transferred).length > 0));
       if (
         confirmed ||
-        settledTransfer ||
+        settledPartial ||
         result === "no_effect" ||
         result === "not_submitted" ||
         !writesResources(operation)

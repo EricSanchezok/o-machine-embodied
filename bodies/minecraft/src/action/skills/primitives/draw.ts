@@ -8,8 +8,9 @@ export function beginDraw(bot: Bot) {
   draws.set(bot, token);
   bot.activateItem();
   return {
-    release() {
+    release(onSubmitted?: () => void) {
       if (draws.get(bot) !== token) return false;
+      onSubmitted?.();
       draws.delete(bot);
       bot.deactivateItem();
       return true;

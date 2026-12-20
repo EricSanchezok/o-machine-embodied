@@ -27,6 +27,7 @@ import {
 import { describeRelativeOffset, formatBlockKey } from "../../shared/coords.js";
 import { inspectAnimalProtectionMeta } from "../decode/entities.js";
 import type { ObservationStore } from "../record/store.js";
+import { readCarriedItems } from "./inventory.js";
 import { scanMatchingBlockNamesFast } from "./chunk_scanner.js";
 
 const PASSIVE_PROTECTABLE_MOBS = new Set([
@@ -562,6 +563,35 @@ export function scanFluidSources(
   return candidates;
 }
 
+/** The protocol preflight and the action must agree on tool use versus attack. */
+export function readHuntMethod(bot: Bot, target: string) {
+  const { entityNames, extractItem, isDropQuery } = resolveMobTargetsForItemOrEntity(target);
+  const tool = extractItem
+    ? readCarriedItems(bot).find((item) => item.name === extractItem)
+    : undefined;
+  const requiresTool =
+    !!extractItem && !resolveResourceRoutes(target).some((route) => route.kind === "hunt_mob");
+  return {
+    entityNames,
+    isDropQuery,
+    tool,
+    missingTool: requiresTool && !tool ? extractItem : undefined,
+  };
+}
+
+/** Selection by id, by species and final submission all use the same protection rules. */
+export function isHuntablePrey(bot: Bot, entity: Bot["entity"], nonLethal = false): boolean {
+  const name = entity.name?.toLowerCase();
+  if (!name || !entity.isValid || entity === bot.entity || entity.type === "player" ||
+      entity.username || NEVER_HUNT_ENTITIES.has(name)) return false;
+
+  const meta = inspectAnimalProtectionMeta(entity);
+  if (meta.isBaby) return false;
+  if (nonLethal) return true;
+  if (meta.hasCustomName || meta.isTamed || meta.isLeashed) return false;
+  return !PASSIVE_PROTECTABLE_MOBS.has(name) || !isAnimalEnclosedInPen(bot, entity.position);
+}
+
 /**
  * Scans tracked entities for huntable or extractable prey matching `entityNames`, strictly
  * excluding named pets, tamed/leashed/baby animals, villagers, iron golems, and passive animals
@@ -583,20 +613,10 @@ export function scanHuntablePrey(
     if (!entity || !entity.isValid || entity === bot.entity) continue;
     const name = entity.name?.toLowerCase() ?? "";
     if (!targetSet.has(name)) continue;
-    if (NEVER_HUNT_ENTITIES.has(name)) continue;
     const dist = entity.position.distanceTo(origin);
     if (dist > maxDistance) continue;
 
-    const meta = inspectAnimalProtectionMeta(entity);
-    if (meta.isBaby) continue;
-
-    // For lethal hunting, never touch named pets, tamed/leashed companions, or fenced farm pens.
-    if (!options.allowNonLethalProtected) {
-      if (meta.hasCustomName || meta.isTamed || meta.isLeashed) continue;
-      if (PASSIVE_PROTECTABLE_MOBS.has(name) && isAnimalEnclosedInPen(bot, entity.position)) {
-        continue;
-      }
-    }
+    if (!isHuntablePrey(bot, entity, options.allowNonLethalProtected)) continue;
 
     const preyRel = describeRelativeOffset(origin, entity.position);
     candidates.push({

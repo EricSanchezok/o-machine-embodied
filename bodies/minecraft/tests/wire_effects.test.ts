@@ -194,7 +194,10 @@ it("checks only requested packets and never falls back to interaction on a disti
   });
   const bot = { registry: { protocol } } as unknown as Bot;
   expect(rejectAction(bot, { action: "look", yaw: 0 })).toBeUndefined();
+  Object.assign(bot, { inventory: { items: () => [{ name: "bucket", count: 1 }] } });
+  expect(rejectAction(bot, { action: "hunt", target: "milk_bucket" })).toBeUndefined();
   expect(attackReads).toBe(0);
+  expect(rejectAction(bot, { action: "hunt", target: "leather" })).toContain("attack");
   expect(rejectAction(bot, { action: "melee", entity_id: 5 })).toContain("attack");
   expect(attackReads).toBeGreaterThan(0);
   expect(rejectAction(bot, { action: "look", yaw: 1 })).toBeUndefined();

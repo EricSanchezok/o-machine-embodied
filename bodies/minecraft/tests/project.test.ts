@@ -97,6 +97,31 @@ it("interrupted effects require review and old callbacks cannot clear current wo
   expect(other.work.summary().recent).toHaveLength(0);
 });
 
+it.each([
+  { receipt_confirmed: true, unconfirmed: false, pending: false },
+  { receipt_confirmed: true, unconfirmed: true, pending: true },
+  { receipt_confirmed: false, unconfirmed: false, pending: true },
+])(
+  "keeps a partial outcome distinct from a pending receipt after restart ($pending)",
+  ({ receipt_confirmed, unconfirmed, pending }) => {
+    const { open, bot } = setup();
+    const { work } = open();
+    const request = { action: "hunt", target: "leather", entity_id: 73 } as const;
+    const finish = work.submit(bot, request);
+    finish(false, "No leather recovered.", "partial", { receipt_confirmed, unconfirmed });
+    work.flushSync();
+    const next = open().work;
+    const record = next.summary();
+    expect(record.pending).toHaveLength(pending ? 1 : 0);
+    expect(record.recent).toHaveLength(pending ? 0 : 1);
+    expect((pending ? record.pending : record.recent)[0]).toMatchObject({
+      effect: "partial",
+      attempt_id: finish.attemptId,
+    });
+    expect(!!next.conflict(request, bot)).toBe(pending);
+  },
+);
+
 it("retains unresolved outcomes through cooldown, reload and facing changes until reviewed", () => {
   const { open, bot } = setup();
   const { work } = open();

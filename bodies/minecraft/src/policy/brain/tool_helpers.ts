@@ -30,6 +30,7 @@ export interface MinecraftToolHost {
   project: {
     readonly viewDirectory?: string;
     summary(terrainOffset?: number): unknown;
+    pendingEffects(): readonly { attemptId: string }[];
     update(note: string, reviewed?: string): void;
     duplicateReason?(params: AtomicActionParams): string | undefined;
     submit(

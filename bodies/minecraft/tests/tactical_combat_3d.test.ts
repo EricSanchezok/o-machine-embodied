@@ -16,10 +16,10 @@ import {
 import { knockbackRisk } from "../src/observation/read/combat_geometry.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { evaluateActiveDanger, readWorldSnapshot } from "../src/observation/read/snapshot.js";
+import { evaluateLocalCombatStep } from "../src/observation/read/combat_footwork.js";
 import {
   assessCurrentFooting,
   countAdjacentDropEdges,
-  evaluateLocalCombatStep,
   evaluateTacticalPositions,
   hasLineOfSightBetween,
   hasOpenPathWithoutBarrier,
@@ -541,7 +541,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     });
 
     const step = evaluateLocalCombatStep(bot, bot.entity.position, {
-      primaryTargetPos: new Vec3(2.0, 100, 0.5),
+      melee: { target: { position: new Vec3(2.0, 100, 0.5) }, reach: 2.95, heightRatio: 0.65 },
       allThreats: [{ pos: new Vec3(2.0, 100, 0.5), name: "zombie" }],
       mode: "kite",
       preferHighGround: true,
@@ -566,7 +566,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
       const target = startPos.offset(2.85 * dx, 0, 2.85 * dz);
       const ally = startPos.offset(1.24 * dx, 0, 1.24 * dz);
       const step = evaluateLocalCombatStep(bot, startPos, {
-        primaryTargetPos: target,
+        melee: { target: { position: target }, reach: 2.95, heightRatio: 0.65 },
         allyPositions: [ally],
         allThreats: [{ pos: target, name: "zombie" }],
         mode: "kite",

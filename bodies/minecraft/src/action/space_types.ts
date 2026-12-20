@@ -8,7 +8,7 @@ import { Vec3 } from "vec3";
 
 import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
-import type { ActionOutcomeDisposition } from "../shared/actions.js";
+import type { ActionOutcomeDisposition, AtomicActionParams } from "../shared/actions.js";
 import type { UnreachableBlocks } from "./reachability.js";
 
 export interface AtomicActionContext {
@@ -24,7 +24,8 @@ export interface AtomicActionContext {
   markProgress?: () => void;
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;
-  onSubmitted?: () => void;
+  /** Bind a skill's selected resource at the first physical submission. */
+  onSubmitted?: (resolved?: AtomicActionParams) => void;
   onCombatSwing?: (targetPos: { x: number; y: number; z: number }) => void;
   onArrowShot?: (
     from: { x: number; y: number; z: number },

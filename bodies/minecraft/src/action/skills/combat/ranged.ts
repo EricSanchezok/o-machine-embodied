@@ -18,11 +18,10 @@ import { Vec3 } from "vec3";
 
 import { getMobCombatProfile, solveBallisticLead } from "../../../knowledge/combat.js";
 import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
+import { nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
 import { readSight } from "../../../observation/read/sight.js";
-import {
-  evaluateLocalCombatStep,
-  hostilesToTacticalThreats,
-} from "../../../observation/read/tactical_terrain.js";
+import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
+import { hostilesToTacticalThreats } from "../../../observation/read/tactical_terrain.js";
 import {
   findExposedFuse,
   findIncomingProjectiles,
@@ -183,11 +182,6 @@ export async function shootHostileBurst(
     return { ok: false, summary: "Ranged shot cancelled before drawing." };
   }
 
-  const companionPositions = () =>
-    Object.values(bot.players ?? {})
-      .filter((p) => p.username !== bot.username && p.entity && p.entity.position.distanceTo(bot.entity.position) <= 12)
-      .map((p) => p.entity!.position);
-
   let abortedReason: string | null = null;
   const drawDurationMs = rangedWeapon.name === "crossbow" ? 1_260 : 1_020;
   bot.setControlState("sprint", false);
@@ -241,7 +235,7 @@ export async function shootHostileBurst(
         const step = evaluateLocalCombatStep(bot, bot.entity.position, {
           primaryTargetPos: tracked.position,
           allThreats: hostilesToTacticalThreats(nearbyHostiles),
-          allyPositions: companionPositions(),
+          allyPositions: nearbyPlayerPositions(bot, bot.entity.position, 12),
           avoidImpactPoints: findUnblockableHazardPoints(bot, store),
           mode: "ranged",
           preferHighGround: true,
@@ -278,7 +272,7 @@ export async function shootHostileBurst(
       isAllyBlockingArc(bot, finalSol.arcSamples) ||
       !isArcTerrainClear(bot, finalSol.arcSamples) ||
       !solveClearShot(liveTarget) ||
-      !draw.release()
+      !draw.release(callbacks?.onSubmitted)
     )
       return { ok: false, summary: "Withheld shot after a change in the line of fire." };
     callbacks?.markProgress?.();

@@ -22,12 +22,17 @@ import {
   getWeaponAttackCooldownMs,
   predictProjectileImpact,
 } from "../../../knowledge/combat.js";
-import { blocksMelee } from "../../../observation/read/combat_geometry.js";
+import {
+  clearMeleeSegment,
+  meleeAim,
+  meleeCenter,
+  nearbyPlayerPositions,
+} from "../../../observation/read/combat_geometry.js";
 import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
+import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
   assessCurrentFooting,
   countAdjacentDropEdges,
-  evaluateLocalCombatStep,
   hasLineOfSightBetween,
   hostilesToTacticalThreats,
 } from "../../../observation/read/tactical_terrain.js";
@@ -37,20 +42,17 @@ import {
   findNearestHostiles,
 } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
+import { getEntityInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
-import { aimImmediate } from "../../kinematics.js";
+import { aimImmediate, getLiveEyeHeight } from "../../kinematics.js";
 import { equipBestMeleeWeapon, syncCombatEquipment } from "../primitives/loadout.js";
+import type { AtomicActionContext } from "../../space_types.js";
 import { CombatMotion, COMBAT_MAX_DROP } from "./motion.js";
 import { repositionTactically } from "./tactical_reposition.js";
 
-export interface CombatEffectCallbacks {
-  markProgress?: () => void;
-  onCombatSwing?: (targetPos: { x: number; y: number; z: number }) => void;
-  onArrowShot?: (
-    from: { x: number; y: number; z: number },
-    to: { x: number; y: number; z: number },
-  ) => void;
-}
+export type CombatEffectCallbacks = Pick<
+  AtomicActionContext, "onSubmitted" | "markProgress" | "onCombatSwing" | "onArrowShot"
+>;
 
 /**
  * Collects predicted impact points of incoming unblockable projectiles (`potion`, `dragon_fireball`,
@@ -87,7 +89,7 @@ export function findUnblockableHazardPoints(bot: Bot, store?: ObservationStore):
 
 function eyeToHitboxDistance(bot: Bot, target: NonNullable<Bot["entities"][number]>): number {
   const eyeX = bot.entity.position.x;
-  const eyeY = bot.entity.position.y + 1.62;
+  const eyeY = bot.entity.position.y + getLiveEyeHeight(bot);
   const eyeZ = bot.entity.position.z;
   const halfW = Math.max(0.3, (target.width ?? 0.6) * 0.5);
   const height = Math.max(0.6, target.height ?? 1.8);
@@ -158,6 +160,7 @@ export async function meleeHostileBurst(
   let closedDistance = 0;
   let flank = false;
   let unsafeDrop = false;
+  let screened = false;
   let interruptedForAid = false;
   const partner = options.protectedPartner?.toLowerCase();
   const partnerInjury = () => (partner ? store?.combat.companionAttacks.get(partner) : undefined);
@@ -172,6 +175,7 @@ export async function meleeHostileBurst(
     target_present: selected(),
     flank_exposed: flank,
     unsafe_drop: unsafeDrop,
+    screened_by_player: screened,
     interrupted_for_aid: interruptedForAid,
   });
   if (!targetEntity || !selected() || !bot.entity || isCancelled()) return result();
@@ -221,19 +225,10 @@ export async function meleeHostileBurst(
     }
   };
 
-  // A bystander affects the safe approach regardless of who is being escorted.
-  const bystanders = () =>
-    Object.values(bot.players ?? {}).flatMap(({ username, entity }) =>
-      username !== bot.username &&
-      entity &&
-      entity.isValid !== false &&
-      entity.position.distanceTo(targetEntity.position) <= 6
-        ? [entity.position]
-        : [],
-    );
-
-  const obstructed = () =>
-    bystanders().some((ally) => blocksMelee(bot.entity.position, targetEntity.position, ally));
+  const reach = getEntityInteractionRange(bot) - 0.05;
+  const bystanders = () => nearbyPlayerPositions(bot, targetEntity.position, reach + 3);
+  const eye = () => bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+  const melee = { target: targetEntity, heightRatio: profile.aimHeightRatio, reach };
 
   const startDist = targetEntity.position.distanceTo(bot.entity.position);
   let lastProgressDistance = startDist;
@@ -272,11 +267,7 @@ export async function meleeHostileBurst(
         break;
       }
       closedDistance = Math.max(closedDistance, startDist - distance);
-      const aimTarget = liveEntity.position.offset(
-        0,
-        (liveEntity.height ?? 1.8) * profile.aimHeightRatio,
-        0,
-      );
+      const aimTarget = meleeCenter(melee);
 
       // React to an exposed fuse even when another target owns the attack.
       const swellingCreeper = findExposedFuse(bot, store, nowMs, CREEPER_DEFUSE_DISTANCE);
@@ -310,8 +301,7 @@ export async function meleeHostileBurst(
       const elapsedSinceAttack = nowMs - lastAttackAtMs;
       const remainingCooldownMs = Math.max(0, attackCooldownMs - elapsedSinceAttack);
 
-      // B. Unified Shield-Weave: strictly block shield-blockable projectiles (NEVER witch potions!),
-      //    imminent ranged draws, diving phantoms, and close non-axe melee swings.
+      // Use a shield only against blockable threats with a useful timing window.
       const meta = store?.combat.getEntityCombatMeta(entityId);
       const mobDrawingShot = Boolean(
         profile.shieldAgainstAttacks &&
@@ -348,33 +338,17 @@ export async function meleeHostileBurst(
         continue;
       }
 
-      // Drop shield immediately when ready to strike or move full speed!
       setShield(false);
 
-      const hasDirectMeleeLos = hasLineOfSightBetween(
-        bot,
-        bot.entity.position.offset(0, 1.4, 0),
-        aimTarget,
-      );
+      const players = bystanders();
+      const from = eye();
+      const aim = hitboxDist <= reach ? meleeAim(from, melee, players) : null;
+      const hasDirectMeleeLos = hasLineOfSightBetween(bot, from, aim ?? aimTarget);
+      screened =
+        !aim && hitboxDist <= reach && players.length > 0 && meleeAim(from, melee, []) !== null;
 
-      // C. Melee engagement window (true Java 1.21.4 eye-to-AABB reach <= 2.95m, direct LOS, cooldown ready).
-      if (hitboxDist <= 2.95 && hasDirectMeleeLos && elapsedSinceAttack >= attackCooldownMs) {
+      if (aim && hasDirectMeleeLos && elapsedSinceAttack >= attackCooldownMs) {
         motion.stop();
-        if (obstructed()) {
-          await aimImmediate(bot, aimTarget);
-          if (isCancelled() || !bot.entity || !selected()) break;
-          const step = evaluateLocalCombatStep(bot, bot.entity.position, {
-            primaryTargetPos: liveEntity.position,
-            allThreats: hostilesToTacticalThreats(nearbyHostiles),
-            allyPositions: bystanders(),
-            avoidImpactPoints: findUnblockableHazardPoints(bot, store),
-            mode: "kite",
-          });
-          motion.step(step);
-          await delay(120);
-          continue;
-        }
-
         const canJumpCrit =
           swings > 0 &&
           !nearDropEdge &&
@@ -383,7 +357,7 @@ export async function meleeHostileBurst(
           (bot.health ?? 20) >= 13 &&
           bot.entity.onGround &&
           !(bot.entity as { isInWater?: boolean }).isInWater &&
-          !bystanders().length;
+          !players.length;
 
         if (canJumpCrit) {
           bot.setControlState("sprint", false);
@@ -399,53 +373,37 @@ export async function meleeHostileBurst(
           bot.setControlState("sprint", !nearDropEdge);
         }
 
-        if (isCancelled() || !bot.entity) break;
-        const freshTarget = bot.entities[entityId];
-        if (!freshTarget || !selected()) {
-          break;
+        if (isCancelled() || !bot.entity || !selected()) break;
+        const contact = meleeAim(eye(), melee, bystanders());
+        if (!contact) continue;
+        await aimImmediate(bot, contact);
+        if (isCancelled() || !bot.entity || !selected()) break;
+        const origin = eye();
+        if (
+          !clearMeleeSegment(origin, contact, liveEntity, bystanders(), reach) ||
+          !hasLineOfSightBetween(bot, origin, contact)
+        ) {
+          await delay(50);
+          continue;
         }
-        const freshAim = freshTarget.position.offset(
-          0,
-          (freshTarget.height ?? 1.8) * profile.aimHeightRatio,
-          0,
-        );
-        if (eyeToHitboxDistance(bot, freshTarget) <= 3.15) {
-          await aimImmediate(bot, freshAim);
-          if (isCancelled() || !bot.entity || !selected()) break;
-          const contact = freshTarget.position.offset(
-            0,
-            (freshTarget.height ?? 1.8) * profile.aimHeightRatio,
-            0,
-          );
-          if (
-            eyeToHitboxDistance(bot, freshTarget) > 2.95 ||
-            obstructed() ||
-            !hasLineOfSightBetween(bot, bot.entity.position.offset(0, 1.4, 0), contact)
-          )
-            break;
-          if (swings === 0) firstSwingAt = Date.now();
-          bot.attack(freshTarget);
-          swings++;
-          lastAttackAtMs = Date.now();
-          if (store) store.combat.lastSwingAt = lastAttackAtMs;
+        if (swings === 0) firstSwingAt = Date.now();
+        callbacks?.onSubmitted?.();
+        bot.attack(liveEntity);
+        swings++;
+        lastAttackAtMs = Date.now();
+        if (store) store.combat.lastSwingAt = lastAttackAtMs;
+        callbacks?.markProgress?.();
+        callbacks?.onCombatSwing?.(contact);
 
-          callbacks?.markProgress?.();
-          callbacks?.onCombatSwing?.({ x: freshAim.x, y: freshAim.y, z: freshAim.z });
-
-          if (!canJumpCrit) {
-            bot.setControlState("sprint", false);
-          }
-          if (profile.hitAndRunFuse) motion.withdraw(freshTarget, nearbyHostiles, Date.now());
-        }
+        if (!canJumpCrit) bot.setControlState("sprint", false);
+        if (profile.hitAndRunFuse) motion.withdraw(liveEntity, nearbyHostiles, Date.now());
       } else if (hitboxDist <= 5.2 && hasDirectMeleeLos && !profile.isAerial) {
-        // D1. Close-quarters 20Hz EQS Footwork: anti-pit kiting, high-ground control, anti-surround,
-        //     and lateral splash-potion dodging!
+        // Refresh the next stride independently of the weapon cooldown.
         await aimImmediate(bot, aimTarget);
         if (isCancelled() || !bot.entity || !selected()) break;
         if (!cachedStep || nowMs - lastFootworkEvalMs >= 150) {
           lastFootworkEvalMs = nowMs;
-          // Press decisively ONLY against single shield-blockable archers (skeleton/pillager),
-          // NEVER against splash-potion witches (`shieldAgainstAttacks === false`)!
+          // Close against a lone ranged threat only when its attack is blockable.
           const isCloseBlockableArcher =
             profile.preferRanged &&
             profile.shieldAgainstAttacks &&
@@ -457,9 +415,9 @@ export async function meleeHostileBurst(
               ? "kite"
               : "press";
           cachedStep = evaluateLocalCombatStep(bot, bot.entity.position, {
-            primaryTargetPos: liveEntity.position,
             allThreats: hostilesToTacticalThreats(nearbyHostiles),
-            allyPositions: bystanders(),
+            allyPositions: players,
+            melee,
             avoidImpactPoints: findUnblockableHazardPoints(bot, store),
             mode: footMode,
             preferHighGround: true,
@@ -467,12 +425,11 @@ export async function meleeHostileBurst(
         }
         motion.step(cachedStep);
       } else {
-        // D2. Pursuit (>5.2m) or obstructed doorway approach.
+        // Use the route planner beyond local reach or around a barrier.
         motion.pursue(liveEntity);
         bot.setControlState("sprint", !nearDropEdge && (bot.food ?? 20) > 6);
         if (lastProgressDistance - distance >= 0.6) {
           lastProgressDistance = distance;
-
           callbacks?.markProgress?.();
         }
         if (!attemptedPitEscapeInBurst && nowMs - pursuitCheckAtMs >= 900) {

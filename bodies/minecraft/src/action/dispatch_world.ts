@@ -184,18 +184,7 @@ export async function dispatchWorldAndInventoryAction(
     }
 
     case "hunt":
-      return huntForResource(bot, {
-        target: params.target,
-        entityId: params.entity_id,
-        store,
-        isCancelled,
-        onSubmitted: context.onSubmitted,
-        callbacks: {
-          markProgress,
-          onCombatSwing: context.onCombatSwing,
-          onArrowShot: context.onArrowShot,
-        },
-      });
+      return huntForResource(bot, params, context);
 
     case "place": {
       const itemName = params.target?.trim();

@@ -11,11 +11,8 @@ import { classifyInteractableBlock } from "../../../knowledge/blocks.js";
 import { ALWAYS_CONSUMABLE_ITEMS } from "../../../knowledge/combat.js";
 import { isEdibleItem } from "../../../knowledge/items.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
-import {
-  assessCurrentFooting,
-  evaluateLocalCombatStep,
-  hostilesToTacticalThreats,
-} from "../../../observation/read/tactical_terrain.js";
+import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
+import { assessCurrentFooting, hostilesToTacticalThreats } from "../../../observation/read/tactical_terrain.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";

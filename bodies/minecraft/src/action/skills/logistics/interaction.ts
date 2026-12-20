@@ -31,6 +31,7 @@ import {
   formatServerFeedbackSuffix,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
+import { clearMeleeSegment, nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
 import { firstObstruction } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
@@ -174,8 +175,11 @@ export async function interactWithWorldTarget(
         summary: `Entity id=${options.entityId} is no longer present.`,
       };
     }
-    const aimVec = options.pos
-      ? new Vec3(options.pos.x + 0.5, options.pos.y + 0.5, options.pos.z + 0.5)
+    const blockPos = options.pos
+      ? new Vec3(options.pos.x, options.pos.y, options.pos.z).floored()
+      : null;
+    const aimVec = blockPos
+      ? blockPos.offset(0.5, 0.5, 0.5)
       : targetEntity?.position
         ? getEntityAimPoint(targetEntity)
         : null;
@@ -223,9 +227,33 @@ export async function interactWithWorldTarget(
         targetEntity,
         rawMode !== "raycast_left" && (!!options.item || options.slot !== undefined),
       );
+      let sent = false;
       const runEntityClick = async () => {
-        if (isCancelled() || !bot.entity) return;
+        if (
+          isCancelled() ||
+          !bot.entity ||
+          targetEntity.isValid === false ||
+          bot.entities[targetEntity.id] !== targetEntity ||
+          store?.combat.observedDeath(targetEntity) ||
+          (store && !store.mobility.transit.fresh(targetEntity))
+        )
+          return;
+        const eye = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+        if (eye.distanceTo(getEntityAimPoint(targetEntity)) > entityReach + 0.5) return;
+        if (
+          rawMode === "raycast_left" &&
+          (!clearMeleeSegment(
+            eye,
+            aimVec,
+            targetEntity,
+            nearbyPlayerPositions(bot, eye, entityReach + 2),
+            entityReach,
+          ) ||
+            firstObstruction(bot, eye, aimVec, false).collision_blocked !== false)
+        )
+          return;
         options.onSubmitted?.();
+        sent = true;
         const mouse: 0 | 1 | 2 = rawMode === "raycast_left" ? 1 : usesInteractAt ? 2 : 0;
         const wrote = writeUseEntityPacket(bot, targetEntity.id, {
           mouse,
@@ -253,6 +281,8 @@ export async function interactWithWorldTarget(
         await runEntityClick();
       }
       if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
+      if (!sent)
+        return { ok: false, summary: "Lost a clear line to the selected entity. No click sent." };
       options.markProgress?.();
       if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
       const openWindow = summarizeOpenWindow(bot, { store });
@@ -288,9 +318,6 @@ export async function interactWithWorldTarget(
 
     const startedAtMs = Date.now();
     const prevActionBar = store?.getLastActionBar()?.text ?? null;
-    const blockPos = options.pos
-      ? new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z))
-      : null;
     // Align 1:1 with Paper 1.21.4 `ServerGamePacketListenerImpl.handleAnimate()` / `player.pick()`:
     // read the live server-authoritative `player.block_interaction_range` (default 4.5, up to 12+
     // with server/plugin attributes) and raycast along the actual look vector.

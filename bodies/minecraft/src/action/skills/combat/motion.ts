@@ -7,11 +7,11 @@ import type { Vec3 } from "vec3";
 import { CREEPER_DEFUSE_DISTANCE } from "../../../knowledge/combat.js";
 import { stepObstacle } from "../../../observation/read/clearance.js";
 import { contactCost } from "../../../observation/read/combat_geometry.js";
+import { type LocalCombatStepDecision } from "../../../observation/read/combat_footwork.js";
 import {
   countAdjacentDropEdges,
   evaluateTacticalPositions,
   hostilesToTacticalThreats,
-  type LocalCombatStepDecision,
   type TacticalPositionCandidate,
   type TacticalThreatInput,
 } from "../../../observation/read/tactical_terrain.js";

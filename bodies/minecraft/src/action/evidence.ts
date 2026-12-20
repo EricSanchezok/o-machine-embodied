@@ -5,6 +5,7 @@ import {
   type AtomicActionParams,
   type AtomicActionName,
 } from "../shared/actions.js";
+import { readHuntMethod } from "../observation/read/resources.js";
 import { unavailablePacket } from "../shared/packet_encoding.js";
 import type { AtomicActionOutcome } from "./space_types.js";
 
@@ -177,7 +178,6 @@ const actionPackets: Partial<Record<AtomicActionName, readonly string[]>> = {
   mount: ["use_entity", "player_input"],
   dismount: ["player_input"],
   glide: ["entity_action"],
-  hunt: ["attack"],
   melee: ["attack"],
   mine: ["block_dig"],
   look: ["look"],
@@ -202,6 +202,11 @@ export function rejectAction(bot: Bot, params: AtomicActionParams): string | und
   const { action } = params;
   const mode = params.mode?.toLowerCase().trim();
   const needs = new Set(actionPackets[action]);
+  if (action === "hunt") {
+    const method = readHuntMethod(bot, params.target ?? "");
+    if (method.missingTool) return `Obtaining ${params.target} requires ${method.missingTool}.`;
+    needs.add(method.tool ? "use_entity" : "attack");
+  }
   if (action === "interact") {
     const attack = mode === "raycast_left";
     if (params.entity_id !== undefined) needs.add(attack ? "attack" : "use_entity");
