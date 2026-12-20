@@ -1,12 +1,8 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../knowledge/blocks.js";
-import {
-  getFallCushionPriority,
-  SHIELD_BRACE_LIMIT_MS,
-  predictProjectileImpact,
-} from "../knowledge/combat.js";
-import { SHIELD_BLOCKABLE_PROJECTILE_NAMES } from "../knowledge/entities.js";
+import { getFallCushionPriority, SHIELD_BRACE_LIMIT_MS } from "../knowledge/combat.js";
+import { isShieldBlockableProjectile } from "../knowledge/entities.js";
 import {
   readCushionSupport,
   type readBodyVolume,
@@ -14,7 +10,7 @@ import {
 } from "../observation/read/self.js";
 import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
 import { shieldReady } from "../observation/read/shield.js";
-import { findExposedFuse } from "../observation/read/threats.js";
+import { findExposedFuse, findIncomingProjectiles } from "../observation/read/threats.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { getEntityPhysicsFlags, getMountedVehicle } from "../shared/mineflayer_ext.js";
 
@@ -192,35 +188,19 @@ export function projectImminentImpactBraceInput(
     };
   }
 
-  // 2. Check shield-blockable airborne projectiles directly intersecting bot hitbox within 350ms.
-  //    Never raise a shield for unblockable magic AoE (`potion`, `dragon_fireball`, `wither_skull`),
-  //    which deals full damage through shields while cutting movement speed to 30%.
-  for (const other of Object.values(bot.entities ?? {})) {
-    if (!other || !other.name || !SHIELD_BLOCKABLE_PROJECTILE_NAMES.has(other.name)) continue;
-    if (store.combat.getEntityCombatMeta(other.id)?.arrowInGround) continue;
-    const vel = other.velocity;
-    if (!vel || Math.hypot(vel.x, vel.y, vel.z) < 0.2) continue;
-    if (other.position.distanceTo(selfPos) > 18) continue;
-    const pred = predictProjectileImpact({
-      projectileName: other.name,
-      pos: other.position,
-      vel,
-      targetPos: selfPos,
-      targetHeight: entity.height ?? 1.8,
-      targetRadius: 0.95,
-      maxTicks: 9,
-    });
-    if (pred.willHit && pred.etaMs <= 350) {
-      return {
-        triggered: true,
-        reason: "incoming_projectile",
-        facePos: other.position.clone(),
-        holdMs: Math.min(600, Math.max(320, pred.etaMs + 220)),
-      };
-    }
+  const incoming = findIncomingProjectiles(bot, store, 18, nowMs).find(
+    shot => shot.target === "self" && shot.eta_ms <= 350 && isShieldBlockableProjectile(shot.name),
+  );
+  if (incoming) {
+    return {
+      triggered: true,
+      reason: "incoming_projectile",
+      facePos: incoming.pos,
+      holdMs: Math.min(600, Math.max(320, incoming.eta_ms + 220)),
+    };
   }
 
-  // 3. Check imminent diving phantom closing on the bot's hitbox within <=400ms.
+  // Check imminent diving phantom closing on the bot's hitbox within <=400ms.
   const botCenter = selfPos.offset(0, 1.0, 0);
   for (const other of Object.values(bot.entities ?? {})) {
     if (!other || other === entity || other.name !== "phantom") continue;

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   getMobCombatProfile,
@@ -15,6 +15,7 @@ import {
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
 import { findIncomingProjectiles, findNearestHostiles } from "../src/observation/read/threats.js";
+import { projectImminentImpactBraceInput } from "../src/projection/reflex.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 
@@ -229,4 +230,55 @@ describe("1.21.4 combat physics, ballistics, gear scoring & packet attribution",
 
     detach();
   });
+});
+
+it("ages each incoming trajectory from the position packet, independent of other contacts", () => {
+  vi.useFakeTimers();
+  const client = new EventEmitter();
+  const registry = getMinecraftRegistry(null);
+  const store = new ObservationStore();
+  const self = { id: 1, username: "Walker", position: new Vec3(0, 64, 0), height: 1.8 };
+  const bot = Object.assign(new EventEmitter(), {
+    _client: client, username: self.username, registry, entity: self,
+    entities: { 1: self }, players: {}, inventory: { slots: { 45: { name: "shield" } } },
+  }) as unknown as Bot;
+  const detach = attachPacketIngest(bot, store, new SecretRedactor());
+  const packet = (name: string, entityId: number, data: Record<string, number> = {}) =>
+    client.emit("packet", { entityId, type: registry.entitiesByName.arrow!.id, ...data }, { state: "play", name });
+  const launch = (id: number) => {
+    packet("spawn_entity", id);
+    bot.entities[id] = {
+      id, name: "arrow", position: new Vec3(0, 65, -8), velocity: new Vec3(0, 0.04, 2),
+    } as Bot["entity"];
+  };
+  const shots = () => findIncomingProjectiles(bot, store);
+  const brace = () => projectImminentImpactBraceInput(bot, store);
+  try {
+    launch(7);
+    expect(brace().triggered).toBe(true);
+    const initial = shots()[0]!.eta_ms;
+    vi.advanceTimersByTime(80);
+    packet("entity_velocity", 7);
+    packet("entity_look", 7);
+    packet("sync_entity_position", 7, { x: 0, y: 65, z: -8 });
+    packet("rel_entity_move", 7, { dX: 0, dY: 0, dZ: 0 });
+    expect(shots()[0]?.eta_ms).toBe(initial - 80);
+    launch(8);
+    vi.advanceTimersByTime(initial - 70);
+    expect(shots().map(shot => shot.id)).toEqual([8]);
+    expect(brace().triggered).toBe(true);
+    vi.advanceTimersByTime(90);
+    expect(shots()).toEqual([]);
+    expect(brace().triggered).toBe(false);
+    packet("sync_entity_position", 7, { x: 0, y: 65, z: -5 });
+    bot.entities[7]!.position.z = -5;
+    expect(shots().map(shot => shot.id)).toEqual([7]);
+    store.mobility.transit.invalidate(bot.entities, self.id);
+    expect(brace().triggered).toBe(false);
+    launch(8);
+    expect(shots().map(shot => shot.id)).toEqual([8]);
+  } finally {
+    detach();
+    vi.useRealTimers();
+  }
 });

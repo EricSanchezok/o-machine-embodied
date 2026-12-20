@@ -9,6 +9,7 @@
 import {channel as terrainChannel} from "../view/horizon_protocol.js";
 import type { Bot } from "mineflayer";
 
+import { PROJECTILE_ENTITY_NAMES } from "../../knowledge/entities.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 import { type DeclareCommandsPacket, extractAvailableCommands } from "../decode/commands.js";
@@ -63,6 +64,15 @@ const ENTITY_POSITION_PACKETS = new Set([
   "sync_entity_position",
   "spawn_entity",
 ]);
+
+/** A position packet can repeat the launch point one tick after spawn.
+ * The driver's live entity still has the preceding coordinates here. */
+function changesPosition(packet: Record<string, unknown>, previous: Bot["entity"]["position"]) {
+  const { x, y, z, dX, dY, dZ } = packet;
+  if (typeof x === "number" && typeof y === "number" && typeof z === "number")
+    return x !== previous.x || y !== previous.y || z !== previous.z;
+  return [dX, dY, dZ].some(delta => typeof delta === "number" && delta !== 0);
+}
 
 const INVENTORY_PACKETS = new Set([
   "open_window",
@@ -196,7 +206,12 @@ export function attachPacketIngest(
     }
     if (typeof packet.entityId === "number" && ENTITY_POSITION_PACKETS.has(kind)) {
       store.mobility.transit.refresh(packet.entityId);
-      if (kind !== "spawn_entity") pendingMotion = packet.entityId;
+      if (kind !== "spawn_entity") {
+        pendingMotion = packet.entityId;
+        const entity = bot.entities?.[packet.entityId];
+        if (entity?.name && PROJECTILE_ENTITY_NAMES.has(entity.name) && changesPosition(packet, entity.position))
+          store.combat.updateEntityCombatMeta(packet.entityId, { projectilePositionAtMs: Date.now() });
+      }
     }
     if (HIGH_FREQ_ENTITY_MOTION.has(kind)) {
       store.touchChannel(kind);
@@ -336,6 +351,11 @@ export function attachPacketIngest(
       if (kind === "spawn_entity" || kind === "spawn_entity_experience_orb" || kind === "login") {
         const id = Number(packet.entityId);
         store.combat.clearEntityState(id);
+        if (kind === "spawn_entity" && typeof packet.type === "number") {
+          const name = getMinecraftRegistry(bot).entities[packet.type]?.name;
+          if (name && PROJECTILE_ENTITY_NAMES.has(name))
+            store.combat.updateEntityCombatMeta(id, { projectilePositionAtMs: Date.now() });
+        }
         store.trackedEntities.set(id, store.revision + 1);
       }
       if (kind === "clear_titles") {

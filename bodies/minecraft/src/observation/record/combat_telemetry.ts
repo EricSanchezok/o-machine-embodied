@@ -55,6 +55,7 @@ export interface EntityCombatMeta {
   endermanAggro?: boolean;
   wardenAnger?: number;
   arrowInGround?: boolean;
+  projectilePositionAtMs?: number;
   updatedAtMs: number;
 }
 

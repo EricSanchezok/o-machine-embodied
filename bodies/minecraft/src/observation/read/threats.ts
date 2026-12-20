@@ -251,7 +251,7 @@ export function currentAttacker(bot: Bot, store: ObservationStore, injury: Compa
 }
 
 function* trackedPlayers(bot: Bot, store?: ObservationStore) {
-  for (const [key, player] of Object.entries(bot.players)) {
+  for (const [key, player] of Object.entries(bot.players ?? {})) {
     const username = player.username || key;
     const entity = player.entity;
     if (!entity || username === bot.username || entity.isValid === false) continue;
@@ -402,87 +402,64 @@ export function findNearestHostiles(
   return hostiles;
 }
 
-/**
- * Scans all airborne combat projectiles (arrows, fireballs, tridents, wind charges) in 360°
- * client memory and predicts imminent impacts against the bot or nearby companion players.
- */
+function projectileTargets(bot: Bot, store?: ObservationStore) {
+  const self = bot.entity;
+  const targets = [{ name: "self", pos: self.position, height: self.height ?? 1.8 }];
+  for (const { username, entity } of trackedPlayers(bot, store)) {
+    if (entity.position.distanceTo(self.position) <= 24)
+      targets.push({ name: username, pos: entity.position, height: entity.height ?? 1.8 });
+  }
+
+  return targets;
+}
+
+/** Velocity, metadata and duplicate positions cannot restart the flight. */
 export function findIncomingProjectiles(
   bot: Bot,
   store?: ObservationStore,
   maxDistance = 32,
+  nowMs = Date.now(),
 ): IncomingProjectileInfo[] {
-  if (!bot.entity) return [];
-  const selfPos = bot.entity.position;
-  const companions: Array<{ username: string; pos: Vec3 }> = [];
-  for (const { username, entity } of trackedPlayers(bot, store)) {
-    if (entity.position.distanceTo(selfPos) <= 24) {
-      companions.push({ username, pos: entity.position });
-    }
-  }
-
+  const self = bot.entity;
+  if (!self) return [];
+  let targets: ReturnType<typeof projectileTargets> | undefined;
   const incoming: IncomingProjectileInfo[] = [];
-  for (const entity of Object.values(bot.entities)) {
-    if (
-      !entity ||
-      !entity.name ||
-      !PROJECTILE_ENTITY_NAMES.has(entity.name) ||
-      (store && !store.mobility.transit.fresh(entity))
-    )
-      continue;
-    if (store?.combat.getEntityCombatMeta(entity.id)?.arrowInGround) continue;
-    const dist = entity.position.distanceTo(selfPos);
-    if (dist > maxDistance) continue;
+  for (const entity of Object.values(bot.entities ?? {})) {
+    if (!entity?.name || !PROJECTILE_ENTITY_NAMES.has(entity.name)) continue;
+    if (entity.isValid === false || (store && !store.mobility.transit.fresh(entity))) continue;
+    const meta = store?.combat.getEntityCombatMeta(entity.id);
+    if (meta?.arrowInGround) continue;
+    const distance = entity.position.distanceTo(self.position);
+    if (distance > maxDistance) continue;
     const vel = entity.velocity;
     if (!vel || Math.hypot(vel.x, vel.y, vel.z) < 0.08) continue;
-
-    const selfPred = predictProjectileImpact({
-      projectileName: entity.name,
-      pos: entity.position,
-      vel,
-      targetPos: selfPos,
-      targetHeight: bot.entity.height ?? 1.8,
-      targetRadius: 1.05,
-    });
-    if (selfPred.willHit && selfPred.etaMs <= 1_200) {
+    const ageMs = Math.max(0, nowMs - (meta?.projectilePositionAtMs ?? nowMs));
+    targets ??= projectileTargets(bot, store);
+    for (const target of targets) {
+      const prediction = predictProjectileImpact({
+        projectileName: entity.name,
+        pos: entity.position,
+        vel,
+        targetPos: target.pos,
+        targetHeight: target.height,
+        targetRadius: 1.05,
+      });
+      const remainingMs = prediction.etaMs - ageMs;
+      if (!prediction.willHit || remainingMs <= 0 || remainingMs > 1_200) continue;
       incoming.push({
         id: entity.id,
         ref: store?.entityRef(entity.id, entity.uuid) ?? null,
         name: entity.name,
         pos: entity.position.clone(),
         vel: vel.clone(),
-        target: "self",
-        eta_ms: selfPred.etaMs,
-        distance_m: Number(dist.toFixed(1)),
+        target: target.name,
+        eta_ms: remainingMs,
+        distance_m: Number(distance.toFixed(1)),
       });
-      continue;
-    }
-
-    for (const mate of companions) {
-      const matePred = predictProjectileImpact({
-        projectileName: entity.name,
-        pos: entity.position,
-        vel,
-        targetPos: mate.pos,
-        targetHeight: 1.8,
-        targetRadius: 1.05,
-      });
-      if (matePred.willHit && matePred.etaMs <= 1_200) {
-        incoming.push({
-          id: entity.id,
-          ref: store?.entityRef(entity.id, entity.uuid) ?? null,
-          name: entity.name,
-          pos: entity.position.clone(),
-          vel: vel.clone(),
-          target: mate.username,
-          eta_ms: matePred.etaMs,
-          distance_m: Number(dist.toFixed(1)),
-        });
-        break;
-      }
+      break;
     }
   }
-  incoming.sort((a, b) => a.eta_ms - b.eta_ms);
-  return incoming;
+  return incoming.sort((a, b) => a.eta_ms - b.eta_ms);
 }
 
 /**

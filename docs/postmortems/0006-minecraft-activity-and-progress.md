@@ -89,6 +89,8 @@ The chase stopped within a fixed radius even when the swing needed a different a
 
 The old food skill selected cover and continued to withdraw throughout the hold. Slot and hand use bypassed that skill. Both routes could submit the same uncertain item under different keys. A potion name alone could advertise healing even when the bottle contained a different mixture. The danger hint pointed to outgoing hits alone.
 
+The immediate shield reflex repeated a trajectory that the slower observation pass had already seen. The server could leave an arrow at the launch point for several ticks and send the same position again. Recomputing the full flight on each read could raise the shield again after a confirmed block. Both readers now age each estimate from the last distinct position. A new projectile can still trigger independently.
+
 ## Guardrails
 
 - [Companion safety](../../bodies/minecraft/tests/companion_safety.test.ts) checks the [request to resume](../specs/0020-body-directive-resumption.md) against permitted options, danger, active physical work and open windows. [Assignment evidence](../../bodies/minecraft/tests/assignment_evidence.test.ts) exercises both the menu and late command admission without blocking withdrawal or a new opponent.
@@ -104,6 +106,7 @@ The old food skill selected cover and continued to withdraw throughout the hold.
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
 - [Handoff tests](../../bodies/minecraft/tests/delivery_geometry.test.ts) exercise shifted elevations, near and diagonal throws, unsafe landing areas, movement during aim, missing stack metadata, merged quantities, bystanders and recollection. Repeat against a server with an independent inventory at each end. Include a new action while the item is in flight.
+- [Incoming flight](../../bodies/minecraft/tests/combat_physics.test.ts) replays duplicate absolute positions, zero movement, velocity changes and overlapping projectiles. Check that contact expires independently and that a new position can restore the forecast.
 - [Escort defense tests](../../bodies/minecraft/tests/companion_defense.test.ts) separate nonviolence, assistance and strict scope. They cover changes of target, unsafe footing, renewal and release of a held input, target identity and the difference between taking a position, blocking and observing injury.
 - [Companion tests](../../bodies/minecraft/tests/companion_safety.test.ts) exercise new and existing threats, a falling target, current authority and actual damage receipts. Narrowed permissions are visible. An escort can report a shared stop while still following. A recent hit can inform another decision without granting new attack authority.
 - [Movement tests](../../bodies/minecraft/tests/accompany.test.ts) and [interruption tests](../../bodies/minecraft/tests/action_interruption.test.ts) cover lost contact, changes of plan and late input.
