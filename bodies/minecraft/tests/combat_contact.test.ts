@@ -5,8 +5,9 @@ import { ActionAttempt } from "../src/action/evidence.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { beginDraw } from "../src/action/skills/primitives/draw.js";
 import { executeAtomicAction } from "../src/action/space.js";
-import { clearMeleeSegment, meleeAim } from "../src/observation/read/combat_geometry.js";
+import { meleeBlocker, meleeLine } from "../src/observation/read/combat_geometry.js";
 import { evaluateLocalCombatStep } from "../src/observation/read/combat_footwork.js";
+import { findNearestHostiles, readMeleeOpening } from "../src/observation/read/threats.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { invalidActionInput } from "../src/shared/actions.js";
 import { createFakeBot } from "./fixtures/world.js";
@@ -57,7 +58,8 @@ describe("contact around other players", () => {
   it("uses exposed edges and measures the segment only to the first surface", () => {
     const { bot, target, player } = scene();
     const eye = bot.entity.position.offset(0, 1.62, 0);
-    const aim = () => meleeAim(eye, { target, reach: 2.95, heightRatio: 0.65 }, [player.position]);
+    const aim = () =>
+      meleeLine(bot, eye, { target, reach: 2.95, heightRatio: 0.65 }, [player.position]).aim;
     expect(aim()).toBeNull();
     player.position.z += 0.33;
     const edge = aim();
@@ -69,7 +71,7 @@ describe("contact around other players", () => {
     expect(aim()).not.toBeNull();
     target.position.x += 3;
     expect(aim()).toBeNull();
-    expect(clearMeleeSegment(eye, edge!, target, [], 6)).toBe(false);
+    expect(meleeBlocker(bot, eye, edge!, target, [], 6)).toBe("reach");
   });
 
   it.each(
@@ -112,7 +114,7 @@ describe("contact around other players", () => {
       }
       let pos = origin;
       const melee = { target, heightRatio: 0.65, reach: 2.95 };
-      const aim = () => meleeAim(pos.offset(0, 1.62, 0), melee, players);
+      const aim = () => meleeLine(bot, pos.offset(0, 1.62, 0), melee, players).aim;
       expect(aim()).toBeNull();
       for (let steps = 0; steps < 4 && !aim(); steps++) {
         const step = evaluateLocalCombatStep(bot, pos, {
@@ -143,6 +145,132 @@ describe("contact around other players", () => {
       effect: "not_submitted",
       data: { swings: 0, screened_by_player: true },
     });
+    expect(attack).not.toHaveBeenCalled();
+  });
+});
+
+describe("contact around terrain", () => {
+  function corner(turn: number, offset = 0.499, depth = 0.5) {
+    const { bot, player, target, ...rest } = scene();
+    const point = (x: number, z: number) => {
+      for (let i = 0; i < turn; i++) [x, z] = [-z, x];
+      return new Vec3(x, 64, z);
+    };
+    bot.entity.position = point(offset, depth);
+    player.position = point(0.5, 6);
+    target.position = point(-0.5, -0.5);
+    for (const lateral of [-0.5, -1.5]) {
+      const wall = point(lateral, 0.5).floored();
+      for (const y of [64, 65, 66]) bot.__setBlock(wall.x, y, wall.z, "stone");
+    }
+    const opening = () => readMeleeOpening(bot, findNearestHostiles(bot)[0]!);
+    return { bot, player, target, point, opening, ...rest };
+  }
+
+  it.each([0, 1, 2, 3])(
+    "can strike a visible edge while the center is hidden, turn %i",
+    async (turn) => {
+      vi.useFakeTimers();
+      const { bot, target, opening, context, attack } = corner(turn);
+      expect(opening()).toEqual({ opening: "clear" });
+      attack.mockImplementation(() => {
+        target.isValid = false;
+      });
+      const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+      await vi.advanceTimersByTimeAsync(3000);
+      const outcome = await pending;
+      expect(attack).toHaveBeenCalledExactlyOnceWith(target);
+      expect(outcome.data).toMatchObject({ swings: 1, damage_observed: false });
+    },
+  );
+
+  it.each([0, 1, 2, 3])(
+    "requires a usable line to finish a short pursuit, turn %i",
+    async (turn) => {
+      vi.useFakeTimers();
+      const { bot, player, target, point, opening, context, attack } = corner(turn, 0.32, 0.99);
+      expect(opening()).toEqual({ opening: "angle_needed" });
+      const setGoal = vi.fn();
+      Object.assign(bot, { pathfinder: { setGoal, setMovements: vi.fn() } });
+      const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+      await vi.advanceTimersByTimeAsync(150);
+      const route = setGoal.mock.calls[0]?.[0];
+      expect(route).toBeDefined();
+      expect(route.isEnd(bot.entity.position.floored())).toBe(false);
+      expect(attack).not.toHaveBeenCalled();
+      const flank = point(0.5, -1.5);
+      expect(route.isEnd(flank.floored())).toBe(true);
+      player.position = flank.clone();
+      expect(route.isEnd(flank.floored())).toBe(false);
+      player.position = point(0.5, 6);
+      bot.entity.position = flank;
+      expect(opening()).toEqual({ opening: "clear" });
+      attack.mockImplementation(() => {
+        target.isValid = false;
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      await pending;
+      expect(attack).toHaveBeenCalledExactlyOnceWith(target);
+    },
+  );
+
+  it("retires a pursuit as soon as another entity occupies the target ID", async () => {
+    vi.useFakeTimers();
+    const { bot, target, context, attack } = corner(0, 0.32, 0.99);
+    const setGoal = vi.fn();
+    Object.assign(bot, { pathfinder: { setGoal, setMovements: vi.fn() } });
+    const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+    await vi.advanceTimersByTimeAsync(150);
+    const route = setGoal.mock.calls[0]?.[0];
+    expect(route.isValid()).toBe(true);
+    bot.entities[target.id] = { ...bot.entities[target.id]!, uuid: "replacement" };
+    expect(route.isValid()).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await pending).toMatchObject({ effect: "not_submitted" });
+    expect(attack).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1, 2, 3])(
+    "does not aim through the seam of two solid walls, turn %i",
+    async (turn) => {
+      vi.useFakeTimers();
+      const { bot, target, context, attack, point } = corner(turn, 0.5);
+      const other = point(0.5, -0.5).floored();
+      for (const y of [64, 65, 66]) bot.__setBlock(other.x, y, other.z, "stone");
+      const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await pending).toMatchObject({ effect: "not_submitted", data: { swings: 0 } });
+      expect(attack).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps an unobserved obstruction unknown and never attempts a blind swing", async () => {
+    vi.useFakeTimers();
+    const { bot, player, target, context, attack } = scene();
+    player.position.z += 4;
+    const readBlock = bot.blockAt.bind(bot);
+    bot.blockAt = (pos) => (Math.floor(pos.x) === 1 ? null : readBlock(pos));
+    const melee = { target, heightRatio: 0.65, reach: 2.95 };
+    expect(meleeLine(bot, bot.entity.position.offset(0, 1.62, 0), melee, [])).toMatchObject({
+      aim: null,
+      blocked: "unknown",
+    });
+    const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await pending).toMatchObject({ effect: "not_submitted", data: { swings: 0 } });
+    expect(attack).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the selected line if a wall closes during the turn", async () => {
+    vi.useFakeTimers();
+    const { bot, target, player, context, attack } = scene();
+    player.position.z += 3;
+    vi.mocked(bot.look).mockImplementation(async () => {
+      for (const y of [64, 65, 66]) bot.__setBlock(1, y, 0, "stone");
+    });
+    const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await pending).toMatchObject({ effect: "not_submitted", data: { swings: 0 } });
     expect(attack).not.toHaveBeenCalled();
   });
 });

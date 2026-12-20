@@ -12,12 +12,45 @@ export interface LookCandidate {
   distance_m: number;
 }
 
+const axes = ["x", "y", "z"] as const;
+
+type CollisionTrace =
+  | { collision_blocked: true; first_collision: { name: string; pos: Vec3 }; unknown_at?: never }
+  | { collision_blocked: null; unknown_at: Vec3; first_collision?: never }
+  | { collision_blocked: false; first_collision?: never; unknown_at?: never };
+
+/** A crossing at an edge or vertex touches cells on both sides. Inspect the
+ * intermediate cells before entering the diagonal cell. Otherwise two solid
+ * faces meeting at a corner can appear to have an opening between them. */
+function boundaryCells(
+  cell: Vec3,
+  next: readonly number[],
+  steps: readonly number[],
+  entry: number,
+) {
+  const cells = [cell];
+  for (const [i, axis] of axes.entries()) {
+    if (next[i] !== entry) continue;
+    const count = cells.length;
+    for (let j = 0; j < count; j++) {
+      const adjacent = cells[j]!.clone();
+      adjacent[axis] += steps[i]!;
+      cells.push(adjacent);
+    }
+  }
+  return cells.slice(1, -1);
+}
+
 /** Walk the voxels crossed by the segment. Treat an unknown prefix as an unknown first hit. */
-export function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarget: boolean) {
+export function firstObstruction(
+  bot: Bot,
+  eye: Vec3,
+  target: Vec3,
+  excludeTarget: boolean,
+): CollisionTrace {
   const cell = eye.floored();
   const last = target.floored();
   const direction = target.minus(eye);
-  const axes = ["x", "y", "z"] as const;
   const steps = axes.map((axis) => Math.sign(direction[axis]));
   const stride = axes.map((axis) => 1 / Math.abs(direction[axis]));
   const next = axes.map((axis, i) =>
@@ -25,8 +58,7 @@ export function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarge
       ? Infinity
       : (cell[axis] + (steps[i]! > 0 ? 1 : 0) - eye[axis]) / direction[axis],
   );
-  for (let i = 0; i < 1024; i++) {
-    if (cell.equals(last) && excludeTarget) return { collision_blocked: false };
+  const obstructionAt = (cell: Vec3): CollisionTrace | undefined => {
     const block = bot.blockAt(cell);
     if (!block?.name || !block.shapes) return { collision_blocked: null, unknown_at: cell.clone() };
     for (const [x1, y1, z1, x2, y2, z2] of block.shapes) {
@@ -36,8 +68,19 @@ export function firstObstruction(bot: Bot, eye: Vec3, target: Vec3, excludeTarge
           first_collision: { name: block.name, pos: cell.clone() },
         };
     }
+  };
+  for (let i = 0; i < 1024; i++) {
+    if (cell.equals(last) && excludeTarget) return { collision_blocked: false };
+    const hit = obstructionAt(cell);
+    if (hit) return hit;
     if (cell.equals(last)) return { collision_blocked: false };
     const entry = Math.min(...next);
+    if (next.indexOf(entry) !== next.lastIndexOf(entry)) {
+      for (const boundary of boundaryCells(cell, next, steps, entry)) {
+        const side = obstructionAt(boundary);
+        if (side) return side;
+      }
+    }
     for (const [i, axis] of axes.entries()) {
       if (next[i] !== entry) continue;
       cell[axis] += steps[i]!;

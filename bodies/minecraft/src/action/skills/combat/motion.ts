@@ -1,12 +1,18 @@
 /** Motion within one combat action. The arbiter owns cancellation and releases
  * inputs across actions. This module switches between manual steps and routes. */
 import type { Bot } from "mineflayer";
-import pathfinderPkg from "mineflayer-pathfinder";
+import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import type { Vec3 } from "vec3";
 
 import { CREEPER_DEFUSE_DISTANCE } from "../../../knowledge/combat.js";
 import { stepObstacle } from "../../../observation/read/clearance.js";
-import { contactCost } from "../../../observation/read/combat_geometry.js";
+import {
+  contactCost,
+  eyeToHitboxDistance,
+  meleeEye,
+  meleeLine,
+  type MeleeApproach,
+} from "../../../observation/read/combat_geometry.js";
 import { type LocalCombatStepDecision } from "../../../observation/read/combat_footwork.js";
 import {
   countAdjacentDropEdges,
@@ -21,6 +27,7 @@ import { getPathfinderEx } from "../../../shared/mineflayer_ext.js";
 import {
   buildDoorAwareMovements,
   LandingGoal,
+  routeNodePosition,
   type MovementBuildOptions,
 } from "../primitives/navigation.js";
 
@@ -73,6 +80,30 @@ function applyFootwork(bot: Bot, stepCell: Vec3, stayInPlace: boolean, allowSpri
 }
 
 type Opponent = Bot["entity"];
+
+/** Follow the selected instance as it moves between cells. Finish only at a
+ * usable opening. An occupied or screened cell inside reach is still a detour. */
+class MeleeGoal extends goals.GoalFollow {
+  constructor(
+    private readonly bot: Bot,
+    private readonly melee: MeleeApproach<Opponent>,
+    private readonly current: () => boolean,
+  ) {
+    super(melee.target, 0);
+  }
+
+  override isValid() {
+    return this.current();
+  }
+
+  override isEnd(node: Move) {
+    const { bot, melee } = this;
+    const eye = meleeEye(bot, routeNodePosition(bot, node));
+    if (eyeToHitboxDistance(eye, melee.target) > melee.reach) return false;
+    return meleeLine(bot, eye, melee).aim !== null;
+  }
+}
+
 type Motion =
   | { kind: "step" }
   | { kind: "pursuit"; target: Opponent }
@@ -99,11 +130,11 @@ export class CombatMotion {
     applyFootwork(this.bot, decision.cell, decision.stayInPlace, allowSprint);
   }
 
-  pursue(target: Opponent) {
-    if (this.active?.kind === "pursuit" && this.active.target === target) return;
+  pursue(melee: MeleeApproach<Opponent>, current: () => boolean) {
+    if (this.active?.kind === "pursuit" && this.active.target === melee.target) return;
     this.stop();
-    this.startRoute([], new goals.GoalFollow(target, 1.8), true);
-    this.active = { kind: "pursuit", target };
+    this.startRoute([], new MeleeGoal(this.bot, melee, current), true);
+    this.active = { kind: "pursuit", target: melee.target };
   }
 
   isWithdrawing(now: number, source?: Opponent) {

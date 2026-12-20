@@ -33,7 +33,6 @@ import {
   meleeApproach,
   meleeEye,
   meleeLine,
-  nearbyPlayerPositions,
 } from "./combat_geometry.js";
 import { readSight } from "./sight.js";
 import {
@@ -117,12 +116,10 @@ export function readMeleeOpening(bot: Bot, hostile: HostileInfo): MeleeOpening |
   const gap = eyeToHitboxDistance(eye, target) - melee.reach;
   if (gap > 0)
     return { opening: "out_of_reach", minimum_approach_m: Math.floor(gap * 10) / 10 };
-  const players = nearbyPlayerPositions(bot, target.position, melee.reach + 3);
-  const { aim, screened } = meleeLine(eye, melee, players);
-  if (screened) return { opening: "player_in_way" };
-  if (!aim) return { opening: "angle_needed" };
-  const visible = hasLineOfSightBetween(bot, eye, aim);
-  if (visible !== null) return { opening: visible ? "clear" : "angle_needed" };
+  const { aim, blocked } = meleeLine(bot, eye, melee);
+  if (blocked === "unknown") return;
+  if (blocked === "player") return { opening: "player_in_way" };
+  return { opening: aim ? "clear" : "angle_needed" };
 }
 
 export interface IncomingProjectileInfo {

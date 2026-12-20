@@ -111,6 +111,19 @@ type PathNodeLike = {
   z: number;
 };
 
+function nodeCenter(node: PathNodeLike) {
+  return new Vec3(node.x + 0.5, node.y, node.z + 0.5);
+}
+
+/** The solver can start one cell above a partial floor. Use the actual feet
+ * there for both departure clearance and the goal's contact tests. */
+export function routeNodePosition(bot: Bot, node: PathNodeLike) {
+  const feet = bot.entity.position;
+  const here = feet.floored();
+  const atFeet = node.y === here.y || (bot.entity.onGround && node.y === Math.ceil(feet.y));
+  return here.x === node.x && here.z === node.z && atFeet ? feet : nodeCenter(node);
+}
+
 type PathfinderBlockLike = {
   name?: string;
   type?: number;
@@ -219,18 +232,11 @@ export function buildDoorAwareMovements(
   };
 
   const neighbors = movements.getNeighbors.bind(movements);
-  const center = (node: PathNodeLike) => new Vec3(node.x + 0.5, node.y, node.z + 0.5);
   movements.getNeighbors = (node) => {
-    const nominal = center(node);
-    const feet = bot.entity.position;
-    const here = feet.floored();
-    // The solver starts one cell above a partial floor. That cell's
-    // centre can clear a corner that the real departing body cannot.
-    const atFeet = node.y === here.y || (bot.entity.onGround && node.y === Math.ceil(feet.y));
-    const from = here.x === node.x && here.z === node.z && atFeet ? feet : nominal;
+    const from = routeNodePosition(bot, node);
     const steps = neighbors(node).filter((next) => {
       if (next.toBreak?.length || next.toPlace?.length) return false;
-      const to = center(next);
+      const to = nodeCenter(next);
       if (
         !routeDeparture(bot, from, to, {
           mayOpen: allowOpenClosedDoors,

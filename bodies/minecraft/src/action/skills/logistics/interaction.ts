@@ -32,7 +32,7 @@ import {
   formatServerFeedbackSuffix,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
-import { clearMeleeSegment, nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
+import { meleeBlocker, nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
 import { firstObstruction } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
@@ -182,8 +182,7 @@ async function clickEntity(
     if (eye.distanceTo(getEntityAimPoint(entity)) > reach + 0.5) return false;
     if (
       attack &&
-      (!clearMeleeSegment(eye, aim, entity, nearbyPlayerPositions(bot, eye, reach + 2), reach) ||
-        firstObstruction(bot, eye, aim, false).collision_blocked !== false)
+      meleeBlocker(bot, eye, aim, entity, nearbyPlayerPositions(bot, eye, reach + 2), reach)
     )
       return false;
 

@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { getEntityInteractionRange } from "../../shared/mineflayer_ext.js";
 import { eyeHeight } from "./self.js";
+import { firstObstruction } from "./sight.js";
 import { segmentEntry } from "./spatial.js";
 
 export const CONTACT_MARGIN = 4.5;
@@ -51,18 +52,26 @@ interface MeleeTarget {
   height?: number;
 }
 
-export interface MeleeApproach {
-  target: MeleeTarget;
+export interface MeleeApproach<Target extends MeleeTarget = MeleeTarget> {
+  target: Target;
   reach: number;
   heightRatio: number;
 }
 
-export function meleeApproach(bot: Bot, target: MeleeTarget, heightRatio: number): MeleeApproach {
+export function meleeApproach<Target extends MeleeTarget>(
+  bot: Bot,
+  target: Target,
+  heightRatio: number,
+): MeleeApproach<Target> {
   return { target, heightRatio, reach: getEntityInteractionRange(bot) - 0.05 };
 }
 
-export function meleeEye(bot: Bot) {
-  return bot.entity.position.offset(0, eyeHeight(bot), 0);
+export function meleeEye(bot: Bot, feet = bot.entity.position) {
+  return feet.offset(0, eyeHeight(bot), 0);
+}
+
+export function meleeBystanders(bot: Bot, melee: MeleeApproach) {
+  return nearbyPlayerPositions(bot, melee.target.position, melee.reach + 3);
 }
 
 /** Minimum distance to the hitbox, before considering terrain or bystanders. */
@@ -80,15 +89,16 @@ export function meleeCenter({ target, heightRatio }: MeleeApproach) {
   return target.position.offset(0, (target.height || 1.8) * heightRatio, 0);
 }
 
-/** Only the path up to first contact matters. A player behind the target can
- * affect knockback but cannot obscure a surface facing the attacker. */
-export function clearMeleeSegment(
+/** Only the segment to first contact matters. A player or block beyond that
+ * surface cannot shield the target. Missing block data never clears a swing. */
+export function meleeBlocker(
+  bot: Bot,
   eye: Vec3,
   aim: Vec3,
   target: MeleeTarget,
   players: readonly Vec3[],
   reach: number,
-): boolean {
+) {
   const half = (target.width || 0.6) / 2;
   const hit = segmentEntry(
     eye,
@@ -96,43 +106,52 @@ export function clearMeleeSegment(
     target.position.offset(-half, 0, -half),
     target.position.offset(half, target.height || 1.8, half),
   );
-  if (hit === null || hit * eye.distanceTo(aim) > reach) return false;
-  return players.every((pos) => {
-    // Include a small margin around a standing player for movement between ticks.
+  if (hit === null || hit * eye.distanceTo(aim) > reach) return "reach";
+  const contact = eye.plus(aim.minus(eye).scaled(hit));
+  const trace = firstObstruction(bot, eye, contact, false);
+  if (trace.collision_blocked === null) return "unknown";
+  if (trace.collision_blocked) return "terrain";
+  for (const pos of players) {
+    // Include a small margin for movement between ticks.
     const entry = segmentEntry(
       eye,
       aim,
       pos.offset(-0.38, -0.08, -0.38),
       pos.offset(0.38, 1.88, 0.38),
     );
-    return entry === null || entry > hit;
-  });
-}
-
-/** An exposed edge may permit contact while the center is screened. */
-export function meleeAim(
-  eye: Vec3,
-  approach: MeleeApproach,
-  players: readonly Vec3[],
-): Vec3 | null {
-  const { target, reach } = approach;
-  const center = meleeCenter(approach);
-  if (clearMeleeSegment(eye, center, target, players, reach)) return center;
-  const inset = (target.width || 0.6) * 0.4;
-  for (const dx of [-inset, inset]) {
-    for (const dz of [-inset, inset]) {
-      const point = center.offset(dx, 0, dz);
-      if (clearMeleeSegment(eye, point, target, players, reach)) return point;
-    }
+    if (entry !== null && entry <= hit) return "player";
   }
   return null;
 }
 
-/** Distinguish an intervening player from a miss on the target itself. */
-export function meleeLine(eye: Vec3, melee: MeleeApproach, players: readonly Vec3[]) {
-  const aim = meleeAim(eye, melee, players);
-  const screened = !aim && players.length > 0 && meleeAim(eye, melee, []) !== null;
-  return { aim, screened };
+/** Use the same openings for preview, approach, and attack. Try stable center
+ * contact first, then the exposed edges and upper or lower part of the body. */
+export function meleeLine(
+  bot: Bot,
+  eye: Vec3,
+  melee: MeleeApproach,
+  players: readonly Vec3[] = meleeBystanders(bot, melee),
+) {
+  const { target, reach } = melee;
+  const blocker = (aim: Vec3) => meleeBlocker(bot, eye, aim, target, players, reach);
+  const center = meleeCenter(melee);
+  let blocked = blocker(center);
+  if (!blocked) return { aim: center, blocked };
+  const inset = (target.width || 0.6) * 0.4;
+  const height = target.height || 1.8;
+  for (const ratio of [melee.heightRatio, 0.9, 0.1]) {
+    const level = target.position.offset(0, ratio * height, 0);
+    for (const dx of [-inset, inset]) {
+      for (const dz of [-inset, inset]) {
+        const aim = level.offset(dx, 0, dz);
+        const obstruction = blocker(aim);
+        if (!obstruction) return { aim, blocked: null };
+        if (obstruction === "player" || (obstruction === "unknown" && blocked !== "player"))
+          blocked = obstruction;
+      }
+    }
+  }
+  return { aim: null, blocked };
 }
 
 /** A step can approach another body without crossing its occupied space.

@@ -24,14 +24,13 @@ import {
   predictProjectileImpact,
 } from "../../../knowledge/combat.js";
 import {
-  clearMeleeSegment,
   eyeToHitboxDistance,
-  meleeAim,
   meleeApproach,
+  meleeBlocker,
+  meleeBystanders,
   meleeCenter,
   meleeEye,
   meleeLine,
-  nearbyPlayerPositions,
 } from "../../../observation/read/combat_geometry.js";
 import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
@@ -247,7 +246,6 @@ export async function meleeHostileBurst(
 
   const melee = meleeApproach(bot, targetEntity, profile.aimHeightRatio);
   const { reach } = melee;
-  const bystanders = () => nearbyPlayerPositions(bot, targetEntity.position, reach + 3);
 
   const startDist = targetEntity.position.distanceTo(bot.entity.position);
   let lastProgressDistance = startDist;
@@ -359,13 +357,12 @@ export async function meleeHostileBurst(
 
       setShield(false);
 
-      const players = bystanders();
+      const players = meleeBystanders(bot, melee);
       const from = meleeEye(bot);
-      const line = hitboxDist <= reach ? meleeLine(from, melee, players) : null;
-      const hasDirectMeleeLos = hasLineOfSightBetween(bot, from, line?.aim ?? aimTarget);
-      screened = line?.screened ?? false;
+      const line = hitboxDist <= reach ? meleeLine(bot, from, melee, players) : null;
+      screened = line?.blocked === "player";
 
-      if (line?.aim && hasDirectMeleeLos && elapsedSinceAttack >= attackCooldownMs) {
+      if (line?.aim && elapsedSinceAttack >= attackCooldownMs) {
         motion.stop();
         const canJumpCrit =
           swings > 0 &&
@@ -392,15 +389,12 @@ export async function meleeHostileBurst(
         }
 
         if (isCancelled() || !bot.entity || !selected()) break;
-        const contact = meleeAim(meleeEye(bot), melee, bystanders());
+        const { aim: contact } = meleeLine(bot, meleeEye(bot), melee);
         if (!contact) continue;
         await aimImmediate(bot, contact);
         if (!readyToStrike()) break;
         const origin = meleeEye(bot);
-        if (
-          !clearMeleeSegment(origin, contact, liveEntity, bystanders(), reach) ||
-          !hasLineOfSightBetween(bot, origin, contact)
-        ) {
+        if (meleeBlocker(bot, origin, contact, liveEntity, meleeBystanders(bot, melee), reach)) {
           await delay(50);
           continue;
         }
@@ -415,7 +409,11 @@ export async function meleeHostileBurst(
 
         if (!canJumpCrit) bot.setControlState("sprint", false);
         if (profile.hitAndRunFuse) motion.withdraw(liveEntity, nearbyHostiles, Date.now());
-      } else if (hitboxDist <= 5.2 && hasDirectMeleeLos && !profile.isAerial) {
+      } else if (
+        hitboxDist <= 5.2 &&
+        !profile.isAerial &&
+        (line ? line.aim || screened : hasLineOfSightBetween(bot, from, aimTarget))
+      ) {
         // Refresh the next stride independently of the weapon cooldown.
         await aimImmediate(bot, aimTarget);
         if (isCancelled() || !bot.entity || !selected()) break;
@@ -444,7 +442,7 @@ export async function meleeHostileBurst(
         motion.step(cachedStep);
       } else {
         // Use the route planner beyond local reach or around a barrier.
-        motion.pursue(liveEntity);
+        motion.pursue(melee, selected);
         bot.setControlState("sprint", !nearDropEdge && (bot.food ?? 20) > 6);
         if (lastProgressDistance - distance >= 0.6) {
           lastProgressDistance = distance;

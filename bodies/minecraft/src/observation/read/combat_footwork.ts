@@ -7,8 +7,10 @@ import {
   CONTACT_MARGIN,
   crowdsEntity,
   knockbackRisk,
-  meleeAim,
+  eyeToHitboxDistance,
   meleeCenter,
+  meleeEye,
+  meleeLine,
   type MeleeApproach,
 } from "./combat_geometry.js";
 import {
@@ -43,9 +45,10 @@ function meleeOpenings(
   const { target } = melee;
   const center = meleeCenter(melee);
   const opening = (feet: Vec3) => {
-    const eye = feet.offset(0, 1.62, 0);
-    const aim = meleeAim(eye, melee, players);
-    if (!aim || !hasLineOfSightBetween(bot, eye, aim)) return;
+    const eye = meleeEye(bot, feet);
+    if (eyeToHitboxDistance(eye, target) > melee.reach) return;
+    const { aim } = meleeLine(bot, eye, melee, players);
+    if (!aim) return;
     return aim.equals(center) ? "center" : "edge";
   };
   if (opening(origin)) return;
