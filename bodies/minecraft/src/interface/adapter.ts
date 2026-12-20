@@ -729,6 +729,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.cerebellum.setAmbientContext({ allowAmbientDrift: !isPinnedHold && !hasDanger, hasDanger });
     const agreement = this.assignment;
     const rev = this.task.revision;
+    const operation = this.cerebellum.activeOperation;
     const tracking =
       bot?.entity &&
       snapshot.connected &&
@@ -739,11 +740,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       !this.control.held &&
       !this.arbiter.isBrainActionActive() &&
       !this.arbiter.isReflexActive() &&
-      !this.cerebellum.isActing();
+      operation?.kind !== "act";
     if (tracking) {
       const seatLoss = this.observationStore.mobility.transit.takeSeatLoss();
       if (seatLoss) this.reporter.reportStall(seatLoss);
-      const milestone = this.task.observe(snapshot, blueprintProgress);
+      const milestone = this.task.observe(snapshot, blueprintProgress, operation);
       if (milestone && this.task.accepts(agreement)) {
         if (milestone.terminal && agreement.params.until?.built && blueprintProgress?.complete) {
           this.blueprints.markCompleted();

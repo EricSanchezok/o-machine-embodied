@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -26,13 +26,21 @@ it("renders solid stair geometry in an otherwise empty real viewer chunk", async
   let worker: Worker | undefined;
   try {
     const entry = path.join(dir, "worker.cjs");
-    await writeFile(entry, gunzipSync(await encodeViewerWorker()));
+    const source = gunzipSync(await encodeViewerWorker());
+    const original = await stat(require.resolve("prismarine-viewer/public/worker.js"));
+    expect(source.length).toBeLessThan(original.size / 2);
+    await writeFile(entry, source);
     worker = new Worker(entry);
+    // Loading a new registry exercises the Java editions retained in the shipped worker.
+    for (const supported of require("prismarine-viewer/viewer/lib/version").supportedVersions) {
+      worker.postMessage({ type: "version", version: supported });
+    }
     worker.postMessage({ type: "version", version });
     worker.postMessage({ type: "blockStates", json: { oak_stairs: states.oak_stairs, stone: states.stone } });
     worker.postMessage({ type: "chunk", x: 0, z: 0, chunk: chunk.toJson() });
     const geometry = new Map<string, number>();
-    const done = new Promise<void>((resolve) => {
+    const done = new Promise<void>((resolve, reject) => {
+      worker!.once("error", reject);
       worker!.on("message", (event) => {
         if (event.type === "geometry") geometry.set(event.key, event.geometry.positions.length);
         if (event.type === "sectionFinished" && event.key === "0,304,0") resolve();

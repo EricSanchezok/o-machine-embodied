@@ -1,3 +1,4 @@
+import { scanLoadedChunkBlocks } from "../read/blocks.js";
 import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { getMetadataByKey, decodeEntityDisplayedItem } from "../decode/entities.js";
@@ -67,23 +68,20 @@ export function mapTexture(pixels: readonly (number | null)[]) {
 /** Send only displayable surfaces to the browser, never a tile entity's arbitrary NBT. */
 export function surfaceSampler(bot: Bot, maps?: MapCache) {
   const registry = getMinecraftRegistry(bot);
-  const ids = Object.values(registry.blocksByName)
-    .filter((b) => /_(sign|banner)$/.test(b.name))
-    .map((b) => b.id);
+  const names = new Set(
+    Object.keys(registry.blocksByName).filter((name) => /_(sign|banner)$/.test(name)),
+  );
   let sample: SceneSurface[] = [];
-  let sampledAt = 0;
-  return () => {
-    if (Date.now() - sampledAt < 350) return sample;
+  let sampledAt = -Infinity;
+  return (fresh = false) => {
+    if (!fresh && Date.now() - sampledAt < 350) return sample;
     sampledAt = Date.now();
     sample = [];
     if (!bot.entity) return sample;
-    const positions =
-      ids.length && typeof bot.findBlocks === "function"
-        ? bot.findBlocks({ matching: ids, maxDistance: 18, count: 24 })
-        : [];
-    for (const pos of positions) {
+    const hits = scanLoadedChunkBlocks(bot, names, { maxDistance: 18, maxResults: 24 });
+    for (const { pos, name } of hits) {
       const block = bot.blockAt(pos);
-      if (!block) continue;
+      if (!block || block.name !== name) continue;
       const props = block.getProperties() as Record<string, unknown>;
       const wall = block.name.includes("_wall_");
       const hanging = block.name.endsWith("_hanging_sign");

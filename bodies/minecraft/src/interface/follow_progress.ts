@@ -15,7 +15,10 @@ export class FollowProgress {
   private ref?: string;
   private lastSeen = 0;
 
-  observe(view: ConnectedWorldSnapshot, name: string) {
+  constructor(readonly partner: string) {}
+
+  observe(view: ConnectedWorldSnapshot) {
+    const name = this.partner;
     const player = view.players.find((p) => p.username === name);
     const now = view.nowMs;
     if (!player?.ref) {

@@ -24,12 +24,14 @@ export function actionEffect(
 ): ActionEffect {
   const data = outcome.data;
   if (outcome.effect) return outcome.effect;
+  if (data?.unconfirmed) return "unknown";
   if (params.action === "chest" && data) {
-    if (data.unconfirmed) return "unknown";
     const short = data.shortages ?? data.still_short;
     const moved = data.transferred ?? data.withdrawn;
     if (short && Object.keys(short).length && moved && Object.keys(moved).length) return "partial";
   }
+  // Walking can recover part of a drop without submitting an excavation.
+  if (data?.recovered === false && Number(data.items_gained) > 0) return "partial";
   if (!outcome.ok && !submitted) return "not_submitted";
   if (typeof data?.batches === "number" && data.batches < Number(data.requested_batches)) {
     return data.batches > 0 ? "partial" : "unknown";
@@ -72,6 +74,7 @@ export function actionEffect(
   ) {
     return Number(data?.items_gained) > 0 ||
       Number(data?.blocks_dug) > 0 ||
+      Number(data?.mined) > 0 ||
       data?.arrived === false ||
       data?.yielded_for_dialogue
       ? "partial"

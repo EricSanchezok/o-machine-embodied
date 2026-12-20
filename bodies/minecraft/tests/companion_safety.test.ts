@@ -180,7 +180,16 @@ it("retains one guard anchor through aid, then returns until replaced", () => {
     const safe = sense(params);
     task.observe(safe, null);
     expect(task.state).toMatchObject({ phase: "returning", anchor: original });
-    const options = buildDecisionMenu(buildProjectedWorldView(safe, null), task.current).actions;
+    const { options: choices, actions: options } = buildDecisionMenu(
+      buildProjectedWorldView(safe, null),
+      task.current,
+    );
+    expect(choices.find((choice) => choice.id.startsWith("visit:"))?.label).toContain(
+      "Return to guard post",
+    );
+    expect(choices.find((choice) => choice.id === "hold_position")?.label).toContain(
+      "away from the post",
+    );
     expect(options.has("visit:0,64,0")).toBe(true);
     expect(options.has("follow:Morgan")).toBe(false);
     bot.entity.position = original.clone();
@@ -454,6 +463,7 @@ it("makes a narrow escort and a dropped companion visible without granting eithe
     terminal: false,
     evidence: expect.stringContaining("Attacks and aid for Morgan are excluded"),
   });
+  expect(task.state?.limit).toContain('activity="follow"');
   expect(task.observe(view, null)).toBeUndefined();
   expect(menu(strict).actions.has("melee:4")).toBe(false);
   task.accept({ ...task.current!, directive_revision: 2, params: strict });
@@ -606,3 +616,42 @@ it.each([false, true])(
     ]);
   },
 );
+
+it("reports real joint travel on a name-only assignment without silently granting protection", () => {
+  const { bot, sense, menu, injury, store } = encounter();
+  const params = { partner: "Morgan" };
+  injury(3);
+  const actions = menu(params).actions;
+  expect(actions.has("cover:Morgan")).toBe(false);
+  expect(actions.has("aid_heal:Morgan")).toBe(false);
+  const follow = actions.get("follow:Morgan")!.operation;
+  store.combat.companionAttacks.clear();
+  delete bot.entities[4];
+  const task = assignment(params);
+  const delivery = assignment({ ...params, material: "torch", allowed: ["give"] });
+  let now = Date.now() + 15_000;
+  const walk = (x: number) => {
+    bot.entity.position = new Vec3(x, 64, 0);
+    bot.entities[3]!.position = new Vec3(x + 2, 64, 0);
+    const view = { ...sense(params), nowMs: (now += 1000) };
+    expect(delivery.observe(view, null)).toBeUndefined();
+    return task.observe(view, null, follow);
+  };
+  // A name alone has not established any movement or granted a combat role.
+  expect(task.observe(sense(params), null)).toBeUndefined();
+  expect(walk(1)).toMatchObject({
+    terminal: false,
+    evidence: expect.stringContaining('activity="follow"'),
+  });
+  for (let x = 2; x <= 11; x++) expect(walk(x)).toBeUndefined();
+  expect(walk(11)).toBeUndefined();
+  expect(walk(11)).toBeUndefined();
+  expect(walk(11)).toMatchObject({ terminal: false, evidence: expect.stringContaining("stopped near") });
+  for (let i = 0; i < 12; i++) expect(walk(11)).toBeUndefined();
+  expect(task.state?.protection).toBeUndefined();
+  expect(task.completed).toBe(false);
+  task.accept({ ...task.current!, directive_revision: 2, params });
+  expect(walk(12)).toBeUndefined();
+  task.cancel();
+  expect(walk(18)).toBeUndefined();
+});

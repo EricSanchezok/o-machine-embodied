@@ -11,6 +11,7 @@ import type {
 } from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
 
+import { measureDestination } from "../../shared/coords.js";
 import { assistsPartner, type ActivityParams } from "../../shared/activity.js";
 import { companionExposure } from "../../observation/read/companion.js";
 import { resolveResourceRoutes } from "../../knowledge/resources.js";
@@ -143,6 +144,7 @@ export interface MenuBuilderContext {
   readonly reserve: Record<string, number>;
   readonly site: Vec3 | undefined;
   readonly destination: Vec3 | undefined;
+  readonly approach: ReturnType<typeof measureDestination>;
   readonly allowed: Set<unknown> | null;
   readonly building: BlueprintProgress | null;
   readonly dense: boolean;
@@ -447,6 +449,7 @@ export function createMenuContext(
     reserve,
     site,
     destination,
+    approach: measureDestination(params, view),
     allowed,
     building,
     dense,

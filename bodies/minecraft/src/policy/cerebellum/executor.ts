@@ -20,7 +20,7 @@ import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
 import { type ActionOutcomeDisposition } from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
-import { delay } from "../../shared/timing.js";
+import { collectSelectedDrop } from "../../action/skills/mobility/collect.js";
 import { OptionHistory, type RetryScope } from "./option_history.js";
 
 export interface CerebellumRuntime {
@@ -102,14 +102,12 @@ export class CerebellumExecutor {
     }
   }
 
-  isActing(): boolean {
-    return (
-      this.active?.operation.kind === "act" && this.active.id === this.arbiter.getActiveOptionId()
-    );
+  get activeOperation() {
+    return this.active?.id === this.arbiter.getActiveOptionId() ? this.active.operation : undefined;
   }
 
   getMovement(now = Date.now()) {
-    const active = this.active && this.active.id === this.arbiter.getActiveOptionId();
+    const active = this.activeOperation;
     return {
       current: active ? this.axisChoices : null,
       gaze_age_ms: active && this.axisChoices.gaze ? now - this.gazeSince : undefined,
@@ -266,80 +264,58 @@ export class CerebellumExecutor {
           case "hold":
           case "surface": {
             const mode = operation.kind === "move" ? operation.mode : operation.kind;
-            const result = await withTerrainAction(bot, { autonomous: true, cancelled: stale }, () =>
-              moveContinuously(
-                bot,
-                mode,
-                () => {
-                  if (stale()) return null;
-                  const entity = target?.player
-                    ? bot.players[target.player]?.entity
-                    : target?.entity !== undefined
-                      ? bot.entities[target.entity]
-                      : null;
-                  if ((target?.player || target?.entity !== undefined) && !entity) return null;
-                  return entity
-                    ? {
-                        pos: entity.position,
-                        yaw: entity.yaw,
-                        pitch: entity.pitch,
-                        name: target?.player,
-                        isSneaking: Boolean(
-                          (entity as { crouching?: boolean }).crouching ||
-                            (Number((entity as { metadata?: unknown[] }).metadata?.[0] ?? 0) & 0x02) !==
-                              0,
-                        ),
-                        heldItem: (entity as { heldItem?: { name?: string } }).heldItem?.name ?? null,
-                      }
-                    : { pos: target?.pos ?? bot.entity.position, name: target?.player };
-                },
-                () => this.motion(),
-                isCancelled,
-                {
-                  obstacles: runtime.store?.mobility.obstacles,
-                  followStep:
-                    mode === "follow" && target?.ref && runtime.store
-                      ? () => nextFootstep(bot, runtime.store!, target.ref!)
-                      : undefined,
-                  continuousExplore: id.startsWith("explore:"),
-                  arrivalRange: target?.arrivalRange,
-                  clearOnCancel: false,
-                },
-              ),
-            );
+            const move = () =>
+              withTerrainAction(bot, { autonomous: true, cancelled: stale }, () =>
+                moveContinuously(
+                  bot,
+                  mode,
+                  () => {
+                    if (stale()) return null;
+                    const entity = target?.player
+                      ? bot.players[target.player]?.entity
+                      : target?.entity !== undefined
+                        ? bot.entities[target.entity]
+                        : null;
+                    if ((target?.player || target?.entity !== undefined) && !entity) return null;
+                    return entity
+                      ? {
+                          pos: entity.position,
+                          yaw: entity.yaw,
+                          pitch: entity.pitch,
+                          name: target?.player,
+                          isSneaking: Boolean(
+                            (entity as { crouching?: boolean }).crouching ||
+                              (Number((entity as { metadata?: unknown[] }).metadata?.[0] ?? 0) &
+                                0x02) !==
+                                0,
+                          ),
+                          heldItem: (entity as { heldItem?: { name?: string } }).heldItem?.name ?? null,
+                        }
+                      : { pos: target?.pos ?? bot.entity.position, name: target?.player };
+                  },
+                  () => this.motion(),
+                  isCancelled,
+                  {
+                    obstacles: runtime.store?.mobility.obstacles,
+                    followStep:
+                      mode === "follow" && target?.ref && runtime.store
+                        ? () => nextFootstep(bot, runtime.store!, target.ref!)
+                        : undefined,
+                    continuousExplore: id.startsWith("explore:"),
+                    arrivalRange: target?.arrivalRange,
+                    clearOnCancel: false,
+                  },
+                ),
+              );
+            const result =
+              mode === "collect" && target?.entity !== undefined
+                ? await collectSelectedDrop(bot, bot.entities[target.entity], move, isCancelled)
+                : await move();
             if (result.reason === "interrupted" || isCancelled()) {
               return finish(false, result.detail, "benign");
             }
-            if (result.reason === "target_gone") {
-              return finish(
-                false,
-                mode === "collect" ? "Drop already collected or gone." : result.detail,
-                "benign",
-              );
-            }
-            if (result.ok && mode === "collect" && target?.entity !== undefined) {
-              // Give the server pickup magnet up to 180ms (exiting immediately once absorbed).
-              // If the drop still lingers within reach (full inventory or clipped behind a fence),
-              // mark its cell unreachable for 25s so System-1 does not loop on it 5 times.
-              for (
-                let attempt = 0;
-                attempt < 3 && !isCancelled() && bot.entities[target.entity]?.isValid;
-                attempt++
-              ) {
-                await delay(60);
-              }
-              if (isCancelled()) return;
-              const lingering = bot.entities[target.entity];
-              if (lingering?.isValid) {
-                runtime.unreachable?.mark(lingering.position.floored(), 25_000);
-                return finish(
-                  false,
-                  "Reached the drop but could not pick it up (inventory full or obstructed).",
-                  "transient",
-                );
-              }
-              return finish(true, "Collected the drop.", "ok");
-            }
+            if (result.reason === "target_gone" || result.reason === "pickup_unconfirmed")
+              return finish(false, result.detail, "benign");
             if (result.reason === "route_blocked") {
               retryScope =
                 mode === "follow" || target?.arrivalRange !== undefined ? "assigned" : "incidental";

@@ -47,6 +47,29 @@ export function readCarriedItems(bot: Bot) {
     .filter((item): item is NonNullable<typeof item> => item != null);
 }
 
+function itemTotals(items: readonly { name: string; count: number }[]) {
+  const totals: Record<string, number> = Object.create(null);
+  for (const item of items) totals[item.name] = (totals[item.name] ?? 0) + item.count;
+  return totals;
+}
+
+/** Compare like-for-like carried totals. A change alone cannot identify a source. */
+export function trackInventory(bot: Bot, record?: InventoryRecord, names?: ReadonlySet<string>) {
+  const self = bot.entity;
+  const totals = () => (record ? readInventory(bot, record).totals : itemTotals(readCarriedItems(bot)));
+  const before = totals();
+  return () => {
+    const delta: Record<string, number> = Object.create(null);
+    if (!self || bot.entity !== self) return delta;
+    const after = totals();
+    for (const name of names ?? new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const change = (after[name] ?? 0) - (before[name] ?? 0);
+      if (change) delta[name] = change;
+    }
+    return delta;
+  };
+}
+
 /** Counts carried items of `itemName` cleanly whether a container window is open or closed. */
 export function countInventoryItem(bot: Bot, itemName: string): number {
   return readCarriedItems(bot)
@@ -112,8 +135,7 @@ export function readInventory(
   });
   const occupied = (item: ItemRichInfo | null): item is ItemRichInfo => item !== null;
   const carried = slots.slice(9, 45).filter(occupied);
-  const totals: Record<string, number> = {};
-  for (const item of carried) totals[item.name] = (totals[item.name] ?? 0) + item.count;
+  const totals = itemTotals(carried);
   const held = Number.isInteger(bot.quickBarSlot)
     ? (slots[36 + bot.quickBarSlot] ?? null)
     : extractItemRichInfo(bot.heldItem, registry, Infinity, serverRegistries);

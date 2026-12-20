@@ -1,12 +1,11 @@
 /**
- * Tier-1 Logistics Skill (`action/skills/logistics/subterranean_miner.ts`) — Interruptible
- * Baritone-grade 3D subterranean excavation & mining motor.
+ * Execute subterranean routes against live conditions and the current terrain authority.
  *
  * Responsibility: Execute 3D A* subterranean plans (`planSubterraneanPath`) combining 1:1
  * three-block-headroom staircases, horizontal drifts, climbable shaft reuse, solid-block bridging
  * over ravines/lava pools, gravity-column collapse clearing, proactive underground lighting,
  * mid-tunnel emergency yield + lava-plug replanning, automatic expendable pickaxe crafting,
- * sealed-cavity trapped-drop recovery (`excavateAndCollectDrops`), and upward staircase return
+ * and upward staircase return
  * to surface (`excavateToSurface`).
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or build S1 menus.
  */
@@ -19,9 +18,9 @@ import { Vec3 } from "vec3";
 import { hasMiningSupply, mayExcavate, passageMaterial, withTerrainRole } from "../../terrain.js";
 import { isAirBlock } from "../../../knowledge/blocks.js";
 import { FALLING_GRAVITY_BLOCKS, SOLID_BRIDGE_MATERIALS } from "../../../knowledge/mobility.js";
+import { canTraverseEdge } from "../../../observation/read/clearance.js";
 import { countInventoryItem, readInventory } from "../../../observation/read/inventory.js";
 import { readBreathing } from "../../../observation/read/self.js";
-import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { readSight } from "../../../observation/read/sight.js";
 import {
   planSubterraneanPath,
@@ -31,7 +30,6 @@ import {
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
-import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate } from "../../kinematics.js";
 import {
   analyzeDigSafety,
@@ -40,11 +38,7 @@ import {
   type BlockActionOutcome,
 } from "../primitives/blocks.js";
 import { equipBestToolForBlock } from "../primitives/loadout.js";
-import {
-  approachBlockWithinReach,
-  collectNearbyDrops,
-  navigateToGoal,
-} from "../primitives/navigation.js";
+import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { ensureExpendableTool } from "./crafting.js";
 
 const { goals } = pathfinderPkg;
@@ -62,14 +56,12 @@ export interface SubterraneanExcavationResult {
   bridgesPlaced: number;
   replans: number;
   abortedReason?:
-    | "cancelled"
+    | SubterraneanPlan["blockedReason"]
     | "combat_or_damage"
     | "low_oxygen"
-    | "blocked_by_lava"
-    | "blocked_by_protected_block"
-    | "missing_tool_tier"
-    | "no_path"
-    | "dig_failed";
+    | "dig_failed"
+    | "route_changed"
+    | "target_gone";
   missingToolSampleBlock?: string;
 }
 
@@ -80,6 +72,7 @@ export interface SubterraneanExcavationOptions {
   maxSteps?: number;
   maxReplans?: number;
   lightingState?: SubterraneanLightingState;
+  targetPresent?: () => boolean;
   isCancelled: () => boolean;
   markProgress?: () => void;
   onSubmitted?: () => void;
@@ -150,7 +143,7 @@ async function clearGravityColumnAtCell(
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
-): Promise<number> {
+): Promise<{ cleared: number; unconfirmed: boolean }> {
   let cleared = 0;
   for (let i = 0; i < 12; i++) {
     if (options.isCancelled() || !bot.entity) break;
@@ -170,11 +163,11 @@ async function clearGravityColumnAtCell(
       options.serverRegistries,
       true,
     );
-    if (!dug) break;
+    if (!dug) return { cleared, unconfirmed: true };
     cleared++;
     options.markProgress?.();
   }
-  return cleared;
+  return { cleared, unconfirmed: false };
 }
 
 /** Attempts to seal an unexpected newly-exposed lava block beside `cell` with a solid block. */
@@ -228,17 +221,20 @@ export function hasImmediateTunnelCombatThreat(
 }
 
 /**
- * Moves smoothly onto an adjacent excavated step `standPos`, combining `navigateToGoal` with a
- * fast kinematic step fallback so newly-dug cells never stall on stale pathfinder chunk cache.
+ * Recheck the landing after aiming. The arbiter releases revoked input while
+ * a local route interruption must release its own keys.
  */
 async function stepOntoCell(
   bot: Bot,
   standPos: Vec3,
   moveKind: SubterraneanPlan["steps"][number]["moveKind"],
   isCancelled: () => boolean,
+  interrupted: () => boolean,
 ): Promise<boolean> {
-  if (!bot.entity || isCancelled()) return false;
-  const targetCenter = standPos.offset(0.5, 0.0, 0.5);
+  if (interrupted()) return false;
+  const targetCenter = standPos.offset(0.5, 0, 0.5);
+  const traversable = () =>
+    !interrupted() && canTraverseEdge(bot, bot.entity.position, targetCenter, { allowWater: true });
   const atTarget = (requireGrounded = false) =>
     Boolean(
       bot.entity &&
@@ -247,77 +243,53 @@ async function stepOntoCell(
         Math.abs(bot.entity.position.y - standPos.y) <= (requireGrounded ? 0.35 : 0.65) &&
         (!requireGrounded || bot.entity.onGround),
     );
-  if (atTarget(moveKind !== "climb")) return true;
+  const climb = moveKind === "climb";
+  if (!traversable()) return false;
+  if (atTarget(!climb)) return true;
 
-  if (moveKind === "climb") {
-    const goingUp = standPos.y > bot.entity.position.y;
-    const deadline = Date.now() + 1_600;
-    try {
-      while (!isCancelled() && bot.entity && Date.now() < deadline && !atTarget()) {
-        await aimImmediate(bot, standPos.offset(0.5, 0.8, 0.5));
-        bot.setControlState("forward", true);
-        bot.setControlState("jump", goingUp);
-        bot.setControlState("sneak", !goingUp);
-        await delay(70);
-      }
-    } finally {
-      try {
-        bot.setControlState("forward", false);
-        bot.setControlState("jump", false);
-        bot.setControlState("sneak", false);
-      } catch {
-        // Ignore disconnect errors.
-      }
-    }
-    return atTarget();
-  }
-
-  // Fast direct kinematic walk for adjacent 1-block freshly dug steps (zero pathfinder lag!).
   const here = bot.entity.position.floored();
-  const manhattanXZ = Math.abs(standPos.x - here.x) + Math.abs(standPos.z - here.z);
-  const dy = standPos.y - here.y;
-  if (manhattanXZ === 1 && dy >= -2 && dy <= 1) {
-    const needJump = dy === 1;
-    const deadline = Date.now() + 1_100;
+  const adjacent = Math.abs(standPos.x - here.x) + Math.abs(standPos.z - here.z) === 1;
+  if (climb || adjacent) {
+    const goingUp = standPos.y > here.y;
+    const aim = standPos.offset(0.5, climb ? 0.8 : goingUp ? 0.85 : 0.6, 0.5);
+    const deadline = Date.now() + (climb ? 1600 : 1100);
+    let moving = false;
     try {
-      while (!isCancelled() && bot.entity && Date.now() < deadline && !atTarget(true)) {
-        await aimImmediate(bot, standPos.offset(0.5, needJump ? 0.85 : 0.6, 0.5));
-        const horizDist = Math.hypot(
-          bot.entity.position.x - targetCenter.x,
-          bot.entity.position.z - targetCenter.z,
-        );
-        const reachedHoriz = horizDist <= 0.4;
-        bot.setControlState("forward", !reachedHoriz || (needJump && bot.entity.position.y < standPos.y - 0.1));
-        bot.setControlState("jump", needJump && bot.entity.position.y < standPos.y - 0.05);
-        await delay(45);
+      while (!interrupted() && Date.now() < deadline && !atTarget(!climb)) {
+        await aimImmediate(bot, aim);
+        if (!traversable()) return false;
+        const position = bot.entity.position;
+        const centered = Math.hypot(position.x - targetCenter.x, position.z - targetCenter.z) <= 0.4;
+        moving = true;
+        bot.setControlState("forward", climb || !centered || (goingUp && position.y < standPos.y - 0.1));
+        bot.setControlState("jump", goingUp && (climb || position.y < standPos.y - 0.05));
+        if (climb) bot.setControlState("sneak", !goingUp);
+        await delay(climb ? 70 : 45);
       }
     } finally {
-      try {
+      // The arbiter clears revoked controls. Never release the successor's keys.
+      if (moving && !isCancelled() && bot.entity) {
         bot.setControlState("forward", false);
         bot.setControlState("jump", false);
-      } catch {
-        // Ignore disconnect errors.
+        if (climb) bot.setControlState("sneak", false);
       }
     }
-    // Brief settle wait so the bot never begins digging while airborne on a stair edge.
+    if (climb) return !interrupted() && atTarget();
     const settleUntil = Date.now() + 160;
-    while (!isCancelled() && bot.entity && !bot.entity.onGround && Date.now() < settleUntil) {
-      await delay(35);
-    }
-    if (atTarget(true) || atTarget(false)) return true;
+    while (!interrupted() && !bot.entity.onGround && Date.now() < settleUntil) await delay(35);
+    if (!traversable()) return false;
+    if (atTarget(true)) return true;
   }
 
-  // Fallback to door-aware pathfinder if direct step was nudged off-center.
-  const moved = await navigateToGoal(
-    bot,
-    new goals.GoalBlock(standPos.x, standPos.y, standPos.z),
-    { timeoutMs: 2_800, isCancelled },
-  );
-  return moved || atTarget();
+  await navigateToGoal(bot, new goals.GoalBlock(standPos.x, standPos.y, standPos.z), {
+    timeoutMs: 2800,
+    isCancelled: interrupted,
+  });
+  return traversable() && atTarget(true);
 }
 
 /**
- * Executes a full 3D Baritone-grade subterranean excavation to satisfy `goal` (`reach_block`,
+ * Executes a subterranean excavation to satisfy `goal` (`reach_block`,
  * `reach_cell`, `reach_surface`, or `reach_y`), with live safety checks, lava-plug replanning,
  * overhead gravel collapse, solid-block bridging, proactive torching, and auto pickaxe crafting.
  */
@@ -334,18 +306,6 @@ async function excavateRoute(
   goal: SubterraneanGoal,
   options: SubterraneanExcavationOptions,
 ): Promise<SubterraneanExcavationResult> {
-  if (!bot.entity) {
-    return {
-      reached: false,
-      stepsExecuted: 0,
-      blocksDug: 0,
-      torchesPlaced: 0,
-      bridgesPlaced: 0,
-      replans: 0,
-      abortedReason: "cancelled",
-    };
-  }
-
   const serverRegistries = options.store?.getServerItemRegistries();
   const lightingState = options.lightingState ?? { blocksSinceLastTorch: 0 };
   const maxReplans = Math.max(0, options.maxReplans ?? 3);
@@ -358,36 +318,38 @@ async function excavateRoute(
   const dynamicProtected = new Set<string>(options.protectedCells ?? []);
   for (const cell of protectedCellsFor(bot) ?? []) dynamicProtected.add(cell);
 
-  // Light dark starting spot immediately.
-  if (await maybePlaceMineTorch(bot, lightingState, options.isCancelled, options.markProgress)) {
-    torchesPlaced++;
-  }
+  const finish = (
+    abortedReason?: SubterraneanExcavationResult["abortedReason"],
+    missingToolSampleBlock?: string,
+  ): SubterraneanExcavationResult => ({
+    reached: !abortedReason,
+    stepsExecuted,
+    blocksDug,
+    torchesPlaced,
+    bridgesPlaced,
+    replans,
+    ...(abortedReason && { abortedReason }),
+    ...(missingToolSampleBlock && { missingToolSampleBlock }),
+  });
+  const interruption = () => {
+    if (options.isCancelled() || !bot.entity) return "cancelled";
+    if (hasImmediateTunnelCombatThreat(bot, startHealth, options.store)) return "combat_or_damage";
+    if (options.targetPresent && !options.targetPresent()) return "target_gone";
+    const breathing = options.store ? readBreathing(bot, options.store) : null;
+    const submerged = breathing
+      ? breathing.isSubmerged
+      : bot.blockAt(bot.entity.position.offset(0, 1.62, 0))?.name === "water";
+    const oxygen = breathing ? breathing.oxygen : bot.oxygenLevel;
+    if (submerged && typeof oxygen === "number" && oxygen <= 8) return "low_oxygen";
+  };
 
+  const interrupted = () => !!interruption();
   for (let attempt = 0; attempt <= maxReplans; attempt++) {
-    if (options.isCancelled() || !bot.entity) {
-      return {
-        reached: false,
-        stepsExecuted,
-        blocksDug,
-        torchesPlaced,
-        bridgesPlaced,
-        replans,
-        abortedReason: "cancelled",
-      };
-    }
-    if (hasImmediateTunnelCombatThreat(bot, startHealth, options.store)) {
-      return {
-        reached: false,
-        stepsExecuted,
-        blocksDug,
-        torchesPlaced,
-        bridgesPlaced,
-        replans,
-        abortedReason: "combat_or_damage",
-      };
-    }
-
-    const plan = planSubterraneanPath(bot, bot.entity.position, goal, {
+    const initial = interruption();
+    if (initial) return finish(initial);
+    const origin = bot.entity.position.floored();
+    const plan = await planSubterraneanPath(bot, origin, goal, {
+      isCancelled: interrupted,
       bridgeBlocksAvailable: countSolidBridgeBlocks(bot),
       mayExcavate: (pos, name) => mayExcavate(bot, pos, name),
       maxBridges: 6,
@@ -396,84 +358,34 @@ async function excavateRoute(
       maxSteps: options.maxSteps ?? 64,
     });
 
+    const afterSearch = interruption();
+    if (afterSearch) return finish(afterSearch);
+    if (!origin.equals(bot.entity.position.floored())) {
+      replans++;
+      continue;
+    }
     if (!plan.reachable) {
       if (plan.impact) reportImpact(bot, plan.impact);
-      return {
-        reached: false,
-        stepsExecuted,
-        blocksDug,
-        torchesPlaced,
-        bridgesPlaced,
-        replans,
-        abortedReason:
-          plan.blockedReason === "blocked_by_lava"
-            ? "blocked_by_lava"
-            : plan.blockedReason === "blocked_by_protected_block"
-              ? "blocked_by_protected_block"
-              : plan.blockedReason === "missing_tool_tier"
-                ? "missing_tool_tier"
-                : "no_path",
-        missingToolSampleBlock: plan.missingToolSampleBlock,
-      };
+      return finish(plan.blockedReason ?? "no_path", plan.missingToolSampleBlock);
     }
-
-    if (plan.steps.length === 0) {
-      return {
-        reached: true,
-        stepsExecuted,
-        blocksDug,
-        torchesPlaced,
-        bridgesPlaced,
-        replans,
-      };
-    }
+    if (!plan.steps.length) return finish();
+    if (
+      !attempt &&
+      (await maybePlaceMineTorch(bot, lightingState, options.isCancelled, options.markProgress))
+    )
+      torchesPlaced++;
 
     let needReplan = false;
     for (const step of plan.steps) {
-      if (options.isCancelled() || !bot.entity) {
-        return {
-          reached: false,
-          stepsExecuted,
-          blocksDug,
-          torchesPlaced,
-          bridgesPlaced,
-          replans,
-          abortedReason: "cancelled",
-        };
-      }
-      if (hasImmediateTunnelCombatThreat(bot, startHealth, options.store)) {
-        return {
-          reached: false,
-          stepsExecuted,
-          blocksDug,
-          torchesPlaced,
-          bridgesPlaced,
-          replans,
-          abortedReason: "combat_or_damage",
-        };
-      }
-      const breathing = options.store ? readBreathing(bot, options.store) : null;
-      const isSubmerged = breathing
-        ? breathing.isSubmerged === true
-        : bot.blockAt(bot.entity.position.offset(0, 1.62, 0))?.name === "water";
-      const oxygenNow = breathing ? breathing.oxygen : bot.oxygenLevel;
-      if (isSubmerged && typeof oxygenNow === "number" && oxygenNow <= 8) {
-        return {
-          reached: false,
-          stepsExecuted,
-          blocksDug,
-          torchesPlaced,
-          bridgesPlaced,
-          replans,
-          abortedReason: "low_oxygen",
-        };
-      }
-
-      // 1. Dig every solid cell in this step (top-down order as planned by A*).
+      const beforeStep = interruption();
+      if (beforeStep) return finish(beforeStep);
       for (const cell of step.digCells) {
-        if (options.isCancelled() || !bot.entity) break;
+        const beforeCut = interruption();
+        if (beforeCut) return finish(beforeCut);
         const live = bot.blockAt(cell);
-        if (!live || isAirBlock(live.name) || live.boundingBox !== "block") continue;
+        if (!live) return finish("unloaded_or_oob");
+        if (isAirBlock(live.name) || live.boundingBox !== "block") continue;
+        if (!mayExcavate(bot, cell, live.name)) return finish("excavation_not_permitted");
 
         const safety = analyzeDigSafety(bot, cell, {
           allowUnderwater: step.hasAdjacentWater,
@@ -529,24 +441,17 @@ async function excavateRoute(
             toolPick = await equipBestToolForBlock(bot, live, options.isCancelled, { serverRegistries });
           }
           if (!toolPick.ok) {
-            return {
-              reached: false,
-              stepsExecuted,
-              blocksDug,
-              torchesPlaced,
-              bridgesPlaced,
-              replans,
-              abortedReason: "missing_tool_tier",
-              missingToolSampleBlock: live.name,
-            };
+            return finish("missing_tool_tier", live.name);
           }
         }
 
+        const beforeDig = interruption();
+        if (beforeDig) return finish(beforeDig);
         const aboveBeforeDig = bot.blockAt(cell.offset(0, 1, 0));
         const hasGravityOverhead = Boolean(
           aboveBeforeDig && FALLING_GRAVITY_BLOCKS.has(aboveBeforeDig.name),
         );
-        let dug = await digBlockWithTimeout(
+        const dug = await digBlockWithTimeout(
           bot,
           live,
           options.isCancelled,
@@ -554,18 +459,14 @@ async function excavateRoute(
           true,
           options.onSubmitted,
         );
-        if (!dug && !options.isCancelled() && bot.entity) {
-          // A late server change is evidence. An unchanged cell is not a retry permit.
-          await delay(180);
-          dug = isAirBlock(bot.blockAt(cell)?.name);
-        }
-        if (!dug) {
-          needReplan = true;
-          break;
-        }
+        // Only the terrain journal can reconcile a late receipt. Local air may be predicted.
+        if (!dug) return finish(interruption() ?? "dig_failed");
         blocksDug++;
         lightingState.blocksSinceLastTorch++;
         options.markProgress?.();
+
+        const afterDig = interruption();
+        if (afterDig) return finish(afterDig);
 
         // Check if breaking `cell` revealed an unexpected lava leak right behind it!
         for (const [dx, dy, dz] of [
@@ -588,14 +489,17 @@ async function excavateRoute(
         if (hasGravityOverhead) {
           const extra = await clearGravityColumnAtCell(bot, cell, {
             serverRegistries,
-            isCancelled: options.isCancelled,
+            isCancelled: interrupted,
             markProgress: options.markProgress,
           });
-          blocksDug += extra;
-          lightingState.blocksSinceLastTorch += extra;
+          blocksDug += extra.cleared;
+          lightingState.blocksSinceLastTorch += extra.cleared;
+          if (extra.unconfirmed) return finish(interruption() ?? "dig_failed");
         }
       }
       if (needReplan) break;
+      const afterCuts = interruption();
+      if (afterCuts) return finish(afterCuts);
 
       // 2. Place solid non-flammable bridge block across ravine or lava pool when planned.
       if (step.placeBridgeAt) {
@@ -630,7 +534,13 @@ async function excavateRoute(
       }
 
       // 3. Step smoothly onto `step.standPos` and proactively place tunnel torches.
-      const stepped = await stepOntoCell(bot, step.standPos, step.moveKind, options.isCancelled);
+      const stepped = await stepOntoCell(
+        bot,
+        step.standPos,
+        step.moveKind,
+        options.isCancelled,
+        interrupted,
+      );
       if (!stepped) {
         needReplan = true;
         break;
@@ -643,119 +553,10 @@ async function excavateRoute(
       }
     }
 
-    if (!needReplan) {
-      return {
-        reached: true,
-        stepsExecuted,
-        blocksDug,
-        torchesPlaced,
-        bridgesPlaced,
-        replans,
-      };
-    }
+    if (!needReplan) return finish(interruption());
     replans++;
   }
-
-  return {
-    reached: false,
-    stepsExecuted,
-    blocksDug,
-    torchesPlaced,
-    bridgesPlaced,
-    replans,
-    abortedReason: "dig_failed",
-  };
-}
-
-/**
- * Tunnels cleanly into a sealed stone pocket or underground recess to recover trapped item drops
- * (e.g., ore drops sealed beneath solid terrain), then sweeps 100% of nearby drops.
- */
-export async function excavateAndCollectDrops(
-  bot: Bot,
-  targetPos: Vec3,
-  options: {
-    store?: ObservationStore;
-    protectedCells?: ReadonlySet<string>;
-    isCancelled: () => boolean;
-    markProgress?: () => void;
-    onSubmitted?: () => void;
-  },
-): Promise<BlockActionOutcome> {
-  if (!bot.entity) return { ok: false, summary: "Not connected." };
-  const floored = targetPos.floored();
-  const invBefore = Object.values(readInventory(bot).totals).reduce((a, b) => a + b, 0);
-
-  // Attempt a fast non-destructive walk first so open-air terraced/surface drops never get dug through.
-  let tun: SubterraneanExcavationResult;
-  const walkedCleanly = await navigateToGoal(
-    bot,
-    new goals.GoalNear(floored.x + 0.5, floored.y, floored.z + 0.5, 1.2),
-    { timeoutMs: 3_500, isCancelled: options.isCancelled },
-  );
-  if (
-    walkedCleanly &&
-    !options.isCancelled() &&
-    bot.entity &&
-    bot.entity.position.distanceTo(floored.offset(0.5, 0.5, 0.5)) <= 2.2
-  ) {
-    tun = {
-      reached: true,
-      stepsExecuted: 0,
-      blocksDug: 0,
-      torchesPlaced: 0,
-      bridgesPlaced: 0,
-      replans: 0,
-    };
-  } else {
-    tun = await excavateToTarget(
-      bot,
-      { kind: "reach_cell", targetPos: floored, maxDist: 0.45 },
-      {
-        store: options.store,
-        protectedCells: options.protectedCells,
-        maxSteps: 48,
-        isCancelled: options.isCancelled,
-        markProgress: options.markProgress,
-        onSubmitted: options.onSubmitted,
-      },
-    );
-  }
-
-  if (!options.isCancelled() && bot.entity) {
-    await collectNearbyDrops(bot, floored, {
-      store: options.store,
-      maxRadius: 9,
-      timeoutMs: 8_000,
-      isCancelled: options.isCancelled,
-      markProgress: options.markProgress,
-    });
-    await syncInventoryWithServer(bot, 220);
-  }
-
-  const invAfter = Object.values(readInventory(bot).totals).reduce((a, b) => a + b, 0);
-  const gained = Math.max(0, invAfter - invBefore);
-  const remaining = findNearbyDrops(bot, options.store, 9).filter(
-    (d) => d.pos.distanceTo(floored.offset(0.5, 0.5, 0.5)) <= 4.5,
-  ).length;
-  const ok = gained > 0 || remaining === 0;
-
-  return {
-    ok,
-    summary: ok
-      ? `Excavated ${tun.stepsExecuted} step(s) (${tun.blocksDug} block(s), ${tun.torchesPlaced} torch(es)) to (${floored.x},${floored.y},${floored.z}) and collected ${gained} item(s) (${remaining} drop(s) still nearby).`
-      : `Could not recover trapped drops at (${floored.x},${floored.y},${floored.z}): ${tun.abortedReason ?? (tun.reached ? "drops_not_collected" : "blocked")} (${remaining} drop(s) remaining).`,
-    data: {
-      reached: tun.reached,
-      steps_executed: tun.stepsExecuted,
-      blocks_dug: tun.blocksDug,
-      torches_placed: tun.torchesPlaced,
-      bridges_placed: tun.bridgesPlaced,
-      items_gained: gained,
-      remaining_drops: remaining,
-      ...(tun.abortedReason ? { aborted_reason: tun.abortedReason } : {}),
-    },
-  };
+  return finish(interruption() ?? "route_changed");
 }
 
 /**

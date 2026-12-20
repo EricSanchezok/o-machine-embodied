@@ -1,7 +1,7 @@
 import type { TerrainGrants } from "../action/terrain_grants.js";
 import type { BodyProjectionContext } from "@omachine/body-sdk";
 import { isActiveHazard, type ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import type { ActionChoice } from "../projection/cerebellum_menu.js";
+import type { ActionChoice, Operation } from "../projection/cerebellum_menu.js";
 import { isSurvivalOptionId, type BlueprintProgress } from "../shared/actions.js";
 import { companionExposure } from "../observation/read/companion.js";
 import { FollowProgress } from "./follow_progress.js";
@@ -30,7 +30,7 @@ export class Assignment {
   private lastResult?: Milestone;
   private follow?: FollowProgress;
   private limit?: string;
-  private reportLimit = false;
+  private reportedLimit?: string;
   private cancelledThrough = -1;
   private transferred = 0;
   private readonly outgoing = new Set<string>();
@@ -136,13 +136,22 @@ export class Assignment {
     this.transferred = 0;
     this.outgoing.clear();
     const params = normalizeActivity(context.params);
-    const limit = companionLimit(params, ongoing);
-    this.reportLimit = !!limit && !params.quiet && (!ongoing || limit !== this.limit);
-    this.limit = limit;
-    this.follow =
-      followingPartner(params) && !params.quiet && !params.destination && !params.target
-        ? new FollowProgress()
+    const previous =
+      ongoing && ongoing.protection !== "self"
+        ? (this.follow?.partner ??
+          followingPartner(ongoing) ??
+          (assistsPartner(ongoing) ? ongoing.partner : undefined))
         : undefined;
+    this.limit = companionLimit(params, { previous });
+    if (
+      !ongoing ||
+      params.partner !== ongoing.partner ||
+      (assistsPartner(params) && !this.limit) ||
+      params.protection === "self"
+    ) {
+      this.reportedLimit = undefined;
+    }
+    this.follow = undefined;
     this.agreement = { ...context, params };
     this.phase = "working";
     this.lastResult = undefined;
@@ -155,7 +164,7 @@ export class Assignment {
     this.agreement = undefined;
     this.limit = undefined;
     this.follow = undefined;
-    this.reportLimit = false;
+    this.reportedLimit = undefined;
     this.lastResult = undefined;
     this.phase = "working";
   }
@@ -190,6 +199,20 @@ export class Assignment {
     );
   }
 
+  /** An actual follow establishes joint travel, never permission to intervene.
+   * A recipient name or nearby player alone establishes neither. */
+  private trackEscort(params: ActivityParams, operation?: Operation) {
+    const { partner } = params;
+    if (this.follow || !partner || params.quiet || params.destination || params.target) return;
+    const movingWith =
+      operation?.kind === "move" && operation.mode === "follow" && operation.target.player === partner;
+    if (!movingWith && !followingPartner(params)) return;
+    this.follow = new FollowProgress(partner);
+    if (movingWith && !this.limit) {
+      this.limit = companionLimit(params, { following: partner });
+    }
+  }
+
   private transition(phase: Stage, evidence: string): Milestone {
     this.phase = phase;
     this.lastResult = { evidence, terminal: this.completed };
@@ -211,7 +234,11 @@ export class Assignment {
     return this.transition("complete", detail);
   }
 
-  observe(snapshot: ConnectedWorldSnapshot, plan: BlueprintProgress | null): Milestone | undefined {
+  observe(
+    snapshot: ConnectedWorldSnapshot,
+    plan: BlueprintProgress | null,
+    operation?: Operation,
+  ): Milestone | undefined {
     const params = this.agreement?.params;
     if (!params || this.completed) return;
     const { activity, until } = params;
@@ -272,11 +299,12 @@ export class Assignment {
       return this.transition("complete", facts.join(", "));
     if (arrival && activity !== "guard" && this.phase !== "arrived")
       return this.transition("arrived", "Reached the work area, " + arrival);
-    if (this.reportLimit && this.limit) {
-      this.reportLimit = false;
+    this.trackEscort(params, operation);
+    const pause = this.follow?.observe(snapshot);
+    if (this.limit && !params.quiet && this.reportedLimit !== this.limit) {
+      this.reportedLimit = this.limit;
       return this.transition(this.phase, this.limit);
     }
-    const pause = params.partner && this.follow?.observe(snapshot, params.partner);
     if (pause) return this.transition(this.phase, pause);
   }
 }

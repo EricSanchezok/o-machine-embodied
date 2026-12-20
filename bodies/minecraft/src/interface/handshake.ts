@@ -154,7 +154,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
           type: "string",
           enum: ["travel", "follow", "guard"],
           description:
-            "Use follow + partner for ordinary teamwork, guard + partner to cover from a post and return, or travel + destination for one trip.",
+            "Set activity='follow' with partner to travel together, 'guard' with partner to cover from a post and return, or 'travel' with destination for one trip.",
         },
         protection: {
           type: "string",
@@ -221,7 +221,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
           type: "string",
           minLength: 1,
           description:
-            "Exact companion or recipient. Set again when switching to guard a partner. A delivery alone grants no protection role.",
+            "Exact companion or recipient. A name alone grants no protection role. For ordinary teamwork set activity='follow' or 'guard' and keep the partner when changing activities.",
         },
         transfer: {
           type: "string",

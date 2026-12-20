@@ -11,6 +11,7 @@
 
 import { requiresPermanentSupport } from "../../knowledge/placement.js";
 import { inspectRemovals, type RemovalImpact } from "./excavation.js";
+import { DEFAULT_SLICE_BUDGET_MS, delay } from "../../shared/timing.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
@@ -65,16 +66,23 @@ export interface SubterraneanPlan {
   nodesExpanded: number;
   elapsedMs: number;
   goalStandPos: Vec3 | null;
-  blockedReason?:
-    | "unloaded_or_oob"
-    | "blocked_by_lava"
-    | "blocked_by_protected_block"
-    | "missing_tool_tier"
-    | "no_path_within_budget";
+  blockedReason?: SearchFailure;
   missingToolSampleBlock?: string;
 }
 
+type CellBarrier =
+  | "unloaded_or_oob"
+  | "blocked_by_lava"
+  | "blocked_by_hazard"
+  | "blocked_by_protected_block"
+  | "missing_tool_tier"
+  | "undiggable"
+  | "excavation_not_permitted";
+type SearchFailure = CellBarrier | "no_path_within_budget" | "no_path" | "cancelled";
+
 export interface SubterraneanPlanOptions {
+  isCancelled?: () => boolean;
+  sliceBudgetMs?: number;
   /** Number of solid non-flammable bridge blocks available in inventory (0 disables bridging). */
   bridgeBlocksAvailable?: number;
   mayExcavate?: (pos: Vec3, block: string) => boolean;
@@ -84,7 +92,7 @@ export interface SubterraneanPlanOptions {
   protectedCells?: ReadonlySet<string>;
   /** Target ore block names given a small routing discount when encountered along the path. */
   bonusOreBlocks?: ReadonlySet<string>;
-  /** Maximum A* node expansions (default 4000). */
+  /** Maximum A* node expansions (default 6000). */
   maxNodes?: number;
   /** Maximum tunnel step count (default 64). */
   maxSteps?: number;
@@ -177,22 +185,30 @@ class MinHeap {
   }
 }
 
+function verticalBounds(bot: Bot) {
+  const world = bot.game as { minY?: number; height?: number };
+  const bottom = world?.minY ?? -64;
+  return { lowestFeet: bottom + 1, highestFeet: bottom + (world?.height ?? 384) - 2 };
+}
+
 function hasSkyExposure(bot: Bot, pos: Vec3, minSkyLight: number): boolean {
   const feet = bot.blockAt(pos);
   const head = bot.blockAt(pos.offset(0, 1, 0));
   if (!feet || !head || feet.boundingBox !== "empty" || head.boundingBox !== "empty") return false;
   if (typeof feet.skyLight === "number" && feet.skyLight >= minSkyLight) return true;
-  // Fallback when mock worlds omit `skyLight`: verify clear vertical sky column up to +16.
-  for (let dy = 2; dy <= 16; dy++) {
+  // Some servers send zero even above ground. Only a complete open
+  // column can substitute for the missing sky light.
+  const top = verticalBounds(bot).highestFeet + 1;
+  for (let dy = 2; pos.y + dy <= top; dy++) {
     const above = bot.blockAt(pos.offset(0, dy, 0));
-    if (!above) return true;
+    if (!above) return false;
     if (above.boundingBox === "block") return false;
   }
   return true;
 }
 
 /**
- * Fast (< 0.2 ms) radial surface height probe for `reach_surface`: finds the nearest open-sky
+ * Radial surface height probe for `reach_surface`: finds the nearest open-sky
  * column outside any player-built structure so weighted 3D A* aims directly at real surface
  * terrain (even when escaping 20+ blocks beneath a player cabin).
  */
@@ -208,12 +224,13 @@ function probeNearestSurfaceTarget(bot: Bot, origin: Vec3): Vec3 | null {
     [-1, -1],
   ];
   let best: { pos: Vec3; score: number } | null = null;
+  const top = Math.min(verticalBounds(bot).highestFeet, origin.y + 36);
   for (const radius of [4, 8, 12, 16, 22]) {
     for (const [dx, dz] of dirs) {
       const cx = origin.x + dx * radius;
       const cz = origin.z + dz * radius;
       // Scan upward from origin.y + 1 to find the first open-sky standing cell.
-      for (let y = origin.y + 1; y <= Math.min(312, origin.y + 36); y++) {
+      for (let y = origin.y + 1; y <= top; y++) {
         const floor = bot.blockAt(new Vec3(cx, y - 1, cz));
         const feet = bot.blockAt(new Vec3(cx, y, cz));
         const head = bot.blockAt(new Vec3(cx, y + 1, cz));
@@ -259,19 +276,20 @@ function isPassableAir(block: ReturnType<Bot["blockAt"]>): boolean {
 /**
  * Pure read-only 3D A* subterranean mining planner over loaded chunks.
  */
-export function planSubterraneanPath(
+export async function planSubterraneanPath(
   bot: Bot,
   originPos: Vec3,
   goal: SubterraneanGoal,
   options: SubterraneanPlanOptions = {},
-): SubterraneanPlan {
-  const started = Date.now();
+): Promise<SubterraneanPlan> {
+  const started = performance.now();
   let remaining = Math.min(10_000, Math.max(200, options.maxNodes ?? 6_000));
   let expanded = 0;
   let blocked: RemovalImpact | undefined;
   const excluded = new Set(options.protectedCells);
   for (let pass = 0; ; pass++) {
-    const plan = searchPath(bot, originPos, goal, {
+    if (pass) await delay(0);
+    const plan = await searchPath(bot, originPos, goal, {
       ...options,
       maxNodes: remaining,
       protectedCells: excluded,
@@ -286,8 +304,8 @@ export function planSubterraneanPath(
           true,
         )
       : undefined;
-    if (!impact && (plan.reachable || !blocked)) {
-      return { ...plan, nodesExpanded: expanded, elapsedMs: Date.now() - started };
+    if (plan.blockedReason === "cancelled" || (!impact && (plan.reachable || !blocked))) {
+      return { ...plan, nodesExpanded: expanded, elapsedMs: performance.now() - started };
     }
     if (!impact || pass >= 5 || remaining < 200) {
       return {
@@ -298,7 +316,7 @@ export function planSubterraneanPath(
         estimatedTimeMs: 0,
         goalStandPos: null,
         nodesExpanded: expanded,
-        elapsedMs: Date.now() - started,
+        elapsedMs: performance.now() - started,
         impact: impact ?? blocked,
         blockedReason: "blocked_by_protected_block",
       };
@@ -308,28 +326,10 @@ export function planSubterraneanPath(
   }
 }
 
-function searchPath(
-  bot: Bot,
-  originPos: Vec3,
-  goal: SubterraneanGoal,
-  options: SubterraneanPlanOptions,
-): SubterraneanPlan {
-  const startMs = Date.now();
-  const origin = originPos.floored();
-  const maxNodes = Math.min(10_000, Math.max(200, options.maxNodes ?? 6_000));
-  const maxSteps = Math.min(96, Math.max(8, options.maxSteps ?? 64));
-  const maxBridges = Math.min(
-    options.bridgeBlocksAvailable ?? 0,
-    Math.max(0, options.maxBridges ?? 6),
-  );
-  const protectedCells = options.protectedCells;
-  const bonusOres = options.bonusOreBlocks;
+/** Clearances overlap across moves. Cache one read per cell within this search only. */
+function readTunnelCells(bot: Bot, goal: SubterraneanGoal, options: SubterraneanPlanOptions) {
+  const target = goal.kind === "reach_block" ? goal.targetPos.floored() : undefined;
   const registry = getMinecraftRegistry(bot);
-  const surfaceGuide =
-    goal.kind === "reach_surface"
-      ? (goal.preferPos?.floored() ?? probeNearestSurfaceTarget(bot, origin))
-      : null;
-
   // Protect cells directly under every OTHER visible player so we never dig out a teammate's footing.
   const teammateFooting = new Set<string>();
   for (const [username, entry] of Object.entries(bot.players ?? {})) {
@@ -340,86 +340,52 @@ function searchPath(
     teammateFooting.add(formatBlockKey(pFeet));
   }
 
-  // Compute tight 3D search bounds enclosing origin & goal (+ generous margin for lava/cabin detours).
-  const refTarget =
-    goal.kind === "reach_block" || goal.kind === "reach_cell"
-      ? goal.targetPos.floored()
-      : surfaceGuide ?? origin;
-  const padXZ = goal.kind === "reach_surface" ? 28 : 16;
-  const minX = Math.min(origin.x, refTarget.x) - padXZ;
-  const maxX = Math.max(origin.x, refTarget.x) + padXZ;
-  const minZ = Math.min(origin.z, refTarget.z) - padXZ;
-  const maxZ = Math.max(origin.z, refTarget.z) + padXZ;
-  const minY = Math.max(
-    -62,
-    Math.min(origin.y, refTarget.y, goal.kind === "reach_y" ? goal.targetY : origin.y) - 10,
-  );
-  const maxY = Math.min(
-    316,
-    Math.max(origin.y, refTarget.y, goal.kind === "reach_surface" ? origin.y + 32 : origin.y) + 12,
-  );
-
-  // Per-cell dig cost cache so repeated A* neighbor probes stay sub-millisecond.
   type CellEval =
-    | { ok: false; reason: "unloaded" | "lava" | "structure" | "tool" | "undiggable"; blockName?: string }
+    | { ok: false; reason: CellBarrier; blockName?: string }
     | { ok: true; needsDig: boolean; cost: number; overheadGravity: boolean; adjacentWater: boolean };
-  const cellCache = new Map<string, CellEval>();
-  let sawLavaBlock = false;
-  let sawStructureBlock = false;
-  let missingToolBlock: string | undefined;
 
-  const evalCell = (pos: Vec3, allowTargetPos?: Vec3): CellEval => {
-    const key = `${pos.x},${pos.y},${pos.z}`;
-    const cached = cellCache.get(key);
-    if (cached) return cached;
-
+  const evaluate = (pos: Vec3, key: string): CellEval => {
     const blk = bot.blockAt(pos);
     if (!blk) {
-      const res: CellEval = { ok: false, reason: "unloaded" };
-      cellCache.set(key, res);
-      return res;
+      return { ok: false, reason: "unloaded_or_oob" };
     }
     if (isPassableAir(blk) || CLIMBABLE_BLOCK_NAMES.has(blk.name)) {
-      const res: CellEval = {
+      return {
         ok: true,
         needsDig: false,
         cost: 0,
         overheadGravity: false,
         adjacentWater: false,
       };
-      cellCache.set(key, res);
-      return res;
     }
     if (blk.name === "lava" || HAZARD_BLOCK_NAMES.has(blk.name)) {
-      if (blk.name === "lava") sawLavaBlock = true;
-      const res: CellEval = { ok: false, reason: "lava", blockName: blk.name };
-      cellCache.set(key, res);
-      return res;
+      return {
+        ok: false,
+        reason: blk.name === "lava" ? "blocked_by_lava" : "blocked_by_hazard",
+        blockName: blk.name,
+      };
     }
     if (blk.name === "water") {
       // Swimming/wading through water is allowed with high penalty unless safer dry rock exists.
-      const res: CellEval = {
+      return {
         ok: true,
         needsDig: false,
         cost: 5.5,
         overheadGravity: false,
         adjacentWater: true,
       };
-      cellCache.set(key, res);
-      return res;
     }
-    if (protectedCells?.has(key) || teammateFooting.has(key)) {
-      sawStructureBlock = true;
-      const res: CellEval = { ok: false, reason: "structure", blockName: blk.name };
-      cellCache.set(key, res);
-      return res;
+    if (options.protectedCells?.has(key) || teammateFooting.has(key)) {
+      return { ok: false, reason: "blocked_by_protected_block", blockName: blk.name };
     }
-    const isExactGoalBlock = Boolean(allowTargetPos && pos.equals(allowTargetPos));
+    const isExactGoalBlock = target?.equals(pos);
     const isDiggable = blk.diggable !== false && registry.blocksByName[blk.name]?.diggable !== false;
     if (!isDiggable || (options.mayExcavate && !options.mayExcavate(pos, blk.name))) {
-      const res: CellEval = { ok: false, reason: "undiggable", blockName: blk.name };
-      cellCache.set(key, res);
-      return res;
+      return {
+        ok: false,
+        reason: isDiggable ? "excavation_not_permitted" : "undiggable",
+        blockName: blk.name,
+      };
     }
     if (
       !isExactGoalBlock &&
@@ -427,29 +393,20 @@ function searchPath(
         (requiresPermanentSupport(blk.name, blk.getProperties?.() ?? {}) &&
           !FALLING_GRAVITY_BLOCKS.has(blk.name)))
     ) {
-      sawStructureBlock = true;
-      const res: CellEval = { ok: false, reason: "structure", blockName: blk.name };
-      cellCache.set(key, res);
-      return res;
+      return { ok: false, reason: "blocked_by_protected_block", blockName: blk.name };
     }
     if (!canHarvestBlockDynamic(bot, blk.name)) {
-      missingToolBlock ??= blk.name;
-      const res: CellEval = { ok: false, reason: "tool", blockName: blk.name };
-      cellCache.set(key, res);
-      return res;
+      return { ok: false, reason: "missing_tool_tier", blockName: blk.name };
     }
 
-    // 6-face safety inspection: strictly forbid piercing lava on top or sides, flag gravity & water.
+    // Do not open a channel under or beside lava.
     let overheadGravity = false;
     let adjacentWater = false;
     let lavaNear2 = false;
     const above = bot.blockAt(pos.offset(0, 1, 0));
     if (above) {
       if (above.name === "lava") {
-        sawLavaBlock = true;
-        const res: CellEval = { ok: false, reason: "lava", blockName: "lava" };
-        cellCache.set(key, res);
-        return res;
+        return { ok: false, reason: "blocked_by_lava", blockName: "lava" };
       }
       if (above.name === "water") adjacentWater = true;
       if (FALLING_GRAVITY_BLOCKS.has(above.name)) overheadGravity = true;
@@ -457,10 +414,7 @@ function searchPath(
     for (const [dx, dz] of CARDINAL_4) {
       const nb1 = bot.blockAt(pos.offset(dx, 0, dz));
       if (nb1?.name === "lava") {
-        sawLavaBlock = true;
-        const res: CellEval = { ok: false, reason: "lava", blockName: "lava" };
-        cellCache.set(key, res);
-        return res;
+        return { ok: false, reason: "blocked_by_lava", blockName: "lava" };
       }
       if (nb1?.name === "water") adjacentWater = true;
       const nb2 = bot.blockAt(pos.offset(dx * 2, 0, dz * 2));
@@ -468,17 +422,52 @@ function searchPath(
     }
 
     let cost = 3.4;
-    if (bonusOres?.has(blk.name)) cost = 1.2;
+    if (options.bonusOreBlocks?.has(blk.name)) cost = 1.2;
     else if (SOFT_TERRAIN_BLOCKS.has(blk.name) || blk.name.endsWith("_terracotta")) cost = 2.4;
     else if (HARD_STRATA_BLOCKS.has(blk.name) || blk.name.startsWith("deepslate_")) cost = 5.2;
     if (overheadGravity) cost += 4.0;
     if (adjacentWater) cost += 6.0;
     if (lavaNear2) cost += 4.0;
 
-    const res: CellEval = { ok: true, needsDig: true, cost, overheadGravity, adjacentWater };
-    cellCache.set(key, res);
-    return res;
+    return { ok: true, needsDig: true, cost, overheadGravity, adjacentWater };
   };
+
+  const cache = new Map<string, CellEval>();
+  return (pos: Vec3) => {
+    const key = formatBlockKey(pos);
+    const cached = cache.get(key);
+    if (cached) return cached;
+    const cell = evaluate(pos, key);
+    cache.set(key, cell);
+    return cell;
+  };
+}
+
+/** Use the same target, tolerances and world bounds for scoring and arrival. */
+function readTunnelGoal(bot: Bot, origin: Vec3, goal: SubterraneanGoal) {
+  const surfaceGuide =
+    goal.kind === "reach_surface"
+      ? (goal.preferPos?.floored() ?? probeNearestSurfaceTarget(bot, origin))
+      : null;
+
+  // Compute tight 3D search bounds enclosing origin & goal (+ generous margin for lava/cabin detours).
+  const refTarget =
+    goal.kind === "reach_block" || goal.kind === "reach_cell"
+      ? goal.targetPos.floored()
+      : goal.kind === "reach_y"
+        ? new Vec3(goal.preferPos?.x ?? origin.x, goal.targetY, goal.preferPos?.z ?? origin.z).floored()
+        : (surfaceGuide ?? origin);
+  const padXZ = goal.kind === "reach_surface" ? 28 : 16;
+  const minX = Math.min(origin.x, refTarget.x) - padXZ;
+  const maxX = Math.max(origin.x, refTarget.x) + padXZ;
+  const minZ = Math.min(origin.z, refTarget.z) - padXZ;
+  const maxZ = Math.max(origin.z, refTarget.z) + padXZ;
+  const bounds = verticalBounds(bot);
+  const minY = Math.max(bounds.lowestFeet, Math.min(origin.y, refTarget.y) - 10);
+  const maxY = Math.min(
+    bounds.highestFeet,
+    Math.max(origin.y, refTarget.y, goal.kind === "reach_surface" ? origin.y + 32 : origin.y) + 12,
+  );
 
   const heuristic = (x: number, y: number, z: number): number => {
     switch (goal.kind) {
@@ -515,6 +504,8 @@ function searchPath(
     }
   };
 
+  const horizontalTolerance = goal.kind === "reach_cell" ? (goal.maxDist ?? 1.15) : 0;
+  const verticalTolerance = horizontalTolerance < 0.6 ? 0.5 : 1;
   const isGoalSatisfied = (x: number, y: number, z: number): boolean => {
     const stand = new Vec3(x, y, z);
     switch (goal.kind) {
@@ -543,33 +534,82 @@ function searchPath(
           const midZ = z + Math.sign(t.z - z);
           const midFeet = bot.blockAt(new Vec3(midX, Math.min(y, t.y), midZ));
           const midHead = bot.blockAt(new Vec3(midX, Math.max(y + 1, t.y), midZ));
-          return midFeet?.boundingBox !== "block" && midHead?.boundingBox !== "block";
+          return (
+            !!midFeet && !!midHead && midFeet.boundingBox !== "block" && midHead.boundingBox !== "block"
+          );
         }
         return false;
       }
       case "reach_cell": {
-        const maxDist = goal.maxDist ?? 1.15;
-        const maxDy = maxDist < 0.6 ? 0.5 : 1.0;
         return (
-          Math.hypot(goal.targetPos.x - x, goal.targetPos.z - z) <= maxDist &&
-          Math.abs(goal.targetPos.y - y) <= maxDy
+          Math.hypot(goal.targetPos.x - x, goal.targetPos.z - z) <= horizontalTolerance &&
+          Math.abs(goal.targetPos.y - y) <= verticalTolerance
         );
       }
       case "reach_surface": {
         const minSky = goal.minSkyLight ?? 12;
-        if (goal.preferPos) {
-          const d = Math.hypot(goal.preferPos.x - x, goal.preferPos.z - z);
-          if (d <= 2.5 && Math.abs(goal.preferPos.y - y) <= 1.5) return true;
-          // Do not stop prematurely several steps down inside a sunlit stairwell entrance.
-          return hasSkyExposure(bot, stand, minSky) && y >= goal.preferPos.y - 1;
-        }
-        return hasSkyExposure(bot, stand, minSky) && (!surfaceGuide || y >= surfaceGuide.y - 1);
+        return (!surfaceGuide || y >= surfaceGuide.y - 1) && hasSkyExposure(bot, stand, minSky);
       }
       case "reach_y":
         return Math.abs(y - goal.targetY) <= 1;
     }
   };
 
+  const exact =
+    goal.kind === "reach_cell" &&
+    goal.targetPos.equals(refTarget) &&
+    horizontalTolerance < 1 &&
+    verticalTolerance < 1;
+  return {
+    requiredLanding: exact ? refTarget : undefined,
+    contains: (x: number, y: number, z: number) =>
+      x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ,
+    heuristic,
+    isGoalSatisfied,
+  };
+}
+
+async function searchPath(
+  bot: Bot,
+  originPos: Vec3,
+  goal: SubterraneanGoal,
+  options: SubterraneanPlanOptions,
+): Promise<SubterraneanPlan> {
+  const startMs = performance.now();
+  let expanded = 0;
+  const failure = (blockedReason: SearchFailure, missingToolSampleBlock?: string): SubterraneanPlan => ({
+    reachable: false,
+    steps: [],
+    totalDigBlocks: 0,
+    bridgeCount: 0,
+    estimatedTimeMs: 0,
+    goalStandPos: null,
+    nodesExpanded: expanded,
+    elapsedMs: performance.now() - startMs,
+    blockedReason,
+    ...(missingToolSampleBlock && { missingToolSampleBlock }),
+  });
+  if (options.isCancelled?.()) return failure("cancelled");
+  const sliceBudget = Math.max(1, options.sliceBudgetMs ?? DEFAULT_SLICE_BUDGET_MS);
+  let yieldAt = startMs + sliceBudget;
+  const origin = originPos.floored();
+  const maxNodes = Math.min(10_000, Math.max(200, options.maxNodes ?? 6_000));
+  const maxSteps = Math.min(96, Math.max(8, options.maxSteps ?? 64));
+  const maxBridges = Math.min(options.bridgeBlocksAvailable ?? 0, Math.max(0, options.maxBridges ?? 6));
+  const { requiredLanding, contains, heuristic, isGoalSatisfied } = readTunnelGoal(bot, origin, goal);
+  const evalCell = readTunnelCells(bot, goal, options);
+
+  // A single legal landing requires both body cells. A blocked neighbour
+  // encountered on one detour cannot establish why every path failed.
+  if (requiredLanding) {
+    if (!contains(requiredLanding.x, requiredLanding.y, requiredLanding.z))
+      return failure("unloaded_or_oob");
+    for (const cell of [requiredLanding, requiredLanding.offset(0, 1, 0)]) {
+      const check = evalCell(cell);
+      if (!check.ok)
+        return failure(check.reason, check.reason === "missing_tool_tier" ? check.blockName : undefined);
+    }
+  }
   if (isGoalSatisfied(origin.x, origin.y, origin.z)) {
     return {
       reachable: true,
@@ -578,7 +618,7 @@ function searchPath(
       bridgeCount: 0,
       estimatedTimeMs: 0,
       nodesExpanded: 1,
-      elapsedMs: Date.now() - startMs,
+      elapsedMs: performance.now() - startMs,
       goalStandPos: origin,
     };
   }
@@ -600,11 +640,29 @@ function searchPath(
 
   const bestG = new Map<string, number>([[`${origin.x},${origin.y},${origin.z}`, 0]]);
   const closed = new Set<string>();
-  let expanded = 0;
+  let depthLimited = false;
+  // Give an existing route up to one path length of expansions before
+  // committing to terrain changes. The same A* frontier, costs and overall
+  // budget continue if the walkable region ends or this allowance runs out.
+  const walkBudget = Math.min(maxSteps, Math.floor(maxNodes / 4));
+  let pendingEdits: Map<string, HeapNode> | undefined = new Map();
+  const offer = (key: string, node: HeapNode) => {
+    if (closed.has(key) || node.g >= (bestG.get(key) ?? Infinity)) return;
+    bestG.set(key, node.g);
+    heap.push(node);
+  };
 
-  const targetBlockAllow = goal.kind === "reach_block" ? goal.targetPos.floored() : undefined;
-
-  while (heap.size > 0 && expanded < maxNodes) {
+  while ((heap.size || pendingEdits?.size) && expanded < maxNodes) {
+    if (performance.now() >= yieldAt) {
+      await delay(0);
+      if (options.isCancelled?.()) return failure("cancelled");
+      yieldAt = performance.now() + sliceBudget;
+    }
+    if (pendingEdits && (!heap.size || expanded >= walkBudget)) {
+      for (const [key, node] of pendingEdits) offer(key, node);
+      pendingEdits = undefined;
+      if (!heap.size) break;
+    }
     const cur = heap.pop()!;
     const curKey = `${cur.x},${cur.y},${cur.z}`;
     if (closed.has(curKey)) continue;
@@ -628,12 +686,15 @@ function searchPath(
         bridgeCount,
         estimatedTimeMs: Math.round(steps.length * 320 + totalDigBlocks * 480 + bridgeCount * 400),
         nodesExpanded: expanded,
-        elapsedMs: Date.now() - startMs,
+        elapsedMs: performance.now() - startMs,
         goalStandPos: new Vec3(cur.x, cur.y, cur.z),
       };
     }
 
-    if (cur.depth >= maxSteps) continue;
+    if (cur.depth >= maxSteps) {
+      depthLimited = true;
+      continue;
+    }
 
     const tryTransition = (
       nx: number,
@@ -645,7 +706,7 @@ function searchPath(
       floorPos: Vec3 | null,
       allowAirDropOnly = false,
     ) => {
-      if (nx < minX || nx > maxX || nz < minZ || nz > maxZ || ny < minY || ny > maxY) return;
+      if (!contains(nx, ny, nz)) return;
       const nKey = `${nx},${ny},${nz}`;
       if (closed.has(nKey)) return;
 
@@ -655,7 +716,7 @@ function searchPath(
       let hasAdjacentWater = false;
 
       for (const cell of clearanceCells) {
-        const ev = evalCell(cell, targetBlockAllow);
+        const ev = evalCell(cell);
         if (!ev.ok) return;
         if (allowAirDropOnly && ev.needsDig) return;
         transitionCost += ev.cost;
@@ -675,14 +736,13 @@ function searchPath(
           !allowAirDropOnly &&
           nextBridges < maxBridges &&
           (isAirBlock(floorBlk.name) || floorBlk.name === "water" || floorBlk.name === "lava") &&
-          !protectedCells?.has(formatBlockKey(floorPos))
+          !options.protectedCells?.has(formatBlockKey(floorPos))
         ) {
           // Allow solid-block bridging across air/water/lava gaps (preferring dry routes via cost).
           placeBridgeAt = floorPos;
           nextBridges++;
           transitionCost += floorBlk.name === "lava" ? 9.0 : 4.5;
         } else {
-          if (floorBlk.name === "lava") sawLavaBlock = true;
           return;
         }
       }
@@ -697,7 +757,8 @@ function searchPath(
 
       const ng = cur.g + transitionCost;
       if (ng >= (bestG.get(nKey) ?? Infinity)) return;
-      bestG.set(nKey, ng);
+      const deferred = digCells.length || placeBridgeAt ? pendingEdits : undefined;
+      if (deferred && ng >= (deferred.get(nKey)?.g ?? Infinity)) return;
 
       const [dirDx, dirDz] = dirIdx >= 0 ? CARDINAL_4[dirIdx]! : [0, 0];
       const effectiveKind: SubterraneanMoveKind = placeBridgeAt
@@ -706,7 +767,7 @@ function searchPath(
           ? "walk"
           : moveKind;
 
-      heap.push({
+      const node: HeapNode = {
         x: nx,
         y: ny,
         z: nz,
@@ -726,7 +787,9 @@ function searchPath(
           dirDz,
         },
         parent: cur,
-      });
+      };
+      if (deferred) deferred.set(nKey, node);
+      else offer(nKey, node);
     };
 
     // 1. Existing vertical climbable reuse (`ladder`, `vine`, `scaffolding`).
@@ -814,24 +877,5 @@ function searchPath(
     }
   }
 
-  const blockedReason: SubterraneanPlan["blockedReason"] = missingToolBlock
-    ? "missing_tool_tier"
-    : sawLavaBlock
-      ? "blocked_by_lava"
-      : sawStructureBlock
-        ? "blocked_by_protected_block"
-        : "no_path_within_budget";
-
-  return {
-    reachable: false,
-    steps: [],
-    totalDigBlocks: 0,
-    bridgeCount: 0,
-    estimatedTimeMs: 0,
-    nodesExpanded: expanded,
-    elapsedMs: Date.now() - startMs,
-    goalStandPos: null,
-    blockedReason,
-    ...(missingToolBlock ? { missingToolSampleBlock: missingToolBlock } : {}),
-  };
+  return failure(expanded >= maxNodes || depthLimited ? "no_path_within_budget" : "no_path");
 }

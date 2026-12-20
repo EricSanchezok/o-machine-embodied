@@ -344,16 +344,16 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   if (trappedValuableDrops.length > 0 && !ctx.isActiveBuild) {
     const lead = trappedValuableDrops[0]!;
     const leadPos = lead.pos.floored();
-    const cluster = trappedValuableDrops.filter((d) => d.pos.distanceTo(lead.pos) <= 4.5);
+    const cluster = view.drops.filter((d) => d.pos.floored().equals(leadPos));
     const totalCount = cluster.reduce((sum, d) => sum + (d.count ?? 1), 0);
     const names = [...new Set(cluster.map((d) => d.item_name ?? "item"))].slice(0, 3).join(", ");
     const dy = Math.round(lead.pos.y - view.position.y);
     const coord = coordinate(leadPos);
     act(
       `excavate_drops:${coord}`,
-      `Tunnel safely to recover ${totalCount} trapped ${names} drop(s) behind solid rock @${coord} (${lead.distance_m}m, dy=${dy >= 0 ? "+" : ""}${dy})`,
+      `Try to collect ${totalCount} trapped ${names} drop(s), cutting only within the authorized area @${coord} (${lead.distance_m}m, dy=${dy >= 0 ? "+" : ""}${dy})`,
       { action: "mine", mode: "recover_drops", pos: leadPos },
-      { ref: null, pos: leadPos },
+      { entity: lead.id, ref: lead.ref, pos: leadPos },
     );
   }
 }

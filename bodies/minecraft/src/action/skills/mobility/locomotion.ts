@@ -102,6 +102,7 @@ function findNearestPartnerState(bot: Bot): PartnerSpatialState | null {
 export type MoveOutcomeReason =
   | "arrived"
   | "target_gone"
+  | "pickup_unconfirmed"
   | "route_blocked"
   | "still_in_water"
   | "interrupted";

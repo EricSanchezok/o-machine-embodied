@@ -38,7 +38,7 @@ export async function encodeViewerWorker(minY = -64): Promise<Buffer> {
   const parts = [
     Buffer.from(models.replace(cutoff, ".position.y<" + minY + ")continue")),
     air,
-    bundle.subarray(start + guard.length, tail),
+    ...javaRegistryParts(models, bundle.subarray(start + guard.length, tail)),
     Buffer.from(dispatch.replace(lookup, "$1.sections[Math.floor(($2-($1.minY||0))/16)]")),
   ];
   return Buffer.concat(
@@ -46,4 +46,44 @@ export async function encodeViewerWorker(minY = -64): Promise<Buffer> {
       .pipe(createGzip({ level: 1 }))
       .toArray(),
   );
+}
+
+/**
+ * The pinned viewer's webpack bundle includes both minecraft-data editions.
+ * Keep every PC registry (the mesh library also uses another version's tints)
+ * and shared modules. Omit only JSON factories exclusive to the Bedrock table.
+ * Slice bytes rather than decoding 60 MB or rewriting a vendor file in place.
+ */
+function javaRegistryParts(header: string, body: Buffer): Buffer[] {
+  const pc = header.indexOf(".exports={pc:{");
+  const bedrock = header.indexOf("},bedrock:{", pc);
+  const end = header.indexOf("}}},", bedrock);
+  if (pc < 0 || bedrock < 0 || end < 0) throw Error("Unexpected viewer registry table.");
+  const imports = (table: string) =>
+    [...table.matchAll(/get \w+\(\)\{return \w+\((\d+)\)\}/g)].map((match) => match[1]!);
+  const excluded = new Set(imports(header.slice(bedrock, end + 3)));
+  const retained = imports(header.slice(pc, bedrock));
+  if (!retained.length || !excluded.size) throw Error("Missing viewer registry imports.");
+  for (const id of retained) excluded.delete(id);
+
+  const parts: Buffer[] = [];
+  const factory = Buffer.from(':e=>{"use strict";e.exports=JSON.parse(\'');
+  const delimiter = Buffer.from("')},");
+  let cursor = 0;
+  let offset = body.indexOf(factory);
+  while (offset !== -1 && excluded.size) {
+    const id = /,(\d+)$/.exec(body.toString("ascii", Math.max(0, offset - 16), offset))?.[1];
+    offset += factory.length;
+    if (id && excluded.delete(id)) {
+      const stop = body.indexOf(delimiter, offset);
+      if (stop === -1) throw Error("Incomplete viewer registry factory.");
+      parts.push(body.subarray(cursor, offset - factory.length - id.length));
+      cursor = stop + delimiter.length;
+      offset = cursor;
+    }
+    offset = body.indexOf(factory, offset);
+  }
+  if (excluded.size) throw Error("Unexpected viewer registry layout.");
+  parts.push(body.subarray(cursor));
+  return parts;
 }

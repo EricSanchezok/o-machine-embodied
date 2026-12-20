@@ -18,7 +18,6 @@ import {
   isFluidBlock,
   REPLACEABLE_BLOCK_NAMES,
 } from "../../../knowledge/blocks.js";
-import { countInventoryItem } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
@@ -164,7 +163,6 @@ export async function farmRegeneratingCell(
   if (isCancelled() || !bot.entity) return { ok: false, summary: "farm_cell cancelled." };
 
   let harvestedBlockName = options.target ?? "cobblestone";
-  const initialTrackedCount = countInventoryItem(bot, harvestedBlockName);
   let mined = 0;
   let craftedBackupTools = 0;
   let lastAbortReason = "";
@@ -265,21 +263,19 @@ export async function farmRegeneratingCell(
     await syncInventoryWithServer(bot, 220);
   }
 
-  const finalTrackedCount = countInventoryItem(bot, harvestedBlockName);
-  const netCollected = Math.max(0, finalTrackedCount - initialTrackedCount);
 
   return {
     ok: mined > 0,
     summary:
       mined > 0
-        ? `Farmed ${mined}/${targetCount} '${harvestedBlockName}' from regenerating cell (${targetPos.x},${targetPos.y},${targetPos.z}) (+${netCollected} in inventory${craftedBackupTools > 0 ? `, auto-crafted ${craftedBackupTools} backup pickaxe` : ""}).${lastAbortReason ? ` Stopped early: ${lastAbortReason}` : ""}`
+        ? `Farmed ${mined}/${targetCount} '${harvestedBlockName}' from regenerating cell (${targetPos.x},${targetPos.y},${targetPos.z}).${craftedBackupTools > 0 ? ` Crafted ${craftedBackupTools} replacement tools.` : ""}${lastAbortReason ? ` Stopped early: ${lastAbortReason}` : ""}`
         : lastAbortReason || `Could not farm cell (${targetPos.x},${targetPos.y},${targetPos.z}).`,
     data: {
       block: harvestedBlockName,
       pos: { x: targetPos.x, y: targetPos.y, z: targetPos.z },
       mined,
       requested: targetCount,
-      collected: netCollected,
+      ...(mined > 0 && mined < targetCount && { partial: true }),
       crafted_backup_tools: craftedBackupTools,
       ...(lastAbortReason ? { stop_reason: lastAbortReason } : {}),
     },

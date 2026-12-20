@@ -13,6 +13,7 @@
  *   as long as the bot advances monotonically along a complete `"success"` 3D path.
  */
 
+import { DEFAULT_SLICE_BUDGET_MS } from "../../../shared/timing.js";
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import {
@@ -169,7 +170,6 @@ export function computePathDeviation(
   return minDist;
 }
 
-export const DEFAULT_SLICE_BUDGET_MS = 30;
 export const DEFAULT_TOTAL_BUDGET_MS = 450;
 export const LONG_ROUTE_TOTAL_BUDGET_MS = 750;
 const MIN_PARTIAL_NET_GAIN_M = 2.0;

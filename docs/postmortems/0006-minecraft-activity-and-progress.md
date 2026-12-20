@@ -20,20 +20,29 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - The browser camera also missed its first frame on the deployed host. An isolated trial with the same memory limit reproduced an out-of-memory exit during concurrent scene preparation.
 - A separate replay placed an unsupported waypoint four blocks above the avatar. Direct travel rejected it. Delegated travel projected it onto the current floor and immediately reported success. A second replay reached the numerical radius across a solid ceiling. An intervening floor removal could also turn a successful route into an unsupported landing.
 - In a later tunnel test, the controller discarded the last waypoint while the avatar was still in the next cell. It received a path 68 times without stepping into it. On a raised platform a shortcut passed the sampled corridor check but its actual next stride landed over the edge.
+- An escort selected by name alone followed a moving player to camp. Without a shared stop event, the next deposit took another 76 seconds. The first cold camera request also sometimes missed the budget during login.
+- A replay of the earlier mining code removed six stone blocks after the requested copper was replaced. Recovery of 17 raw copper counted three incidental cobblestone as well. A full inventory accepted three items of a stack without a collection packet.
+- A descent cut through four intact treads beside a usable staircase. An unrelated lava pocket masked failures anywhere in the search. One search blocked input processing for 253 ms. A missed dig receipt could lead to another attempt or a step into client-predicted air.
 
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request.
+
+The movement task treated declared roles as the only evidence of travel. Resource work dropped the target when a position was given, and a disappearing item or an increase in total inventory could pass for recovery. An unrelated player's pickups could evict relevant receipts.
+
+The tunnel heuristic valued early height changes above using the existing steps. Search reported the first kind of hazard seen across all detours. Execution also assumed the planned landing and the actor's authority survived the last asynchronous aim.
 
 ## Guardrails
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
 - [Companion tests](../../bodies/minecraft/tests/companion_safety.test.ts) exercise new and existing threats, a falling target, current authority and actual damage receipts. Narrowed permissions are visible. An escort can report a shared stop while still following. A recent hit can inform another decision without granting new attack authority.
 - [Movement tests](../../bodies/minecraft/tests/accompany.test.ts) and [interruption tests](../../bodies/minecraft/tests/action_interruption.test.ts) cover lost contact, changes of plan and late input.
+- [Excavation tests](../../bodies/minecraft/tests/subterranean_mining_engine.test.ts) reverse the stairs, vary ceiling height and loaded data, interrupt searches and aim, and count both writes and movement after a missing receipt.
 - [Terrain tests](../../bodies/minecraft/tests/terrain_authority.test.ts) and [transfer tests](../../bodies/minecraft/tests/transfer_progress.test.ts) check authorization, conflicting edits and partial outcomes.
 - [Transit](../../bodies/minecraft/tests/transit.test.ts), [camera](../../bodies/minecraft/tests/capture_queue.test.ts) and [dialogue](../../bodies/minecraft/tests/dialogue_delivery.test.ts) tests keep stale signals from advancing current work.
 - [Window replay](../../bodies/minecraft/tests/inventory_window_arbiter.test.ts) verifies predictions and corrections in both grids. [Recovery](../../bodies/minecraft/tests/survival_recovery.test.ts) and [project tests](../../bodies/minecraft/tests/project.test.ts) cover unrelated storage, explicit targets and separate deaths.
-- [Browser tests](../../bodies/minecraft/tests/vision_browser.test.ts) exercise a short first deadline and the next capture on the same renderer. Keep mesh concurrency bounded in the headless camera.
+- [Resource selection](../../bodies/minecraft/tests/harvest_targets.test.ts) binds both position and source. [Recovery](../../bodies/minecraft/tests/drop_recovery.test.ts) and [receipt tests](../../bodies/minecraft/tests/physical_effects.test.ts) check partial stacks, missing packets, competing collectors and replacement entities.
+- [Browser tests](../../bodies/minecraft/tests/vision_browser.test.ts) exercise a short first deadline and the next capture on the same renderer. Keep mesh concurrency bounded in the headless camera. [Worker tests](../../bodies/minecraft/tests/viewer_worker.test.ts) load every supported Java registry and render real geometry on both sides of Y zero.
 - [Destination tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) compare direct and delegated goals above open ground, on stacked floors, after an edited landing and after a player replacement. The same suite checks final cell entry, mirrored turns over gaps and the return of a shortcut after support is restored. [Wire tests](../../bodies/minecraft/tests/wire_effects.test.ts) exercise selective verification on the first request for each packet.
 
 See the [decision](../decisions/0043-minecraft-activity-and-effects.md) and [contract](../specs/0019-minecraft-shared-activity-and-evidence.md).

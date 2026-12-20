@@ -4,7 +4,7 @@
  *
  * Responsibility: Compose cohesive sub-records (`worldRecord`, `combat`, `mobility`, `dialogue`,
  * `serverRecipes`, `eventLog`, `inventory`, `history`, `pages`), permitted server commands,
- * chunk-bucketed block replacements, bounded map LRU, recent item-collect facts, and latest HUD
+ * chunk-bucketed block replacements, bounded map LRU, and latest HUD
  * action bar text, with clean lifecycle reset methods.
  * Non-responsibility: Does NOT attach Mineflayer listeners (`observation/ingest/*`), format
  * projection frames (`projection/*`), or hold policy/action state.
@@ -34,7 +34,6 @@ import { DynamicRecipeRegistry } from "./server_recipes.js";
 import { WorldRecord } from "./world_record.js";
 
 const MAX_CACHED_MAPS = 32;
-const MAX_RECENT_COLLECTS = 64;
 const MAX_RECENT_STIMULI = 32;
 const MAX_RECENT_SYSTEM_MESSAGES = 24;
 const SYSTEM_MESSAGE_DEDUP_MS = 1_500;
@@ -80,16 +79,6 @@ export interface AirReading {
   ticks: number;
   observedAtMs: number;
   revision: number;
-}
-
-export interface CollectFact {
-  outgoing?: boolean;
-  collector_id: number;
-  collector_name: string | null;
-  item_entity_id: number;
-  item_name: string | null;
-  count: number;
-  at_ms: number;
 }
 
 export interface LastDeathRecord {
@@ -183,7 +172,6 @@ export class ObservationStore {
   /** Flat view + O(1) chunk-bucketed map of block replacement revisions. */
   private readonly replacements = new Map<string, { revision: number; structure: number }>();
   private readonly replacementsByChunk = new Map<string, Set<string>>();
-  readonly recentCollects: CollectFact[] = [];
   readonly recentStimuli: SalientStimulus[] = [];
   private nextStimulusId = 1;
 
@@ -312,13 +300,6 @@ export class ObservationStore {
       const oldest = this.maps.keys().next().value;
       if (oldest === undefined) break;
       this.maps.delete(oldest);
-    }
-  }
-
-  recordCollect(fact: CollectFact) {
-    this.recentCollects.push(fact);
-    if (this.recentCollects.length > MAX_RECENT_COLLECTS) {
-      this.recentCollects.shift();
     }
   }
 
@@ -592,7 +573,6 @@ export class ObservationStore {
     this.dialogue.resetWorld();
     this.server.clear();
     this.maps.clear();
-    this.recentCollects.length = 0;
     this.recentStimuli.length = 0;
     this.completions.clear();
     this.commandTree = undefined;

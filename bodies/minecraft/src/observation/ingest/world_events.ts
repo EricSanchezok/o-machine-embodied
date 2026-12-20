@@ -4,12 +4,13 @@
  * death landmarks into `ObservationStore`.
  *
  * Responsibility: Observe Mineflayer entity/time/health/death events, update `ObservationStore`
- * (`eventLog`, `worldRecord`, and `recentCollects`), and notify callbacks for high-level reporting.
+ * (`eventLog` and `worldRecord`), and notify callbacks for high-level reporting.
  * Non-responsibility: Does NOT execute reflexes, stop actions directly, or emit `om-body` alerts.
  */
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
+import { observePickups } from "./pickups.js";
 import { isOutgoing } from "../record/outgoing.js";
 import type { Bot } from "mineflayer";
 
@@ -121,15 +122,16 @@ export function attachWorldEventIngest(
     }
   };
 
-  /** Record pickups for ALL players (enabling deterministic `give` receipt verification) + teammate cue. */
+  /** Keep observed pickups in the world log and surface relevant changes to the current player. */
   const onPlayerCollect = (
     collector: { id?: number; username?: string },
-    collected: { id?: number; getDroppedItem?: () => { name?: string; count?: number } | null },
+    collected: Bot["entity"],
+    quantity: number | undefined,
   ) => {
     if (!bot.entity) return;
     const droppedItem = collected?.getDroppedItem?.();
     const itemName = droppedItem?.name ?? null;
-    const count = typeof droppedItem?.count === "number" ? droppedItem.count : 1;
+
     const collectorId = typeof collector?.id === "number" ? collector.id : -1;
     let collectorName: string | null = collector?.username ?? null;
     if (!collectorName && collectorId === bot.entity.id) {
@@ -149,10 +151,9 @@ export function attachWorldEventIngest(
       ...(isOutgoing(collected) ? { outgoing: true } : {}),
       item_entity_id: typeof collected?.id === "number" ? collected.id : -1,
       item_name: itemName,
-      count,
+      count: quantity ?? null,
       at_ms: unixNowMs(),
     };
-    store.recordCollect(collectFact);
     store.record("player_collect", collectFact, "client", true);
 
     if (collectorId !== bot.entity.id || !itemName) return;
@@ -399,7 +400,7 @@ export function attachWorldEventIngest(
   bot.on("entityMoved", onPlayerPosition);
   bot.on("entityDead", onEntityDead);
   bot.on("entityHurt", onEntityHurt as (...args: unknown[]) => void);
-  bot.on("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
+  const stopPickups = observePickups(bot, onPlayerCollect);
   bot.on("time", onTime);
   bot.on("health", onHealth);
   bot.on("death", onDeath);
@@ -420,7 +421,7 @@ export function attachWorldEventIngest(
     bot.off("entityMoved", onPlayerPosition);
     bot.off("entityDead", onEntityDead);
     bot.off("entityHurt", onEntityHurt as (...args: unknown[]) => void);
-    bot.off("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
+    stopPickups();
     bot.off("time", onTime);
     bot.off("health", onHealth);
     bot.off("death", onDeath);

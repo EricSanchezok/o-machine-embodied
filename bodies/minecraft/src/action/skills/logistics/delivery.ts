@@ -1,3 +1,4 @@
+import { observePickups } from "../../../observation/ingest/pickups.js";
 import { recordOutgoing } from "../../../observation/record/outgoing.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Bot } from "mineflayer";
@@ -100,22 +101,9 @@ export function observeDelivery(
       drops.set(e.id, { entity: e, count: item.count });
     }
   };
-  let pickup:
-    { collectedEntityId: number; collectorEntityId: number; pickupItemCount: number } | undefined;
-  const observePickup = (data: typeof pickup) => {
-    pickup = data;
-  };
-  const onCollect = (collector: Entity, collected: Entity) => {
-    const drop = drops.get(collected?.id);
-    const event = pickup;
-    pickup = undefined;
+  const stopPickups = observePickups(bot, (collector, collected, quantity) => {
+    const drop = drops.get(collected.id);
     if (!drop || drop.entity !== collected) return;
-    const quantity =
-      event?.collectedEntityId === collected.id && event.collectorEntityId === collector.id
-        ? event.pickupItemCount
-        : drop.count === 1
-          ? 1
-          : 0;
     drops.delete(collected.id);
     known.add(collected.id);
     if (
@@ -124,11 +112,9 @@ export function observeDelivery(
       (!recipient.username || collector.username === recipient.username) &&
       (!recipient.uuid || collector.uuid === recipient.uuid)
     )
-      received += Math.min(drop.count, Math.max(0, quantity));
-  };
-  bot._client?.prependListener?.("collect", observePickup);
+      received += Math.min(drop.count, quantity ?? 0);
+  });
   bot.on?.("itemDrop", onDrop);
-  bot.on?.("playerCollect", onCollect);
   return {
     arm() {
       armed = true;
@@ -140,11 +126,10 @@ export function observeDelivery(
       return received;
     },
     dispose() {
-      bot._client?.off?.("collect", observePickup);
+      stopPickups();
       // A click may return before the server has spawned the outgoing item.
       if (armed && observed < amount) setTimeout(() => bot.off?.("itemDrop", onDrop), 800).unref();
       else bot.off?.("itemDrop", onDrop);
-      bot.off?.("playerCollect", onCollect);
     },
   };
 }

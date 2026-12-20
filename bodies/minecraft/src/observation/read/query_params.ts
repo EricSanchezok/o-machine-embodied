@@ -34,7 +34,7 @@ export const queryParams = z.strictObject({
       "changes",
     ])
     .describe(
-      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), volume (compact lossless 3D voxel + blockstate + light + biome + sign/container snapshot, auto-spilling to a JSON attachment above 128 KiB), resources (loaded-chunk ore veins, wild trees, stationary level=0 fluid sources, and huntable prey with dimension/Y hints), villagers (nearby villagers & wandering traders with decoded professions, career levels, and cached trade offers searchable by item or enchantment name such as 'mending'), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
+      "What to inspect: terrain (elevation heightmap + flat build pads), slice (compact 2D ASCII horizontal/vertical cross-sections), volume (compact lossless 3D voxel + blockstate + light + biome + sign/container snapshot, auto-spilling to a JSON attachment above 128 KiB), resources (loaded-chunk ore veins, connected trunks, stationary level=0 fluid sources, and huntable prey with dimension/Y hints), villagers (nearby villagers & wandering traders with decoded professions, career levels, and cached trade offers searchable by item or enchantment name such as 'mending'), blocks, containers, entities, players, inventory, recipes, self, world, window, hud, commands, server, or changes.",
     ),
   query: z
     .string()

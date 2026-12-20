@@ -3,7 +3,7 @@
  *
  * Scans loaded chunks & tracked entities for all generalized resource sources:
  * 1. Connected 3D ore veins (with 6-face lava/water/exposure safety annotations),
- * 2. Wild 1x1 & 2x2 trees (strictly skipping player-built structures),
+ * 2. Connected trunks (material and shape only),
  * 3. Stationary fluid sources (`level === 0` water / lava / powder_snow) with safe solid ledges,
  * 4. Huntable / extractable mobs (filtering named pets, tamed/leashed/baby animals, villagers,
  *    iron golems, and passive animals enclosed in small player fence pens).
@@ -94,7 +94,7 @@ export interface OreVeinCluster {
   has_water_hazard: boolean;
 }
 
-export interface WildTreeCluster {
+export interface TrunkCluster {
   block: string;
   base: { x: number; y: number; z: number };
   top_y: number;
@@ -104,6 +104,13 @@ export interface WildTreeCluster {
   distance_m: number;
   bearing: string | null;
   dy: number;
+}
+
+/** A location narrows a request. Losing it must not select another resource. */
+export function selectCluster<T extends { positions: Vec3[] }>(clusters: readonly T[], cell?: Vec3) {
+  return cell
+    ? clusters.find((cluster) => cluster.positions.some((pos) => pos.equals(cell)))
+    : clusters[0];
 }
 
 export interface FluidSourceCandidate {
@@ -129,7 +136,7 @@ export interface ResourceRadarSummary {
   query: string;
   routes: ResourceSourceRoute[];
   veins: OreVeinCluster[];
-  trees: WildTreeCluster[];
+  trees: TrunkCluster[];
   fluids: FluidSourceCandidate[];
   prey: HuntablePreyCandidate[];
   hints: string[];
@@ -379,14 +386,13 @@ export function scanOreVeinsCached(
 }
 
 /**
- * Scans loaded chunks for standalone wild trees (both 1x1 and 2x2 trunks like giant spruce,
- * dark oak, and jungle), rejecting any log adjacent to player-built blocks.
+ * Group connected logs by species. This observation alone cannot establish origin or ownership.
  */
-export function scanWildTrees(
+export function scanTrunks(
   bot: Bot,
   logNames?: readonly string[],
   options: { maxDistance?: number; maxTrees?: number; excludeCoords?: ReadonlySet<string> } = {},
-): WildTreeCluster[] {
+): TrunkCluster[] {
   if (!bot.entity) return [];
   const registry = getMinecraftRegistry(bot);
   const targetNames =
@@ -405,7 +411,7 @@ export function scanWildTrees(
   if (raw.length === 0) return [];
 
   const visited = new Set<string>();
-  const trees: WildTreeCluster[] = [];
+  const trees: TrunkCluster[] = [];
 
   // Sort candidate logs bottom-up so each cluster anchors at the trunk base.
   const sorted = raw.map((p) => p.floored()).sort((a, b) => a.y - b.y || a.distanceTo(origin) - b.distanceTo(origin));
@@ -660,9 +666,17 @@ export function scanResourcesForQuery(
     }
   }
 
-  const veins = oreBlocks.length > 0 ? scanOreVeins(bot, [...new Set(oreBlocks)], { maxDistance, excludeCoords: options.excludeCoords }) : [];
-  const trees = treeBlocks.length > 0 ? scanWildTrees(bot, [...new Set(treeBlocks)], { maxDistance, excludeCoords: options.excludeCoords }) : [];
-  const fluids = [...new Set(fluidNames)].flatMap((f) => scanFluidSources(bot, f, { maxDistance, maxResults: 5 }));
+  const veins =
+    oreBlocks.length > 0
+      ? scanOreVeins(bot, [...new Set(oreBlocks)], { maxDistance, excludeCoords: options.excludeCoords })
+      : [];
+  const trees =
+    treeBlocks.length > 0
+      ? scanTrunks(bot, [...new Set(treeBlocks)], { maxDistance, excludeCoords: options.excludeCoords })
+      : [];
+  const fluids = [...new Set(fluidNames)].flatMap((f) =>
+    scanFluidSources(bot, f, { maxDistance, maxResults: 5 }),
+  );
   const prey =
     mobNames.length > 0
       ? scanHuntablePrey(bot, [...new Set(mobNames)], {

@@ -11,7 +11,12 @@ import { coordinate, makeTopic, type MenuBuilderContext } from "./context.js";
 export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
   const { view, params, destination, allowed, hasDanger, topics, available, add, act, move } = ctx;
 
-  add("rest", "hold_position", "Stay here and observe. Leave others room.", { kind: "hold" });
+  const approach = ctx.approach;
+  const hold =
+    params.activity === "guard" && approach && !approach.reached
+      ? `Pause here, ${approach.distance.toFixed(1)} blocks away from the post. Return still pending`
+      : "Stay here and observe. Leave others room.";
+  add("rest", "hold_position", hold, { kind: "hold" });
   if (view.hazards.includes("in_lava")) {
     add(
       "survival",

@@ -470,7 +470,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       offeredTreeTargets.add(name);
       act(
         `chop_tree:${name}:${coordinate(pos)}`,
-        `Fell full wild ${name} tree @${coordinate(pos)}`,
+        `Fell connected ${name} logs @${coordinate(pos)}. Check for structures`,
         { action: "mine", mode: "tree", target: name, pos },
         { ref, pos, block: name },
       );

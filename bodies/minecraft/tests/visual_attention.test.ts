@@ -19,6 +19,7 @@ import {
 import { visualQuery } from "../src/observation/read/vision_query.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { VisualMemory, type EyeView } from "../src/observation/record/visual_memory.js";
+import { bedSampler } from "../src/observation/view/scene_beds.js";
 import { mapTexture, surfaceSampler } from "../src/observation/view/scene_surfaces.js";
 import type { ViewerHandle } from "../src/observation/view/viewer.js";
 import type { MinecraftToolHost } from "../src/policy/brain/tool_helpers.js";
@@ -290,4 +291,28 @@ it("retains transparent unknown map cells and projects only visible text from si
   expect(surfaces).toHaveLength(1);
   expect(surfaces[0]?.lines).toContain("HI");
   expect(JSON.stringify(surfaces)).not.toContain("do not share");
+});
+
+it("samples both halves of a sleeping place once and refreshes changed furniture on demand", () => {
+  const bot = createFakeBot({ pos: position });
+  const foot = new Vec3(0, 64, 0);
+  const head = new Vec3(-1, 64, 0);
+  let visible = true;
+  bot.isSleeping = true;
+  bot.findBlocks = vi.fn(() => (visible ? [foot, head] : []));
+  bot.blockAt = (pos) =>
+    ({
+      name: "red_bed",
+      position: pos,
+      getProperties: () => ({ facing: "west", part: pos.x === 0 ? "foot" : "head" }),
+    }) as never;
+  const sample = bedSampler(bot);
+  const room = sample();
+  expect(room.beds).toHaveLength(1);
+  expect(room.beds[0]).toMatchObject({ key: "-1,64,0", pos: room.bedPos, yaw: room.bedYaw });
+  expect(room.bedYaw).toBeCloseTo(Math.PI / 2);
+  expect(bot.findBlocks).toHaveBeenCalledTimes(1);
+  bot.isSleeping = false;
+  visible = false;
+  expect(sample(true)).toEqual({ beds: [], bedPos: null, bedYaw: 0 });
 });

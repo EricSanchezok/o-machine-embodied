@@ -27,18 +27,10 @@ import {
   craftBatchPlan,
   craftRecipeBatches,
 } from "./skills/logistics/crafting.js";
-import { farmRegeneratingCell } from "./skills/logistics/farm_cell.js";
 import { operateFurnace } from "./skills/logistics/furnace.js";
-import {
-  chopWildTree,
-  mineOreVein,
-  mineSpecialOrSmartBlock,
-} from "./skills/logistics/harvest.js";
-import {
-  excavateAndCollectDrops,
-  excavateToPosition,
-  excavateToSurface,
-} from "./skills/logistics/subterranean_miner.js";
+import { harvestResource } from "./skills/logistics/harvest.js";
+import { excavateAndCollectDrops } from "./skills/logistics/drop_recovery.js";
+import { excavateToPosition, excavateToSurface } from "./skills/logistics/subterranean_miner.js";
 import { huntForResource } from "./skills/logistics/hunting.js";
 import { interactWithWorldTarget } from "./skills/logistics/interaction.js";
 import {
@@ -48,15 +40,8 @@ import {
   parseNumericInventorySlot,
   useEquippedItem,
 } from "./skills/logistics/inventory_ops.js";
-import {
-  auditWarehouseContainers,
-  restockGoalsFromWarehouse,
-} from "./skills/logistics/warehouse.js";
-import {
-  findNearbyPlacement,
-  mineTargetBlock,
-  placeBlockAtPositionDetailed,
-} from "./skills/primitives/blocks.js";
+import { auditWarehouseContainers, restockGoalsFromWarehouse } from "./skills/logistics/warehouse.js";
+import { findNearbyPlacement, placeBlockAtPositionDetailed } from "./skills/primitives/blocks.js";
 import {
   createSignOpenWaiter,
   pourFluidAtPosition,
@@ -166,6 +151,7 @@ export async function dispatchWorldAndInventoryAction(
         });
         if (
           !outcome.ok &&
+          outcome.disposition !== "benign" &&
           outcome.data?.aborted_reason !== "cancelled" &&
           outcome.data?.aborted_reason !== "combat_or_damage"
         ) {
@@ -194,64 +180,7 @@ export async function dispatchWorldAndInventoryAction(
           markProgress,
         });
       }
-      if (params.mode === "vein") {
-        return mineOreVein(bot, {
-          target: params.target,
-          pos: params.pos,
-          maxBlocks: params.count,
-          inventoryTargets: context.inventoryTargets,
-          store,
-          unreachable,
-          isCancelled,
-          onSubmitted: context.onSubmitted,
-          markProgress,
-        });
-      }
-      if (params.mode === "tree") {
-        return chopWildTree(bot, {
-          target: params.target,
-          pos: params.pos,
-          store,
-          unreachable,
-          isCancelled,
-          onSubmitted: context.onSubmitted,
-          markProgress,
-        });
-      }
-      if (params.mode === "farm_cell") {
-        return farmRegeneratingCell(bot, {
-          pos: params.pos,
-          count: params.count,
-          target: params.target,
-          store,
-          isCancelled,
-          onSubmitted: context.onSubmitted,
-          markProgress,
-        });
-      }
-      if (params.mode === "clear") {
-        return mineTargetBlock(bot, {
-          target: params.target,
-          pos: params.pos,
-          replant: params.replant,
-          mode: params.mode,
-          serverRegistries: store?.getServerItemRegistries(),
-          onSubmitted: context.onSubmitted,
-          markProgress,
-          unreachable,
-          isCancelled,
-        });
-      }
-      return mineSpecialOrSmartBlock(bot, {
-        target: params.target,
-        pos: params.pos,
-        replant: params.replant,
-        store,
-        unreachable,
-        isCancelled,
-        onSubmitted: context.onSubmitted,
-        markProgress,
-      });
+      return harvestResource(bot, params, context);
     }
 
     case "hunt":

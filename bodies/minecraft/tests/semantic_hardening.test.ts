@@ -1,3 +1,4 @@
+import { pickupEvents } from "./fixtures/pickups.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
@@ -179,54 +180,59 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
     expect(String(outcome.data?.blocked_reason)).toContain("cobblestone");
   });
 
-  it("approaches a walkable rim cell in collectNearbyDrops when a drop sits in a 1-block pit", async () => {
-    const bot = makeBasicBot(new Vec3(0.5, 64, 0.5));
-    const dropPos = new Vec3(3.5, 63, 0.5);
-    const dropEnt = {
-      id: 99,
-      name: "item",
-      type: "other",
-      isValid: true,
-      position: dropPos.clone(),
-      velocity: new Vec3(0, 0, 0),
-    };
-    (bot.entities as Record<number, unknown>)[99] = dropEnt;
-    (bot as unknown as { blockAt: (p: Vec3) => unknown }).blockAt = (p: Vec3) => {
-      const f = p.floored();
-      // 1-block pit at (3, 63, 0) with ceiling at (3, 64, 0) so bot cannot enter (3, 63, 0),
-      // while (2, 64, 0) is a walkable rim cell 1.0m horizontally from the drop.
-      if (f.x === 3 && f.y === 63 && f.z === 0) return { name: "air", boundingBox: "empty" };
-      if (f.x === 3 && f.y === 64 && f.z === 0) return { name: "oak_leaves", boundingBox: "block" };
-      if (f.y < 64) return { name: "dirt", boundingBox: "block" };
-      return { name: "air", boundingBox: "empty" };
-    };
+  it.each([true, false])(
+    "approaches a pit rim and only confirms observed pickups (self=%s)",
+    async (self) => {
+      const bot = makeBasicBot(new Vec3(0.5, 64, 0.5));
+      const take = pickupEvents(bot);
+      const dropPos = new Vec3(3.5, 63, 0.5);
+      const dropEnt = {
+        id: 99,
+        name: "item",
+        type: "other",
+        isValid: true,
+        position: dropPos.clone(),
+        velocity: new Vec3(0, 0, 0),
+      };
+      (bot.entities as Record<number, unknown>)[99] = dropEnt;
+      (bot as unknown as { blockAt: (p: Vec3) => unknown }).blockAt = (p: Vec3) => {
+        const f = p.floored();
+        // 1-block pit at (3, 63, 0) with ceiling at (3, 64, 0) so bot cannot enter (3, 63, 0),
+        // while (2, 64, 0) is a walkable rim cell 1.0m horizontally from the drop.
+        if (f.x === 3 && f.y === 63 && f.z === 0) return { name: "air", boundingBox: "empty" };
+        if (f.x === 3 && f.y === 64 && f.z === 0) return { name: "oak_leaves", boundingBox: "block" };
+        if (f.y < 64) return { name: "dirt", boundingBox: "block" };
+        return { name: "air", boundingBox: "empty" };
+      };
 
-    const gotoGoals: Array<{ x?: number; y?: number; z?: number; rangeSq?: number }> = [];
-    (bot as unknown as { pathfinder: unknown }).pathfinder = {
-      setMovements: vi.fn(),
-      setGoal: vi.fn(),
-      goto: vi.fn(async (goal: { x?: number; y?: number; z?: number; rangeSq?: number }) => {
-        gotoGoals.push(goal);
-        if (goal.rangeSq !== undefined) {
-          // Simulate GoalNear(drop, 0.35) failing because ceiling blocks entering the pit cell.
-          throw new Error("noPath");
-        }
-        // Rim cell GoalBlock(2, 64, 0) succeeds and brings drop into pickup box!
-        bot.entity.position = new Vec3((goal.x ?? 2) + 0.5, goal.y ?? 64, (goal.z ?? 0) + 0.5);
-        dropEnt.isValid = false;
-        delete (bot.entities as Record<number, unknown>)[99];
-      }),
-    };
+      const gotoGoals: Array<{ x?: number; y?: number; z?: number; rangeSq?: number }> = [];
+      (bot as unknown as { pathfinder: unknown }).pathfinder = {
+        setMovements: vi.fn(),
+        setGoal: vi.fn(),
+        goto: vi.fn(async (goal: { x?: number; y?: number; z?: number; rangeSq?: number }) => {
+          gotoGoals.push(goal);
+          if (goal.rangeSq !== undefined) {
+            // Simulate GoalNear(drop, 0.35) failing because ceiling blocks entering the pit cell.
+            throw new Error("noPath");
+          }
+          // Rim cell GoalBlock(2, 64, 0) succeeds and brings drop into pickup box!
+          bot.entity.position = new Vec3((goal.x ?? 2) + 0.5, goal.y ?? 64, (goal.z ?? 0) + 0.5);
+          take(dropEnt, 1, self ? bot.entity.id : 89);
+          dropEnt.isValid = false;
+          delete (bot.entities as Record<number, unknown>)[99];
+        }),
+      };
 
-    const collected = await collectNearbyDrops(bot, new Vec3(3.5, 64, 0.5), {
-      maxRadius: 6,
-      timeoutMs: 3_000,
-    });
-    expect(collected).toBe(1);
-    expect(gotoGoals.some((g) => g.rangeSq === undefined && g.x === 2 && g.y === 64 && g.z === 0)).toBe(
-      true,
-    );
-  });
+      const collected = await collectNearbyDrops(bot, new Vec3(3.5, 64, 0.5), {
+        maxRadius: 6,
+        timeoutMs: 3_000,
+      });
+      expect(collected).toBe(self ? 1 : 0);
+      expect(
+        gotoGoals.some((g) => g.rangeSq === undefined && g.x === 2 && g.y === 64 && g.z === 0),
+      ).toBe(true);
+    },
+  );
 
   it("aims clear of a wooden door on cursor before consuming food", async () => {
     const bot = makeBasicBot(new Vec3(-612.5, 153, -1645.5));

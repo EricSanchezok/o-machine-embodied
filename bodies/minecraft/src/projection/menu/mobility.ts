@@ -3,7 +3,7 @@
  * destination travel/driving, boat reclaim, cross-dimension portals, and landmark visits.
  */
 
-import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta, measureDestination } from "../../shared/coords.js";
+import { COMPASS_DIRECTIONS, getCompassDirectionFromDelta } from "../../shared/coords.js";
 import { coordinate, point, type MenuBuilderContext } from "./context.js";
 
 function isAlreadyAtPoint(
@@ -25,6 +25,7 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
     view,
     site,
     destination,
+    approach,
     allowed,
     isActiveBuild,
     isActiveGather,
@@ -88,7 +89,6 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       gazeChoices[id] = `Look at assigned target @${coordinate(targetPos)}`;
     }
   }
-  const approach = measureDestination(ctx.params, view);
   const hasUnreachedDestination = Boolean(
     destination &&
       !approach?.gap &&
@@ -112,7 +112,7 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       move(
         "travel",
         "visit:" + coordinate(destCell),
-        "Go to " +
+        (ctx.params.activity === "guard" ? "Return to guard post " : "Go to ") +
           coordinate(destCell) +
           snappedNote +
           (approach

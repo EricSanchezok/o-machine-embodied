@@ -8,6 +8,7 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or mutate `WorldRecord`.
  */
 
+import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import type { Bot } from "mineflayer";
 import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
@@ -669,6 +670,7 @@ export async function nudgeTowardPointSafely(
 }
 
 export interface CollectNearbyDropsOptions {
+  targets?: ReadonlySet<Bot["entity"]>;
   store?: ObservationStore;
   maxRadius?: number;
   timeoutMs?: number;
@@ -692,6 +694,15 @@ export async function collectNearbyDrops(
   options: CollectNearbyDropsOptions = {},
 ): Promise<number> {
   if (!bot.entity || options.isCancelled?.()) return 0;
+  const { byDrop } = await countPickupsDuring(
+    bot,
+    () => sweepNearbyDrops(bot, center, options),
+    options,
+  );
+  return byDrop.size;
+}
+
+async function sweepNearbyDrops(bot: Bot, center: Vec3, options: CollectNearbyDropsOptions) {
   const maxRadius = options.maxRadius ?? 8;
   const timeoutMs = options.timeoutMs ?? 12_000;
   const settleFallingMs = options.settleFallingMs ?? 0;
@@ -710,6 +721,8 @@ export async function collectNearbyDrops(
     const botPos = bot.entity.position;
     return findNearbyDrops(bot, options.store, maxRadius + 2)
       .filter((d) => {
+        const entity = bot.entities[d.id];
+        if (!entity || (options.targets && !options.targets.has(entity))) return false;
         if ((attemptedCounts.get(d.id) ?? 0) >= 2) return false;
         const fromCenter = Math.hypot(d.pos.x - center.x, d.pos.z - center.z);
         const fromBot = Math.hypot(d.pos.x - botPos.x, d.pos.z - botPos.z);
@@ -747,13 +760,13 @@ export async function collectNearbyDrops(
   }
 
   const attemptedCounts = new Map<number, number>();
-  let collected = 0;
 
   while (!isCancelled() && bot.entity && Date.now() < deadline) {
     const candidates = readCandidates(attemptedCounts);
     if (candidates.length === 0) break;
 
     const drop = candidates[0]!;
+    const selected = bot.entities[drop.id];
     attemptedCounts.set(drop.id, (attemptedCounts.get(drop.id) ?? 0) + 1);
 
     const horiz = Math.hypot(drop.pos.x - bot.entity.position.x, drop.pos.z - bot.entity.position.z);
@@ -762,10 +775,6 @@ export async function collectNearbyDrops(
     // True Minecraft horizontal/vertical pickup box: only wait in place when genuinely inside it.
     if (horiz <= 0.55 && dy <= 0.85) {
       await delay(130);
-      if (!bot.entities?.[drop.id]?.isValid) {
-        collected++;
-        options.markProgress?.();
-      }
       continue;
     }
 
@@ -827,11 +836,7 @@ export async function collectNearbyDrops(
 
     if (isCancelled() || !bot.entity) break;
     const live = bot.entities?.[drop.id];
-    if (!live || !live.isValid) {
-      collected++;
-      options.markProgress?.();
-      continue;
-    }
+    if (!live?.isValid || live !== selected) continue;
 
     const horiz2 = Math.hypot(
       live.position.x - bot.entity.position.x,
@@ -849,22 +854,18 @@ export async function collectNearbyDrops(
     } else if (!reached && inWater && horiz2 <= maxRadius) {
       // Underwater / floating drop fallback: swim directly onto item entity.
       await aimImmediate(bot, live.position);
+      if (isCancelled() || !live.isValid || live !== bot.entities[drop.id]) continue;
       bot.setControlState("forward", true);
       if (live.position.y > bot.entity.position.y + 0.4) bot.setControlState("jump", true);
       try {
         await delay(500);
       } finally {
-        bot.setControlState("forward", false);
-        bot.setControlState("jump", false);
+        if (!isCancelled()) {
+          bot.setControlState("forward", false);
+          bot.setControlState("jump", false);
+        }
       }
     }
-
     await delay(120);
-    if (!bot.entities?.[drop.id]?.isValid) {
-      collected++;
-      options.markProgress?.();
-    }
   }
-
-  return collected;
 }

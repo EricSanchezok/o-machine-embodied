@@ -5,7 +5,7 @@ Gathering in Minecraft spans **underground veins, forests, fluid sources (water/
 ## Scouting & Supply-Chain Planning
 
 1. **Find real sources first**:
-   - `query(kind="resources", query="<item|block|fluid|mob>", radius=48)` scans loaded chunks for ore veins, wild trees, stationary level-0 water/lava sources, and huntable mobs (with exact 8-way compass `bearing`, `dy`, and dimension/Y-level hints).
+   - `query(kind="resources", query="<item|block|fluid|mob>", radius=48)` scans loaded chunks for ore veins, connected trunks, stationary level-0 water/lava sources, and huntable mobs (with exact 8-way compass `bearing`, `dy`, and dimension/Y-level hints).
    - Trust `bearing` and `dy` directly rather than mentally converting coordinate signs.
 2. **Compute exact shortages before mining or crafting**:
    - Run `om-call -o json minecraft materials --goals '{"oak_planks":128,"glass_pane":32}'` (or omit `--goals` to evaluate the active blueprint).
@@ -22,9 +22,11 @@ When using `window`, a click acknowledges the input. `query(kind="inventory")` a
   - Review remaining allowance and unresolved effects before extending work. Confirm ore removed, items recovered, items stored and supplies received as separate facts.
 - **Targeted `act` gathering sub-modes**:
   - `act(action="mine", mode="vein"|"tree"|"harvest"|"farm_cell"|"recover_drops"|"tunnel_to"|"tunnel_surface"|"clear", target?, pos?, count?)`
-    - `vein`: mines a contiguous ore vein cleanly and sweeps drops.
-    - `tree`: fells a full tree trunk/canopy and sweeps saplings/logs.
-    - `recover_drops`: retrieves drops and may cut through natural terrain for access. Check the cost first.
+    - With a position and a target, both must match. Inspect the top of a falling column before working below it.
+    - `vein` works one connected deposit. `mined` counts direct removals. `no_longer_present` can include chain reactions and other edits.
+    - `tree` cuts connected logs of one species. Check for buildings before selecting a trunk. Shape alone cannot establish who placed it.
+    - `received` measures personal pickups during work. Even a compatible drop might be older. Read `inventory_delta` for net change. An increase without a receipt has an unknown source. Check remaining need before continuing.
+    - `recover_drops` tries walking to visible stacks at the requested cell before cutting natural terrain. Check access costs first. Only receipts for those stacks count toward recovery. Inspect `unconfirmed_drops` before trying again.
     - `tunnel_to`: plans a walkable stepped route to an underground target `pos`, checks support loss and can stop for [impact review](../SKILL.md#checking-an-action).
     - `tunnel_surface`: requests a stepped cut up through natural terrain. Confirm that excavation is appropriate first.
     - `farm_cell`: harvests a cobblestone/stone/basalt generator cell cleanly without breaking containment.

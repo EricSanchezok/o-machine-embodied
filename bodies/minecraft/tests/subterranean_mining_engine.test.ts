@@ -5,6 +5,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it } from "vitest";
 
+import { excavateToTarget } from "../src/action/skills/logistics/subterranean_miner.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { mineTargetBlock } from "../src/action/skills/primitives/blocks.js";
@@ -110,7 +111,7 @@ function createVoxelMiningBot(options: {
 }
 
 describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
-  it("plans a walkable 1:1 3-block-headroom downward staircase through solid rock to deep ore in < 50ms", () => {
+  it("plans a walkable 1:1 3-block-headroom downward staircase through solid rock to deep ore in < 50ms", async () => {
     const overrides = new Map<string, string>();
     // Put a buried iron_ore vein 6 blocks down and 8 blocks east.
     overrides.set("8,94,0", "iron_ore");
@@ -123,7 +124,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
       inventory: [{ name: "stone_pickaxe", count: 1 }, { name: "cobblestone", count: 32 }],
     });
 
-    const plan = planSubterraneanPath(bot, bot.entity.position, {
+    const plan = await planSubterraneanPath(bot, bot.entity.position, {
       kind: "reach_block",
       targetPos: new Vec3(8, 94, 0),
     });
@@ -147,7 +148,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
     }
   });
 
-  it("plans an ascending 1:1 staircase out of a sealed deep chamber back to open sky", () => {
+  it("plans an ascending 1:1 staircase out of a sealed deep chamber back to open sky", async () => {
     const overrides = new Map<string, string>();
     // Carve a 3x3 sealed chamber at y=92..93 beneath solid stone up to y=100.
     for (let x = -1; x <= 1; x++) {
@@ -164,13 +165,13 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
       inventory: [{ name: "iron_pickaxe", count: 1 }, { name: "cobblestone", count: 32 }],
     });
 
-    const plan = planSubterraneanPath(bot, bot.entity.position, { kind: "reach_surface" });
+    const plan = await planSubterraneanPath(bot, bot.entity.position, { kind: "reach_surface" });
     expect(plan.reachable).toBe(true);
     expect(plan.steps.some((s) => s.moveKind === "stair_up")).toBe(true);
     expect(plan.goalStandPos!.y).toBeGreaterThanOrEqual(99);
   });
 
-  it("strictly enforces 6-face lava exclusion and detours cleanly around a side lava pocket", () => {
+  it("strictly enforces 6-face lava exclusion and detours cleanly around a side lava pocket", async () => {
     const overrides = new Map<string, string>();
     // Carve starting niche at (0,90,0) and target iron ore at (7,90,0).
     overrides.set("0,90,0", "air");
@@ -189,7 +190,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
       inventory: [{ name: "iron_pickaxe", count: 1 }, { name: "cobblestone", count: 16 }],
     });
 
-    const plan = planSubterraneanPath(bot, bot.entity.position, {
+    const plan = await planSubterraneanPath(bot, bot.entity.position, {
       kind: "reach_block",
       targetPos: new Vec3(7, 90, 0),
     });
@@ -207,7 +208,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
     }
   });
 
-  it("uses solid non-flammable bridging over a lava ravine when no dry detour exists", () => {
+  it("uses solid non-flammable bridging over a lava ravine when no dry detour exists", async () => {
     const overrides = new Map<string, string>();
     // 1-wide bedrock-enclosed canyon from x=0..6 at y=90..91, with lava floor at x=2..3, y=89!
     for (let x = 0; x <= 6; x++) {
@@ -225,7 +226,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
       inventory: [{ name: "iron_pickaxe", count: 1 }, { name: "cobblestone", count: 16 }],
     });
 
-    const plan = planSubterraneanPath(
+    const plan = await planSubterraneanPath(
       bot,
       bot.entity.position,
       { kind: "reach_block", targetPos: new Vec3(6, 90, 0) },
@@ -246,7 +247,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
     expect(isMineTunnelDiggableBlock("bedrock")).toBe(false);
   });
 
-  it("annotates overhead gravel, protects player structures & teammate footing, and reuses existing open tunnels", () => {
+  it("annotates overhead gravel, protects player structures & teammate footing, and reuses existing open tunnels", async () => {
     const overrides = new Map<string, string>();
     // Case A: Overhead gravel along a forced bedrock-enclosed 1-wide stone corridor
     overrides.set("0,90,0", "air");
@@ -264,7 +265,7 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
       surfaceY: 100,
       overrides,
     });
-    const gravelPlan = planSubterraneanPath(botGravel, botGravel.entity.position, {
+    const gravelPlan = await planSubterraneanPath(botGravel, botGravel.entity.position, {
       kind: "reach_block",
       targetPos: new Vec3(4, 90, 0),
     });
@@ -292,7 +293,9 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
         Eric: { username: "Eric", entity: { position: new Vec3(0.5, 100, 1.5) } },
       },
     });
-    const escapePlan = planSubterraneanPath(botCabin, botCabin.entity.position, { kind: "reach_surface" });
+    const escapePlan = await planSubterraneanPath(botCabin, botCabin.entity.position, {
+      kind: "reach_surface",
+    });
     expect(escapePlan.reachable).toBe(true);
     // Must NEVER dig any oak_planks, chest, oak_door, or the block directly beneath Eric's feet (0,99,1)!
     for (const step of escapePlan.steps) {
@@ -318,7 +321,9 @@ describe("3D Subterranean A* Planner (subterranean_planner.ts)", () => {
       surfaceY: 100,
       overrides: openOverrides,
     });
-    const openPlan = planSubterraneanPath(botOpen, botOpen.entity.position, { kind: "reach_surface" });
+    const openPlan = await planSubterraneanPath(botOpen, botOpen.entity.position, {
+      kind: "reach_surface",
+    });
     expect(openPlan.reachable).toBe(true);
     expect(openPlan.totalDigBlocks).toBe(0);
   });
@@ -644,7 +649,7 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
     expect(ids.length).toBeLessThanOrEqual(14);
   });
 
-  it("requires exact cell entry for reach_cell(maxDist=0.45) so excavate_drops digs through a 1-block wall instead of no-oping", () => {
+  it("requires exact cell entry for reach_cell(maxDist=0.45) so excavate_drops digs through a 1-block wall instead of no-oping", async () => {
     const overrides = new Map<string, string>();
     // Stand in open cell (0,90,0); solid stone wall at (1,90,0) & (1,91,0); drop trapped at (1,90,0) or (2,90,0).
     overrides.set("0,90,0", "air");
@@ -656,7 +661,7 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
       overrides,
       inventory: [{ name: "iron_pickaxe", count: 1 }],
     });
-    const plan = planSubterraneanPath(bot, new Vec3(0, 90, 0), {
+    const plan = await planSubterraneanPath(bot, new Vec3(0, 90, 0), {
       kind: "reach_cell",
       targetPos: new Vec3(1, 90, 0),
       maxDist: 0.45,
@@ -666,7 +671,7 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
     expect(plan.totalDigBlocks).toBeGreaterThanOrEqual(2);
   });
 
-  it("tunnels past bot-placed torches and underground brick ruins without self-locking while still protecting chests", () => {
+  it("tunnels past bot-placed torches and underground brick ruins without self-locking while still protecting chests", async () => {
     const overrides = new Map<string, string>();
     // Place torches directly around the bot's starting chamber and a tuff_bricks underground ruin wall
     // between the bot and the target cell at (6, 40, 0), plus a chest at (3, 40, 0) that must be bypassed.
@@ -684,7 +689,7 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
       overrides,
       inventory: [{ name: "iron_pickaxe", count: 1 }],
     });
-    const plan = planSubterraneanPath(bot, new Vec3(0, 40, 0), {
+    const plan = await planSubterraneanPath(bot, new Vec3(0, 40, 0), {
       kind: "reach_cell",
       targetPos: new Vec3(6, 40, 0),
     });
@@ -697,7 +702,7 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
   });
 });
 
-it("reroutes before removing the support of a device, independent of axis or material", () => {
+it("reroutes before removing the support of a device, independent of axis or material", async () => {
   for (const [x, z, device] of [
     [1, 0, "comparator"],
     [0, -1, "powered_rail"],
@@ -713,7 +718,7 @@ it("reroutes before removing the support of a device, independent of axis or mat
       surfaceY: 70,
       inventory: [{ name: "iron_pickaxe", count: 1 }],
     });
-    const plan = planSubterraneanPath(bot, new Vec3(0, 40, 0), {
+    const plan = await planSubterraneanPath(bot, new Vec3(0, 40, 0), {
       kind: "reach_cell",
       targetPos: new Vec3(4 * x, 40, 4 * z),
       maxDist: 0.45,
@@ -724,3 +729,199 @@ it("reroutes before removing the support of a device, independent of axis or mat
     );
   }
 });
+
+// The same distant lava pocket must not explain every failed goal.
+it.each(["protected", "unloaded", "lava", "forbidden"] as const)(
+  "reports the obstruction at an exact landing (%s)",
+  async (reason) => {
+    const startPos = new Vec3(0, 40, 0),
+      targetPos = new Vec3(3, 40, 0);
+    const blocks = new Map([
+      ["1,40,2", "lava"],
+      ["3,40,0", "air"],
+      ["3,41,0", reason === "lava" ? "lava" : "stone"],
+    ]);
+    const bot = createVoxelMiningBot({ startPos, surfaceY: 40, overrides: blocks });
+    if (reason === "unloaded") {
+      const read = bot.blockAt.bind(bot);
+      bot.blockAt = (p) => (p.equals(targetPos) ? null : read(p));
+    }
+    const result = await planSubterraneanPath(
+      bot,
+      startPos,
+      { kind: "reach_cell", targetPos, maxDist: 0.45 },
+      {
+        protectedCells: new Set(reason === "protected" ? ["3,41,0"] : []),
+        mayExcavate: () => reason !== "forbidden",
+      },
+    );
+    const reasons = {
+      protected: "blocked_by_protected_block",
+      unloaded: "unloaded_or_oob",
+      lava: "blocked_by_lava",
+      forbidden: "excavation_not_permitted",
+    };
+    expect(result).toMatchObject({ reachable: false, steps: [], blockedReason: reasons[reason] });
+    expect(result.nodesExpanded).toBe(0);
+  },
+);
+
+it("accepts nearby free space when the requested radius allows it", async () => {
+  const startPos = new Vec3(0, 40, 0);
+  const bot = createVoxelMiningBot({
+    startPos,
+    surfaceY: 40,
+    overrides: new Map([["3,40,0", "stone"]]),
+  });
+  const plan = await planSubterraneanPath(
+    bot,
+    startPos,
+    { kind: "reach_cell", targetPos: new Vec3(3, 40, 0), maxDist: 1.05 },
+    { protectedCells: new Set(["3,40,0"]) },
+  );
+  expect(plan.reachable).toBe(true);
+  expect(plan.totalDigBlocks).toBe(0);
+});
+
+it("reports bounded search separately from hazards and yields to a new stop before taking another step", async () => {
+  const startPos = new Vec3(0, 40, 0);
+  const bot = createVoxelMiningBot({ startPos, surfaceY: 40, overrides: new Map([["1,40,2", "lava"]]) });
+  const goal = { kind: "reach_y" as const, targetY: 80 };
+  const limited = await planSubterraneanPath(bot, startPos, goal, { maxNodes: 200 });
+  expect(limited.blockedReason).toBe("no_path_within_budget");
+  let stopped = false;
+  setTimeout(() => {
+    stopped = true;
+  }, 0);
+  const result = await planSubterraneanPath(bot, startPos, goal, {
+    maxNodes: 6000,
+    sliceBudgetMs: 1,
+    isCancelled: () => stopped,
+  });
+  expect(result).toMatchObject({ blockedReason: "cancelled", steps: [], reachable: false });
+  expect(result.nodesExpanded).toBeGreaterThan(0);
+  expect(result.nodesExpanded).toBeLessThan(6000);
+});
+
+it("never reports a dark, high-roofed hall as the open surface", async () => {
+  const startPos = new Vec3(0, 40, 0);
+  const chamber = new Map<string, string>();
+  for (let y = 40; y < 61; y++) chamber.set("0," + y + ",0", "air");
+  for (let y = 40; y <= 61; y++) chamber.set("1," + y + ",0", "air");
+  const bot = createVoxelMiningBot({ startPos, surfaceY: 62, overrides: chamber });
+  expect(bot.blockAt(startPos)?.skyLight).toBe(0);
+  const result = await planSubterraneanPath(bot, startPos, {
+    kind: "reach_surface",
+    preferPos: startPos,
+  });
+  expect(result.goalStandPos).toEqual(new Vec3(1, 40, 0));
+});
+
+it.each(["damage", "cancel", "support"] as const)(
+  "rechecks the next landing and control after aiming (%s)",
+  async (change) => {
+    const blocks = new Map<string, string>();
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0.5, 40, 0.5),
+      surfaceY: 40,
+      overrides: blocks,
+    });
+    const inputs: string[] = [];
+    let interrupted = false;
+    bot.health = 20;
+    bot.look = async () => {
+      if (change === "damage") bot.health = 16;
+      if (change === "support") blocks.set("1,39,0", "air");
+      if (change === "cancel") interrupted = true;
+    };
+    bot.setControlState = (name, state) => {
+      if (state) {
+        inputs.push(name);
+        interrupted = true;
+      }
+    };
+    const result = await excavateToTarget(
+      bot,
+      { kind: "reach_cell", targetPos: new Vec3(1, 40, 0), maxDist: 0.45 },
+      { isCancelled: () => interrupted, maxReplans: 0 },
+    );
+    expect(inputs).toEqual([]);
+    expect(result.reached).toBe(false);
+    expect(result.stepsExecuted).toBe(0);
+    if (change !== "support")
+      expect(result.abortedReason).toBe(change === "cancel" ? "cancelled" : "combat_or_damage");
+  },
+);
+
+it.each([false, true])(
+  "stops after an unconfirmed cut even with client-side prediction (%s)",
+  async (predicted) => {
+    const cells = new Map([["1,40,0", "stone"]]);
+    const bot = createVoxelMiningBot({
+      startPos: new Vec3(0.5, 40, 0.5),
+      surfaceY: 40,
+      overrides: cells,
+    });
+    const inputs: string[] = [];
+    bot.setControlState = (name, state) => {
+      if (state) inputs.push(name);
+    };
+    let submissions = 0;
+    bot.equip = async () => {};
+    bot.dig = async () => {
+      submissions++;
+      if (predicted) cells.set("1,40,0", "air");
+      throw Error("server did not confirm");
+    };
+    const result = await excavateToTarget(
+      bot,
+      { kind: "reach_cell", targetPos: new Vec3(1, 40, 0), maxDist: 0.45 },
+      { isCancelled: () => inputs.length > 0 },
+    );
+    expect(submissions).toBe(1);
+    expect(inputs).toEqual([]);
+    expect(result).toMatchObject({ reached: false, blocksDug: 0, abortedReason: "dig_failed" });
+  },
+);
+
+it.each([1, -1])(
+  "walks to the top of an existing descent before considering a new cut (%s)",
+  async (sign) => {
+    const startPos = new Vec3(5 * sign, 44, 0);
+    const blocks = new Map<string, string>();
+    for (let d = 0; d < 4; d++)
+      for (let h = 0; h < 3; h++) blocks.set([sign * d, 40 + d + h, 0].join(","), "air");
+    const bot = createVoxelMiningBot({ startPos, surfaceY: 44, overrides: blocks });
+    const plan = await planSubterraneanPath(bot, startPos, {
+      kind: "reach_cell",
+      targetPos: new Vec3(0, 40, 0),
+      maxDist: 1.5,
+    });
+    expect(plan.reachable).toBe(true);
+    expect(plan.totalDigBlocks).toBe(0);
+    expect(plan.steps.at(0)?.standPos).toEqual(new Vec3(4 * sign, 44, 0));
+  },
+);
+
+it.each(["open", "missing", "roof"])(
+  "uses the entire loaded column for an unlit sky reading (%s)",
+  async (column) => {
+    const startPos = new Vec3(0, 40, 0);
+    const bot = createVoxelMiningBot({ startPos, surfaceY: 40 });
+    const blockAt = bot.blockAt.bind(bot);
+    bot.blockAt = (pos) => {
+      if (pos.y === 80 && column === "missing") return null;
+      const block = blockAt(pos)!;
+      if (pos.y === 80 && column === "roof") return { ...block, boundingBox: "block" } as typeof block;
+      block.skyLight = 0;
+      return block;
+    };
+    const plan = await planSubterraneanPath(
+      bot,
+      startPos,
+      { kind: "reach_surface", preferPos: startPos },
+      { maxNodes: 200 },
+    );
+    expect(plan.reachable).toBe(column === "open");
+  },
+);

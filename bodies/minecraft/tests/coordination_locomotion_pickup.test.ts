@@ -1,3 +1,4 @@
+import { pickupEvents } from "./fixtures/pickups.js";
 import { describe, expect, it, vi } from "vitest";
 import minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
@@ -321,6 +322,7 @@ describe("Smooth continuous locomotion engine", () => {
 describe("Tier-0 collectNearbyDrops precision and anti-starvation", () => {
   it("nudges onto a drop sitting in the old 1.05m dead zone and skips an unreachable perched drop", async () => {
     const bot = makeFlatMockBot(new Vec3(0.5, 64, 0.5));
+    const take = pickupEvents(bot);
     // Drop 1: perched high/unreachable (never picked up).
     // Drop 2: ground drop at 1.05m (inside the old buggy <= 1.2m dead zone!).
     const perched = { id: 101, name: "item", isValid: true, position: new Vec3(0.5, 67.5, 0.5), velocity: new Vec3(0, 0, 0) };
@@ -333,7 +335,13 @@ describe("Tier-0 collectNearbyDrops precision and anti-starvation", () => {
       bot.controlState[name] = state;
       if (name === "forward" && state) {
         bot.entity.position.x += 0.35;
-        if (Math.hypot(ground.position.x - bot.entity.position.x, ground.position.z - bot.entity.position.z) <= 0.55) {
+        if (
+          Math.hypot(
+            ground.position.x - bot.entity.position.x,
+            ground.position.z - bot.entity.position.z,
+          ) <= 0.55
+        ) {
+          take(ground);
           ground.isValid = false;
           delete bot.entities[102];
         }

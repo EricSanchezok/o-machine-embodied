@@ -1,3 +1,5 @@
+import { countPickupsDuring } from "../src/observation/ingest/pickups.js";
+import { recordOutgoing } from "../src/observation/record/outgoing.js";
 import { actionEffect, rejectAction } from "../src/action/evidence.js";
 import { sameStackAs, observeDelivery } from "../src/action/skills/logistics/delivery.js";
 import { EventEmitter } from "node:events";
@@ -214,4 +216,58 @@ it("keeps remaining work visible for single and mixed quantities", () => {
       true,
     ),
   ).toBe("partial");
+});
+
+it("counts actual pickups only during the active job, without assuming where they came from", async () => {
+  const bot = Object.assign(new EventEmitter(), {
+    entity: { id: 5, position: source },
+    _client: new EventEmitter(),
+  }) as unknown as Bot;
+  let id = 10;
+  const collect = (
+    name: string,
+    count: number,
+    taken?: number,
+    collector = bot.entity,
+    outgoing = false,
+  ) => {
+    const item = { id: ++id, getDroppedItem: () => ({ name, count }) } as Bot["entity"];
+    if (outgoing) recordOutgoing(item);
+    if (taken !== undefined)
+      bot._client.emit("collect", {
+        collectorEntityId: collector.id,
+        collectedEntityId: item.id,
+        pickupItemCount: taken,
+      });
+    bot.emit("playerCollect", collector, item);
+  };
+  collect("raw_copper", 24, 9);
+  const { result, received, unmeasured } = await countPickupsDuring(bot, async () => {
+    collect("raw_copper", 17, 3);
+    for (let i = 0; i < 75; i++) collect("wheat", 1, 1, { id: 9 } as Bot["entity"]);
+    collect("raw_copper", 5, 2);
+    collect("raw_copper", 1, 1, bot.entity, true);
+    collect("bread", 1);
+    bot._client.emit("collect", { collectorEntityId: 8, collectedEntityId: id + 1, pickupItemCount: 4 });
+    collect("torch", 12);
+    bot._client.emit("collect", {
+      collectorEntityId: bot.entity.id,
+      collectedEntityId: id + 1,
+      pickupItemCount: 4,
+    });
+    await Promise.resolve();
+    collect("wheat", 10);
+    return "done";
+  });
+  collect("bread", 1);
+  expect(result).toBe("done");
+  expect({ ...received }).toEqual({ raw_copper: 5, bread: 1 });
+  expect(unmeasured).toEqual(["torch", "wheat"]);
+  await expect(
+    countPickupsDuring(bot, async () => {
+      throw new Error("cancelled");
+    }),
+  ).rejects.toThrow("cancelled");
+  expect(bot.listenerCount("playerCollect")).toBe(0);
+  expect(bot._client.listenerCount("collect")).toBe(0);
 });

@@ -58,6 +58,14 @@ it.runIf(chrome).each([
       registry,
       version,
     });
+    // A view must leave the event loop free for gameplay. Scanning every
+    // coordinate through Mineflayer materializes blocks even for empty columns.
+    let fullScans = 0;
+    bot.world.getColumn = (x: number, z: number) => (x || z ? null : column);
+    bot.findBlocks = () => {
+      fullScans++;
+      return [];
+    };
     bot.world.getColumnAt = async (p) => (p.x || p.z ? null : column);
     bot.blockAt = (p) => {
       const b = column.getBlock(p.floored());
@@ -86,6 +94,7 @@ it.runIf(chrome).each([
         camera.captureStreams(bot, viewer, streams, undefined, 18000),
       ]);
       expect(same).toBe(a);
+      expect(fullScans).toBe(0);
       expect(camera["epoch"]).toBe(epoch);
       expect(a?.eye?.coverage).toMatchObject({ near_columns: 1, distant: "missing" });
       const cold = performance.now() - started;

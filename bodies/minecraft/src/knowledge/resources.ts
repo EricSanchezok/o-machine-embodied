@@ -741,3 +741,16 @@ export function requiredPickaxeTierForBlock(blockName: string): ToolTier {
   }
   return "none";
 }
+
+/** Compatibility says where an item can come from, never where an observed pickup originated. */
+export function matchesResourceSource(item: string, block: string) {
+  return (
+    item
+      .trim()
+      .toLowerCase()
+      .replace(/^minecraft:/, "") === block ||
+    resolveResourceRoutes(item).some(
+      (route) => route.sourceName === block && route.kind.startsWith("mine_"),
+    )
+  );
+}

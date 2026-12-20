@@ -64,25 +64,23 @@ export function followingPartner(params?: ActivityParams) {
     return params.partner;
 }
 
-export function companionLimit(params: ActivityParams, previous?: ActivityParams) {
+export function companionLimit(
+  params: ActivityParams,
+  context: { previous?: string; following?: string } = {},
+) {
   if (params.protection === "self") return;
-  const escort = followingPartner(params);
+  const escort = followingPartner(params) ?? context.following;
   const partner = escort ?? (assistsPartner(params) ? params.partner : undefined);
   if (
     partner &&
     Array.isArray(params.allowed) &&
     !params.allowed.some((verb) => verb === "melee" || verb === "shoot" || verb === "aid_heal")
   )
-    return `Attacks and aid for ${partner} are excluded by allowed. For ordinary teamwork, use follow or guard with partner and omit allowed`;
-  const previousPartner =
-    followingPartner(previous) ?? (previous && assistsPartner(previous) ? previous.partner : undefined);
-  if (
-    previousPartner &&
-    params.activity === "guard" &&
-    !params.partner &&
-    previous?.protection !== "self"
-  )
-    return `Guarding the post alone. The new assignment no longer covers ${previousPartner}. Set partner on guard to cover them and return`;
+    return `Attacks and aid for ${partner} are excluded by allowed. For ordinary teamwork set activity="follow" or activity="guard" with partner, and omit allowed. A name alone does not assign protection`;
+  if (escort && !assistsPartner(params))
+    return `No protection role assigned for ${escort}. For ordinary teamwork set activity="follow" with partner. Keep any explicit limits`;
+  if (context.previous && params.activity === "guard" && !params.partner)
+    return `Guarding the post alone. The new assignment no longer covers ${context.previous}. Set partner on guard to cover them and return`;
 }
 
 export function stationaryActivity(params?: ActivityParams): boolean {

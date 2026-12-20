@@ -1,3 +1,4 @@
+import { pickupEvents } from "./fixtures/pickups.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -239,6 +240,58 @@ describe("Collect pickup verification & farm-cell unreachable hygiene", () => {
     });
     expect(frame.projection?.topics).not.toHaveProperty("blocked");
   });
+
+  it.each(["self", "other", "lost", "partial"])(
+    "settles at a selected drop only for a measured self pickup (%s)",
+    async (scenario) => {
+      const bot = createFakeBot();
+      const take = pickupEvents(bot);
+      const pos = bot.entity.position.clone();
+      const item = {
+        id: 84,
+        name: "item",
+        type: "object",
+        position: pos,
+        isValid: true,
+        getDroppedItem: () => ({ name: "copper_ingot", count: 5 }),
+      };
+      bot.entities[84] = item as never;
+      const target = { entity: 84, ref: "e84", pos };
+      const executor = new CerebellumExecutor();
+      const unreachable = new UnreachableBlocks();
+      const finished = vi.fn();
+      executor.executeOption(
+        bot,
+        { id: "collect:84", operation: { kind: "move", mode: "collect", target }, target },
+        { gait: "walk", gaze: "natural" },
+        5,
+        {
+          worldRecord: new WorldRecord(),
+          unreachable,
+          matches: () => bot.entities[84]?.id === item.id,
+          onActionFinished: finished,
+          onCue: () => {},
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (scenario !== "lost")
+        take(item, scenario === "partial" ? 2 : 5, scenario === "other" ? 21 : bot.entity.id);
+      item.isValid = false;
+      delete bot.entities[84];
+      await vi.waitFor(() => expect(finished).toHaveBeenCalledTimes(1));
+      const [, ok, detail, , disposition] = finished.mock.calls[0]!;
+      expect(ok).toBe(scenario === "self");
+      expect(detail).toContain(
+        scenario === "self"
+          ? "5 copper_ingot"
+          : scenario === "partial"
+            ? "2 copper_ingot"
+            : "unconfirmed",
+      );
+      expect(disposition).toBe(scenario === "self" ? "ok" : "benign");
+      expect(unreachable.isUnreachable(pos.floored())).toBe(false);
+    },
+  );
 
   it("marks lingering unpickable drops unreachable on first reach instead of looping 5 times", async () => {
     const bot = createFakeBot();

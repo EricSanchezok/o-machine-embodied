@@ -15,7 +15,8 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import type { Bot } from "mineflayer";
 
-import { getMinecraftRegistry } from "../../knowledge/registry.js";
+import { bedSampler, type SceneBedFx } from "./scene_beds.js";
+export type { SceneBedFx } from "./scene_beds.js";
 import { eyeHeight } from "../read/self.js";
 import { sampleAvatarBlockLight } from "../read/sensors.js";
 import { PlayerSkinCache } from "./player_skins.js";
@@ -120,13 +121,6 @@ export interface ScenePlayerTagFx {
   username: string;
   pos: { x: number; y: number; z: number };
   skinVer?: string | null;
-}
-
-export interface SceneBedFx {
-  key: string;
-  pos: { x: number; y: number; z: number };
-  yaw: number;
-  colorHex: number;
 }
 
 export interface SelfAvatarFxState {
@@ -585,142 +579,22 @@ export async function startPrismarineViewer(
     }
   };
 
-  const getBedBlockIds = (): number[] => {
-    const blocksByName = getMinecraftRegistry(bot)?.blocksByName ?? {};
-    const ids: number[] = [];
-    for (const [name, def] of Object.entries(blocksByName)) {
-      if (name.endsWith("_bed") && typeof def?.id === "number") {
-        ids.push(def.id);
-      }
-    }
-    return ids;
-  };
-
-  const resolveBedSleepTransform = (): {
-    bedPos: { x: number; y: number; z: number } | null;
-    bedYaw: number;
-  } => {
-    if (!bot.isSleeping || !bot.entity) return { bedPos: null, bedYaw: 0 };
-    const bedIds = getBedBlockIds();
-    const matching =
-      bedIds.length > 0 ? bedIds : (b: { name: string }) => b.name.endsWith("_bed");
-    const headBed =
-      bot.findBlock({
-        matching,
-        useExtraInfo: (b) => {
-          const props = (
-            b as unknown as { getProperties?: () => Record<string, unknown> }
-          ).getProperties?.();
-          return props?.["part"] === "head";
-        },
-        maxDistance: 5,
-      }) ??
-      bot.findBlock({
-        matching,
-        maxDistance: 4,
-      });
-    if (!headBed) {
-      const p = bot.entity.position;
-      return { bedPos: { x: p.x, y: Math.floor(p.y), z: p.z }, bedYaw: 0 };
-    }
-    const props =
-      (headBed as unknown as { getProperties?: () => Record<string, unknown> }).getProperties?.() ??
-      {};
-    const facing = String(props["facing"] ?? "north");
-    const bedYaw =
-      facing === "south"
-        ? Math.PI
-        : facing === "west"
-          ? Math.PI / 2
-          : facing === "east"
-            ? -Math.PI / 2
-            : 0;
-    return {
-      bedPos: {
-        x: headBed.position.x + 0.5,
-        y: headBed.position.y,
-        z: headBed.position.z + 0.5,
-      },
-      bedYaw,
-    };
-  };
-
   const CUSTOM_MOB_TYPES = new Set(["zombie", "husk", "drowned", "creeper", "skeleton", "stray"]);
 
-  const BED_COLOR_HEX: Record<string, number> = {
-    white_bed: 0xf4f6f8,
-    red_bed: 0xd93838,
-    blue_bed: 0x3b6cd4,
-    light_blue_bed: 0x67b7e8,
-    green_bed: 0x4b8a3b,
-    yellow_bed: 0xf0c83c,
-    orange_bed: 0xe87b2c,
-    pink_bed: 0xee8db2,
-    purple_bed: 0x8b46bd,
-    black_bed: 0x262930,
-  };
-
-  let cachedBeds: SceneBedFx[] = [];
-  let lastBedScanMs = 0;
-
-  const scanNearbyBeds = (): SceneBedFx[] => {
-    const now = Date.now();
-    if (now - lastBedScanMs < 400 || !bot.entity) return cachedBeds;
-    lastBedScanMs = now;
-    const found: SceneBedFx[] = [];
-    try {
-      const bedIds = getBedBlockIds();
-      const matching =
-        bedIds.length > 0 ? bedIds : (b: { name: string }) => b.name.endsWith("_bed");
-      const positions = bot.findBlocks({
-        matching,
-        maxDistance: 28,
-        count: 16,
-      });
-      for (const bp of positions) {
-        const blk = bot.blockAt(bp);
-        if (!blk) continue;
-        const props =
-          (blk as unknown as { getProperties?: () => Record<string, unknown> }).getProperties?.() ??
-          {};
-        if (props["part"] !== "head") continue;
-        const facing = String(props["facing"] ?? "north");
-        const yaw =
-          facing === "south"
-            ? Math.PI
-            : facing === "west"
-              ? Math.PI / 2
-              : facing === "east"
-                ? -Math.PI / 2
-                : 0;
-        found.push({
-          key: `${bp.x},${bp.y},${bp.z}`,
-          pos: { x: bp.x + 0.5, y: bp.y, z: bp.z + 0.5 },
-          yaw,
-          colorHex: BED_COLOR_HEX[blk.name] ?? 0xf4f6f8,
-        });
-      }
-    } catch {
-      // ignore transient world scan error
-    }
-    cachedBeds = found;
-    return cachedBeds;
-  };
-
+  const sampleBeds = bedSampler(bot);
   const sampleSurfaces = surfaceSampler(bot, maps);
-  const readSurfaces = () => {
+  function sampleScene(fresh: boolean) {
     try {
-      return sampleSurfaces();
+      return { ...sampleBeds(fresh), surfaces: sampleSurfaces(fresh) };
     } catch {
       registry.noteSkipped();
-      return [];
+      return { beds: [], bedPos: null, bedYaw: 0, surfaces: [] };
     }
-  };
-  const buildSelfFx = (showSelf: boolean): SelfAvatarFxState | undefined => {
+  }
+  const buildSelfFx = (showSelf: boolean, fresh = false): SelfAvatarFxState | undefined => {
     if (!bot.entity) return undefined;
     const pos = bot.entity.position;
     const isSleeping = Boolean(bot.isSleeping);
-    const { bedPos, bedYaw } = resolveBedSleepTransform();
     const offhandSlot =
       typeof (bot as unknown as { getEquipmentDestSlot?: (s: string) => number })
         .getEquipmentDestSlot === "function"
@@ -766,8 +640,6 @@ export async function startPrismarineViewer(
       heldItem: bot.heldItem?.name ?? null,
       offhandItem,
       isSleeping,
-      bedPos,
-      bedYaw,
       swingSeq,
       swingTarget: lastSwingTarget,
       shotSeq,
@@ -775,8 +647,7 @@ export async function startPrismarineViewer(
       shotTo: lastShotTo,
       mobs,
       players,
-      beds: scanNearbyBeds(),
-      surfaces: readSurfaces(),
+      ...sampleScene(fresh),
     };
   };
 
@@ -1173,7 +1044,7 @@ export async function startPrismarineViewer(
           eyePos: entry.override.eyePos,
           yaw: entry.override.yaw,
           pitch: entry.override.pitch,
-          selfFx: buildSelfFx(entry.override.showSelf),
+          selfFx: buildSelfFx(entry.override.showSelf, true),
         };
         pushSseFrame(entry.clientId, frame);
         socket.emit("position", {
@@ -1288,7 +1159,7 @@ export async function startPrismarineViewer(
     }
     clients.set(clientId, entry);
 
-    emitPosition(true);
+    if (interactive) emitPosition(true);
     worldView.listenToBot(bot);
     // Start the shared 20 Hz loop ONLY when at least one interactive human browser tab is open.
     // Headless `vision_cdp` captures push frames strictly on demand via `setClientCamera()`.

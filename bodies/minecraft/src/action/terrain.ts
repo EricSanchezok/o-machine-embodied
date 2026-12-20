@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { isAirBlock, isLogBlock, isProtectedClearBlock } from "../knowledge/blocks.js";
 import { getBestTemporaryTraversalMaterial, isRawNaturalTerrainBlock } from "../knowledge/mobility.js";
-import { resolveResourceRoutes } from "../knowledge/resources.js";
+import { matchesResourceSource } from "../knowledge/resources.js";
 import { countInventoryItem } from "../observation/read/inventory.js";
 import type { ActivityParams } from "../shared/activity.js";
 import type { AtomicActionParams } from "../shared/actions.js";
@@ -183,17 +183,14 @@ function authorize(action: Authority, bot: Bot, pos: Vec3, before: string, item?
       throw new Error("Mining does not authorize incidental placement.");
     if (!item && operation.mode === "tree" && !isLogBlock(before))
       throw new Error("The cell is outside the selected trunk.");
-    if (
-      !item &&
-      operation.mode === "vein" &&
-      operation.target &&
-      before !== operation.target &&
-      !resolveResourceRoutes(operation.target).some((route) => route.sourceName === before)
-    )
+    if (!item && operation.target && !matchesResourceSource(operation.target, before))
       throw new Error("The block is outside the selected resource.");
     if (
       !item &&
-      !operation.mode &&
+      (!operation.mode ||
+        operation.mode === "harvest" ||
+        operation.mode === "clear" ||
+        operation.mode === "farm_cell") &&
       operation.pos &&
       formatBlockKey(operation.pos) !== formatBlockKey(pos)
     )
