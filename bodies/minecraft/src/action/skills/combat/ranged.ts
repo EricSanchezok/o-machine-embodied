@@ -14,6 +14,7 @@
  */
 
 import type { Bot } from "mineflayer";
+import type { EntityTarget } from "../../target.js";
 import { Vec3 } from "vec3";
 
 import { getMobCombatProfile, solveBallisticLead } from "../../../knowledge/combat.js";
@@ -79,27 +80,24 @@ function isArcTerrainClear(bot: Bot, samples: readonly { x: number; y: number; z
 export async function shootHostileBurst(
   bot: Bot,
   options: {
-    entityId: number;
+    target: EntityTarget;
     mobName: string;
     store?: ObservationStore;
     isCancelled: () => boolean;
     callbacks?: CombatEffectCallbacks;
   },
 ): Promise<ShootBurstResult> {
-  const { entityId, mobName, store, isCancelled, callbacks } = options;
+  const { target, mobName, store, isCancelled, callbacks } = options;
+  const { entity: targetEntity, current: selected } = target;
+  const entityId = targetEntity.id;
   if (isCancelled() || !bot.entity) {
     return { ok: false, summary: "Ranged shot cancelled." };
   }
 
-  const targetEntity = bot.entities[entityId];
-  if (!targetEntity || !targetEntity.isValid || store?.combat.observedDeath(targetEntity)) {
+  if (!selected()) {
     return { ok: false, summary: `Target ${mobName} (id=${entityId}) is no longer visible.` };
   }
 
-  const selected = () =>
-    targetEntity.isValid &&
-    !store?.combat.observedDeath(targetEntity) &&
-    bot.entities[entityId] === targetEntity;
   const profile = getMobCombatProfile(mobName);
   if (!profile.allowArrows) {
     return {
@@ -161,11 +159,8 @@ export async function shootHostileBurst(
         isCancelled,
         markProgress: callbacks?.markProgress,
       });
-      if (movedOut.ok && !isCancelled() && bot.entity) {
-        const refreshed = bot.entities[entityId];
-        if (refreshed && refreshed.isValid) {
-          initialSolution = solveClearShot(refreshed);
-        }
+      if (movedOut.ok && !isCancelled() && bot.entity && selected()) {
+        initialSolution = solveClearShot(targetEntity);
       }
     }
   }
@@ -208,17 +203,16 @@ export async function shootHostileBurst(
         break;
       }
 
-      const tracked = bot.entities[entityId];
-      if (!tracked || !selected()) {
+      if (!selected()) {
         return { ok: false, summary: `Lost sight of the selected ${mobName}. No shot released.` };
       }
 
       // Continuously update moving-target ballistic aim during draw.
       const stepSol = solveBallisticLead({
         shooterEye: bot.entity.position.offset(0, 1.62, 0),
-        targetPos: tracked.position,
-        targetHeight: tracked.height ?? 1.8,
-        targetVel: tracked.velocity,
+        targetPos: targetEntity.position,
+        targetHeight: targetEntity.height ?? 1.8,
+        targetVel: targetEntity.velocity,
         weapon: rangedWeapon.name,
         leadDamping: profile.isAerial ? 0.55 : 1.0,
       });
@@ -233,7 +227,7 @@ export async function shootHostileBurst(
           (h) => (!h.is_neutral || h.is_provoked) && h.access !== "blocked_by_barrier",
         );
         const step = evaluateLocalCombatStep(bot, bot.entity.position, {
-          primaryTargetPos: tracked.position,
+          primaryTargetPos: targetEntity.position,
           allThreats: hostilesToTacticalThreats(nearbyHostiles),
           allyPositions: nearbyPlayerPositions(bot, bot.entity.position, 12),
           avoidImpactPoints: findUnblockableHazardPoints(bot, store),
@@ -253,11 +247,10 @@ export async function shootHostileBurst(
       return { ok: false, summary: abortedReason };
     }
 
-    const liveTarget = bot.entities[entityId];
-    if (!liveTarget || !selected()) {
+    if (!selected()) {
       return { ok: false, summary: `Lost sight of the selected ${mobName}. No shot released.` };
     }
-    const finalSol = solveClearShot(liveTarget);
+    const finalSol = solveClearShot(targetEntity);
     if (!finalSol) return { ok: false, summary: "Held shot. The arc is obstructed or uncertain." };
     await aimAnglesImmediate(bot, finalSol.yaw, finalSol.pitch);
     await waitOnePhysicsTick(bot);
@@ -265,13 +258,13 @@ export async function shootHostileBurst(
       return { ok: false, summary: "Ranged shot cancelled." };
     }
 
-    const shotDist = Number(liveTarget.position.distanceTo(bot.entity.position).toFixed(1));
+    const shotDist = Number(targetEntity.position.distanceTo(bot.entity.position).toFixed(1));
     if (
       !selected() ||
       bot.heldItem?.name !== rangedWeapon.name ||
       isAllyBlockingArc(bot, finalSol.arcSamples) ||
       !isArcTerrainClear(bot, finalSol.arcSamples) ||
-      !solveClearShot(liveTarget) ||
+      !solveClearShot(targetEntity) ||
       !draw.release(callbacks?.onSubmitted)
     )
       return { ok: false, summary: "Withheld shot after a change in the line of fire." };

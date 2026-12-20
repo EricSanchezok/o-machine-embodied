@@ -20,6 +20,7 @@ import { projectBrainView } from "../src/projection/brain_view.js";
 import {
   buildProjectedWorldView,
   projectPerceptionFrame,
+  projectThreats,
   type ProjectionContext,
 } from "../src/projection/perception_frame.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
@@ -98,6 +99,107 @@ it("never invents a damage source or grants rescue authority to a bystander or r
       expect(actions.has("aid_heal:" + name)).toBe(false);
     }
   }
+});
+
+it.each([1, -1])("distinguishes the companion's line of fire from our own cover (%s)", (side) => {
+  const { bot, menu, sense } = encounter();
+  const params = { activity: "guard", partner: "Morgan" };
+  const danger = bot.entities[4]!;
+  Object.assign(danger, { name: "skeleton", heldItem: { name: "bow" } });
+  danger.position.set(8.5, 64, 0.5);
+  bot.entities[3]!.position.set(8.5, 64, 0.5 + side * 6);
+  bot.entity.position.set(0.5, 64, 0.5);
+  const wall = (x: number, z: number, material: string) => {
+    for (const y of [64, 65, 66]) bot.__setBlock(x, y, z, material);
+  };
+  wall(4, 0, "stone");
+  const exposure = menu(params);
+  expect(projectThreats(sense(params).hostiles)[0]).toMatchObject({
+    has_los: false,
+    exposed_players: ["Morgan"],
+    ranged_lines_to: ["Morgan"],
+  });
+  expect(exposure.actions.get("melee:4")).toMatchObject({ protection: true, urgent: true });
+  const label = (id: string) => exposure.options.find((option) => option.id === id)?.label;
+  expect(label("melee:4")).toContain("line to Morgan");
+  expect(label("melee:4")).not.toContain("line to you");
+  expect(label("hold_position")).toContain("Morgan");
+  expect(exposure.topics.danger?.summary).toContain("Morgan");
+  expect(sense(params).hostiles[0]?.targeting_player).toBeNull();
+  expect(menu({ ...params, allowed: ["hold"] }).actions.has("melee:4")).toBe(false);
+  expect(menu({ ...params, protection: "self" }).actions.get("melee:4")?.protection).not.toBe(true);
+  wall(8, 3 * side, "stone");
+  wall(4, 0, "air");
+  const shelter = menu(params);
+  expect(projectThreats(sense(params).hostiles)[0]).toMatchObject({
+    has_los: true,
+    exposed_players: expect.arrayContaining(["Sam", "Morgan"]),
+    ranged_lines_to: ["Sam"],
+  });
+  expect(shelter.options.find((o) => o.id === "hold_position")?.label).not.toContain("Sam");
+  expect(shelter.options.find((o) => o.id === "melee:4")?.label).not.toContain("line to Morgan");
+  expect(shelter.actions.get("melee:4")?.urgent).toBe(false);
+});
+
+it("keeps a ranged option when the companion is in danger beyond pursuit reach", () => {
+  const { bot, menu, sense } = encounter();
+  const params = { activity: "follow", partner: "Morgan" };
+  const threat = bot.entities[4]!;
+  threat.name = "skeleton";
+  threat.position.set(22, 64, 0);
+  bot.entities[3]!.position.set(22, 64, 6);
+  expect(projectThreats(sense(params).hostiles)[0]).toMatchObject({ ranged_lines_to: ["Morgan"] });
+  const options = menu(params);
+  expect(options.actions.get("shoot:4")).toMatchObject({ protection: true, urgent: true });
+  expect(options.actions.has("melee:4")).toBe(false);
+  expect(options.topics.danger?.summary).toContain("Morgan");
+  threat.position.x = 17;
+  expect(menu(params).actions.has("melee:4")).toBe(true);
+});
+
+it("does not promote an unknown ray, a stale player, or a neutral mob into a firing line", () => {
+  const { bot, menu, sense } = encounter();
+  const params = { activity: "guard", partner: "Morgan" };
+  const threat = bot.entities[4]!;
+  Object.assign(threat, { name: "skeleton", heldItem: { name: "bow" } });
+  const partner = bot.entities[3]!;
+  partner.position.set(10, 64, 11);
+  const lines = () => projectThreats(sense(params).hostiles)[0]?.ranged_lines_to;
+  expect(lines()).toContain("Morgan");
+  const blockAt = bot.blockAt.bind(bot);
+  bot.blockAt = (pos, ...args) => (Math.floor(pos.z) === 5 ? null : blockAt(pos, ...args));
+  expect(lines() ?? []).not.toContain("Morgan");
+  bot.blockAt = blockAt;
+  partner.isValid = false;
+  expect(lines() ?? []).not.toContain("Morgan");
+  partner.isValid = true;
+  threat.name = "enderman";
+  expect(lines() ?? []).not.toContain("Morgan");
+  expect(menu(params).actions.has("melee:4")).toBe(false);
+});
+
+it("can offer control after a tool when an authorized intervention is time-sensitive before injury", () => {
+  const { bot, sense } = encounter();
+  const params = { activity: "follow", partner: "Morgan" };
+  const agent = bot.entities[4]!;
+  agent.name = "skeleton";
+  agent.position.set(8, 64, 1);
+  bot.entities[3]!.position.set(8, 64, 7);
+  const input: ProjectionContext = {
+    snapshot: sense(params),
+    assignment: assignment(params).current,
+    redactor: new SecretRedactor(),
+    activeExecution: null,
+    controlRevision: 3,
+    blueprintProgress: null,
+    filterOptions: (options) => options.filter((o) => o.id === "melee:4"),
+  };
+  expect(projectPerceptionFrame(input).projection?.request_directive_resume).toBe(true);
+  agent.name = "zombie";
+  expect(
+    projectPerceptionFrame({ ...input, snapshot: sense(params) }).projection
+      ?.request_directive_resume,
+  ).toBeFalsy();
 });
 
 it("keeps regrouping distinct from taking cover and interrupting an attack", () => {
@@ -616,20 +718,76 @@ it("revokes an outstanding submission before a replacement takes input and cance
   expect(arbiter.isReflexActive()).toBe(true);
 });
 
-it("bounds counts across targets and reports the scope with each partial count", () => {
+it("keeps server attribution by target when a long exchange overlaps other encounters", () => {
   const { store } = encounter();
-  for (let i = 0; i < 18; i++) {
+  const record = (
+    id: number,
+    ref: string,
+    atMs: number,
+    via: "direct" | "indirect" | "unknown" = "direct",
+  ) => store.combat.recordDamageDealt({ targetId: id, targetRef: ref, target: "wolf", atMs, via });
+  record(5, "near", 1000, "indirect");
+  for (let i = 0; i < 16; i++) record(4, "v", 1500 + i * 625);
+  store.combat.recordDeath({}, "v", 11100);
+  record(4, "other", 11200, "unknown");
+  const review = store.combat.recentCombat(12000);
+  expect(review).toMatchObject([
+    { target_ref: "near", hits_by_you: 1, indirect_hits: 1 },
+    {
+      target_ref: "v",
+      hits_by_you: 16,
+      direct_hits: 16,
+      first_hit_at_ms: 1500,
+      last_hit_at_ms: 10875,
+      death_observed_at_ms: 11100,
+    },
+    { target_ref: "other", hits_by_you: 1, unknown_hits: 1 },
+  ]);
+  expect(review[2]).not.toHaveProperty("death_observed_at_ms");
+  expect(store.combat.recentDamageDealt(12000)).toHaveLength(4);
+  expect(store.combat.observedContact("near", 0)).toBe(false);
+  store.combat.resetForBody();
+  expect(store.combat.recentCombat(12000)).toEqual([]);
+});
+
+it("bounds both event storage and report size without giving old IDs priority", () => {
+  const { store } = encounter();
+  for (let i = 0; i < 160; i++) {
     const targetId = i % 2;
     store.combat.recordDamageDealt({
-      targetId, targetRef: "v" + targetId, target: "wolf", atMs: 1_000 + i, via: "direct",
+      targetId,
+      targetRef: "v" + targetId,
+      target: "wolf",
+      atMs: 1_000 + i,
+      via: "direct",
     });
   }
   const reports = store.combat.recentCombat(3_000);
   expect(reports).toHaveLength(2);
   for (const report of reports) {
-    expect(report.hits_by_you).toBe(6);
-    expect(report.count_scope).toBe("last 12 hits across targets within 30s");
+    expect(report.hits_by_you).toBe(64);
+    expect(report.count_scope).toContain("128");
+    expect(report.count_scope).toContain("30s");
   }
+  for (let id = 3; id < 16; id++)
+    store.combat.recordDamageDealt({
+      targetId: id,
+      targetRef: "v" + id,
+      target: "wolf",
+      atMs: 2000 + id,
+      via: "direct",
+    });
+  store.combat.recordDamageDealt({
+    targetId: 0,
+    targetRef: "v0",
+    target: "wolf",
+    atMs: 2200,
+    via: "direct",
+  });
+  const later = store.combat.recentCombat(3000);
+  expect(later).toHaveLength(12);
+  expect(later.at(-1)).toMatchObject({ target_ref: "v0", hits_by_you: 58, last_hit_at_ms: 2200 });
+  expect(later.some((r) => r.target_ref === "v1")).toBe(false);
 });
 
 it("distinguishes two partial combat windows with the same count", () => {
@@ -699,7 +857,7 @@ it("keeps an observed death separate from a despawn and from a reused entity ID"
   expect(store.combat.observedContact(store.entityRef(4, "replacement"), 0)).toBe(false);
   detach();
   events.emit("entityDead", bot.entities[4]);
-  expect(store.combat.observedDeath(bot.entities[4])).toBe(false);
+  expect(store.combat.observedDeath(bot.entities[4], store.entityRef(4, "replacement"))).toBe(false);
   expect(store.combat.recentCombat(Date.now() + 31_000)).toEqual([]);
   store.combat.resetForBody();
   expect(report()).toBeUndefined();

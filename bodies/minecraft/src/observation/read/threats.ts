@@ -67,6 +67,12 @@ export interface NearbyPlayerFact {
   tossBlocked?: boolean;
 }
 
+export interface PlayerExposure {
+  player: string;
+  distance: number;
+  rangedLine: boolean;
+}
+
 export interface HostileInfo {
   ref?: string | null;
   name: string;
@@ -89,7 +95,7 @@ export interface HostileInfo {
   has_axe: boolean;
   near_player: string | null;
   targeting_player: string | null;
-  exposed_players?: string[];
+  playerExposures?: PlayerExposure[];
   threat_score: number;
   melee?: MeleeOpening;
 }
@@ -159,7 +165,11 @@ export function findExposedFuse(
       (threat && (etaMs > threat.etaMs || (etaMs === threat.etaMs && distance >= threat.distance)))
     )
       continue;
-    if (!store.mobility.transit.fresh(entity) || store.combat.observedDeath(entity)) continue;
+    if (
+      !store.mobility.transit.fresh(entity) ||
+      store.combat.observedDeath(entity, store.entityRef(entity.id, entity.uuid))
+    )
+      continue;
     if (!hasLineOfSightBetween(bot, origin.offset(0, 1.2, 0), entity.position.offset(0, 1, 0))) continue;
     threat = { entity, distance, etaMs, blastRadius };
   }
@@ -230,6 +240,17 @@ export function currentAttacker(bot: Bot, store: ObservationStore, injury: Compa
     : null;
 }
 
+function* trackedPlayers(bot: Bot, store?: ObservationStore) {
+  for (const [key, player] of Object.entries(bot.players)) {
+    const username = player.username || key;
+    const entity = player.entity;
+    if (!entity || username === bot.username || entity.isValid === false) continue;
+    if (bot.entities[entity.id] && bot.entities[entity.id] !== entity) continue;
+    if (store && !store.mobility.transit.fresh(entity)) continue;
+    yield { username, entity };
+  }
+}
+
 export function findNearestHostiles(
   bot: Bot,
   maxDistance = 24,
@@ -239,14 +260,8 @@ export function findNearestHostiles(
   const nowMs = Date.now();
   const origin = bot.entity.position;
   const otherPlayerPositions: Array<{ username: string; pos: Vec3 }> = [];
-  for (const [username, player] of Object.entries(bot.players)) {
-    if (
-      username === bot.username ||
-      !player.entity ||
-      (store && !store.mobility.transit.fresh(player.entity))
-    )
-      continue;
-    otherPlayerPositions.push({ username, pos: player.entity.position });
+  for (const { username, entity } of trackedPlayers(bot, store)) {
+    otherPlayerPositions.push({ username, pos: entity.position });
   }
 
   const companionAttackers = new Map<number, string>();
@@ -268,7 +283,7 @@ export function findNearestHostiles(
       entity === bot.entity ||
       !entity.name ||
       entity.isValid === false ||
-      (store && (!store.mobility.transit.fresh(entity) || store.combat.observedDeath(entity)))
+      (store && !store.mobility.transit.fresh(entity))
     )
       continue;
     const isProvoked = Boolean(store?.combat.isNeutralProvoked(entity.id, nowMs));
@@ -278,6 +293,8 @@ export function findNearestHostiles(
 
     const distance = entity.position.distanceTo(origin);
     if (distance > maxDistance) continue;
+    const ref = store?.entityRef(entity.id, entity.uuid) ?? null;
+    if (store?.combat.observedDeath(entity, ref)) continue;
 
     const sightTarget = entity.position.offset(0, (entity.height ?? 1.8) * 0.65, 0);
     const blocked = readSight(bot, sightTarget, false).collision_blocked;
@@ -288,21 +305,24 @@ export function findNearestHostiles(
       : blocked && path === false ? "blocked_by_barrier" : "unknown";
 
     let nearPlayer: string | null = null;
-    const exposedPlayers: string[] = [];
+    const playerExposures: PlayerExposure[] = [];
     const ranged = entityHoldsRangedWeapon(entity);
     for (const playerEntry of otherPlayerPositions) {
       const separation = entity.position.distanceTo(playerEntry.pos);
-      if (withinExposure(separation, ranged)) {
-        const playerAccessible =
-          hasLineOfSightBetween(bot, sightTarget, playerEntry.pos.offset(0, 1.4, 0)) ||
-          (withinExposure(separation, false) && hasOpenPathWithoutBarrier(bot, entity.position, playerEntry.pos, 10));
-        if (playerAccessible) {
-          exposedPlayers.push(playerEntry.username);
-          if (exposedPlayers.length === 1) nearPlayer = playerEntry.username;
-        }
-        if (nearPlayer === null) {
-          nearPlayer = playerEntry.username;
-        }
+      if (!withinExposure(separation, ranged)) continue;
+      nearPlayer ??= playerEntry.username;
+      const line = hasLineOfSightBetween(bot, sightTarget, playerEntry.pos.offset(0, 1.4, 0));
+      if (
+        line ||
+        (withinExposure(separation, false) &&
+          hasOpenPathWithoutBarrier(bot, entity.position, playerEntry.pos, 10))
+      ) {
+        playerExposures.push({
+          player: playerEntry.username,
+          distance: separation,
+          rangedLine: ranged && line === true,
+        });
+        if (playerExposures.length === 1) nearPlayer = playerEntry.username;
       }
     }
     const confirmedAttackingPlayer = companionAttackers.get(entity.id) ?? null;
@@ -313,9 +333,7 @@ export function findNearestHostiles(
         ? Math.max(0, nowMs - meta.creeperSwellSinceMs)
         : null;
     const isChargingRanged = Boolean(
-      meta?.pillagerCharging ||
-        meta?.ghastCharging ||
-        (meta?.handActive && entityHoldsRangedWeapon(entity)),
+      meta?.pillagerCharging || meta?.ghastCharging || (meta?.handActive && ranged),
     );
     const hasAxe = entityHoldsAxe(entity);
     const isNeutralUnprovoked =
@@ -328,7 +346,7 @@ export function findNearestHostiles(
     else if (access === "open_path") threatScore += 8;
     else if (access === "blocked_by_barrier") threatScore *= 0.25;
     if (confirmedAttackingPlayer) threatScore += 28;
-    else if (exposedPlayers.length && !isNeutralUnprovoked) threatScore += 10;
+    else if (playerExposures.length && !isNeutralUnprovoked) threatScore += 10;
     if (isSwelling && access !== "blocked_by_barrier") threatScore += 40;
     if (isChargingRanged && hasLos) threatScore += 14;
     if (isProvoked || meta?.endermanAggro) threatScore += 12;
@@ -341,6 +359,7 @@ export function findNearestHostiles(
     const displayName = normalizeMobDisplayName(rawDisplayName, entity.name, rawCustomMeta);
     const vel = entity.velocity;
     hostiles.push({
+      ref,
       name: entity.name,
       ...(displayName ? { display_name: displayName } : {}),
       id: entity.id,
@@ -365,7 +384,7 @@ export function findNearestHostiles(
       has_axe: hasAxe,
       near_player: nearPlayer,
       targeting_player: targetingPlayer,
-      exposed_players: isNeutralUnprovoked ? [] : exposedPlayers,
+      playerExposures: isNeutralUnprovoked ? [] : playerExposures,
       threat_score: Number(threatScore.toFixed(1)),
     });
   }
@@ -385,15 +404,9 @@ export function findIncomingProjectiles(
   if (!bot.entity) return [];
   const selfPos = bot.entity.position;
   const companions: Array<{ username: string; pos: Vec3 }> = [];
-  for (const [username, player] of Object.entries(bot.players)) {
-    if (
-      username === bot.username ||
-      !player.entity ||
-      (store && !store.mobility.transit.fresh(player.entity))
-    )
-      continue;
-    if (player.entity.position.distanceTo(selfPos) <= 24) {
-      companions.push({ username, pos: player.entity.position });
+  for (const { username, entity } of trackedPlayers(bot, store)) {
+    if (entity.position.distanceTo(selfPos) <= 24) {
+      companions.push({ username, pos: entity.position });
     }
   }
 
@@ -475,14 +488,8 @@ export function findNearbyPlayers(
   const origin = bot.entity.position;
   const players: NearbyPlayerFact[] = [];
 
-  for (const [username, player] of Object.entries(bot.players)) {
-    if (
-      username === bot.username ||
-      !player.entity ||
-      (store && !store.mobility.transit.fresh(player.entity))
-    )
-      continue;
-    const playerEntity = player.entity as Bot["entity"] & {
+  for (const { username, entity } of trackedPlayers(bot, store)) {
+    const playerEntity = entity as Bot["entity"] & {
       heldItem?: { name?: string } | null;
       metadata?: unknown[];
     };
@@ -495,26 +502,17 @@ export function findNearbyPlayers(
     const playerPitch = typeof playerEntity.pitch === "number" ? playerEntity.pitch : 0;
     const entityFlags = playerEntity.metadata?.[0];
     const isSneaking = getEntityPhysicsFlags(playerEntity).crouching;
-    const nearbyThreats = hostiles
-      .filter((hostile) => {
-        if (hostile.is_neutral || hostile.pos.distanceTo(playerPosition) > 8.0) return false;
-        // Require same-floor vertical proximity (<=3.5m) or direct LOS so a mob sealed on another
-        // story never triggers false alarms beside a teammate on a different floor.
-        if (Math.abs(hostile.pos.y - playerPosition.y) <= 3.5) return true;
-        return (
-          hasLineOfSightBetween(
-            bot,
-            hostile.pos.offset(0, 1.2, 0),
-            playerPosition.offset(0, 1.4, 0),
-          ) === true
-        );
-      })
-      .slice(0, 3)
-      .map((hostile) => `${hostile.name}@${hostile.pos.distanceTo(playerPosition).toFixed(1)}m`);
+    const nearbyThreats: string[] = [];
+    for (const hostile of hostiles) {
+      const exposure = hostile.playerExposures?.find((entry) => entry.player === username);
+      if (!exposure) continue;
+      nearbyThreats.push(`${hostile.name}@${exposure.distance.toFixed(1)}m`);
+      if (nearbyThreats.length === 3) break;
+    }
 
     players.push({
       ref: store.entityRef(playerEntity.id, playerEntity.uuid),
-      username: player.username || username,
+      username,
       distance_m: Number(distance.toFixed(1)),
       relative_dir: getRelativeDirection(bot, playerPosition),
       compass: getCompassDirectionFromDelta(

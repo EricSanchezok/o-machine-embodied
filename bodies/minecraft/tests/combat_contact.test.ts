@@ -209,7 +209,7 @@ describe("hunt evidence", () => {
     const { bot, target, player, attack, context, store, submitted } = scene();
     target.name = "cow";
     player.position.z += 4;
-    attack.mockImplementation(() => store.combat.recordDeath(target, "hostile", Date.now()));
+    attack.mockImplementation(() => store.combat.recordDeath(target, store.entityRef(target.id, target.uuid), Date.now()));
     const result = executeAtomicAction(bot, { action: "hunt", target: "leather" }, context);
     await vi.advanceTimersByTimeAsync(2400);
     expect(await result).toMatchObject({
@@ -235,7 +235,7 @@ describe("hunt evidence", () => {
     vi.mocked(bot.look).mockImplementationOnce(async () => {
       inventory.push({ name: "leather", count: 4 });
     });
-    attack.mockImplementation(() => store.combat.recordDeath(target, "hostile", Date.now()));
+    attack.mockImplementation(() => store.combat.recordDeath(target, store.entityRef(target.id, target.uuid), Date.now()));
     const result = executeAtomicAction(bot, { action: "hunt", target: "leather" }, context);
     await vi.advanceTimersByTimeAsync(2400);
     expect(inventory).toHaveLength(1);
@@ -274,6 +274,33 @@ describe("hunt evidence", () => {
   });
 });
 
+describe("selected entity across physical waits", () => {
+  it.each([
+    ["interact", undefined],
+    ["interact", "raycast_right"],
+    ["interact", "raycast_left"],
+    ["mount", undefined],
+  ] as const)("withholds %s %s when the same object respawns during aim", async (action, mode) => {
+    vi.useFakeTimers();
+    const { bot, store, target, player, submitted, context, attack } = scene();
+    if (action === "mount") target.name = "oak_boat";
+    player.position.z += 2;
+    const sent = vi.fn();
+    Object.assign(bot, { mount: sent, activateEntity: sent });
+    store.trackedEntities.set(target.id, 1);
+    vi.mocked(bot.look).mockImplementationOnce(async () => {
+      store.trackedEntities.set(target.id, 2);
+    });
+    const result = executeAtomicAction(bot, { action, mode, entity_id: target.id }, context);
+    await vi.advanceTimersByTimeAsync(1850);
+    expect(bot.look).toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+    expect(attack).not.toHaveBeenCalled();
+    expect(await result).toMatchObject({ ok: false });
+  });
+});
+
 describe("stationary clicks", () => {
   it.each(["player", "moved", "replaced", "wall"])(
     "withholds a late click after obstruction or retargeting (%s)",
@@ -303,6 +330,27 @@ describe("stationary clicks", () => {
       expect(attack).not.toHaveBeenCalled();
     },
   );
+
+  it("does not release the next writer's sneak input when an old click settles late", async () => {
+    vi.useFakeTimers();
+    const { bot, context, target, submitted } = scene();
+    let cancelled = false;
+    context.isCancelled = () => cancelled;
+    const control = vi.mocked(bot.setControlState);
+    control.mockImplementation((key, value) => {
+      if (key === "sneak" && value) cancelled = true;
+    });
+    const click = executeAtomicAction(
+      bot,
+      { action: "interact", mode: "raycast_right", entity_id: target.id, sneak: true },
+      context,
+    );
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(await click).toMatchObject({ ok: false });
+    expect(control).toHaveBeenCalledWith("sneak", true);
+    expect(control).not.toHaveBeenCalledWith("sneak", false);
+    expect(submitted).not.toHaveBeenCalled();
+  });
 
   it("centers the block containing a fractional position across negative coordinates", async () => {
     vi.useFakeTimers();

@@ -37,6 +37,7 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - On returning from combat the player stood within 2.36 blocks of a post with a radius of four. Walking repeatedly reported arrival. The assignment still reported a blocked return 34 seconds later, until the agent requested another move. Twenty independent edge poses reproduced the disagreement.
 - On another ten encounters the observer saw seven injuries to the companion. The agent recalled two. Three controlled injuries produced six record writes on each of two protocols. All three later writes lost both participant references. The first effective strike against one nearby opponent took 14.49 seconds although the agent could have started closing immediately.
 - In an isolated trial a companion died while the agent continued reading after a successful physical call. Local decisions were 26.922 seconds apart. Earlier fights showed repeated switches between a tool and an unarmed strike against one target. Reversing the initial hand and adding delayed commands reproduced the switching on two protocol paths.
+- An isolated observer counted 16 hits on one opponent. Only 12 fit in the review. After a tool disappeared and a damaged sword was replaced, the agent initially reported the older loadout. Another escort waited 3.71 and 5.96 seconds for the first hits in two ranged encounters. Replaying the positions showed that cover for the avatar and cover for its companion could differ.
 
 ## Root cause
 
@@ -72,10 +73,13 @@ A pursuit chose a weapon once and continued after it disappeared. One point left
 
 The turn reservation outlived the physical interaction, even after the Body saw an urgent response. A simulated gripper reproduced the same delay without a game. Separately, target identity remained stable during a melee burst but each observation let a new equipment choice displace the active one. A delayed selection could arrive after the burst started.
 
+The proximity list combined an open ranged line with a possible detour. The review dropped early hits, and hand changes had no link to an opponent. A queued request could select a later arrival with the same name. A driver object alone did not distinguish a new spawn, and a reused ID retained aggression and active combat state.
+
 ## Guardrails
 
 - [Companion safety](../../bodies/minecraft/tests/companion_safety.test.ts) checks the [request to resume](../specs/0020-body-directive-resumption.md) against permitted options, danger, active physical work and open windows. [Assignment evidence](../../bodies/minecraft/tests/assignment_evidence.test.ts) exercises both the menu and late command admission without blocking withdrawal or a new opponent.
 
+- [Queue tests](../../bodies/minecraft/tests/dialogue_guard.test.ts) replace targets before dispatch. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) change the generation during aim and transfer input ownership while sneaking. [Equipment](../../bodies/minecraft/tests/minecraft.test.ts) and [review](../../bodies/minecraft/tests/observation.test.ts) tests cover the last usable durability point and the lifetime of hand evidence.
 - [Melee tests](../../bodies/minecraft/tests/orthogonal_combat_primitives.test.ts) compare offered equipment with the hand at impact. They cover targeted enchantments, reserves, explicit tool wear, replacement and cancellation during aim. [Combat history](../../bodies/minecraft/tests/companion_safety.test.ts) bounds attribution across targets and reports the scope alongside each count.
 
 - [Protection tests](../../bodies/minecraft/tests/companion_safety.test.ts) replay a client echo after a supply submission, replacement actors, expired evidence and an untracked source. Check both player and entity queries. Compare clear reach, intervening players, cooldown and actual distance to contact.

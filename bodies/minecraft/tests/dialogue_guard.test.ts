@@ -797,3 +797,129 @@ it("reports earlier autonomous hits even when the requested strike is too late",
   bot.entities[84] = { ...bot.entity, id: 84, uuid: "second", isValid: false };
   expect(JSON.stringify((await attack()).parts)).not.toContain("recent_combat");
 });
+
+describe("Combat identity across the Brain queue", () => {
+  function combatQueue() {
+    const bot = makeFakeBot();
+    const store = new ObservationStore();
+    const host = makeToolHost(bot, store);
+    const spawn = (id: number, uuid: string, distance: number) => {
+      const target = {
+        ...bot.entity,
+        id,
+        uuid,
+        name: "zombie",
+        isValid: true,
+        position: new Vec3(distance, 64, 0),
+      };
+      bot.entities[id] = target;
+      const targetRef = store.entityRef(id, uuid)!;
+      store.combat.recordDamageDealt({
+        targetRef,
+        targetId: id,
+        target: target.name,
+        atMs: Date.now() - 500,
+        via: "direct",
+      });
+      return targetRef;
+    };
+    const attack = async (args: Record<string, unknown>) => {
+      const { result } = await dispatchMinecraftTool(
+        { tool_name: "act", control_revision: 1, call_id: "strike", args, timeout_ms: 1500 },
+        host,
+        dummySession,
+        dummyCancel,
+      );
+      return result.parts.find((p) => p.kind === "json")?.value;
+    };
+    let release!: () => void;
+    const busy = host.getArbiter().runBrainAction(
+      bot,
+      "busy",
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    return {
+      bot,
+      store,
+      spawn,
+      attack,
+      finish: () => {
+        release();
+        return busy;
+      },
+    };
+  }
+
+  it("keeps a name bound to the original opponent when another moves closer", async () => {
+    const { spawn, attack, finish } = combatQueue();
+    const ref = spawn(10, "one", 7);
+    const result = attack({ action: "shoot", target: "zombie" });
+    spawn(11, "two", 3);
+    await finish();
+    expect(await result).toMatchObject({
+      entity_id: 10,
+      target_ref: ref,
+      recent_combat: [{ target_ref: ref }],
+    });
+  });
+
+  it.each(["shoot", "melee"])(
+    "does not redirect queued %s on ID reuse or rewrite the original evidence",
+    async (action) => {
+      const { bot, spawn, attack, finish } = combatQueue();
+      const ref = spawn(10, "one", 4);
+      const result = attack({ action, entity_id: 10 });
+      spawn(10, "two", 4);
+      await finish();
+      expect(await result).toMatchObject({
+        effect: "not_submitted",
+        recent_combat: [{ target_ref: ref }],
+      });
+      expect(bot.look).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["interact", "mount", "hunt", "look"])(
+    "does not direct a queued %s at a later spawn in the same object",
+    async (action) => {
+      const { store, bot, spawn, attack, finish } = combatQueue();
+      spawn(10, "one", 2);
+      const ready = vi.fn();
+      Object.assign(bot, { mount: ready, activateEntity: ready, attack: ready });
+      const result = attack({ action, entity_id: 10 });
+      store.trackedEntities.set(10, 42);
+      await finish();
+      const evidence = await result;
+      expect(bot.look).not.toHaveBeenCalled();
+      expect(ready).not.toHaveBeenCalled();
+      expect(evidence).toMatchObject({ effect: "not_submitted" });
+      expect(evidence).not.toHaveProperty("recent_combat");
+    },
+  );
+
+  it("never binds a missing target to a later arrival", async () => {
+    const { spawn, attack, finish } = combatQueue();
+    const result = attack({ action: "shoot", target: "zombie" });
+    spawn(12, "two", 5);
+    await finish();
+    const evidence = await result;
+    expect(evidence).toMatchObject({ effect: "not_submitted" });
+    expect(evidence).not.toHaveProperty("recent_combat");
+    expect(evidence).not.toHaveProperty("entity_id");
+  });
+
+  it("withholds ambiguous history even when a reused ID fell outside the latest target summaries", async () => {
+    const { bot, spawn, attack, finish } = combatQueue();
+    spawn(10, "first", 7);
+    for (let i = 20; i < 32; i++) spawn(i, String(i), 6);
+    spawn(10, "second", 5);
+    delete bot.entities[10];
+    await finish();
+    const result = await attack({ action: "melee", entity_id: 10 });
+    expect(result).toMatchObject({ effect: "not_submitted" });
+    expect(result).not.toHaveProperty("recent_combat");
+  });
+});

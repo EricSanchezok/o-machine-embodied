@@ -20,6 +20,7 @@ export interface ItemRichInfo {
   enchants?: Array<{ name: string; level: number }>;
   durability_pct?: number;
   durability_remaining?: number;
+  durability_max?: number;
   repair_cost?: number;
   potion?: string;
   customEffects?: boolean;
@@ -213,6 +214,7 @@ export function extractItemRichInfo(
     if (durability && Number.isFinite(used)) {
       info.durability_pct = durability.pct;
       info.durability_remaining = durability.remaining;
+      info.durability_max = durability.max;
     }
   } catch {
     // A client may not support this component shape. Leave the remaining budget unknown.

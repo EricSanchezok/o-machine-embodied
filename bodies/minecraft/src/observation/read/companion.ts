@@ -1,4 +1,4 @@
-import { withinExposure, type HostileInfo } from "./threats.js";
+import { withinExposure, type HostileInfo, type PlayerExposure } from "./threats.js";
 import type { ConnectedWorldSnapshot } from "./snapshot.js";
 
 /** Compare actual harm separately from potential exposure on the same side of a barrier. */
@@ -13,14 +13,19 @@ export function companionExposure(
   const freshInjury = hurt && (hurt.ageMs ?? 0) < 2_000;
   // A newly observed attacker can be actionable before the victim's next
   // position update. Never infer the victim's coordinates from that event.
-  const threats = view.hostiles.filter(
-    (h) =>
-      !h.is_neutral &&
-      (h.exposed_players?.includes(partner) ||
-        (freshInjury && h.id === hurt.attackerId && h.targeting_player === partner)),
-  );
-  if (!freshInjury && !threats.length) return;
-  return { hurt: freshInjury ? hurt : undefined, threats };
+  const exposureByThreat = new Map<number, PlayerExposure | undefined>();
+  let hasRangedLine = false;
+  for (const hostile of view.hostiles) {
+    if (hostile.is_neutral) continue;
+    const exposure = hostile.playerExposures?.find((entry) => entry.player === partner);
+    const confirmed =
+      freshInjury && hostile.id === hurt.attackerId && hostile.targeting_player === partner;
+    if (!exposure && !confirmed) continue;
+    exposureByThreat.set(hostile.id, exposure);
+    if (exposure?.rangedLine) hasRangedLine = true;
+  }
+  if (!freshInjury && !exposureByThreat.size) return;
+  return { player: partner, hurt: freshInjury ? hurt : undefined, exposureByThreat, hasRangedLine };
 }
 
 export function threatensSelf(h: HostileInfo) {

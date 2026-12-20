@@ -213,6 +213,7 @@ describe("@omachine/body-minecraft v0.5", () => {
       { name: "excellentenchants:vampire", level: 2 },
     ]);
     expect(rich?.durability_pct).toBe(90);
+    expect(rich).toMatchObject({ durability_max: 1561, durability_remaining: 1405 });
     expect(rich?.is_custom).toBe(true);
 
     // Entity custom display name / hologram extraction
@@ -222,6 +223,35 @@ describe("@omachine/body-minecraft v0.5", () => {
         metadata: [0, 300, '{"text":"§cLv.12 Zombie"}'],
       }),
     ).toBe("Lv.12 Zombie");
+  });
+
+  it("uses effective durability and keeps the last usable point distinct from a broken tool", () => {
+    const gear = (used: number, max = 250) =>
+      extractItemRichInfo(
+        {
+          name: "diamond_sword",
+          count: 1,
+          maxDurability: 1561,
+          durabilityUsed: 0,
+          components: [
+            { type: "max_damage", data: max },
+            { type: "damage", data: used },
+          ],
+        },
+        getMinecraftRegistry(null),
+      );
+    expect(gear(249)).toMatchObject({
+      durability_max: 250,
+      durability_remaining: 1,
+      durability_pct: 0.4,
+    });
+    expect(gear(1)).toMatchObject({ durability_remaining: 249, durability_pct: 99.6 });
+    expect(gear(250)).toMatchObject({ durability_remaining: 0, durability_pct: 0 });
+    expect(gear(0)).toMatchObject({ durability_remaining: 250, durability_pct: 100 });
+    expect(gear(0, 0)).not.toHaveProperty("durability_max");
+    expect(extractItemRichInfo({ name: "paper", count: 1 })).not.toHaveProperty(
+      "durability_remaining",
+    );
   });
 
   it("handles open & closed wooden doors cleanly in DoorAwareMovements with global canDig=false and fixes door waypoint height", () => {

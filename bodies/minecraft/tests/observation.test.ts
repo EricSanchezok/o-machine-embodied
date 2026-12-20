@@ -54,6 +54,43 @@ function fixture() {
 }
 
 describe("Minecraft observation fidelity", () => {
+  it.each([true, false])(
+    "forgets aggression, active effects and death on a new spawn (explicit removal %s)",
+    (removed) => {
+      const { bot, store, client } = fixture();
+      const detach = attachPacketIngest(bot, store, new SecretRedactor());
+      const entity = { ...bot.entity, id: 24, uuid: "one", isValid: true, name: "wolf" };
+      bot.entities[24] = entity;
+      const spawn = () =>
+        client.emit("packet", { entityId: 24 }, { name: "spawn_entity", state: "play" });
+      spawn();
+      const ref = store.entityRef(24)!;
+      store.combat.markProvokedNeutral(24);
+      store.combat.updateEntityCombatMeta(24, { handActive: true });
+      store.combat.recordDamageDealt({
+        targetId: 24,
+        targetRef: ref,
+        target: "wolf",
+        via: "direct",
+        atMs: Date.now(),
+      });
+      store.combat.recordDeath(entity, ref, Date.now());
+      if (removed)
+        client.emit("packet", { entityIds: [24] }, { name: "entity_destroy", state: "play" });
+      spawn();
+      const next = store.entityRef(24)!;
+      expect(next).not.toBe(ref);
+      expect(store.combat.isNeutralProvoked(24)).toBe(false);
+      expect(store.combat.getEntityCombatMeta(24)).toBeUndefined();
+      expect(store.combat.observedDeath(entity, next)).toBe(false);
+      expect(store.combat.observedDeath(entity, ref)).toBe(true);
+      expect(store.combat.recentCombat(Date.now())).toMatchObject([
+        { target_ref: ref, death_observed_at_ms: expect.any(Number) },
+      ]);
+      detach();
+    },
+  );
+
   it("attributes air to the current player, including recovery above water", () => {
     const { bot, receive, store } = fixture();
     const detach = attachPacketIngest(bot, store, new SecretRedactor());
@@ -642,6 +679,21 @@ it("continues a frozen public result across updates and invalidates it on a worl
   ]) {
     expect(() => query(invalid)).toThrow();
   }
+});
+
+it("separates the observed interruption from the current inventory and expires it", () => {
+  const { bot, store } = fixture();
+  const event = {
+    target_ref: store.entityRef(24, "wolf"),
+    weapon: "stone_sword",
+    held_item: null,
+    at_ms: Date.now(),
+  };
+  const inventory = () => executeWorldQuery({ kind: "inventory" }, { bot, store }).data;
+  store.combat.recordMeleeInterruption(event);
+  expect(inventory()).toMatchObject({ recent_melee_interruption: event });
+  store.combat.recordMeleeInterruption({ ...event, at_ms: event.at_ms - 30_001 });
+  expect(inventory()).not.toHaveProperty("recent_melee_interruption");
 });
 
 it("keeps observation rows private and keeps block states visible", () => {

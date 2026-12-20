@@ -78,10 +78,33 @@ interface DamageDealt {
   atMs: number;
 }
 
+interface CombatReport {
+  entity_id: number;
+  target_ref: string;
+  target: string;
+  hits_by_you: number;
+  direct_hits: number;
+  indirect_hits: number;
+  unknown_hits: number;
+  count_scope: string;
+  first_hit_at_ms: number;
+  last_hit_at_ms: number;
+  death_observed_at_ms?: number;
+}
+
+interface MeleeInterruption {
+  target_ref: string | null;
+  weapon: string | null;
+  held_item: string | null;
+  at_ms: number;
+}
+
 const INJURY_WINDOW_MS = 10_000;
 const COMBAT_HISTORY_MS = 30_000;
-const MAX_RECORDED_HITS = 12;
-const HIT_SCOPE = `last ${MAX_RECORDED_HITS} hits across targets within ${COMBAT_HISTORY_MS / 1000}s`;
+const MAX_PLAYER_INJURIES = 12;
+const MAX_ATTRIBUTED_HITS = 128;
+const MAX_REPORTED_TARGETS = 12;
+const HIT_SCOPE = `last ${MAX_ATTRIBUTED_HITS} hits attributed to you across targets within ${COMBAT_HISTORY_MS / 1000}s`;
 const EXCHANGE_WINDOW_MS = 5_000;
 const SLOT_CLEAR_BURST_MS = 250;
 
@@ -91,14 +114,14 @@ export class CombatTelemetryRecord {
   private fatal?: LoadoutSnapshot;
   pendingDeathCause?: string;
   readonly recentSelfDamages: SelfDamageRecord[] = [];
-  private dead = new WeakSet<object>();
+  private dead = new WeakMap<object, string | null>();
   private readonly damageDealt: DamageDealt[] = [];
-  private interruptedHand?: { weapon: string | null; held_item: string | null; at_ms: number };
+  private interruptedHand?: MeleeInterruption;
   lastSwingAt = 0;
   lastShieldBlockAt = 0;
 
-  recordMeleeInterruption(weapon: string | null, held: string | null, atMs: number) {
-    this.interruptedHand = { weapon, held_item: held, at_ms: atMs };
+  recordMeleeInterruption(event: MeleeInterruption) {
+    this.interruptedHand = { ...event };
   }
 
   recentMeleeInterruption(nowMs: number) {
@@ -108,52 +131,71 @@ export class CombatTelemetryRecord {
 
   recordDamageDealt(event: DamageDealt) {
     this.damageDealt.push(event);
-    if (this.damageDealt.length > MAX_RECORDED_HITS) this.damageDealt.shift();
+    if (this.damageDealt.length > MAX_ATTRIBUTED_HITS) this.damageDealt.shift();
   }
 
   recordDeath(entity: object, ref: string | null, atMs: number) {
-    this.dead.add(entity);
+    this.dead.set(entity, ref);
     if (!ref) return;
     for (const event of this.damageDealt) {
       if (event.targetRef === ref && event.atMs <= atMs) event.deathAtMs ??= atMs;
     }
   }
 
-  observedDeath(entity: object) {
-    return this.dead.has(entity);
+  observedDeath(entity: object, ref: string | null) {
+    return this.dead.get(entity) === ref;
   }
 
-  /** A slower decision may arrive after the body has already fought. Keep the
-   * server's damage attribution separate from a later death or loss of sight. */
-  recentCombat(nowMs: number) {
-    const reports = new Map<
-      string,
-      {
-        entity_id: number;
-        target_ref: string;
-        target: string;
-        hits_by_you: number;
-        count_scope: string;
-        first_hit_at_ms: number;
-        last_hit_at_ms: number;
-        death_observed_at_ms?: number;
-      }
-    >();
+  /** Clear live state on either end of an ID's lifetime, keeping receipts
+   * for the original instance available to pending work. */
+  clearEntityState(id: number) {
+    this.provokedNeutrals.delete(id);
+    this.entityCombatMeta.delete(id);
+  }
+
+  /** A late request by ID may refer to an earlier exchange. Check all
+   * retained hits before limiting the list of reports shown to the player. */
+  uniqueTargetRef(id: number, nowMs: number) {
+    let ref: string | null = null;
     for (const hit of this.damageDealt) {
-      if (nowMs - hit.atMs > COMBAT_HISTORY_MS) continue;
-      const report = reports.get(hit.targetRef);
-      reports.set(hit.targetRef, {
-        entity_id: hit.targetId,
-        target_ref: hit.targetRef,
-        target: hit.target,
-        hits_by_you: (report?.hits_by_you ?? 0) + 1,
-        count_scope: HIT_SCOPE,
-        first_hit_at_ms: report?.first_hit_at_ms ?? hit.atMs,
-        last_hit_at_ms: hit.atMs,
-        ...(hit.deathAtMs !== undefined && { death_observed_at_ms: hit.deathAtMs }),
-      });
+      if (hit.targetId !== id || hit.atMs > nowMs || nowMs - hit.atMs > COMBAT_HISTORY_MS) continue;
+      if (ref && ref !== hit.targetRef) return null;
+      ref = hit.targetRef;
     }
-    return Array.from(reports.values());
+    return ref;
+  }
+
+  /** Review the most recent target instances without letting one long fight
+   * evict every other target. Death and source attribution are separate facts. */
+  recentCombat(nowMs: number) {
+    const reports = new Map<string, CombatReport>();
+    for (let i = this.damageDealt.length - 1; i >= 0; i--) {
+      const hit = this.damageDealt[i]!;
+      if (hit.atMs > nowMs || nowMs - hit.atMs > COMBAT_HISTORY_MS) continue;
+      let report = reports.get(hit.targetRef);
+      if (!report) {
+        if (reports.size >= MAX_REPORTED_TARGETS) continue;
+        report = {
+          entity_id: hit.targetId,
+          target_ref: hit.targetRef,
+          target: hit.target,
+          hits_by_you: 0,
+          direct_hits: 0,
+          indirect_hits: 0,
+          unknown_hits: 0,
+          count_scope: HIT_SCOPE,
+          first_hit_at_ms: hit.atMs,
+          last_hit_at_ms: hit.atMs,
+        };
+        reports.set(hit.targetRef, report);
+      }
+      report.hits_by_you++;
+      report[`${hit.via}_hits`]++;
+      report.first_hit_at_ms = hit.atMs;
+      if (hit.deathAtMs !== undefined && hit.deathAtMs <= nowMs)
+        report.death_observed_at_ms = hit.deathAtMs;
+    }
+    return Array.from(reports.values()).reverse();
   }
 
   observedContact(targetRef: string | null | undefined, since: number) {
@@ -233,7 +275,7 @@ export class CombatTelemetryRecord {
     const hits = this.companionAttacks.get(key) ?? [];
     if (hits.at(-1)?.victimRef !== entry.victimRef) hits.length = 0;
     hits.push(entry);
-    if (hits.length > MAX_RECORDED_HITS) hits.shift();
+    if (hits.length > MAX_PLAYER_INJURIES) hits.shift();
     this.companionAttacks.set(key, hits);
   }
 
@@ -253,7 +295,7 @@ export class CombatTelemetryRecord {
       .flat()
       .filter((hit) => nowMs - hit.atMs <= COMBAT_HISTORY_MS)
       .sort((a, b) => a.atMs - b.atMs)
-      .slice(-MAX_RECORDED_HITS)
+      .slice(-MAX_PLAYER_INJURIES)
       .map((hit) => ({
         player: hit.playerUsername,
         player_ref: hit.victimRef ?? null,
@@ -349,7 +391,7 @@ export class CombatTelemetryRecord {
     this.itemCooldowns.clear();
     this.damageDealt.length = 0;
     this.interruptedHand = undefined;
-    this.dead = new WeakSet();
+    this.dead = new WeakMap();
     this.lastSwingAt = 0;
     this.lastShieldBlockAt = 0;
     this.recentSelfDamages.length = 0;

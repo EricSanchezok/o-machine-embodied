@@ -1,6 +1,7 @@
 /** Resolve one resource target. Combat owns all attacks, including the last
  * check for a clear line. Loss of tracking is never a death or a pickup. */
 import type { Bot } from "mineflayer";
+import { captureEntityTarget, type EntityTarget } from "../../target.js";
 import pathfinderPkg from "mineflayer-pathfinder";
 
 import { getMobCombatProfile } from "../../../knowledge/combat.js";
@@ -136,14 +137,15 @@ async function extract(
  * primitive from releasing its own inputs in its finally block. */
 async function engage(
   bot: Bot,
-  entity: Bot["entity"],
+  target: EntityTarget,
   mobName: string,
   context: HuntContext,
   revoked: () => boolean,
 ) {
+  const { entity } = target;
   const profile = getMobCombatProfile(mobName);
   const combat = {
-    entityId: entity.id,
+    target,
     mobName,
     store: context.store,
     callbacks: context,
@@ -232,15 +234,8 @@ export async function huntForResource(
     };
   }
 
-  const ref = store?.entityRef(entity.id, entity.uuid);
-  const dead = () => !!store?.combat.observedDeath(entity);
-  const tracked = () =>
-    entity.isValid &&
-    bot.entities[entity.id] === entity &&
-    !dead() &&
-    (!store || store.mobility.transit.fresh(entity)) &&
-    (!ref || store?.entityRef(entity.id, entity.uuid) === ref);
-  const isCancelled = () => context.isCancelled() || !bot.entity || !tracked();
+  const prey = captureEntityTarget(bot, entity, store);
+  const isCancelled = () => context.isCancelled() || !bot.entity || !prey.current();
   let harvest: ReturnType<typeof startHarvest> | undefined;
   const onSubmitted = () => {
     if (isCancelled() || !isHuntablePrey(bot, entity, !!tool)) {
@@ -258,20 +253,20 @@ export async function huntForResource(
   const mobName = entity.name;
   const { bursts, swings, shots, damageObserved, lowHealth, screened } = await engage(
     bot,
-    entity,
+    prey,
     mobName,
     guarded,
     context.isCancelled,
   );
   const submitted = !!harvest;
   if (submitted && !context.isCancelled()) await delay(280);
-  const killed = dead();
+  const killed = !!store?.combat.observedDeath(entity, prey.ref);
   if (killed) await harvest?.collect(entity, context);
   const gained = isDropQuery ? (harvest?.gained() ?? 0) : 0;
   const ok = submitted && killed && (!isDropQuery || gained > 0);
   const state = killed
     ? "Death observed"
-    : tracked()
+    : prey.current()
       ? "Target still visible"
       : "Lost sight of target";
   const summary = [

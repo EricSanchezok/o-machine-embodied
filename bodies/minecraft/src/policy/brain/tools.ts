@@ -27,6 +27,7 @@ import { handleVisualQuery } from "./tool_vision.js";
 import { parseNumericInventorySlot } from "../../action/skills/logistics/inventory_ops.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
 import { ActionAttempt, rejectAction } from "../../action/evidence.js";
+import { selectActionTarget } from "../../action/target.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { watchVisibleChanges } from "../../observation/read/changes.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
@@ -403,6 +404,7 @@ async function handleAtomicActTool(
   const readChanges = watchVisibleChanges(observed);
   const world = observed.world;
   const health = bot.health;
+  const selection = selectActionTarget(bot, actionParams, observed);
   const shouldYieldForDialogue = DIALOGUE_YIELDABLE_SYNC_ACTIONS.has(action) ? gate.changed : undefined;
   const attempt = new ActionAttempt(
     actionParams,
@@ -429,6 +431,7 @@ async function handleAtomicActTool(
             actionParams.pos,
             () =>
               executeAtomicAction(bot, actionParams, {
+                selection,
                 worldRecord: observed.worldRecord,
                 unreachable: host.getUnreachableBlocks(),
                 store: observed,
@@ -500,32 +503,24 @@ async function handleAtomicActTool(
   let cleanSummary = redactor.scrub(outcome.summary);
   // Direct actions often arrive a decision later than autonomous defense.
   // Report what this call did separately from hits observed across actions.
-  const id = actionParams.entity_id;
-  const combat =
-    (action === "melee" || action === "shoot") && observed.world === world
-      ? observed.combat.recentCombat(Date.now()).filter((hit) => {
-          if (id === undefined) return hit.target === actionParams.target;
-          if (id !== hit.entity_id) return false;
-          const entity = bot.entities[id];
-          return !entity || hit.target_ref === observed.entityRef(id, entity.uuid);
-        })
-      : [];
-  if (combat.length) {
+  const exchange =
+    selection?.kind === "attack" && selection.reviewRef && observed.world === world
+      ? observed.combat
+          .recentCombat(Date.now())
+          .find(
+            (hit) =>
+              hit.target_ref === selection.reviewRef &&
+              (!actionParams.target || actionParams.target === hit.target),
+          )
+      : undefined;
+  if (exchange) {
+    const target = redactor.scrub(exchange.target);
+    const death = exchange.death_observed_at_ms ? " (death observed)" : "";
     cleanSummary +=
-      ` Across recent actions (${combat[0]!.count_scope}), the server recorded ` +
-      combat
-        .map(
-          (hit) =>
-            hit.hits_by_you +
-            " hit(s) by you on " +
-            redactor.scrub(hit.target) +
-            " #" +
-            hit.entity_id +
-            (hit.death_observed_at_ms ? " (death observed)" : ""),
-        )
-        .join(", ") +
-      ".";
+      ` Across recent actions (${exchange.count_scope}), the server recorded ` +
+      `${exchange.hits_by_you} hit(s) by you on ${target} #${exchange.entity_id}${death}.`;
   }
+
   if (
     attempt.attemptId &&
     host.project.pendingEffects().some((entry) => entry.attemptId === attempt.attemptId)
@@ -537,7 +532,7 @@ async function handleAtomicActTool(
   const evidence = {
     ...(publicEvidence(outcome.data, redactor) as Record<string, unknown> | undefined),
     effect,
-    ...(combat.length && { recent_combat: publicEvidence(combat, redactor) }),
+    ...(exchange && { recent_combat: publicEvidence([exchange], redactor) }),
     ...feedback.data,
     ...(attempt.attemptId ? { attempt_id: attempt.attemptId } : {}),
   };

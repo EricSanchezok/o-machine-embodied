@@ -122,7 +122,16 @@ function createDeterministicFakeBot(): Bot {
   const slots: Array<unknown> = new Array(46).fill(null);
   for (const item of invItems) slots[item.slot] = item;
 
-  const ericPos = new Vec3(4, 64, 0);
+  const companion = {
+    id: 2,
+    type: "player",
+    username: "Eric",
+    name: "player",
+    position: new Vec3(4, 64, 0),
+    yaw: Math.PI / 2,
+    pitch: 0.05,
+    heldItem: { name: "iron_sword" },
+  };
   const zombiePos = new Vec3(6, 64, 0);
   const cowPos = new Vec3(-5, 64, -2);
   const labelPos = new Vec3(3, 66, 3);
@@ -154,26 +163,11 @@ function createDeterministicFakeBot(): Bot {
       Eric: {
         username: "Eric",
         listed: true,
-        entity: {
-          id: 2,
-          type: "player",
-          username: "Eric",
-          name: "player",
-          position: ericPos,
-          yaw: Math.PI / 2,
-          pitch: 0.05,
-          heldItem: { name: "iron_sword" },
-        },
+        entity: companion,
       },
     },
     entities: {
-      2: {
-        id: 2,
-        type: "player",
-        username: "Eric",
-        name: "player",
-        position: ericPos,
-      },
+      2: companion,
       3: {
         id: 3,
         type: "hostile",

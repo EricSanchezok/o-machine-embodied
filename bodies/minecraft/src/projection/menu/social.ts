@@ -4,8 +4,8 @@
  * and nearby item drops.
  */
 
+import { ATTACK_START_RANGE } from "../../shared/actions.js";
 import { assistsPartner } from "../../shared/activity.js";
-import { distanceBetween } from "../../shared/coords.js";
 import type { HostileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
@@ -172,6 +172,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const canUseRanged = view.hasRangedBow || available("trident") > 0;
   let shootOffered = 0;
   let meleeOffered = 0;
+  let gazeOffered = 0;
   const readiness = (item?: ItemRichInfo, spendsTool = false) => {
     const remaining = item?.durability_remaining;
     const delay = remainingMeleeCooldownMs(item?.name, view.lastSwingAt, view.nowMs);
@@ -186,23 +187,17 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   };
 
   const injured = ctx.companionRisk?.hurt;
-  const partner = view.players.find((player) => player.username === ctx.params.partner);
-  const exposed = new Map(
-    ctx.companionRisk?.threats.map((threat) => [
-      threat.id,
-      partner ? distanceBetween(threat.pos, partner.pos) : undefined,
-    ]),
-  );
+  const exposed = ctx.companionRisk?.exposureByThreat;
   const candidates = view.hostiles.filter(
     (threat) =>
       !threat.is_neutral &&
-      (exposed.has(threat.id) ||
+      (exposed?.has(threat.id) ||
         (danger.immediateThreats.includes(threat) &&
           ((!ctx.params.activity && ctx.params.protection !== "self") || threatensSelf(threat)))),
   );
-  const currentAttacker = (id: number) => injured?.attackerId === id && exposed.has(id);
+  const currentAttacker = (id: number) => injured?.attackerId === id && exposed?.has(id) === true;
   const contactDistance = (threat: (typeof candidates)[number]) =>
-    Math.min(threat.distance, exposed.get(threat.id) ?? Infinity);
+    Math.min(threat.distance, exposed?.get(threat.id)?.distance ?? Infinity);
   const urgency = (threat: (typeof candidates)[number]) =>
     threat.threat_score +
     (currentAttacker(threat.id) ? 25 : 0) +
@@ -227,11 +222,13 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       if (taken?.length) tags.push(exchange("hit you", taken));
       if (dealt?.length) tags.push(exchange("you hit it", dealt));
     }
-    if (threat.is_ranged && threat.has_los) tags.push("open firing line");
+    if (threat.is_ranged && threat.has_los) tags.push("open line to you");
     if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
-    const distanceToPartner = exposed.get(threat.id);
-    if (distanceToPartner !== undefined)
-      tags.push(`${distanceToPartner.toFixed(1)}m from ${ctx.params.partner}`);
+    const exposure = exposed?.get(threat.id);
+    if (exposure) {
+      const relation = exposure.rangedLine ? "open line to" : "from";
+      tags.push(`${exposure.distance.toFixed(1)}m ${relation} ${exposure.player}`);
+    }
     if (view.offhandItem === "shield")
       tags.push(view.shieldCooldownMs > 0 ? `shield ready in ${Math.ceil(view.shieldCooldownMs / 1000)}s` : "shield equipped");
     if (threat.is_swelling) tags.push("swelling");
@@ -241,8 +238,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     if (threat.is_provoked) tags.push("provoked");
     tags.push(threat.access === "open_path" ? "open path" : threat.has_los ? "direct LOS" : "occluded");
     const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
-    const protect = exposed.has(threat.id);
-    const imminent = threat.is_swelling || contactDistance(threat) <= 3.6 || currentAttacker(threat.id);
+    const protect = exposed?.has(threat.id);
+    const imminent =
+      threat.is_swelling ||
+      contactDistance(threat) <= 3.6 ||
+      exposure?.rangedLine === true ||
+      currentAttacker(threat.id);
 
     const profile = getMobCombatProfile(threat.name, threat.has_axe);
     const canShootThreat =
@@ -265,6 +266,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
 
     if (
       meleeOffered < 4 &&
+      threat.distance <= ATTACK_START_RANGE.melee &&
       (threat.distance <= 12 || protect) &&
       (Math.abs(threat.height_diff) <= 3 || threat.access === "open_path")
     ) {
@@ -287,8 +289,9 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       meleeOffered++;
     }
 
-    // Fulfill gaze axis promise: expose top 2 immediate threats as explicit gaze targets.
-    if (gaze.size < 40 && danger.immediateThreats.indexOf(threat) < 2) {
+    // Offer the most urgent reachable threats first, including threats to the companion.
+    if (gaze.size < 40 && gazeOffered < 2) {
+      gazeOffered++;
       const gazeId = `threat:${threat.id}`;
       gaze.set(gazeId, target);
       gazeChoices[gazeId] =

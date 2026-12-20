@@ -10,8 +10,10 @@ import type { ObservationStore } from "../observation/record/store.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { ActionEffect, ActionOutcomeDisposition, AtomicActionParams } from "../shared/actions.js";
 import type { UnreachableBlocks } from "./reachability.js";
+import type { ActionTarget } from "./target.js";
 
 export interface AtomicActionContext {
+  selection?: ActionTarget;
   worldRecord: WorldRecord;
   unreachable: UnreachableBlocks;
   store?: ObservationStore;

@@ -1,6 +1,9 @@
 import type { Vec3 } from "vec3";
 import type { ActivityParams } from "./activity.js";
 
+/** Maximum starting distance for an attack attempt, including approach. */
+export const ATTACK_START_RANGE = { melee: 20, shoot: 30 } as const;
+
 export type ActionEffect = "not_submitted" | "no_effect" | "unknown" | "partial" | "confirmed";
 
 /** A world observation, independent of which controller currently owns movement. */

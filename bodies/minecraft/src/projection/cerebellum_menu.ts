@@ -152,11 +152,17 @@ export function buildDecisionMenu(
   }
 
   if (hasDanger) {
-    const threatSummaries = danger.immediateThreats.slice(0, 4).map((h) => {
+    const exposed = ctx.companionRisk?.exposureByThreat;
+    const threats = exposed?.size
+      ? view.hostiles.filter((h) => exposed.has(h.id) || danger.immediateThreats.includes(h))
+      : danger.immediateThreats;
+    const threatSummaries = threats.slice(0, 4).map((h) => {
       const tags: string[] = [h.access];
       if (h.height_diff >= 2) tags.push(`+${h.height_diff}m upstairs`);
       else if (h.height_diff <= -2) tags.push(`${h.height_diff}m below`);
       if (h.is_swelling) tags.push("swelling");
+      const exposure = exposed?.get(h.id);
+      if (exposure?.rangedLine) tags.push(`open line to ${exposure.player}`);
       if (h.targeting_player) tags.push(`hit ${h.targeting_player}`);
       else if (h.is_charging_ranged) tags.push("drawing");
       return `${h.display_name ?? h.name}@${h.distance.toFixed(0)}m(${tags.join(",")})`;

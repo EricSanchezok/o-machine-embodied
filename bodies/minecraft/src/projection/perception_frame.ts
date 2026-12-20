@@ -662,8 +662,15 @@ export function projectMeleeEquipment({ weapon, tool }: ConnectedWorldSnapshot["
   return {
     ...(weapon?.durability_remaining !== undefined && {
       weapon_durability_remaining: weapon.durability_remaining,
+      weapon_durability_max: weapon.durability_max,
     }),
-    ...(tool && { melee_tool: { name: tool.name, durability_remaining: tool.durability_remaining } }),
+    ...(tool && {
+      melee_tool: {
+        name: tool.name,
+        durability_remaining: tool.durability_remaining,
+        durability_max: tool.durability_max,
+      },
+    }),
   };
 }
 
@@ -673,6 +680,8 @@ export function projectThreats(
 ) {
   return hostiles.slice(0, limit).map((hostile) => {
     const isExposed = hostile.access === "direct_los" || hostile.access === "open_path";
+    const exposures = hostile.playerExposures;
+    const lines = exposures?.filter((entry) => entry.rangedLine);
     return {
       ref: hostile.ref,
       id: hostile.id,
@@ -703,7 +712,8 @@ export function projectThreats(
       ...(hostile.is_charging_ranged ? { is_charging_ranged: true } : {}),
       ...(hostile.has_axe ? { has_axe: true } : {}),
       near_player: hostile.near_player,
-      ...(hostile.exposed_players?.length && { exposed_players: hostile.exposed_players }),
+      ...(exposures?.length && { exposed_players: exposures.map((entry) => entry.player) }),
+      ...(lines?.length && { ranged_lines_to: lines.map((entry) => entry.player) }),
       ...(hostile.targeting_player ? { targeting_player: hostile.targeting_player } : {}),
     };
   });

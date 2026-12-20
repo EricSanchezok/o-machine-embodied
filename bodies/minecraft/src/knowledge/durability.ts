@@ -39,12 +39,10 @@ export function getItemDurabilityInfo(
     used = item.durabilityUsed;
   }
   const remaining = Math.max(0, Math.min(max, max - used));
-  return {
-    max,
-    used,
-    remaining,
-    pct: Math.round((remaining / max) * 100),
-  };
+  // Keep integer readouts except where rounding would imply broken or unused.
+  const percent = (remaining / max) * 100;
+  const rounded = Math.round(percent);
+  return { max, used, remaining, pct: rounded === 0 || rounded === 100 ? percent : rounded };
 }
 
 /**

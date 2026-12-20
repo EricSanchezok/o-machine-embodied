@@ -446,7 +446,6 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
 
   const hostiles = findNearestHostiles(bot, 24, input.store);
   for (const hostile of hostiles) {
-    hostile.ref = input.store.entityRef(hostile.id, bot.entities[hostile.id]?.uuid);
     hostile.melee = readMeleeOpening(bot, hostile);
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
@@ -597,7 +596,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
         (!h.is_neutral || h.is_provoked) &&
         (h.access !== "blocked_by_barrier" ||
           h.targeting_player !== null ||
-          h.exposed_players?.length) &&
+          h.playerExposures?.length) &&
         (h.has_los || h.distance <= 16),
     );
   if (mobility.landing) {
@@ -868,7 +867,7 @@ export function evaluateActiveDanger(
       (h.access === undefined && h.has_los);
     const isImmediate =
       physicallyAccessible ||
-      Boolean(h.exposed_players?.length) ||
+      Boolean(h.playerExposures?.length) ||
       h.targeting_player !== null ||
       (h.is_swelling && h.has_los);
     if (isImmediate && h.distance <= 20) {

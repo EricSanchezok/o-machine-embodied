@@ -334,7 +334,9 @@ export function attachPacketIngest(
         bot.entity.velocity.y = 0;
       }
       if (kind === "spawn_entity" || kind === "spawn_entity_experience_orb" || kind === "login") {
-        store.trackedEntities.set(Number(packet.entityId), store.revision + 1);
+        const id = Number(packet.entityId);
+        store.combat.clearEntityState(id);
+        store.trackedEntities.set(id, store.revision + 1);
       }
       if (kind === "clear_titles") {
         store.server.delete("set_title_text");

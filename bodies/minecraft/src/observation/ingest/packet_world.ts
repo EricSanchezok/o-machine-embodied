@@ -115,6 +115,7 @@ export function handleEntityDestroyPacket(
   store.record("entity_destroy", { entityIds: ids, removed }, "server", true);
   for (const id of ids) {
     store.trackedEntities.delete(id);
+    store.combat.clearEntityState(id);
     store.mobility.transit.detach(id, false);
     store.mobility.transit.refresh(id);
   }

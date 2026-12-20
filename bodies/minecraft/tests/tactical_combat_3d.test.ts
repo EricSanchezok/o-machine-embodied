@@ -7,6 +7,7 @@ import { buildDoorAwareMovements } from "../src/action/skills/primitives/navigat
 import { safeDescend } from "../src/action/skills/primitives/traversal_primitives.js";
 import { tacticalGoal } from "../src/action/skills/combat/motion.js";
 import { repositionTactically } from "../src/action/skills/combat/tactical_reposition.js";
+import { captureEntityTarget } from "../src/action/target.js";
 import { meleeHostileBurst } from "../src/action/skills/combat/combat.js";
 import {
   getMobCombatProfile,
@@ -358,7 +359,7 @@ describe("a high perch", () => {
   it("hands an unsafe pursuit back before approaching the lip", async () => {
     const { bot, target, route, controls, attack } = perch();
     const outcome = await meleeHostileBurst(bot, {
-      entityId: target.id,
+      target: captureEntityTarget(bot, bot.entities[target.id]!),
       mobName: target.name,
       isCancelled: () => route.mock.calls.length > 0,
     });
@@ -448,7 +449,7 @@ describe("observed blast exposure", () => {
     try {
       let cancelled = false;
       const burst = meleeHostileBurst(bot, {
-        entityId: target.id,
+        target: captureEntityTarget(bot, bot.entities[target.id]!, store),
         mobName: target.name,
         store,
         isCancelled: () => cancelled,

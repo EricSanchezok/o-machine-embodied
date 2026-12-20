@@ -54,6 +54,7 @@ import {
   waitOnePhysicsTick,
 } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
+import { captureEntityTarget, type EntityTarget } from "../../target.js";
 import { mountVehicle } from "../mobility/vehicles.js";
 import { type BlockActionOutcome, findReachableBlocks } from "../primitives/blocks.js";
 import { intersectRayBlockFace } from "../primitives/block_face.js";
@@ -135,6 +136,119 @@ async function prepareInteractionHands(
   return null;
 }
 
+interface InteractionOptions {
+  target?: string;
+  entityId?: number;
+  pos?: { x: number; y: number; z: number };
+  mode?: string;
+  item?: string;
+  slot?: number;
+  signText?: string[];
+  sneak?: boolean;
+  worldRecord: WorldRecord;
+  store?: ObservationStore;
+  unreachable: UnreachableBlocks;
+  onSubmitted?: () => void;
+  markProgress?: () => void;
+  isCancelled: () => boolean;
+}
+
+/** Both stationary clicks and approach-then-use share the final identity,
+ * reach, submission and evidence checks. A left click also needs a clear arc. */
+async function clickEntity(
+  bot: Bot,
+  target: EntityTarget,
+  options: InteractionOptions,
+  aim: Vec3,
+  mode?: "raycast_right" | "raycast_left",
+): Promise<BlockActionOutcome> {
+  const { isCancelled, store } = options;
+  const { entity } = target;
+  if (!target.current() || isCancelled() || !bot.entity)
+    return { ok: false, summary: "Lost the selected entity. No click sent." };
+  const identity = { entity_id: entity.id, target_ref: target.ref, target: entity.name };
+  const reach = getEntityInteractionRange(bot);
+  const attack = mode === "raycast_left";
+  const startedAtMs = Date.now();
+  const prevActionBar = store?.getLastActionBar()?.text ?? null;
+  const transfer = frameTransfer(
+    bot,
+    entity,
+    !attack && (!!options.item || options.slot !== undefined),
+  );
+  const send = async () => {
+    if (isCancelled() || !bot.entity || !target.current()) return false;
+    const eye = bot.entity.position.offset(0, eyeHeight(bot), 0);
+    if (eye.distanceTo(getEntityAimPoint(entity)) > reach + 0.5) return false;
+    if (
+      attack &&
+      (!clearMeleeSegment(eye, aim, entity, nearbyPlayerPositions(bot, eye, reach + 2), reach) ||
+        firstObstruction(bot, eye, aim, false).collision_blocked !== false)
+    )
+      return false;
+
+    const interactAt = entity.name === "armor_stand" || entity.name === "interaction";
+    options.onSubmitted?.();
+    const wrote = writeUseEntityPacket(bot, entity.id, {
+      mouse: attack ? 1 : interactAt ? 2 : 0,
+      sneaking: Boolean(options.sneak),
+      hand: 0,
+    });
+    if (!wrote) {
+      if (attack) bot.attack(entity);
+      else await bot.activateEntity(entity);
+    }
+    await delay(220);
+    return true;
+  };
+
+  let sent: boolean;
+  if (options.sneak) {
+    try {
+      bot.setControlState("sneak", true);
+      await waitOnePhysicsTick(bot);
+      sent = await send();
+    } finally {
+      if (!isCancelled()) forceReleaseSneak(bot);
+    }
+  } else {
+    sent = await send();
+  }
+  if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
+  if (!sent)
+    return { ok: false, summary: "Lost a clear line to the selected entity. No click sent." };
+  options.markProgress?.();
+  if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
+  const openWindow = summarizeOpenWindow(bot, { store });
+  const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
+  const current = target.current();
+  const displayedItem = current ? summarizeDisplayedFrameItem(bot, entity, store) : null;
+  if (transfer && (!current || !transfer())) {
+    return {
+      ok: false,
+      summary: "Frame transfer unconfirmed. Inspect the frame and held stack before retrying.",
+      data: { ...identity, displayed_item: displayedItem },
+    };
+  }
+  const click = mode ? `Sent ${mode} on` : "Interacted with";
+  const detail = openWindow
+    ? ` and opened '${openWindow.title}'`
+    : displayedItem
+      ? ` [displaying ${displayedItem.display_name ?? displayedItem.name}]`
+      : "";
+  return {
+    ok: true,
+    summary: `${click} ${identity.target ?? "entity"} (id=${identity.entity_id})${detail}.${formatServerFeedbackSuffix(feedback)}`,
+    data: {
+      ...identity,
+      ...(mode && { mode, entity_reach_m: Number(reach.toFixed(2)) }),
+      ...(displayedItem && { displayed_item: displayedItem }),
+      ...(openWindow && { open_window: openWindow }),
+      ...feedback,
+    },
+  };
+}
+
 /**
  * Interacts with any nearby entity (vehicle, mount, villager, animal, item frame, chest minecart)
  * or block (container, bed, door/gate/trapdoor, switch, station, plugin block), or performs a
@@ -142,22 +256,7 @@ async function prepareInteractionHands(
  */
 export async function interactWithWorldTarget(
   bot: Bot,
-  options: {
-    target?: string;
-    entityId?: number;
-    pos?: { x: number; y: number; z: number };
-    mode?: string;
-    item?: string;
-    slot?: number;
-    signText?: string[];
-    sneak?: boolean;
-    worldRecord: WorldRecord;
-    store?: ObservationStore;
-    unreachable: UnreachableBlocks;
-    onSubmitted?: () => void;
-    markProgress?: () => void;
-    isCancelled: () => boolean;
-  },
+  options: InteractionOptions,
 ): Promise<BlockActionOutcome> {
   const { isCancelled, worldRecord, unreachable, store } = options;
   const targetName = options.target?.trim();
@@ -175,6 +274,7 @@ export async function interactWithWorldTarget(
         summary: `Entity id=${options.entityId} is no longer present.`,
       };
     }
+    const target = targetEntity && captureEntityTarget(bot, targetEntity, store);
     const blockPos = options.pos
       ? new Vec3(options.pos.x, options.pos.y, options.pos.z).floored()
       : null;
@@ -200,7 +300,7 @@ export async function interactWithWorldTarget(
     const entityReach = getEntityInteractionRange(bot);
     // 0a. Direct stationary entity raycast (`entity_id` provided without `pos`): verify real entity
     //     reach and emit `use_entity` directly instead of clicking the wall block behind the entity.
-    if (targetEntity && !options.pos) {
+    if (targetEntity && target && !options.pos) {
       const entityDist = liveEyePos.distanceTo(aimVec);
       if (entityDist > entityReach + 0.5) {
         return {
@@ -218,97 +318,7 @@ export async function interactWithWorldTarget(
       await flushLookForServerRaycast(bot, aimVec, isCancelled);
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
 
-      const startedAtMs = Date.now();
-      const prevActionBar = store?.getLastActionBar()?.text ?? null;
-      const usesInteractAt =
-        targetEntity.name === "armor_stand" || targetEntity.name === "interaction";
-      const transfer = frameTransfer(
-        bot,
-        targetEntity,
-        rawMode !== "raycast_left" && (!!options.item || options.slot !== undefined),
-      );
-      let sent = false;
-      const runEntityClick = async () => {
-        if (
-          isCancelled() ||
-          !bot.entity ||
-          targetEntity.isValid === false ||
-          bot.entities[targetEntity.id] !== targetEntity ||
-          store?.combat.observedDeath(targetEntity) ||
-          (store && !store.mobility.transit.fresh(targetEntity))
-        )
-          return;
-        const eye = bot.entity.position.offset(0, eyeHeight(bot), 0);
-        if (eye.distanceTo(getEntityAimPoint(targetEntity)) > entityReach + 0.5) return;
-        if (
-          rawMode === "raycast_left" &&
-          (!clearMeleeSegment(
-            eye,
-            aimVec,
-            targetEntity,
-            nearbyPlayerPositions(bot, eye, entityReach + 2),
-            entityReach,
-          ) ||
-            firstObstruction(bot, eye, aimVec, false).collision_blocked !== false)
-        )
-          return;
-        options.onSubmitted?.();
-        sent = true;
-        const mouse: 0 | 1 | 2 = rawMode === "raycast_left" ? 1 : usesInteractAt ? 2 : 0;
-        const wrote = writeUseEntityPacket(bot, targetEntity.id, {
-          mouse,
-          sneaking: Boolean(options.sneak),
-          hand: 0,
-        });
-        if (!wrote) {
-          if (rawMode === "raycast_left" && typeof bot.attack === "function") {
-            bot.attack(targetEntity);
-          } else {
-            await bot.activateEntity(targetEntity);
-          }
-        }
-        await delay(220);
-      };
-      if (options.sneak) {
-        try {
-          bot.setControlState("sneak", true);
-          await waitOnePhysicsTick(bot);
-          await runEntityClick();
-        } finally {
-          forceReleaseSneak(bot);
-        }
-      } else {
-        await runEntityClick();
-      }
-      if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
-      if (!sent)
-        return { ok: false, summary: "Lost a clear line to the selected entity. No click sent." };
-      options.markProgress?.();
-      if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
-      const openWindow = summarizeOpenWindow(bot, { store });
-      const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
-      const freshEntity = bot.entities[targetEntity.id] ?? targetEntity;
-      const displayedItem = summarizeDisplayedFrameItem(bot, freshEntity, store);
-      if (transfer && !transfer()) {
-        return {
-          ok: false,
-          summary: "Frame transfer unconfirmed. Inspect the frame and held stack before retrying.",
-          data: { entity_id: freshEntity.id, displayed_item: displayedItem },
-        };
-      }
-      return {
-        ok: true,
-        summary: `Sent ${rawMode} on ${targetEntity.name ?? "entity"} (id=${targetEntity.id})${displayedItem ? ` [displaying ${displayedItem.display_name ?? displayedItem.name}]` : ""}.${formatServerFeedbackSuffix(feedback)}`,
-        data: {
-          mode: rawMode,
-          entity_id: targetEntity.id,
-          target: targetEntity.name,
-          entity_reach_m: Number(entityReach.toFixed(2)),
-          ...(displayedItem ? { displayed_item: displayedItem } : {}),
-          ...(openWindow ? { open_window: openWindow } : {}),
-          ...feedback,
-        },
-      };
+      return clickEntity(bot, target, options, aimVec, rawMode);
     }
 
     // 0b. Block/remote raycast (`pos` provided): perform deterministic 2-tick >10° look flush so
@@ -411,7 +421,7 @@ export async function interactWithWorldTarget(
         await waitOnePhysicsTick(bot);
         await runClick();
       } finally {
-        forceReleaseSneak(bot);
+        if (!isCancelled()) forceReleaseSneak(bot);
       }
     } else {
       await runClick();
@@ -496,6 +506,7 @@ export async function interactWithWorldTarget(
       !matchingBlock ||
       entityMatch.position.distanceTo(origin) <= matchingBlock.position.distanceTo(origin)
     ) {
+      const target = captureEntityTarget(bot, entityMatch, store);
       const entityReach = getEntityInteractionRange(bot);
       const approachLimit = Math.max(1.8, Math.min(entityReach - 0.35, 2.7));
       const aimCenter = getEntityAimPoint(entityMatch);
@@ -515,6 +526,7 @@ export async function interactWithWorldTarget(
         );
       }
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
+      if (!target.current()) return {ok:false, summary:"Lost the selected entity before interaction."};
       const postApproachDist = bot.entity.position
         .offset(0, eyeHeight(bot), 0)
         .distanceTo(getEntityAimPoint(entityMatch));
@@ -536,79 +548,23 @@ export async function interactWithWorldTarget(
         isCancelled,
       });
       if (handErr) return handErr;
+      if (!target.current() || isCancelled()) return {ok:false, summary:"The selected interaction was interrupted."};
       if (!hasExplicitHandControl && isVehicleOrMount(bot, entityMatch.name ?? "")) {
         return mountVehicle(bot, {
           entityId: entityMatch.id,
+          store,
           target: entityMatch.name ?? undefined,
           isCancelled,
           onSubmitted: options.onSubmitted,
           markProgress: options.markProgress,
         });
       }
-      await aimImmediate(bot, getEntityAimPoint(entityMatch));
+      const aim = getEntityAimPoint(entityMatch);
+      await aimImmediate(bot, aim);
       await waitOnePhysicsTick(bot);
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
 
-      const startedAtMs = Date.now();
-      const prevActionBar = store?.getLastActionBar()?.text ?? null;
-      const usesInteractAt =
-        entityMatch.name === "armor_stand" || entityMatch.name === "interaction";
-      const transfer = frameTransfer(
-        bot,
-        entityMatch,
-        !!options.item || options.slot !== undefined,
-      );
-      const sendEntityInteract = async () => {
-        if (isCancelled() || !bot.entity) return;
-        options.onSubmitted?.();
-        const wrote = writeUseEntityPacket(bot, entityMatch.id, {
-          mouse: usesInteractAt ? 2 : 0,
-          sneaking: Boolean(options.sneak),
-          hand: 0,
-        });
-        if (!wrote) {
-          await bot.activateEntity(entityMatch);
-        }
-        await delay(220);
-      };
-      if (options.sneak) {
-        try {
-          bot.setControlState("sneak", true);
-          await waitOnePhysicsTick(bot);
-          await sendEntityInteract();
-        } finally {
-          forceReleaseSneak(bot);
-        }
-      } else {
-        await sendEntityInteract();
-      }
-      if (isCancelled()) return { ok: false, summary: "Interaction interrupted." };
-      options.markProgress?.();
-      if (!bot.currentWindow) await syncInventoryWithServer(bot, 180);
-      const openWindow = summarizeOpenWindow(bot, { store });
-      const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
-      const freshEntity = bot.entities[entityMatch.id] ?? entityMatch;
-      const displayedItem = summarizeDisplayedFrameItem(bot, freshEntity, store);
-      if (transfer && !transfer()) {
-        return {
-          ok: false,
-          summary: "Frame transfer unconfirmed. Inspect the frame and held stack before retrying.",
-          data: { entity_id: freshEntity.id, displayed_item: displayedItem },
-        };
-      }
-      return {
-        ok: true,
-        summary: openWindow
-          ? `Interacted with ${entityMatch.name} and opened '${openWindow.title}'.${formatServerFeedbackSuffix(feedback)}`
-          : `Interacted with ${entityMatch.name} (id=${entityMatch.id})${displayedItem ? ` [displaying ${displayedItem.display_name ?? displayedItem.name}]` : ""}.${formatServerFeedbackSuffix(feedback)}`,
-        data: {
-          entity_id: entityMatch.id,
-          target: entityMatch.name,
-          ...(displayedItem ? { displayed_item: displayedItem } : {}),
-          ...(openWindow ? { open_window: openWindow } : {}),
-          ...feedback,
-        },
-      };
+      return clickEntity(bot, target, options, aim);
     }
   }
 
@@ -832,7 +788,7 @@ export async function interactWithWorldTarget(
       await activateTarget();
       await delay(220);
     } finally {
-      forceReleaseSneak(bot);
+      if (!isCancelled()) forceReleaseSneak(bot);
     }
   } else {
     await activateTarget();

@@ -14,6 +14,7 @@
  */
 
 import type { Bot } from "mineflayer";
+import type { EntityTarget } from "../../target.js";
 import { Vec3 } from "vec3";
 
 import {
@@ -122,13 +123,13 @@ function threatsInReach(bot: Bot, hostiles: ReturnType<typeof findNearestHostile
 
 /**
  * Close-quarters melee combat primitive (`melee`): executes a bounded 20Hz local combat burst
- * against `entityId` with 1.5x jump-crits, W-tap sprint-reset knockback, blockable-only shield
+ * against the selected target with 1.5x jump-crits, W-tap sprint-reset knockback, blockable-only shield
  * timing, lateral splash-potion dodging, fireball deflection, and anti-pit EQS footwork.
  */
 export async function meleeHostileBurst(
   bot: Bot,
   options: {
-    entityId: number;
+    target: EntityTarget;
     mobName: string;
     heldItem?: string;
     protectedPartner?: string;
@@ -137,15 +138,10 @@ export async function meleeHostileBurst(
     callbacks?: CombatEffectCallbacks;
   },
 ) {
-  const { entityId, mobName, store, isCancelled, callbacks } = options;
+  const { target, mobName, store, isCancelled, callbacks } = options;
+  const { entity: targetEntity, ref, current: selected } = target;
+  const entityId = targetEntity.id;
   const motion = new CombatMotion(bot, store);
-  const targetEntity = bot.entities[entityId];
-  const ref = targetEntity && store?.entityRef(entityId, targetEntity.uuid);
-  const selected = () =>
-    !!targetEntity?.isValid &&
-    !store?.combat.observedDeath(targetEntity) &&
-    bot.entities[entityId] === targetEntity &&
-    (!ref || store?.entityRef(entityId, targetEntity.uuid) === ref);
   let swings = 0;
   let firstSwingAt = Infinity;
   let raisedShield = false;
@@ -177,7 +173,7 @@ export async function meleeHostileBurst(
     ...(weaponChanged ? { held_item: bot.heldItem?.name ?? null } : {}),
     ...(weaponUnavailable ? { weapon_unavailable: weaponUnavailable } : {}),
   });
-  if (!targetEntity || !selected() || !bot.entity || isCancelled()) return result();
+  if (!selected() || !bot.entity || isCancelled()) return result();
   const nearbyThreats = () =>
     findNearestHostiles(bot, 8, store).filter((threat) => !threat.is_neutral || threat.is_provoked);
   const initialFlanks = new Set(threatsInReach(bot, nearbyThreats(), entityId));
@@ -210,7 +206,12 @@ export async function meleeHostileBurst(
     if (isCancelled() || !bot.entity) return false;
     if (!hand.ready()) {
       weaponChanged = true;
-      store?.combat.recordMeleeInterruption(weapon, bot.heldItem?.name ?? null, Date.now());
+      store?.combat.recordMeleeInterruption({
+        target_ref: ref ?? null,
+        weapon,
+        held_item: bot.heldItem?.name ?? null,
+        at_ms: Date.now(),
+      });
       return false;
     }
     return selected();

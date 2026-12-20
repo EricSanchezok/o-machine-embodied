@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { executeAtomicAction } from "../src/action/space.js";
 import { findUnblockableHazardPoints } from "../src/action/skills/combat/combat.js";
 import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
+import { captureEntityTarget } from "../src/action/target.js";
 import { shootHostileBurst } from "../src/action/skills/combat/ranged.js";
 import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
 import {
@@ -259,7 +260,7 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     const attackSpy = vi.spyOn(botBlocked, "attack");
 
     const blockedShot = await shootHostileBurst(botBlocked, {
-      entityId: 101,
+      target: captureEntityTarget(botBlocked, botBlocked.entities[101]!, store),
       mobName: "witch",
       store,
       isCancelled: () => false,
@@ -312,10 +313,11 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     });
     const onArrowShot = vi.fn();
 
+    const store = new ObservationStore();
     const result = await shootHostileBurst(bot, {
-      entityId: 201,
+      target: captureEntityTarget(bot, bot.entities[201]!, store),
       mobName: "witch",
-      store: new ObservationStore(),
+      store,
       isCancelled: () => false,
       callbacks: { onArrowShot },
     });
@@ -645,7 +647,7 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     // Basement creeper (dy=-5 through solid stone floor) MUST NOT pollute Eric's nearby_threats!
     const players = findNearbyPlayers(bot, store, hostiles, 18);
     const ericSummary = players.find((p) => p.username === "Eric")!;
-    expect(ericSummary.nearby_threats.some((t) => t.name === "creeper")).toBe(false);
+    expect(ericSummary.nearby_threats.some((t) => t.startsWith("creeper@"))).toBe(false);
 
     const snap = readWorldSnapshot({ sequence: 2, bot, serverLabel: "smp", store });
     if (!snap.connected) throw new Error("expected connected snapshot");
@@ -736,7 +738,11 @@ describe("melee equipment and live swing authority", () => {
     expect(action.data).toMatchObject({ weapon_changed: true, swings: 1 });
     expect(action.summary).toContain("iron_sword");
     const interruption = store.combat.recentMeleeInterruption(Date.now());
-    expect(interruption).toMatchObject({ weapon: "iron_sword", held_item: null });
+    expect(interruption).toMatchObject({
+      target_ref: store.entityRef(target.id, target.uuid),
+      weapon: "iron_sword",
+      held_item: null,
+    });
     expect(store.combat.recentMeleeInterruption(Date.now() + 31_000)).toBeUndefined();
     store.combat.clearConnection();
     expect(store.combat.recentMeleeInterruption(Date.now())).toBeUndefined();

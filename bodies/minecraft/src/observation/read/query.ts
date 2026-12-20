@@ -485,8 +485,10 @@ export function executeWorldQuery(
         "preview",
       );
       const cursor = store.inventory.cursor;
+      const interrupted = store.combat.recentMeleeInterruption(now);
       const facts = {
         totals,
+        ...(interrupted && { recent_melee_interruption: interrupted }),
         ...(predictedSlots.length ? { predicted_slots: predictedSlots } : {}),
         held_item: held,
         armor,

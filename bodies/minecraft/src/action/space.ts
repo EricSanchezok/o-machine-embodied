@@ -23,6 +23,7 @@ import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
 import { relativeOrientation } from "../observation/read/visual_geometry.js";
 import { clampPitch, normalizeAngle, smoothLookAngles, smoothLookAt } from "./kinematics.js";
+import { selectActionTarget, type ActionTarget } from "./target.js";
 import { meleeHostileBurst } from "./skills/combat/combat.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
 import { consumeSurvivalItem } from "./skills/combat/consume.js";
@@ -76,8 +77,12 @@ export async function executeAtomicAction(
   // Check cancellation BEFORE waking from bed so cancelled calls never have side effects.
   if (isCancelled()) return { ok: false, summary: "Action interrupted.", disposition: "benign" };
 
+  const selection = context.selection ?? selectActionTarget(bot, params, context.store);
+  if (selection && !selection.target?.current()) return unavailableTarget(params, selection);
+
   if (bot.isSleeping && params.action !== "interact" && params.action !== "look") {
     await bot.wake().catch(() => {});
+    if (selection && !selection.target?.current()) return unavailableTarget(params, selection);
     if (isCancelled()) return { ok: false, summary: "Action interrupted.", disposition: "benign" };
   }
 
@@ -126,7 +131,7 @@ export async function executeAtomicAction(
       },
       async () =>
         (await dispatchMobilityAction(bot, params, context)) ??
-        (await dispatchCombatAndSurvivalAction(bot, params, context)) ??
+        (await dispatchCombatAndSurvivalAction(bot, params, context, selection)) ??
         (await dispatchLifeAndStationAction(bot, params, context)) ??
         (await dispatchWorldAndInventoryAction(bot, params, context)),
     );
@@ -296,135 +301,106 @@ async function executeLookAction(
   };
 }
 
-function resolveHostileTarget(
+function unavailableTarget(
+  params: AtomicActionParams,
+  selection: ActionTarget,
+): AtomicActionOutcome {
+  const label = params.entity_id ?? params.target ?? "no selection";
+  const limit = selection.kind === "attack" ? ` within ${selection.reach}m` : "";
+  return {
+    ok: false,
+    summary: `No current target '${label}'${limit}. Check nearby entities before choosing again.`,
+    disposition: "benign",
+    effect: "not_submitted",
+  };
+}
+
+async function dispatchAttack(
   bot: Bot,
   params: AtomicActionParams,
-  maxRadius: number,
-  store: AtomicActionContext["store"],
-): NonNullable<Bot["entities"][number]> | undefined {
-  let targetEntity = params.entity_id !== undefined ? bot.entities[params.entity_id] : undefined;
-  if (params.entity_id === undefined && params.target) {
-    const origin = bot.entity.position;
-    targetEntity = Object.values(bot.entities ?? {})
-      .filter(
-        (e) =>
-          Boolean(e) &&
-          e.isValid &&
-          e !== bot.entity &&
-          e.name === params.target &&
-          e.position.distanceTo(origin) <= maxRadius,
-      )
-      .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0];
+  context: AtomicActionContext,
+  selection: Extract<ActionTarget, { kind: "attack" }>,
+): Promise<AtomicActionOutcome> {
+  const { isCancelled, store, markProgress } = context;
+  const { target, reach } = selection;
+  if (!target?.current() || target.entity.position.distanceTo(bot.entity.position) > reach)
+    return unavailableTarget(params, selection);
+  const mobName = target.entity.name ?? params.target ?? "hostile";
+  const identity = { entity_id: target.entity.id, target_ref: target.ref, target: mobName };
+  const combat = {
+    target,
+    mobName,
+    store,
+    isCancelled,
+    callbacks: {
+      markProgress,
+      onCombatSwing: context.onCombatSwing,
+      onArrowShot: context.onArrowShot,
+    },
+  };
+  if (params.action === "shoot") {
+    const shot = await shootHostileBurst(bot, combat);
+    return {
+      ok: shot.ok,
+      summary: shot.summary,
+      data: {
+        ...identity,
+        released: shot.ok,
+        damage_observed: false,
+        ...(shot.weapon ? { weapon: shot.weapon } : {}),
+        ...(shot.distance_m !== undefined ? { distance_m: shot.distance_m } : {}),
+      },
+      ...(shot.ok ? {} : { disposition: "transient" as const }),
+    };
   }
-  if (
-    !targetEntity?.isValid ||
-    (store &&
-      (!store.mobility.transit.fresh(targetEntity) || store.combat.observedDeath(targetEntity))) ||
-    targetEntity === bot.entity ||
-    targetEntity.username ||
-    targetEntity.type === "player" ||
-    (params.target && targetEntity.name !== params.target) ||
-    targetEntity.position.distanceTo(bot.entity.position) > maxRadius
-  )
-    return;
-  return targetEntity;
+
+  const contact = await meleeHostileBurst(bot, {
+    ...combat,
+    protectedPartner: context.protectedPartner,
+    heldItem: params.held_item,
+  });
+  const summary = [
+    contact.damage_observed ? "Damage confirmed" : "No damage confirmed",
+    contact.weapon_unavailable,
+    `${contact.swings} swings at ${mobName}${contact.weapon ? " with " + contact.weapon : ""}`,
+    contact.weapon_changed &&
+      `hand changed or no longer usable (holding ${contact.held_item ?? "nothing"})`,
+    `closed ${contact.closed_m}m`,
+    contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
+    !contact.target_present && "lost target",
+    contact.flank_exposed && "new threat in reach",
+    contact.interrupted_for_aid && "companion hurt by another threat",
+    contact.unsafe_drop && "target below a drop",
+    contact.screened_by_player && "a player blocks the swing",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return {
+    ok: contact.damage_observed,
+    summary,
+    data: { ...identity, ...contact },
+    effect: contact.damage_observed ? "confirmed" : contact.swings ? "unknown" : "not_submitted",
+    disposition: contact.damage_observed
+      ? "ok"
+      : contact.weapon_unavailable ||
+          contact.weapon_changed ||
+          !contact.target_present ||
+          contact.flank_exposed ||
+          contact.interrupted_for_aid
+        ? "benign"
+        : "transient",
+  };
 }
 
 async function dispatchCombatAndSurvivalAction(
   bot: Bot,
   params: AtomicActionParams,
   context: AtomicActionContext,
+  selection?: ActionTarget,
 ): Promise<AtomicActionOutcome | null> {
   const { isCancelled, store, markProgress } = context;
+  if (selection?.kind === "attack") return dispatchAttack(bot, params, context, selection);
   switch (params.action) {
-    case "shoot": {
-      const targetEntity = resolveHostileTarget(bot, params, 30, store);
-      if (!targetEntity) {
-        return {
-          ok: false,
-          summary: `No hostile target '${params.target ?? String(params.entity_id ?? "")}' visible within ranged reach.`,
-          disposition: "benign",
-        };
-      }
-      const mobName = targetEntity.name ?? params.target ?? "hostile";
-      const shot = await shootHostileBurst(bot, {
-        entityId: targetEntity.id,
-        mobName,
-        store,
-        isCancelled,
-        callbacks: {
-          markProgress,
-          onCombatSwing: context.onCombatSwing,
-          onArrowShot: context.onArrowShot,
-        },
-      });
-      return {
-        ok: shot.ok,
-        summary: shot.summary,
-        data: {
-          entity_id: targetEntity.id,
-          target: mobName,
-          released: shot.ok,
-          damage_observed: false,
-          ...(shot.weapon ? { weapon: shot.weapon } : {}),
-          ...(shot.distance_m !== undefined ? { distance_m: shot.distance_m } : {}),
-        },
-        ...(shot.ok ? {} : { disposition: "transient" as const }),
-      };
-    }
-
-    case "melee": {
-      const targetEntity = resolveHostileTarget(bot, params, 20, store);
-      if (!targetEntity) {
-        return {
-          ok: false,
-          summary: `No hostile target '${params.target ?? String(params.entity_id ?? "")}' visible nearby.`,
-          disposition: "benign",
-        };
-      }
-      const mobName = targetEntity.name ?? params.target ?? "hostile";
-      const contact = await meleeHostileBurst(bot, {
-        entityId: targetEntity.id,
-        protectedPartner: context.protectedPartner,
-        heldItem: params.held_item,
-        mobName,
-        store,
-        isCancelled,
-        callbacks: {
-          markProgress,
-          onCombatSwing: context.onCombatSwing,
-          onArrowShot: context.onArrowShot,
-        },
-      });
-      const summary = [
-        contact.damage_observed ? "Damage confirmed" : "No damage confirmed",
-        contact.weapon_unavailable,
-        `${contact.swings} swings at ${mobName}${contact.weapon ? " with " + contact.weapon : ""}`,
-        contact.weapon_changed && `hand changed or no longer usable (holding ${contact.held_item ?? "nothing"})`,
-        `closed ${contact.closed_m}m`,
-        contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
-        !contact.target_present && "lost target",
-        contact.flank_exposed && "new threat in reach",
-        contact.interrupted_for_aid && "companion hurt by another threat",
-        contact.unsafe_drop && "target below a drop",
-        contact.screened_by_player && "a player blocks the swing",
-      ]
-        .filter(Boolean)
-        .join(", ");
-      return {
-        ok: contact.damage_observed,
-        summary,
-        data: { entity_id: targetEntity.id, target: mobName, ...contact },
-        effect: contact.damage_observed ? "confirmed" : contact.swings ? "unknown" : "not_submitted",
-        disposition: contact.damage_observed
-          ? "ok"
-          : contact.weapon_unavailable || contact.weapon_changed ||
-              !contact.target_present || contact.flank_exposed || contact.interrupted_for_aid
-            ? "benign"
-            : "transient",
-      };
-    }
-
     case "reposition":
     case "retreat":
       return changeCombatPosition(bot, params.action, {

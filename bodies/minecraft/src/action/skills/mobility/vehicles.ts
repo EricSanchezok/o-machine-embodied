@@ -11,6 +11,7 @@
  */
 
 import type { Bot } from "mineflayer";
+import { captureEntityTarget } from "../../target.js";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -148,7 +149,9 @@ export async function dismountVehicle(
     return { ok: true, summary: "Not currently mounted on any vehicle or animal." };
   }
 
-  const mountedId = mounted.id;
+  const vehicle = bot.entities[mounted.id];
+  const reclaimTarget = options.reclaimBoat && vehicle === mounted
+    ? captureEntityTarget(bot, vehicle, options.store) : undefined;
   const mountedName = mounted.name ?? "vehicle";
   const wasBoat = isBoatEntityName(mountedName);
 
@@ -174,7 +177,8 @@ export async function dismountVehicle(
   if (options.store?.mobility.transit.journey?.phase === "unknown")
     return { ok: false, summary: "Lost sight of the seat. Detachment is unconfirmed." };
   let reclaimed = false;
-  if (wasBoat && options.reclaimBoat === true && !options.isCancelled?.() && bot.entity) {
+  if (wasBoat && reclaimTarget?.current() && !options.isCancelled?.() && bot.entity) {
+    const boat = reclaimTarget.entity;
     const boatsBefore = readCarriedItems(bot)
       .filter((i) => isBoatItemName(i.name))
       .reduce((s, i) => s + i.count, 0);
@@ -183,34 +187,31 @@ export async function dismountVehicle(
     if (axe) await bot.equip(axe, "hand").catch(() => {});
     for (let swing = 0; swing < 12; swing++) {
       if (options.isCancelled?.() || !bot.entity) break;
-      const liveBoat = bot.entities[mountedId];
-      if (liveBoat !== mounted || !liveBoat.isValid || getMountedVehicle(bot)) break;
-      if (liveBoat.position.distanceTo(bot.entity.position) > 4.2) {
+      if (!reclaimTarget.current() || getMountedVehicle(bot)) break;
+      if (boat.position.distanceTo(bot.entity.position) > 4.2) {
         await navigateToGoal(
           bot,
-          new goals.GoalNear(liveBoat.position.x, liveBoat.position.y, liveBoat.position.z, 2.2),
+          new goals.GoalNear(boat.position.x, boat.position.y, boat.position.z, 2.2),
           { pace: "urgent", timeoutMs: 2_500, isCancelled: options.isCancelled },
         );
       }
-      const targetBoat = bot.entities[mountedId];
       if (
         options.isCancelled?.() ||
-        targetBoat !== mounted ||
-        !targetBoat.isValid ||
-        targetBoat.passengers?.length ||
+        !reclaimTarget.current() ||
+        boat.passengers?.length ||
         getMountedVehicle(bot)
       )
         break;
-      await aimImmediate(bot, targetBoat.position.offset(0, 0.35, 0));
+      await aimImmediate(bot, boat.position.offset(0, 0.35, 0));
       if (
         options.isCancelled?.() ||
         getMountedVehicle(bot) ||
-        bot.entities[mountedId] !== targetBoat ||
-        targetBoat.passengers?.length ||
-        targetBoat.position.distanceTo(bot.entity.position) > 4.2
+        !reclaimTarget.current() ||
+        boat.passengers?.length ||
+        boat.position.distanceTo(bot.entity.position) > 4.2
       )
         break;
-      bot.attack(targetBoat);
+      bot.attack(boat);
       await delay(240);
     }
     await delay(260);
@@ -322,6 +323,7 @@ export async function mountVehicle(
     };
   }
 
+  const target = captureEntityTarget(bot, entity, options.store);
   const name = entity.name ?? "mount";
   const profile = getVehicleControlProfile(name);
   const metaKeys = (
@@ -352,41 +354,38 @@ export async function mountVehicle(
   }
   if (options.isCancelled() || !bot.entity) return { ok: false, summary: "Mount cancelled." };
 
-  const liveEntity = bot.entities[entity.id];
-  if (liveEntity !== entity || !liveEntity.isValid) {
+  if (!target.current()) {
     return { ok: false, summary: `The ${name} moved away or despawned before mounting.` };
   }
 
-  await aimImmediate(bot, liveEntity.position.offset(0, 0.7, 0));
+  await aimImmediate(bot, entity.position.offset(0, 0.7, 0));
   if (
     options.isCancelled() ||
-    bot.entities[entity.id] !== liveEntity ||
-    !liveEntity.isValid ||
-    (options.store && !options.store.mobility.transit.fresh(liveEntity)) ||
+    !target.current() ||
     getMountedVehicle(bot)
   )
     return { ok: false, summary: "The selected seat changed before boarding." };
   options.onSubmitted?.();
-  bot.mount(liveEntity);
+  bot.mount(entity);
   const mountDeadline = Date.now() + 700;
   while (!options.isCancelled() && !getMountedVehicle(bot) && Date.now() < mountDeadline) {
     await delay(40);
   }
   const attached =
-    getMountedVehicle(bot) === liveEntity &&
-    bot.entities[entity.id] === liveEntity &&
-    (!options.store || seatMatches(bot, options.store, liveEntity));
+    getMountedVehicle(bot) === entity &&
+    target.current() &&
+    (!options.store || seatMatches(bot, options.store, entity));
   options.markProgress?.();
   return attached
     ? {
         ok: true,
-        summary: `Mounted ${name} (id=${liveEntity.id}).`,
-        data: { entity_id: liveEntity.id, target: name, kind: profile.kind, mounted: true },
+        summary: `Mounted ${name} (id=${entity.id}).`,
+        data: { entity_id: entity.id, target: name, kind: profile.kind, mounted: true },
       }
     : {
         ok: false,
-        summary: `Attempted to mount ${name} (id=${liveEntity.id}), but server did not confirm attachment.`,
-        data: { entity_id: liveEntity.id, target: name, mounted: false },
+        summary: `Attempted to mount ${name} (id=${entity.id}), but server did not confirm attachment.`,
+        data: { entity_id: entity.id, target: name, mounted: false },
       };
 }
 
