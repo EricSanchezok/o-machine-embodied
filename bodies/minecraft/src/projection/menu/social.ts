@@ -266,7 +266,9 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
 
   // Companion healing / supply aid when a nearby player just took damage and bot has surplus supplies.
   const hurtCompanionName =
-    assistsPartner(ctx.params) && view.companionUnderAttack?.player === ctx.params.partner
+    assistsPartner(ctx.params) &&
+    !view.companionUnderAttack?.aidSubmitted &&
+    view.companionUnderAttack?.player === ctx.params.partner
       ? ctx.params.partner
       : undefined;
   if (hurtCompanionName) {

@@ -472,6 +472,7 @@ export async function aidTeammate(
   playerName: string,
   options: {
     store?: ObservationStore;
+    autonomous?: boolean;
     isCancelled: () => boolean;
     markProgress?: () => void;
     onGiftTossed?: () => void;
@@ -485,6 +486,28 @@ export async function aidTeammate(
   const player = bot.players[playerName]?.entity;
   if (!player) {
     return { ok: false, summary: `Teammate ${playerName} is not visible nearby.` };
+  }
+
+  // An observation can stay visible for many frames. Consume its supply
+  // opportunity only at the first actual throw. Explicit gifts remain separate.
+  const currentInjury = () => {
+    const store = options.store;
+    const injury = store?.combat.recentInjury(playerName);
+    if (injury?.victimRef && store?.entityRef(player.id, player.uuid) !== injury.victimRef) return;
+    return injury;
+  };
+  const initial = currentInjury();
+  if (options.autonomous && (!initial || initial.aidSubmitted))
+    return { ok: false, summary: "No new injury needs supplies." };
+  let submitted = false;
+  function submitAid() {
+    if (submitted) return;
+    const injury = currentInjury();
+    if (options.autonomous && (!injury || injury.aidSubmitted))
+      throw Error("Aid already sent or injury no longer current.");
+    options.onSubmitted?.();
+    submitted = true;
+    if (injury) injury.aidSubmitted = true;
   }
 
   const carried = readCarriedItems(bot);
@@ -519,7 +542,7 @@ export async function aidTeammate(
       findNearestHostiles(bot, 10, options.store).some((h) => h.pos.distanceTo(impact) <= 4)
     )
       return { ok: false, summary: "No clear, isolated splash area around the intended recipient." };
-    options.onSubmitted?.();
+    submitAid();
     bot.activateItem();
     options.markProgress?.();
     return {
@@ -548,6 +571,6 @@ export async function aidTeammate(
     isCancelled: options.isCancelled,
     markProgress: options.markProgress,
     onGiftTossed: options.onGiftTossed,
-    onSubmitted: options.onSubmitted,
+    onSubmitted: submitAid,
   });
 }

@@ -558,11 +558,22 @@ export class WorldProject {
 
     const agreement = this.currentTask();
     const settle: SettleAttempt = (confirmed, summary, result, data) => {
-      if (record !== this.data || !effect.inFlight) return;
+      if (record !== this.data) return;
+      const late = !effect.inFlight;
+      if (
+        late &&
+        !(
+          confirmed &&
+          data?.receipt_confirmed === true &&
+          effect.effect === "unknown" &&
+          record.pending.includes(effect)
+        )
+      )
+        return;
       result ??= confirmed ? "confirmed" : "unknown";
       effect.effect = result;
       effect.inFlight = false;
-      effect.after = inventory(bot);
+      if (!late) effect.after = inventory(bot);
       effect.outcome = summary.slice(0, 340);
       const moved = data?.transferred ?? data?.withdrawn;
       if (operation.action === "chest" && moved && typeof moved === "object")
@@ -570,6 +581,7 @@ export class WorldProject {
           Object.entries(moved).filter(([, n]) => Number.isSafeInteger(n) && n > 0),
         );
       if (
+        !late &&
         agreement &&
         agreement === this.currentTask() &&
         result !== "no_effect" &&

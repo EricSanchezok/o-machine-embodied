@@ -20,7 +20,7 @@
   - `act(action="aid_heal", player="<name>")` — rush to support or toss/splash healing to a wounded teammate.
   - `act(action="consume", target="golden_apple" | "cooked_beef" | "potion" | "milk_bucket" | "honey_bottle")` — works even at full hunger for golden apples, potions, milk, and honey bottles; automatically aims away from doors, chests, and villagers.
   - `act(action="extinguish")` — put out fire with water bucket or splash bottle.
-- Check the consequence of each exchange. Compare actual hits, incoming damage, reach, blocked lines and the distance to your partner. A swing, retreat or lost view alone leaves the outcome uncertain. Give aid only when the item and everyone in range are understood. Verify pickup and recovery separately.
+- Ongoing protection can resolve an attack while you are deciding. Read `recent_combat` in `query(kind="entities")` for recent hits by you and observed deaths. Check current threats before another strike. Compare actual hits, incoming damage, reach, blocked lines and the distance to your partner. A swing, retreat or lost view alone leaves the outcome uncertain. Give aid only when the item and everyone in range are understood. One injury warrants at most one autonomous supply attempt. Check pending deliveries before sending more. Verify pickup and recovery separately.
 - Prefer an active defensive goal under pressure. Respect a player's stop immediately. See [directive examples](cerebellum-and-directives.md) for strict engagement limits.
 
 ## Death & Grave / Corpse Recovery

@@ -184,7 +184,7 @@ export class BodyReporter {
       halt_cerebellum: false,
       summary: terminal
         ? `Reached the agreed stopping point. ${evidence}. The task is complete.`
-        : `Reached the work area. ${evidence}. The task is still active.`,
+        : `${evidence}. The task is still active.`,
     });
   }
 

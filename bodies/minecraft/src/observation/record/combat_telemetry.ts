@@ -29,6 +29,7 @@ export interface SelfDamageRecord {
 }
 
 export interface CompanionAttackRecord {
+  aidSubmitted?: boolean;
   victimRef?: string | null;
   attackerRef?: string | null;
   sourcePos?: Vec3 | null;
@@ -63,12 +64,15 @@ export interface LoadoutSnapshot {
 }
 
 interface DamageDealt {
+  targetId: number;
+  deathAtMs?: number;
   targetRef: string;
   target: string;
   via: "direct" | "indirect" | "unknown";
   atMs: number;
 }
 
+const INJURY_WINDOW_MS = 10_000;
 const SLOT_CLEAR_BURST_MS = 250;
 
 export class CombatTelemetryRecord {
@@ -77,6 +81,7 @@ export class CombatTelemetryRecord {
   private fatal?: LoadoutSnapshot;
   pendingDeathCause?: string;
   readonly recentSelfDamages: SelfDamageRecord[] = [];
+  private dead = new WeakSet<object>();
   private readonly damageDealt: DamageDealt[] = [];
   lastSwingAt = 0;
   lastShieldBlockAt = 0;
@@ -84,6 +89,47 @@ export class CombatTelemetryRecord {
   recordDamageDealt(event: DamageDealt) {
     this.damageDealt.push(event);
     if (this.damageDealt.length > 12) this.damageDealt.shift();
+  }
+
+  recordDeath(entity: object, ref: string | null, atMs: number) {
+    this.dead.add(entity);
+    if (!ref) return;
+    for (const event of this.damageDealt) {
+      if (event.targetRef === ref && event.atMs <= atMs) event.deathAtMs ??= atMs;
+    }
+  }
+
+  observedDeath(entity: object) {
+    return this.dead.has(entity);
+  }
+
+  /** A slower decision may arrive after the body has already fought. Keep the
+   * server's damage attribution separate from a later death or loss of sight. */
+  recentCombat(nowMs: number) {
+    const reports = new Map<
+      string,
+      {
+        entity_id: number;
+        target_ref: string;
+        target: string;
+        hits_by_you: number;
+        last_hit_at_ms: number;
+        death_observed_at_ms?: number;
+      }
+    >();
+    for (const hit of this.damageDealt) {
+      if (nowMs - hit.atMs > 30_000) continue;
+      const report = reports.get(hit.targetRef);
+      reports.set(hit.targetRef, {
+        entity_id: hit.targetId,
+        target_ref: hit.targetRef,
+        target: hit.target,
+        hits_by_you: (report?.hits_by_you ?? 0) + 1,
+        last_hit_at_ms: hit.atMs,
+        ...(hit.deathAtMs !== undefined && { death_observed_at_ms: hit.deathAtMs }),
+      });
+    }
+    return Array.from(reports.values());
   }
 
   observedContact(targetRef: string | null | undefined, since: number) {
@@ -148,6 +194,11 @@ export class CombatTelemetryRecord {
     this.companionAttacks.set(entry.playerUsername.toLowerCase(), entry);
   }
 
+  recentInjury(player: string, nowMs = Date.now()) {
+    const injury = this.companionAttacks.get(player.toLowerCase());
+    if (injury && nowMs - injury.atMs <= INJURY_WINDOW_MS) return injury;
+  }
+
   markProvokedNeutral(entityId: number, ttlMs = 35_000, nowMs = Date.now()): void {
     this.provokedNeutrals.set(entityId, nowMs + ttlMs);
   }
@@ -204,7 +255,7 @@ export class CombatTelemetryRecord {
     return this.entityCombatMeta.get(entityId);
   }
 
-  getActiveCompanionAttacks(nowMs = Date.now(), maxAgeMs = 10_000): CompanionAttackRecord[] {
+  getActiveCompanionAttacks(nowMs = Date.now(), maxAgeMs = INJURY_WINDOW_MS): CompanionAttackRecord[] {
     const active: CompanionAttackRecord[] = [];
     for (const [key, rec] of this.companionAttacks) {
       if (nowMs - rec.atMs > maxAgeMs) {
@@ -223,6 +274,7 @@ export class CombatTelemetryRecord {
     this.pendingDeathCause = undefined;
     this.itemCooldowns.clear();
     this.damageDealt.length = 0;
+    this.dead = new WeakSet();
     this.lastSwingAt = 0;
     this.lastShieldBlockAt = 0;
     this.recentSelfDamages.length = 0;

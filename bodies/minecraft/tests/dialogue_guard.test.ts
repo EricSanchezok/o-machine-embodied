@@ -762,3 +762,37 @@ describe("Dialogue while queued for the wire or actuator", () => {
     expect(host.flushPendingDialogue).toHaveBeenCalledOnce();
   });
 });
+
+it("reports earlier autonomous hits even when the requested strike is too late", async () => {
+  const bot = makeFakeBot();
+  const store = new ObservationStore();
+  const host = makeToolHost(bot, store);
+  const atMs = Date.now() - 7200;
+  const targetRef = store.entityRef(84, "first")!;
+  store.combat.recordDamageDealt({ targetRef, target: "zombie", targetId: 84, via: "direct", atMs });
+  store.combat.recordDeath({}, targetRef, atMs + 25);
+  const attack = async () =>
+    (
+      await dispatchMinecraftTool(
+        {
+          tool_name: "act",
+          control_revision: 1,
+          call_id: "attack",
+          args: { action: "melee", entity_id: 84 },
+          timeout_ms: 1500,
+        },
+        host,
+        dummySession,
+        dummyCancel,
+      )
+    ).result;
+  const result = await attack();
+  expect(result.is_error).toBe(true);
+  expect(result.parts.find((p) => p.kind === "json")?.value).toMatchObject({
+    effect: "not_submitted",
+    recent_combat: [{ entity_id: 84, hits_by_you: 1, death_observed_at_ms: atMs + 25 }],
+  });
+  expect(JSON.stringify(result.parts)).toContain("death observed");
+  bot.entities[84] = { ...bot.entity, id: 84, uuid: "second", isValid: false };
+  expect(JSON.stringify((await attack()).parts)).not.toContain("recent_combat");
+});

@@ -254,18 +254,31 @@ export class MinecraftVisionCapturer {
   }
 
   /**
-   * Non-blocking background pre-warm after joining a server so the first `observe(include_media=true)`
-   * renders well inside the 10 s `body.sense` timeout even on software-WebGL Linux hosts.
+   * Browser startup owns its own bounded queue slot. A short-lived observation
+   * can time out while loading without restarting the same renderer forever.
    */
   warmUp(viewer: ViewerHandle): void {
     if (!this.chromeBin || this.warming === viewer ||
         (this.activeViewerUrl === viewer.url && viewer.hasClient(this.clientId))) return;
     this.warming = viewer;
     const epoch = this.epoch;
-    void this.captures.schedule("warm:" + viewer.url, 16000, async () => {
+    void this.captures.schedule("warm:" + viewer.url, 16_000, async (deadline) => {
       if (epoch !== this.epoch) return [];
       try {
         await this.ensureBrowserReady(viewer);
+        // Socket.IO connects before workers have decoded the world. The first
+        // geometry is only a startup signal. Each draw still verifies its own pose,
+        // texture and local sections. Bound the wait even in an empty dimension.
+        const browser = this.cdp;
+        const end = Math.min(deadline - 500, performance.now() + 5_000);
+        while (browser && browser === this.cdp && performance.now() < end) {
+          const reply = await browser.send<{ result?: { value?: boolean } }>("Runtime.evaluate", {
+            expression: "window.__omMeshReady === true",
+            returnByValue: true,
+          });
+          if (reply.result?.value) break;
+          await delay(100);
+        }
         if (epoch === this.epoch) this.bumpIdleTimer();
       } catch (error) {
         if (epoch === this.epoch) {
@@ -308,6 +321,8 @@ export class MinecraftVisionCapturer {
     const epoch = this.epoch;
     const entity = bot.entity;
     if (!entity) return [];
+    if (maxCaptureMs <= 0) return [];
+    this.warmUp(viewer);
     const key = JSON.stringify([epoch,viewer.url,streams,maxCaptureMs,options,biomeLabel,
       entity.id,entity.position.x,entity.position.y,entity.position.z,entity.yaw,entity.pitch]);
     return this.captures.schedule(key, maxCaptureMs, async (deadline, started) => {

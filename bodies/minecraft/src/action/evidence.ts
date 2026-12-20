@@ -126,7 +126,10 @@ export class ActionAttempt {
     summary: string,
     data?: AtomicActionOutcome["data"],
   ): ActionEffect {
-    if (!this.closed) {
+    // Revocation relinquishes control immediately. Only a positive, matched
+    // server receipt may refine the original unknown effect afterwards.
+    const verified = effect === "confirmed" && data?.receipt_confirmed === true;
+    if (!this.closed || verified) {
       this.closed = true;
       this.receipt?.(effect === "confirmed", this.scrub(summary), effect, data);
     }

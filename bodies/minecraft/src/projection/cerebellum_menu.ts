@@ -177,7 +177,8 @@ export function buildDecisionMenu(
         : []),
     ];
     topics.danger = makeTopic(
-      `Exposed threats/hazards near ${coordinate(view.position.floored())}: ${parts.join(", ")}.`,
+      `Exposed threats/hazards near ${coordinate(view.position.floored())}: ${parts.join(", ")}. ` +
+        "Check live threats and recent_combat in the entities query before intervening.",
       "high",
       false,
     );

@@ -181,6 +181,8 @@ export async function giveItemToPlayer(
   const amountToGive = requestedCount;
 
   checkInventoryOpActive(options.isCancelled);
+  const sender = bot.entity;
+  const world = options.store?.world;
   const receipt = observeDelivery(bot, freshPlayerEntity, selection.matches, amountToGive);
   let tossedDelta: number, slotRemaining: number, received: number;
   try {
@@ -207,11 +209,18 @@ export async function giveItemToPlayer(
         options.onSubmitted?.();
       },
     ));
-    if (tossedDelta > 0) {
+    if (tossedDelta > 0 && !options.isCancelled()) {
       options.onGiftTossed?.();
       options.markProgress?.();
     }
-    received = await receipt.wait(options.isCancelled, tossedDelta === amountToGive ? 3200 : 0);
+    // The item is already in flight. A new action can own the controls while
+    // the old receipt listens for this exact drop and recipient.
+    const stale = () =>
+      bot.entity !== sender ||
+      options.store?.world !== world ||
+      bot.players[username]?.entity !== freshPlayerEntity;
+    received = await receipt.wait(stale, tossedDelta === amountToGive ? 3200 : 0);
+    if (stale()) received = 0;
   } finally {
     receipt.dispose();
   }
@@ -238,11 +247,12 @@ export async function giveItemToPlayer(
     ? "confirmed_received"
     : "tossed_uncollected";
 
-  options.onCue?.(
-    confirmedReceived
-      ? `Gave ${amountToGive}x ${label} to ${username} (picked up)`
-      : `Tossed ${amountToGive}x ${label} toward ${username} (receipt unconfirmed)`,
-  );
+  if (!options.isCancelled())
+    options.onCue?.(
+      confirmedReceived
+        ? `Gave ${amountToGive}x ${label} to ${username} (picked up)`
+        : `Tossed ${amountToGive}x ${label} toward ${username} (receipt unconfirmed)`,
+    );
 
   return {
     ok: true,

@@ -182,7 +182,8 @@ export function findNearestHostiles(
       !entity ||
       entity === bot.entity ||
       !entity.name ||
-      (store && !store.mobility.transit.fresh(entity))
+      entity.isValid === false ||
+      (store && (!store.mobility.transit.fresh(entity) || store.combat.observedDeath(entity)))
     )
       continue;
     const isProvoked = Boolean(store?.combat.isNeutralProvoked(entity.id, nowMs));

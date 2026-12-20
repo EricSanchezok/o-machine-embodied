@@ -75,12 +75,18 @@ it.runIf(chrome).each([
     const camera = new MinecraftVisionCapturer();
     const streams = ["pov_first_person"];
     try {
+      // A short first request must release the caller, yet keep the same cold
+      // browser warming. Restarting it here causes infinite retries on slow hosts.
       const started = performance.now();
+      const epoch = camera["epoch"];
+      expect(await camera.captureStreams(bot, viewer, streams, undefined, 50)).toEqual([]);
+      expect(camera["epoch"]).toBe(epoch);
       const [[a], [same]] = await Promise.all([
         camera.captureStreams(bot, viewer, streams, undefined, 18000),
         camera.captureStreams(bot, viewer, streams, undefined, 18000),
       ]);
       expect(same).toBe(a);
+      expect(camera["epoch"]).toBe(epoch);
       expect(a?.eye?.coverage).toMatchObject({ near_columns: 1, distant: "missing" });
       const cold = performance.now() - started;
       // Instrument the real scene so the test catches a busy animation loop,

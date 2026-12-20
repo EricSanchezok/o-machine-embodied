@@ -242,6 +242,7 @@ export async function meleeHostileBurst(
   const ref = targetEntity && store?.entityRef(entityId, targetEntity.uuid);
   const selected = () =>
     !!targetEntity?.isValid &&
+    !store?.combat.observedDeath(targetEntity) &&
     bot.entities[entityId] === targetEntity &&
     (!ref || store?.entityRef(entityId, targetEntity.uuid) === ref);
   let swings = 0;

@@ -93,11 +93,14 @@ export async function shootHostileBurst(
   }
 
   const targetEntity = bot.entities[entityId];
-  if (!targetEntity || !targetEntity.isValid) {
+  if (!targetEntity || !targetEntity.isValid || store?.combat.observedDeath(targetEntity)) {
     return { ok: false, summary: `Target ${mobName} (id=${entityId}) is no longer visible.` };
   }
 
-  const selected = () => targetEntity.isValid && bot.entities[entityId] === targetEntity;
+  const selected = () =>
+    targetEntity.isValid &&
+    !store?.combat.observedDeath(targetEntity) &&
+    bot.entities[entityId] === targetEntity;
   const profile = getMobCombatProfile(mobName);
   if (!profile.allowArrows) {
     return {

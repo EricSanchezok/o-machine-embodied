@@ -320,7 +320,12 @@ export function createMenuContext(
       (operation.kind === "move" || verb === "move_to")
     )
       return;
-    if (params.transfer && !isSurvivalOption && tier !== "aid") {
+    const companionStep =
+      operation.kind === "move" &&
+      (operation.mode === "approach" || operation.mode === "follow" || operation.mode === "away") &&
+      target?.player === params.partner &&
+      (params.activity === "follow" || companionRisk);
+    if (params.transfer && !isSurvivalOption && tier !== "aid" && !companionStep) {
       const access =
         operation.kind === "move" &&
         (operation.mode === "travel" ||
@@ -328,11 +333,6 @@ export function createMenuContext(
       if (!access && verb !== "chest" && !urgent) return;
     }
     if (params.activity && !isSurvivalOption) {
-      const companionStep =
-        operation.kind === "move" &&
-        (operation.mode === "approach" || operation.mode === "follow" || operation.mode === "away") &&
-        target?.player === params.partner &&
-        (params.activity === "follow" || companionRisk);
       const navigation =
         (operation.kind === "move" &&
           operation.mode === "travel" &&

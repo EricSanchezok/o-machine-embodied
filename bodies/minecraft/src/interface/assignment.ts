@@ -4,7 +4,14 @@ import { isActiveHazard, type ConnectedWorldSnapshot } from "../observation/read
 import type { ActionChoice } from "../projection/cerebellum_menu.js";
 import { isSurvivalOptionId, type BlueprintProgress } from "../shared/actions.js";
 import { companionExposure } from "../observation/read/companion.js";
-import { assistsPartner, normalizeActivity, type ActivityParams } from "../shared/activity.js";
+import { FollowProgress } from "./follow_progress.js";
+import {
+  assistsPartner,
+  companionLimit,
+  followingPartner,
+  normalizeActivity,
+  type ActivityParams,
+} from "../shared/activity.js";
 import type { AtomicActionParams } from "../shared/actions.js";
 import { formatBlockKey, measureDestination } from "../shared/coords.js";
 
@@ -21,6 +28,9 @@ export class Assignment {
   private agreement?: Agreement;
   private phase: Stage = "working";
   private lastResult?: Milestone;
+  private follow?: FollowProgress;
+  private limit?: string;
+  private reportLimit = false;
   private cancelledThrough = -1;
   private transferred = 0;
   private readonly outgoing = new Set<string>();
@@ -96,6 +106,12 @@ export class Assignment {
     return (
       this.agreement && {
         revision: this.revision,
+        ...(this.limit && { limit: this.limit }),
+        ...(this.agreement.params.partner && {
+          partner: this.agreement.params.partner,
+          protection: this.agreement.params.protection,
+          allowed: this.agreement.params.allowed,
+        }),
         phase: this.phase,
         transfer: this.agreement.params.transfer
           ? {
@@ -119,7 +135,15 @@ export class Assignment {
     const ongoing = this.activeParams;
     this.transferred = 0;
     this.outgoing.clear();
-    this.agreement = { ...context, params: normalizeActivity(context.params) };
+    const params = normalizeActivity(context.params);
+    const limit = companionLimit(params, ongoing);
+    this.reportLimit = !!limit && !params.quiet && (!ongoing || limit !== this.limit);
+    this.limit = limit;
+    this.follow =
+      followingPartner(params) && !params.quiet && !params.destination && !params.target
+        ? new FollowProgress()
+        : undefined;
+    this.agreement = { ...context, params };
     this.phase = "working";
     this.lastResult = undefined;
     if (this.activeParams) grants?.accept(this.activeParams, ongoing);
@@ -129,6 +153,9 @@ export class Assignment {
   cancel(revision = this.revision): void {
     this.cancelledThrough = Math.max(this.revision, revision);
     this.agreement = undefined;
+    this.limit = undefined;
+    this.follow = undefined;
+    this.reportLimit = false;
     this.lastResult = undefined;
     this.phase = "working";
   }
@@ -196,7 +223,6 @@ export class Assignment {
     )
       params.destination = snapshot.position.clone();
     const approach = measureDestination(params, snapshot);
-    const persistent = activity === "guard" || activity === "follow";
     if (activity === "guard") {
       const assisting = assistsPartner(params) && companionExposure(snapshot, params.partner);
       this.phase = !params.destination
@@ -241,6 +267,13 @@ export class Assignment {
     const work = params.build_revision !== undefined || params.material;
     if (satisfied && facts.length && (params.transfer || until || !work))
       return this.transition("complete", facts.join(", "));
-    if (arrival && !persistent && this.phase !== "arrived") return this.transition("arrived", arrival);
+    if (arrival && activity !== "guard" && this.phase !== "arrived")
+      return this.transition("arrived", "Reached the work area, " + arrival);
+    if (this.reportLimit && this.limit) {
+      this.reportLimit = false;
+      return this.transition(this.phase, this.limit);
+    }
+    const pause = params.partner && this.follow?.observe(snapshot, params.partner);
+    if (pause) return this.transition(this.phase, pause);
   }
 }

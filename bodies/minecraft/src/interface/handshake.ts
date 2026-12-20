@@ -154,7 +154,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
           type: "string",
           enum: ["travel", "follow", "guard"],
           description:
-            "Travel once to destination, keep following partner, or guard destination (defaults to current safe footing). Guard can assist and return.",
+            "Use follow + partner for ordinary teamwork, guard + partner to cover from a post and return, or travel + destination for one trip.",
         },
         protection: {
           type: "string",
@@ -206,7 +206,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
             enum: [...DIRECTIVE_ALLOWED_VERBS],
           },
           description:
-            "Limit actions only for explicit restrictions. For example, ['follow','shoot'] permits ranged cover only. Use activity for ordinary following or guarding. Free placement needs place and material. Self-preservation remains available.",
+            "Hard limits. ['follow'] forbids attacks and aid. Omit for ordinary teamwork. Use activity to describe the job. Self-preservation remains.",
         },
         quiet: {
           type: "boolean",
@@ -220,7 +220,8 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
         partner: {
           type: "string",
           minLength: 1,
-          description: "Exact companion or recipient name. A delivery alone grants no protection role.",
+          description:
+            "Exact companion or recipient. Set again when switching to guard a partner. A delivery alone grants no protection role.",
         },
         transfer: {
           type: "string",
@@ -243,7 +244,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
         destination: {
           ...coordinateSchema,
           description:
-            "Destination { x, y, z }. Arrival reports progress. Use activity=travel for one trip or until.distance for an explicit stopping radius.",
+            "Set the known destination even when following a partner. Arrival reports progress. Use travel for one trip, until.distance to stop in range.",
         },
         until: {
           type: "object",

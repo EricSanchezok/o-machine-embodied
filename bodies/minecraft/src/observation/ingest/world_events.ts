@@ -59,6 +59,11 @@ export function attachWorldEventIngest(
   let lowHealthConfirmTimer: ReturnType<typeof setTimeout> | null = null;
   let lastScenicPhase: string | null = null;
 
+  const onEntityDead = (entity: Bot["entity"]) => {
+    store.combat.recordDeath(entity, store.entityRef(entity.id, entity.uuid), unixNowMs());
+    callbacks.onBodyUpdate?.();
+  };
+
   const onEntityHurt = (
     entity: {
       id?: number;
@@ -392,6 +397,7 @@ export function attachWorldEventIngest(
   invEmitter?.on?.("updateSlot", onUpdateSlot);
   bot.on("entitySpawn", onPlayerPosition);
   bot.on("entityMoved", onPlayerPosition);
+  bot.on("entityDead", onEntityDead);
   bot.on("entityHurt", onEntityHurt as (...args: unknown[]) => void);
   bot.on("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
   bot.on("time", onTime);
@@ -412,6 +418,7 @@ export function attachWorldEventIngest(
 
     bot.off("entitySpawn", onPlayerPosition);
     bot.off("entityMoved", onPlayerPosition);
+    bot.off("entityDead", onEntityDead);
     bot.off("entityHurt", onEntityHurt as (...args: unknown[]) => void);
     bot.off("playerCollect", onPlayerCollect as (...args: unknown[]) => void);
     bot.off("time", onTime);

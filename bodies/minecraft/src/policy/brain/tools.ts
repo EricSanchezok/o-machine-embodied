@@ -493,6 +493,34 @@ async function handleAtomicActTool(
   }
   const { outcome, effect } = resultOfAction;
   let cleanSummary = redactor.scrub(outcome.summary);
+  // Direct actions often arrive a decision later than autonomous defense.
+  // Report what this call did separately from hits observed across actions.
+  const id = actionParams.entity_id;
+  const combat =
+    (action === "melee" || action === "shoot") && observed.world === world
+      ? observed.combat.recentCombat(Date.now()).filter((hit) => {
+          if (id === undefined) return hit.target === actionParams.target;
+          if (id !== hit.entity_id) return false;
+          const entity = bot.entities[id];
+          return !entity || hit.target_ref === observed.entityRef(id, entity.uuid);
+        })
+      : [];
+  if (combat.length) {
+    cleanSummary +=
+      " Across recent actions, the server recorded " +
+      combat
+        .map(
+          (hit) =>
+            hit.hits_by_you +
+            " hit(s) by you on " +
+            redactor.scrub(hit.target) +
+            " #" +
+            hit.entity_id +
+            (hit.death_observed_at_ms ? " (death observed)" : ""),
+        )
+        .join(", ") +
+      ".";
+  }
   if (attempt.attemptId && (effect === "partial" || effect === "unknown")) {
     cleanSummary += ` Check attempt ${attempt.attemptId} before repeating (${effect}).`;
   }
@@ -501,6 +529,7 @@ async function handleAtomicActTool(
   const evidence = {
     ...(publicEvidence(outcome.data, redactor) as Record<string, unknown> | undefined),
     effect,
+    ...(combat.length && { recent_combat: publicEvidence(combat, redactor) }),
     ...feedback.data,
     ...(attempt.attemptId ? { attempt_id: attempt.attemptId } : {}),
   };

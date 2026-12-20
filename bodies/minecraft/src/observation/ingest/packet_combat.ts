@@ -294,6 +294,7 @@ function ingestDamageEventAttribution(
     const ref = store.entityRef(victim.id, victim.uuid);
     if (ref)
       store.combat.recordDamageDealt({
+        targetId: victim.id,
         targetRef: ref,
         target: victim.username ?? victim.name ?? "unknown",
         atMs: nowMs,

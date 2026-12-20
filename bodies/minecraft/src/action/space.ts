@@ -648,7 +648,8 @@ function resolveHostileTarget(
   }
   if (
     !targetEntity?.isValid ||
-    (store && !store.mobility.transit.fresh(targetEntity)) ||
+    (store &&
+      (!store.mobility.transit.fresh(targetEntity) || store.combat.observedDeath(targetEntity))) ||
     targetEntity === bot.entity ||
     targetEntity.username ||
     targetEntity.type === "player" ||
@@ -805,6 +806,7 @@ async function dispatchCombatAndSurvivalAction(
       }
       return aidTeammate(bot, params.player, {
         store,
+        autonomous: context.autonomous,
         isCancelled,
         markProgress,
         onGiftTossed: context.onGiftTossed,

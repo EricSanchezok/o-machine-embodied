@@ -34,7 +34,13 @@ export async function viewerEntry(minY = -64, height = 384): Promise<string> {
   // interactive viewer continues using its own native animation loop.
   const scheduler = /window\.requestAnimationFrame\((\w+)\)/g;
   if (source.match(scheduler)?.length !== 1) throw Error("Unexpected viewer frame loop.");
+  // Each WorldRenderer worker loads the full Minecraft registry and every nearby
+  // column. A single on-demand camera can share one mesh worker. Leave the
+  // parallel animation path in interactive tabs intact.
+  const workers = /(WorldRenderer:class\{constructor\(\w+,\w+=)4(\)\{this\.sectionMeshs=)/g;
+  if (source.match(workers)?.length !== 1) throw Error("Unexpected viewer worker pool.");
   return source
+    .replace(workers, '$1(window.__omClientId==="vision_cdp"?1:4)$2')
     .replace(loops, "for(let $1=" + minY + ";$1<" + (minY + height) + ";$1+=16)")
     .replace(
       scheduler,
@@ -79,6 +85,7 @@ export function buildCustomIndexHtml(): string {
             this.addEventListener('message', ({data}) => {
               if (data.type === 'sectionFinished') pending.delete(data.key);
               if (data.type === 'geometry') {
+                window.__omMeshReady = true;
                 if (data.geometry.positions.length) meshed.add(data.key);
                 else meshed.delete(data.key);
               }

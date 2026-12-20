@@ -1,6 +1,10 @@
 /** Closed directive fields are validated at the interface. The policies see the same scope. */
 import type { Position } from "./coords.js";
 
+/** The standard open-ground envelope also defines a shared stop. */
+export const FOLLOW_DISTANCE = 4.6;
+export const FOLLOW_HEIGHT = 1.25;
+
 export interface PassageGrant {
   materials: string[];
   max_placements: number;
@@ -18,6 +22,8 @@ export interface ExcavationGrant {
 export interface ActivityParams extends Record<string, unknown> {
   activity?: "travel" | "follow" | "guard";
   partner?: string;
+  allowed?: string[];
+  quiet?: boolean;
   protection?: "assist" | "self";
   transfer?: "store" | "take";
   destination?: Position;
@@ -46,6 +52,37 @@ export function assistsPartner(params: ActivityParams): boolean {
       params.protection !== "self" &&
       (params.protection === "assist" || params.activity === "guard" || params.activity === "follow"),
   );
+}
+
+/** A legacy follow can establish motion without granting aid or attacks. */
+export function followingPartner(params?: ActivityParams) {
+  if (!params?.partner) return;
+  if (
+    params.activity === "follow" ||
+    (!params.activity && Array.isArray(params.allowed) && params.allowed.includes("follow"))
+  )
+    return params.partner;
+}
+
+export function companionLimit(params: ActivityParams, previous?: ActivityParams) {
+  if (params.protection === "self") return;
+  const escort = followingPartner(params);
+  const partner = escort ?? (assistsPartner(params) ? params.partner : undefined);
+  if (
+    partner &&
+    Array.isArray(params.allowed) &&
+    !params.allowed.some((verb) => verb === "melee" || verb === "shoot" || verb === "aid_heal")
+  )
+    return `Attacks and aid for ${partner} are excluded by allowed. For ordinary teamwork, use follow or guard with partner and omit allowed`;
+  const previousPartner =
+    followingPartner(previous) ?? (previous && assistsPartner(previous) ? previous.partner : undefined);
+  if (
+    previousPartner &&
+    params.activity === "guard" &&
+    !params.partner &&
+    previous?.protection !== "self"
+  )
+    return `Guarding the post alone. The new assignment no longer covers ${previousPartner}. Set partner on guard to cover them and return`;
 }
 
 export function stationaryActivity(params?: ActivityParams): boolean {

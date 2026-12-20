@@ -215,6 +215,7 @@ export interface ConnectedWorldSnapshot {
   hostiles: HostileInfo[];
   incomingProjectiles: IncomingProjectileInfo[];
   companionUnderAttack: {
+    aidSubmitted?: boolean;
     ageMs?: number;
     sourcePos?: Vec3 | null;
     player: string;
@@ -443,7 +444,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hostile.ref = input.store.entityRef(hostile.id, bot.entities[hostile.id]?.uuid);
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
-  const activeCompanionAttacks = input.store.combat.getActiveCompanionAttacks(nowMs, 10_000);
+  const activeCompanionAttacks = input.store.combat.getActiveCompanionAttacks(nowMs);
   const recent = activeCompanionAttacks.find((attack) => {
     if (attack.playerUsername !== input.assignmentParams?.partner) return false;
     const player = bot.players[attack.playerUsername]?.entity;
@@ -454,6 +455,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const companionUnderAttack = recent
     ? {
         player: recent.playerUsername,
+        ...(recent.aidSubmitted && { aidSubmitted: true }),
         attackerId: recent.attackerEntityId,
         attackerName: recent.attackerName,
         ageMs: nowMs - recent.atMs,

@@ -296,10 +296,15 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
     }
     case "entities": {
       const entities = readEntities(bot, store, params);
+      const combat = store.combat.recentCombat(now);
       return page(
         "entities",
         entities,
-        { scope: "tracked entities", origin: params.center ?? bot.entity.position },
+        {
+          scope: "tracked entities",
+          origin: params.center ?? bot.entity.position,
+          ...(combat.length && { recent_combat: combat }),
+        },
         "tracked entities",
       );
     }

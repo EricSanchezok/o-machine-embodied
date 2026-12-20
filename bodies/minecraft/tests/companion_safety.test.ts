@@ -1,3 +1,6 @@
+import { EventEmitter } from "node:events";
+import { attachWorldEventIngest } from "../src/observation/ingest/world_events.js";
+import { executeWorldQuery } from "../src/observation/read/query.js";
 import { expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
 import { BodyArbiter } from "../src/action/arbiter.js";
@@ -352,3 +355,253 @@ it("exposes a server-confirmed shield block separately from raising, cooldown or
   store.resetBody();
   expect(sense({}).shieldBlockedAt).toBeUndefined();
 });
+
+it("keeps an observed death separate from a despawn and from a reused entity ID", async () => {
+  const { bot, store, menu } = encounter();
+  const events = new EventEmitter();
+  Object.assign(bot, {
+    on: events.on.bind(events),
+    off: events.off.bind(events),
+    once: events.once.bind(events),
+    attack: vi.fn(),
+  });
+  const detach = attachWorldEventIngest(bot, store);
+  const params = { activity: "follow", partner: "Morgan" };
+  const victim = bot.entities[4]!;
+  const hit = { entityId: 4, sourceCauseId: bot.entity.id + 1, sourceDirectId: bot.entity.id + 1 };
+  applyDamageEventPacket(bot, store, hit, {}, {});
+  applyDamageEventPacket(bot, store, hit, {}, {});
+  const report = () => executeWorldQuery({ kind: "entities" }, { bot, store }).data.recent_combat;
+  events.emit("entityGone", victim);
+  expect(report()).toMatchObject([{ entity_id: 4, hits_by_you: 2 }]);
+  expect(JSON.stringify(report())).not.toContain("death_observed");
+  events.emit("entityDead", victim);
+  expect(report()).toMatchObject([{ death_observed_at_ms: expect.any(Number) }]);
+  expect(menu(params).actions.has("melee:4")).toBe(false);
+  const outcome = await executeAtomicAction(
+    bot,
+    { action: "melee", entity_id: 4 },
+    {
+      store,
+      worldRecord: store.worldRecord,
+      unreachable: new UnreachableBlocks(),
+      isCancelled: () => false,
+    },
+  );
+  expect(outcome.ok).toBe(false);
+  expect(bot.attack).not.toHaveBeenCalled();
+  bot.entities[4] = { ...victim, uuid: "replacement" };
+  expect(menu(params).actions.has("melee:4")).toBe(true);
+  expect(store.combat.observedContact(store.entityRef(4, "replacement"), 0)).toBe(false);
+  detach();
+  events.emit("entityDead", bot.entities[4]);
+  expect(store.combat.observedDeath(bot.entities[4])).toBe(false);
+  expect(store.combat.recentCombat(Date.now() + 31_000)).toEqual([]);
+  store.combat.resetForBody();
+  expect(report()).toBeUndefined();
+});
+
+it("sends a supply once per observed injury and rejects a stale aid option at the throw", async () => {
+  const { bot, store, menu, injury } = encounter();
+  const params = { activity: "guard", partner: "Morgan" };
+  const partner = bot.entities[3]!;
+  partner.position = new Vec3(1.8, 64, 0);
+  const events = new EventEmitter();
+  const clickWindow = vi.fn(async (slot: number) => {
+    const food = bot.inventory.slots[slot]!;
+    food.count--;
+    const drop = { id: 99, position: partner.position, getDroppedItem: () => ({ ...food, count: 1 }) };
+    events.emit("itemDrop", drop);
+    events.emit("playerCollect", partner, drop);
+  });
+  Object.assign(bot, {
+    on: events.on.bind(events),
+    off: events.off.bind(events),
+    clickWindow,
+    look: async () => {},
+    waitForTicks: async () => {},
+  });
+  const send = () =>
+    executeAtomicAction(
+      bot,
+      { action: "aid_heal", player: "Morgan" },
+      {
+        worldRecord: store.worldRecord,
+        store,
+        unreachable: new UnreachableBlocks(),
+        autonomous: true,
+        onSubmitted: vi.fn(),
+        isCancelled: () => false,
+      },
+    );
+  injury(3, 4);
+  expect(menu(params).actions.has("aid_heal:Morgan")).toBe(true);
+  expect(await send()).toMatchObject({ ok: true, deliveryStatus: "confirmed_received" });
+  expect(menu(params).actions.has("aid_heal:Morgan")).toBe(false);
+  expect((await send()).ok).toBe(false);
+  expect(clickWindow).toHaveBeenCalledTimes(1);
+  expect(menu(params).actions.has("melee:4")).toBe(true);
+  injury(3, 4);
+  expect(menu(params).actions.has("aid_heal:Morgan")).toBe(true);
+});
+
+it("makes a narrow escort and a dropped companion visible without granting either attack", () => {
+  const { menu, sense } = encounter();
+  const strict = { partner: "Morgan", allowed: ["follow"] };
+  const view = sense(strict);
+  const task = assignment(strict);
+  expect(task.observe(view, null)).toMatchObject({
+    terminal: false,
+    evidence: expect.stringContaining("Attacks and aid for Morgan are excluded"),
+  });
+  expect(task.observe(view, null)).toBeUndefined();
+  expect(menu(strict).actions.has("melee:4")).toBe(false);
+  task.accept({ ...task.current!, directive_revision: 2, params: strict });
+  expect(task.observe(view, null)).toBeUndefined();
+  task.accept({ ...task.current!, directive_revision: 3, params: { activity: "guard" } });
+  expect(task.observe(view, null)?.evidence).toContain("no longer covers Morgan");
+  expect(task.activeParams?.partner).toBeUndefined();
+  expect(task.observe(view, null)).toBeUndefined();
+  task.accept({
+    ...task.current!,
+    directive_revision: 4,
+    params: { activity: "guard", partner: "Morgan" },
+  });
+  expect(task.observe(view, null)).toBeUndefined();
+  expect(task.state).toMatchObject({ partner: "Morgan", protection: "assist" });
+  task.cancel();
+  task.accept({ params: { activity: "guard" }, directive_revision: 6, intent: "Wait", rules: [] });
+  expect(task.observe(view, null)).toBeUndefined();
+});
+
+it("reports the actual scope for any restricted companion activity without changing the limits", () => {
+  const { sense, menu } = encounter();
+  for (const activity of ["guard", "follow"]) {
+    const params = { activity, partner: "Morgan", allowed: ["follow", "hold", "approach"] };
+    const task = assignment(params);
+    expect(task.state).toMatchObject({
+      allowed: params.allowed,
+      limit: expect.stringContaining("Attacks and aid for Morgan are excluded"),
+    });
+    expect(task.observe(sense(params), null)?.terminal).toBe(false);
+    expect(menu(params).actions.has("melee:4")).toBe(false);
+    for (const action of ["melee", "shoot", "aid_heal"]) {
+      const partial = assignment({ ...params, allowed: [...params.allowed, action] });
+      expect(partial.state?.limit).toBeUndefined();
+    }
+    expect(assignment({ ...params, protection: "self" }).state?.limit).toBeUndefined();
+    const quiet = assignment({ ...params, quiet: true });
+    expect(quiet.observe(sense(params), null)).toBeUndefined();
+    expect(quiet.state?.limit).toBeDefined();
+  }
+});
+
+it("can escort with an authorized delivery, then reports the work area and verified transfer separately", () => {
+  const { bot, sense, menu } = encounter();
+  delete bot.entities[4];
+  const target = new Vec3(24, 64, 0);
+  const params = {
+    activity: "follow",
+    partner: "Morgan",
+    destination: { x: 22, y: 64, z: 0 },
+    transfer: "store",
+    material: "torch",
+    count: 3,
+    target,
+  };
+  const task = assignment(params);
+  const actions = menu(params).actions;
+  expect(actions.has("follow:Morgan")).toBe(true);
+  expect([...actions.keys()].some((id) => id.includes("take:"))).toBe(false);
+  expect(menu({ ...params, allowed: ["chest"] }).actions.has("follow:Morgan")).toBe(false);
+  expect(task.observe(sense(params), null)).toBeUndefined();
+  bot.entity.position = new Vec3(22, 64, 0);
+  const here = { ...sense(params), destinationUnverified: false, resolvedDestination: undefined };
+  expect(task.observe(here, null)).toMatchObject({
+    terminal: false,
+    evidence: expect.stringMatching(/work area/),
+  });
+  expect(task.observe(here, null)).toBeUndefined();
+  expect(task.activeParams?.transfer).toBe("store");
+  task.recordTransfer(
+    task.activeParams!,
+    { action: "chest", mode: "store", pos: target, target: "torch", count: 3 },
+    { torch: 3 },
+    ["block:24,64,0"],
+  );
+  expect(task.observe(here, null)).toMatchObject({
+    terminal: true,
+    evidence: expect.stringContaining("3 torch"),
+  });
+});
+
+it("reports only shared sustained pauses after travel and never treats one as completion", () => {
+  const { bot, sense } = encounter();
+  delete bot.entities[4];
+  const params = { activity: "follow", partner: "Morgan" };
+  const task = assignment(params);
+  const player = bot.entities[3]!;
+  let now = Date.now();
+  const step = (x: number, dy = 0, elapsed = 1000) => {
+    bot.entity.position = new Vec3(x, 64, 0);
+    player.position = new Vec3(x + 2, 64 + dy, 0);
+    const view = sense(params);
+    return task.observe({ ...view, nowMs: (now += elapsed) }, null);
+  };
+  for (let n = 0; n < 6; n++) expect(step(1)).toBeUndefined();
+  for (let x = 2; x <= 19; x++) expect(step(x)).toBeUndefined();
+  for (let n = 0; n < 5; n++) expect(step(19, 3)).toBeUndefined();
+  expect(step(19)).toBeUndefined();
+  expect(step(19)).toBeUndefined();
+  expect(step(20)).toBeUndefined();
+  expect(step(20, 0, 3100)).toBeUndefined();
+  for (let x = 21; x <= 30; x++) expect(step(x)).toBeUndefined();
+  expect(step(30)).toBeUndefined();
+  expect(step(30)).toBeUndefined();
+  expect(step(30)).toMatchObject({ terminal: false, evidence: expect.stringContaining("Morgan") });
+  for (let n = 0; n < 30; n++) expect(step(30)).toBeUndefined();
+  expect(task.activeParams?.partner).toBe("Morgan");
+  for (let x = 31; x <= 46; x++) expect(step(x)).toBeUndefined();
+  expect(step(46, 0, 3000)?.terminal).toBe(false);
+});
+
+it.each([false, true])(
+  "can resolve a late pickup only against its own pending delivery (reviewed=%s)",
+  async (reviewed) => {
+    const { bot } = encounter();
+    const project = new WorldProject("", "test");
+    const give = new ActionAttempt(
+      { action: "give", player: "Morgan", target: "torch", count: 1 },
+      (op, id) => project.submit(bot, op, "give:Morgan", id),
+    );
+    const stop = new AbortController();
+    let resume!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const delivering = give.run(async () => {
+      give.submit(() => false);
+      await wait;
+      return {
+        ok: true,
+        summary: "Matched pickup",
+        deliveryStatus: "confirmed_received",
+        data: { receipt_confirmed: true, received: 1, tossed: 1 },
+      };
+    }, stop.signal);
+    stop.abort();
+    expect(project.summary().pending).toMatchObject([{ attempt_id: give.id, effect: "unknown" }]);
+    if (reviewed) project.update("Player checked.", give.id);
+    const other = project.submit(bot, { action: "mine", pos: new Vec3(34, 64, -91) }, "mine");
+    resume();
+    await delivering;
+    expect(project.summary().pending).toMatchObject([{ attempt_id: other.attemptId }]);
+    expect(project.summary().recent).toMatchObject([
+      {
+        attempt_id: give.id,
+        effect: reviewed ? "unknown" : "confirmed",
+        status: reviewed ? "reviewed" : "reconciled",
+      },
+    ]);
+  },
+);
