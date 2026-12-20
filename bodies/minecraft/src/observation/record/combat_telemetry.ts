@@ -79,6 +79,8 @@ interface DamageDealt {
 }
 
 const INJURY_WINDOW_MS = 10_000;
+const COMBAT_HISTORY_MS = 30_000;
+const MAX_RECORDED_HITS = 12;
 const EXCHANGE_WINDOW_MS = 5_000;
 const SLOT_CLEAR_BURST_MS = 250;
 
@@ -95,7 +97,7 @@ export class CombatTelemetryRecord {
 
   recordDamageDealt(event: DamageDealt) {
     this.damageDealt.push(event);
-    if (this.damageDealt.length > 12) this.damageDealt.shift();
+    if (this.damageDealt.length > MAX_RECORDED_HITS) this.damageDealt.shift();
   }
 
   recordDeath(entity: object, ref: string | null, atMs: number) {
@@ -126,7 +128,7 @@ export class CombatTelemetryRecord {
       }
     >();
     for (const hit of this.damageDealt) {
-      if (nowMs - hit.atMs > 30_000) continue;
+      if (nowMs - hit.atMs > COMBAT_HISTORY_MS) continue;
       const report = reports.get(hit.targetRef);
       reports.set(hit.targetRef, {
         entity_id: hit.targetId,
@@ -168,7 +170,7 @@ export class CombatTelemetryRecord {
       }));
   }
 
-  readonly companionAttacks = new Map<string, CompanionAttackRecord>();
+  private readonly companionAttacks = new Map<string, CompanionAttackRecord[]>();
   readonly provokedNeutrals = new Map<number, number>();
   readonly itemCooldowns = new Map<string, number>();
   readonly entityCombatMeta = new Map<number, EntityCombatMeta>();
@@ -214,12 +216,38 @@ export class CombatTelemetryRecord {
   }
 
   recordCompanionAttack(entry: CompanionAttackRecord): void {
-    this.companionAttacks.set(entry.playerUsername.toLowerCase(), entry);
+    const key = entry.playerUsername.toLowerCase();
+    const hits = this.companionAttacks.get(key) ?? [];
+    if (hits.at(-1)?.victimRef !== entry.victimRef) hits.length = 0;
+    hits.push(entry);
+    if (hits.length > MAX_RECORDED_HITS) hits.shift();
+    this.companionAttacks.set(key, hits);
   }
 
   recentInjury(player: string, nowMs = Date.now()) {
-    const injury = this.companionAttacks.get(player.toLowerCase());
+    const injury = this.companionAttacks.get(player.toLowerCase())?.at(-1);
     if (injury && nowMs - injury.atMs <= INJURY_WINDOW_MS) return injury;
+  }
+
+  observedHits(player: string, nowMs: number) {
+    const hits = this.companionAttacks.get(player.toLowerCase()) ?? [];
+    return hits.filter((hit) => nowMs - hit.atMs <= INJURY_WINDOW_MS).length;
+  }
+
+  /** Longer-lived evidence for review does not confer permission to act. */
+  recentPlayerDamage(nowMs: number) {
+    return [...this.companionAttacks.values()]
+      .flat()
+      .filter((hit) => nowMs - hit.atMs <= COMBAT_HISTORY_MS)
+      .sort((a, b) => a.atMs - b.atMs)
+      .slice(-MAX_RECORDED_HITS)
+      .map((hit) => ({
+        player: hit.playerUsername,
+        player_ref: hit.victimRef ?? null,
+        source: hit.attackerName,
+        source_ref: hit.attackerRef ?? null,
+        at_ms: hit.atMs,
+      }));
   }
 
   markProvokedNeutral(entityId: number, ttlMs = 35_000, nowMs = Date.now()): void {
@@ -290,14 +318,12 @@ export class CombatTelemetryRecord {
     return this.entityCombatMeta.get(entityId);
   }
 
-  getActiveCompanionAttacks(nowMs = Date.now(), maxAgeMs = INJURY_WINDOW_MS): CompanionAttackRecord[] {
+  getActiveCompanionAttacks(nowMs = Date.now()): CompanionAttackRecord[] {
     const active: CompanionAttackRecord[] = [];
-    for (const [key, rec] of this.companionAttacks) {
-      if (nowMs - rec.atMs > maxAgeMs) {
-        this.companionAttacks.delete(key);
-      } else {
-        active.push(rec);
-      }
+    for (const [key, hits] of this.companionAttacks) {
+      const latest = hits.at(-1);
+      if (!latest || nowMs - latest.atMs > COMBAT_HISTORY_MS) this.companionAttacks.delete(key);
+      else if (nowMs - latest.atMs <= INJURY_WINDOW_MS) active.push(latest);
     }
     return active;
   }

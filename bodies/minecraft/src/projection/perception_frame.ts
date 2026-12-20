@@ -662,6 +662,7 @@ export function projectThreats(
       has_los: hostile.has_los,
       access: hostile.access,
       is_ranged: hostile.is_ranged,
+      ...(hostile.melee && { melee: hostile.melee }),
       ...(hostile.magic_splash ? { magic_splash: true } : {}),
       is_neutral: hostile.is_neutral,
       ...(hostile.is_provoked ? { is_provoked: true } : {}),

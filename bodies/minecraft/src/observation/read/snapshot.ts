@@ -76,9 +76,11 @@ import { assessCurrentFooting, type TacticalFootingAssessment } from "./tactical
 import { readGroundDestination } from "./destination.js";
 import { detectForwardWaterCrossing } from "./terrain_graph.js";
 import {
+  currentAttacker,
   findIncomingProjectiles,
   findNearbyPlayers,
   findNearestHostiles,
+  readMeleeOpening,
   type HostileInfo,
   type IncomingProjectileInfo,
   type NearbyPlayerFact,
@@ -217,6 +219,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   hostiles: HostileInfo[];
   incomingProjectiles: IncomingProjectileInfo[];
   companionUnderAttack: {
+    observedHits?: number;
     aidSubmitted?: boolean;
     ageMs?: number;
     sourcePos?: Vec3 | null;
@@ -444,26 +447,25 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const hostiles = findNearestHostiles(bot, 24, input.store);
   for (const hostile of hostiles) {
     hostile.ref = input.store.entityRef(hostile.id, bot.entities[hostile.id]?.uuid);
+    hostile.melee = readMeleeOpening(bot, hostile);
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
-  const activeCompanionAttacks = input.store.combat.getActiveCompanionAttacks(nowMs);
-  const recent = activeCompanionAttacks.find((attack) => {
-    if (attack.playerUsername !== input.assignmentParams?.partner) return false;
-    const player = bot.players[attack.playerUsername]?.entity;
-    return (
-      player && (!attack.victimRef || input.store.entityRef(player.id, player.uuid) === attack.victimRef)
-    );
-  });
-  const companionUnderAttack = recent
-    ? {
-        player: recent.playerUsername,
-        ...(recent.aidSubmitted && { aidSubmitted: true }),
-        attackerId: recent.attackerEntityId,
-        attackerName: recent.attackerName,
-        ageMs: nowMs - recent.atMs,
-        sourcePos: recent.sourcePos,
-      }
-    : null;
+  const companion = input.assignmentParams?.partner;
+  const recent = typeof companion === "string" && input.store.combat.recentInjury(companion, nowMs);
+  const player = recent && bot.players[recent.playerUsername]?.entity;
+  const companionUnderAttack =
+    recent && player &&
+    (!recent.victimRef || recent.victimRef === input.store.entityRef(player.id, player.uuid))
+      ? {
+          player: recent.playerUsername,
+          observedHits: input.store.combat.observedHits(recent.playerUsername, nowMs),
+          ...(recent.aidSubmitted && { aidSubmitted: true }),
+          attackerId: currentAttacker(bot, input.store, recent),
+          attackerName: recent.attackerName,
+          ageMs: nowMs - recent.atMs,
+          sourcePos: recent.sourcePos,
+        }
+      : null;
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
   const partner = players.find((p) => p.username === input.assignmentParams?.partner);
   const allowed = input.assignmentParams?.allowed;

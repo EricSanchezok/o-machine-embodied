@@ -25,11 +25,14 @@ import { publicEvidence } from "../decode/evidence.js";
 export function eyeHeight(bot: Bot) {
   const player = bot.entity as Bot["entity"] & { eyeHeight?: number };
   const index = bot.registry?.entitiesByName?.player?.metadataKeys?.indexOf("pose") ?? -1;
-  const pose: unknown = player.metadata?.[index];
+  const pose: unknown = player?.metadata?.[index];
   if (pose === 3 || pose === 1 || pose === 4) return 0.4;
   if (pose === 2) return 0.2;
   if (pose === 5) return 1.27;
-  return player.eyeHeight ?? 1.62;
+  const height = player?.eyeHeight;
+  if (typeof height === "number" && Number.isFinite(height) && height > 0.2 && height < 2.5)
+    return height;
+  return bot.controlState?.sneak ? 1.27 : 1.62;
 }
 
 const WATER_LIKE_BLOCKS = new Set([

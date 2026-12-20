@@ -265,11 +265,13 @@ export function executeWorldQuery(
       return page("columns", columns, { ...world, scope: "received chunk columns" }, "terrain");
     }
     case "players": {
+      const injuries = store.combat.recentPlayerDamage(now);
       const players = readPlayers(bot, store);
       return page(
         "players",
         players.filter((player) => matches([player.username, player.display_name, player.team])),
         {
+          ...(injuries.length && { recent_player_damage: injuries }),
           ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),
           listed: players.filter((player) => player.listed).length,
           other_listed: players.filter((player) => player.listed && !player.self).length,
@@ -302,6 +304,7 @@ export function executeWorldQuery(
     }
     case "entities": {
       const entities = readEntities(bot, store, params);
+      const injuries = store.combat.recentPlayerDamage(now);
       const combat = store.combat.recentCombat(now);
       const damageTaken = store.combat.recentDamageTaken(now);
       return page(
@@ -312,6 +315,7 @@ export function executeWorldQuery(
           origin: params.center ?? bot.entity.position,
           ...(combat.length && { recent_combat: combat }),
           ...(damageTaken.length && { recent_damage_taken: damageTaken }),
+          ...(injuries.length && { recent_player_damage: injuries }),
           ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),
         },
         "tracked entities",

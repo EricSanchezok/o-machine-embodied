@@ -26,8 +26,15 @@ import {
 import { getCompassDirectionFromDelta } from "../../shared/coords.js";
 import { getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
 import { extractEntityDisplayName, normalizeMobDisplayName } from "../decode/entities.js";
-import { hasActiveFuse } from "../record/combat_telemetry.js";
+import { hasActiveFuse, type CompanionAttackRecord } from "../record/combat_telemetry.js";
 import type { ObservationStore } from "../record/store.js";
+import {
+  eyeToHitboxDistance,
+  meleeApproach,
+  meleeEye,
+  meleeLine,
+  nearbyPlayerPositions,
+} from "./combat_geometry.js";
 import { readSight } from "./sight.js";
 import {
   hasLineOfSightBetween,
@@ -84,6 +91,32 @@ export interface HostileInfo {
   targeting_player: string | null;
   exposed_players?: string[];
   threat_score: number;
+  melee?: MeleeOpening;
+}
+
+type MeleeOpening =
+  | { opening: "out_of_reach"; minimum_approach_m: number }
+  | { opening: "clear" | "player_in_way" | "angle_needed" };
+
+/** Preview the same geometry checked at the swing. A gap is a straight-line
+ * lower bound, never a route or a guarantee that the target will stay put. */
+export function readMeleeOpening(bot: Bot, hostile: HostileInfo): MeleeOpening | undefined {
+  if (hostile.is_neutral || hostile.access === "unknown" || hostile.access === "blocked_by_barrier")
+    return;
+  const target = bot.entities[hostile.id];
+  if (!target) return;
+  const profile = getMobCombatProfile(hostile.name, hostile.has_axe);
+  const melee = meleeApproach(bot, target, profile.aimHeightRatio);
+  const eye = meleeEye(bot);
+  const gap = eyeToHitboxDistance(eye, target) - melee.reach;
+  if (gap > 0)
+    return { opening: "out_of_reach", minimum_approach_m: Math.floor(gap * 10) / 10 };
+  const players = nearbyPlayerPositions(bot, target.position, melee.reach + 3);
+  const { aim, screened } = meleeLine(eye, melee, players);
+  if (screened) return { opening: "player_in_way" };
+  if (!aim) return { opening: "angle_needed" };
+  const visible = hasLineOfSightBetween(bot, eye, aim);
+  if (visible !== null) return { opening: visible ? "clear" : "angle_needed" };
 }
 
 export interface IncomingProjectileInfo {
@@ -188,6 +221,15 @@ export function withinExposure(distance: number, rangedLine: boolean): boolean {
   return distance <= (rangedLine ? 20 : 7.5);
 }
 
+export function currentAttacker(bot: Bot, store: ObservationStore, injury: CompanionAttackRecord) {
+  const id = injury.attackerEntityId;
+  const entity = id === null ? null : bot.entities[id];
+  if (!entity || entity.isValid === false) return null;
+  return injury.attackerRef && store.entityRef(entity.id, entity.uuid) === injury.attackerRef
+    ? entity.id
+    : null;
+}
+
 export function findNearestHostiles(
   bot: Bot,
   maxDistance = 24,
@@ -208,15 +250,15 @@ export function findNearestHostiles(
   }
 
   const companionAttackers = new Map<number, string>();
-  for (const rec of store?.combat.getActiveCompanionAttacks(nowMs) ?? []) {
-    const id = rec.attackerEntityId;
-    if (
-      id === null ||
-      !bot.entities[id] ||
-      (rec.attackerRef && store?.entityRef(id, bot.entities[id]?.uuid) !== rec.attackerRef)
-    )
-      continue;
-    companionAttackers.set(id, rec.playerUsername);
+  if (store) {
+    for (const rec of store.combat.getActiveCompanionAttacks(nowMs)) {
+      const id = currentAttacker(bot, store, rec);
+      const player = bot.players[rec.playerUsername]?.entity;
+      if (id === null) continue;
+      if (player && rec.victimRef && store.entityRef(player.id, player.uuid) !== rec.victimRef)
+        continue;
+      companionAttackers.set(id, rec.playerUsername);
+    }
   }
 
   const hostiles: HostileInfo[] = [];

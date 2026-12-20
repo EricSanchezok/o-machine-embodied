@@ -8,6 +8,7 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
+import { eyeHeight } from "../../../observation/read/self.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -49,7 +50,6 @@ import { syncInventoryWithServer } from "../../inventory_resync.js";
 import {
   aimImmediate,
   flushLookForServerRaycast,
-  getLiveEyeHeight,
   smoothLookAt,
   waitOnePhysicsTick,
 } from "../../kinematics.js";
@@ -196,7 +196,7 @@ export async function interactWithWorldTarget(
     });
     if (handErr) return handErr;
 
-    const liveEyePos = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const liveEyePos = bot.entity.position.offset(0, eyeHeight(bot), 0);
     const entityReach = getEntityInteractionRange(bot);
     // 0a. Direct stationary entity raycast (`entity_id` provided without `pos`): verify real entity
     //     reach and emit `use_entity` directly instead of clicking the wall block behind the entity.
@@ -238,7 +238,7 @@ export async function interactWithWorldTarget(
           (store && !store.mobility.transit.fresh(targetEntity))
         )
           return;
-        const eye = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+        const eye = bot.entity.position.offset(0, eyeHeight(bot), 0);
         if (eye.distanceTo(getEntityAimPoint(targetEntity)) > entityReach + 0.5) return;
         if (
           rawMode === "raycast_left" &&
@@ -500,7 +500,7 @@ export async function interactWithWorldTarget(
       const approachLimit = Math.max(1.8, Math.min(entityReach - 0.35, 2.7));
       const aimCenter = getEntityAimPoint(entityMatch);
       const initialEyeDist = bot.entity.position
-        .offset(0, getLiveEyeHeight(bot), 0)
+        .offset(0, eyeHeight(bot), 0)
         .distanceTo(aimCenter);
       if (initialEyeDist > approachLimit) {
         await navigateToGoal(
@@ -516,7 +516,7 @@ export async function interactWithWorldTarget(
       }
       if (isCancelled() || !bot.entity) return { ok: false, summary: "interact cancelled." };
       const postApproachDist = bot.entity.position
-        .offset(0, getLiveEyeHeight(bot), 0)
+        .offset(0, eyeHeight(bot), 0)
         .distanceTo(getEntityAimPoint(entityMatch));
       if (postApproachDist > entityReach + 0.5) {
         return {
@@ -717,7 +717,7 @@ export async function interactWithWorldTarget(
     const live = bot.blockAt(pos);
     if (!live || live.name !== freshBlock.name || (door && !sameDoor(bot, door)))
       throw new Error("Target block changed while aiming.");
-    const eye = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const eye = bot.entity.position.offset(0, eyeHeight(bot), 0);
     const hit = intersectRayBlockFace(eye, center.minus(eye).normalize(), live);
     const point = pos.offset(hit.cursor.x, hit.cursor.y, hit.cursor.z);
     if (eye.distanceTo(point) > getBlockInteractionRange(bot)) {

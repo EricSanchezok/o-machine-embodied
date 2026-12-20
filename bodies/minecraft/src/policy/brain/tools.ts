@@ -413,7 +413,7 @@ async function handleAtomicActTool(
   const cancelOnDamage = CANCEL_ON_DAMAGE_ACTION_SET.has(action);
   const partner = cancelOnDamage ? host.getProtectedPartner?.() : undefined;
   const injuryAtStart = partner
-    ? observed.combat.companionAttacks.get(partner.toLowerCase())
+    ? observed.combat.recentInjury(partner)
     : undefined;
   const survivesTransition = SURVIVES_WORLD_TRANSITION_SET.has(action);
 
@@ -463,7 +463,7 @@ async function handleAtomicActTool(
           return `Action interrupted because you took damage (HP ${hpBefore} -> ${hpAfter}); check nearby threats before retrying.`;
         }
         if (partner && host.getProtectedPartner?.() === partner) {
-          const injury = observed.combat.companionAttacks.get(partner.toLowerCase());
+          const injury = observed.combat.recentInjury(partner);
           if (injury && injury !== injuryAtStart && Date.now() - injury.atMs < 5000)
             return `Interrupted. ${partner} took damage. Recheck their position and what changed before continuing.`;
         }

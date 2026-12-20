@@ -1,6 +1,8 @@
 /** Immediate combat distances. Entity positions refer to the feet. Aim rays start at the live eye. */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { getEntityInteractionRange } from "../../shared/mineflayer_ext.js";
+import { eyeHeight } from "./self.js";
 import { segmentEntry } from "./spatial.js";
 
 export const CONTACT_MARGIN = 4.5;
@@ -55,6 +57,25 @@ export interface MeleeApproach {
   heightRatio: number;
 }
 
+export function meleeApproach(bot: Bot, target: MeleeTarget, heightRatio: number): MeleeApproach {
+  return { target, heightRatio, reach: getEntityInteractionRange(bot) - 0.05 };
+}
+
+export function meleeEye(bot: Bot) {
+  return bot.entity.position.offset(0, eyeHeight(bot), 0);
+}
+
+/** Minimum distance to the hitbox, before considering terrain or bystanders. */
+export function eyeToHitboxDistance(eye: Vec3, target: MeleeTarget) {
+  const half = (target.width || 0.6) / 2;
+  const { x, y, z } = target.position;
+  return Math.hypot(
+    Math.max(0, Math.abs(eye.x - x) - half),
+    Math.max(0, y - eye.y, eye.y - y - (target.height || 1.8)),
+    Math.max(0, Math.abs(eye.z - z) - half),
+  );
+}
+
 export function meleeCenter({ target, heightRatio }: MeleeApproach) {
   return target.position.offset(0, (target.height || 1.8) * heightRatio, 0);
 }
@@ -105,6 +126,13 @@ export function meleeAim(
     }
   }
   return null;
+}
+
+/** Distinguish an intervening player from a miss on the target itself. */
+export function meleeLine(eye: Vec3, melee: MeleeApproach, players: readonly Vec3[]) {
+  const aim = meleeAim(eye, melee, players);
+  const screened = !aim && players.length > 0 && meleeAim(eye, melee, []) !== null;
+  return { aim, screened };
 }
 
 /** A step can approach another body without crossing its occupied space.

@@ -6,6 +6,7 @@
 
 import { assistsPartner } from "../../shared/activity.js";
 import { distanceBetween } from "../../shared/coords.js";
+import type { HostileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
 import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
@@ -103,39 +104,46 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
   }
 }
 
+function describeMelee(threat: HostileInfo) {
+  const name = threat.display_name ?? threat.name;
+  const melee = threat.melee;
+  switch (melee?.opening) {
+    case "clear":
+      return `Strike ${name} in reach`;
+    case "out_of_reach":
+      return melee.minimum_approach_m > 0
+        ? `Close at least ${melee.minimum_approach_m.toFixed(1)}m and strike ${name}`
+        : `Close the last gap and strike ${name}`;
+    case "player_in_way":
+      return `Find an angle past a player to strike ${name}`;
+    case "angle_needed":
+      return `Seek a clear angle to strike ${name}`;
+    default:
+      return `Approach ${name} and check reach before striking`;
+  }
+}
+
 export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const { view, danger, gaze, gazeChoices, available, move, act } = ctx;
 
-  // Two distinct 3D survival movement primitives whenever active danger is present:
-  // - `reposition`: short in-fight micro-positioning (3-8m cover, bow angle, potion sidestep, pit climb)
-  // - `retreat`: full tactical disengagement (12-24m exit out of enclosed rooms / surrounds to open safety)
-  // Skip unsolicited ground-combat movement while server-controlled flight is active (e.g. elevated
-  // minigame camera or creative flight) unless directly taking close-range danger.
   if (
     !view.isFlying &&
     (danger.immediateThreats.length > 0 || view.incomingProjectiles.length > 0)
   ) {
-    const top = danger.immediateThreats[0];
     const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
     const footing = view.tacticalFooting;
-    const terrainHint = footing?.isPitOrPocket
-      ? " — climb out of pit/pocket to open high ground"
-      : footing?.overhead === "low_overhang"
-        ? " — step clear of low overhang"
-        : footing && footing.rangedLosThreatCount > 0
-          ? " — sidestep or seek a barrier. Check whether the shot is still open"
-          : "";
     const urgentReposition = swellingCount > 0 || view.incomingProjectiles.length > 0;
     if (urgentReposition || !view.repositionCoolingDown) {
-      const repositionLabel =
-        swellingCount > 0
-          ? `Reposition clear of ${swellingCount} swelling creeper(s) & ${danger.immediateThreats.length} exposed threat(s) (3-8m)${terrainHint}`
-          : top
-            ? `Reposition in fight (3-8m; ${danger.immediateThreats.length} exposed threat(s), closest: ${top.display_name ?? top.name} ${top.distance.toFixed(1)}m ${top.relative_dir})${terrainHint}`
-            : `Reposition clear of incoming ${view.incomingProjectiles[0]!.name} (3-8m)${terrainHint}`;
+      const conditions = [
+        swellingCount && `${swellingCount} swelling`,
+        view.incomingProjectiles.length && `incoming ${view.incomingProjectiles[0]!.name}`,
+        footing?.isPitOrPocket && "pit/pocket",
+        footing?.overhead === "low_overhang" && "low ceiling",
+        footing?.rangedLosThreatCount && `${footing.rangedLosThreatCount} open firing line(s)`,
+      ].filter(Boolean);
       act(
         "reposition",
-        repositionLabel,
+        ["Reposition yourself (3–8m, no strike)", ...conditions].join(", "),
         { action: "reposition", player: ctx.params.partner },
         undefined,
         urgentReposition,
@@ -147,13 +155,9 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       (view.health ?? 20) <= 10 ||
       danger.immediateThreats.length >= 3 ||
       (view.armorEquipped.length === 0 && danger.immediateThreats.length >= 2);
-    const retreatContext =
-      footing && footing.overhead !== "open_sky"
-        ? " — exit enclosed room to open sky"
-        : " — break contact toward open safe ground";
     act(
       "retreat",
-      `Retreat / disengage (12-24m; ${danger.immediateThreats.length} exposed threat(s))${retreatContext}`,
+      `Retreat to break contact (aim for 12–24m, ${danger.immediateThreats.length} exposed threat(s))`,
       { action: "retreat", player: ctx.params.partner },
       undefined,
       urgentRetreat,
@@ -195,6 +199,9 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     threat.threat_score +
     (currentAttacker(threat.id) ? 25 : 0) +
     (contactDistance(threat) <= 3 ? 25 : 0);
+  const received = new Map(view.recentDamageTaken?.map((hit) => [hit.source_ref, hit.at_ms]));
+  const dealt = new Map(view.recentDamageDealt?.map((hit) => [hit.target_ref, hit.at_ms]));
+  const ago = (at: number) => Math.max(0, (view.nowMs - at) / 1000).toFixed(1) + "s ago";
   for (const threat of candidates.sort((a, b) => urgency(b) - urgency(a))) {
     if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
@@ -205,12 +212,19 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
           ? `, ${threat.height_diff}m below`
           : "";
     const tags: string[] = [];
+    if (threat.ref) {
+      const takenAt = received.get(threat.ref);
+      const dealtAt = dealt.get(threat.ref);
+      if (takenAt !== undefined) tags.push("hit you " + ago(takenAt));
+      if (dealtAt !== undefined) tags.push("you hit it " + ago(dealtAt));
+    }
+    if (threat.is_ranged && threat.has_los) tags.push("open firing line");
     if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
     const distanceToPartner = exposed.get(threat.id);
     if (distanceToPartner !== undefined)
       tags.push(`${distanceToPartner.toFixed(1)}m from ${ctx.params.partner}`);
-    if (view.shieldCooldownMs > 0)
-      tags.push(`shield ready in ${Math.ceil(view.shieldCooldownMs / 1000)}s`);
+    if (view.offhandItem === "shield")
+      tags.push(view.shieldCooldownMs > 0 ? `shield ready in ${Math.ceil(view.shieldCooldownMs / 1000)}s` : "shield equipped");
     if (threat.is_swelling) tags.push("swelling");
     if (threat.is_charging_ranged) tags.push("drawing ranged");
     if (threat.magic_splash) tags.push("magic potions bypass shield");
@@ -247,7 +261,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     ) {
       act(
         "melee:" + threat.id,
-        `Close on ${threat.display_name ?? threat.name} and strike in reach (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness})${detail}`,
+        `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness})${detail}`,
         { action: "melee", entity_id: threat.id, target: threat.name },
         target,
         imminent,

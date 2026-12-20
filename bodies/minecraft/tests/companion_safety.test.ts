@@ -116,6 +116,111 @@ it("keeps regrouping distinct from taking cover and interrupting an attack", () 
   expect(menu({ ...guard, protection: "self" }).actions.has("approach:Morgan")).toBe(false);
 });
 
+it("separates a clear strike from an approach and a player screening the target", () => {
+  const { bot, store, menu, sense } = encounter();
+  const task = { activity: "guard", partner: "Morgan" };
+  const mob = bot.entities[4]!;
+  Object.assign(mob, { name: "skeleton", heldItem: { name: "bow" }, width: 0.6, height: 1.8 });
+  const read = () => sense(task).hostiles.find((h) => h.id === 4)?.melee;
+  const label = (id: string) => menu(task).options.find((o) => o.id === id)?.label;
+  mob.position.x = 4.25;
+  expect(read()).toEqual({ opening: "out_of_reach", minimum_approach_m: 1 });
+  expect(label("melee:4")).toMatch(/close.*1\.0m/i);
+  expect(label("reposition")).toMatch(/yourself/i);
+  expect(label("reposition")).toMatch(/no strike/i);
+  mob.position.x = 2.5;
+  expect(read()?.opening).toBe("clear");
+  expect(label("melee:4")).toMatch(/in reach/i);
+  store.combat.lastSwingAt = Date.now();
+  expect(label("melee:4")).toContain("ready in");
+  bot.entities[2]!.position.x = 1.3;
+  expect(read()?.opening).toBe("player_in_way");
+  expect(label("melee:4")).toMatch(/angle.*player/i);
+  bot.entities[2]!.position.x = 3;
+  expect(read()?.opening).toBe("clear");
+  expect(menu({ ...task, allowed: ["hold"] }).actions.has("melee:4")).toBe(false);
+});
+
+it("keeps a single player injury when the client echoes the damage packet", () => {
+  const { bot, store, sense, injury } = encounter();
+  const world = Object.assign(new EventEmitter(), bot);
+  const detach = attachWorldEventIngest(world, store);
+  const player = Object.assign(bot.entities[3]!, { type: "player" });
+  const source = bot.entities[4]!;
+  const playerRef = store.entityRef(player.id, player.uuid);
+  const sourceRef = store.entityRef(source.id, source.uuid);
+  const task = { activity: "guard", partner: "Morgan" };
+  try {
+    injury(3, 4);
+    const record = store.combat.recentInjury("Morgan")!;
+    record.aidSubmitted = true;
+    world.emit("entityHurt", player, source);
+    expect(store.combat.recentInjury("Morgan")).toBe(record);
+    expect(sense(task).companionUnderAttack?.aidSubmitted).toBe(true);
+    injury(3, 4);
+    injury(3);
+    expect(sense(task).companionUnderAttack).toMatchObject({ observedHits: 3, attackerId: null });
+    const expected = [
+      { player: "Morgan", player_ref: playerRef, source_ref: sourceRef },
+      { player: "Morgan", player_ref: playerRef, source_ref: sourceRef },
+      { player: "Morgan", player_ref: playerRef, source_ref: null },
+    ];
+    for (const kind of ["players", "entities"]) {
+      expect(executeWorldQuery({ kind }, { bot, store }).data.recent_player_damage).toMatchObject(expected);
+    }
+    expect(store.combat.recentInjury("Morgan", Date.now() + 11_000)).toBeUndefined();
+    expect(store.combat.recentPlayerDamage(Date.now() + 11_000)).toHaveLength(3);
+    expect(store.combat.recentPlayerDamage(Date.now() + 31_000)).toEqual([]);
+    store.combat.resetForBody();
+    expect(store.combat.recentPlayerDamage(Date.now())).toEqual([]);
+  } finally {
+    detach();
+  }
+});
+
+it("does not attribute an earlier injury to a new attacker or victim with the same id", () => {
+  const { bot, sense, injury } = encounter();
+  const task = { activity: "follow", partner: "Morgan" };
+  injury(3, 4);
+  bot.entities[4] = { ...bot.entities[4]!, uuid: "new-source" };
+  expect(sense(task).companionUnderAttack?.attackerId).toBeNull();
+  const next = { ...bot.entities[3]!, uuid: "another-player" };
+  bot.entities[3] = next;
+  bot.players.Morgan!.entity = next;
+  expect(sense(task).companionUnderAttack).toBeNull();
+  injury(3, 4);
+  expect(sense(task).companionUnderAttack?.observedHits).toBe(1);
+});
+
+it("keeps unknown sources unknown and bounds the visible injury history", () => {
+  const { bot, store, sense } = encounter();
+  const guard = { activity: "guard", partner: "Morgan" };
+  for (let i = 0; i < 18; i++) {
+    applyDamageEventPacket(bot, store, {
+      entityId: 3, sourceCauseId: 6, sourceDirectId: 5,
+    }, {}, {});
+  }
+  const injuries = store.combat.recentPlayerDamage(Date.now());
+  expect(injuries).toHaveLength(12);
+  expect(injuries[0]).toMatchObject({ player: "Morgan", source_ref: null, source: null });
+  bot.entities[5] = { ...bot.entities[4]!, id: 5, uuid: "late" };
+  expect(sense(guard).companionUnderAttack).toMatchObject({ observedHits: 12, attackerId: null });
+  expect(sense(guard).hostiles.every((h) => !h.targeting_player)).toBe(true);
+});
+
+it("marks the current exchange by identity and does not transfer it to a replacement", () => {
+  const { bot, menu, injury } = encounter();
+  bot.entities[4]!.position.x = 3;
+  const label = () => menu({ activity: "guard", partner: "Morgan" }).options
+    .find((option) => option.id === "melee:4")?.label;
+  injury(bot.entity.id, 4);
+  expect(label()).toContain("hit you");
+  injury(4, bot.entity.id);
+  expect(label()).toContain("you hit");
+  bot.entities[4] = { ...bot.entities[4]!, uuid: "replacement" };
+  expect(label()).not.toMatch(/hit you|you hit/);
+});
+
 it("reports received hits even after health regenerates, without reassigning an old source", () => {
   const { bot, store, sense } = encounter();
   const ref = store.entityRef(4, bot.entities[4]!.uuid);
@@ -198,7 +303,7 @@ it("offers a freshly identified attacker without reviving stale companion coordi
   expect(actions.has("approach:Morgan")).toBe(false);
   expect(menu({ ...params, protection: "self" }).actions.has("melee:4")).toBe(false);
   expect(menu({ ...params, allowed: ["follow"] }).actions.has("melee:4")).toBe(false);
-  store.combat.companionAttacks.clear();
+  store.combat.resetForBody();
   injury(3);
   expect(menu(params).actions.has("melee:4")).toBe(false);
   store.mobility.transit.refresh(3);
@@ -221,7 +326,7 @@ it("retains one guard anchor through aid, then returns until replaced", () => {
     bot.entity.position = new Vec3(7, 64, 0);
     task.observe(sense(params), null);
     expect(task.state).toMatchObject({ phase: "assisting", anchor: original });
-    store.combat.companionAttacks.clear();
+    store.combat.resetForBody();
     bot.entities[4]!.position = new Vec3(27, 64, 0);
     const safe = sense(params);
     task.observe(safe, null);
@@ -815,7 +920,7 @@ it("reports real joint travel on a name-only assignment without silently grantin
   expect(actions.get("approach:Morgan")?.protection).not.toBe(true);
   expect(actions.has("aid_heal:Morgan")).toBe(false);
   const follow = actions.get("follow:Morgan")!.operation;
-  store.combat.companionAttacks.clear();
+  store.combat.resetForBody();
   delete bot.entities[4];
   const task = assignment(params);
   const delivery = assignment({ ...params, material: "torch", allowed: ["give"] });

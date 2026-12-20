@@ -1099,8 +1099,12 @@ it.each([1, -1])("plans the first turn at the actual height of a narrow support 
   expect(steps.some(p => p.x === side && p.z === 1)).toBe(false);
   expect(steps.some(p => p.x === 0 && p.z === 1)).toBe(true);
   const goal = new Vec3(side, 32, 7);
-  const plan = new Incremental3DPathPlanner().step(bot, movements, here, goal, { goalRange: 0 });
-  if (plan.state !== "ready") throw Error("No route past the corner");
+  const planner = new Incremental3DPathPlanner();
+  const advance = () => planner.step(bot, movements, here, goal, { goalRange: 0 });
+  let plan = advance();
+  while (plan.state === "searching" && plan.slices < 32) plan = advance();
+  expect(plan).toMatchObject({ state: "ready", status: "success" });
+  if (plan.state !== "ready") return;
   const step = advancePathCarrot(bot, here, plan.path, 0).carrot!;
   expect(step.z).toBeGreaterThan(here.z);
   expect(resolveStride(bot, here, step.minus(here), true)).not.toBeNull();

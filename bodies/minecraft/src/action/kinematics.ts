@@ -13,6 +13,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
 import { getMountedVehicle, getRawClient } from "../shared/mineflayer_ext.js";
+import { eyeHeight } from "../observation/read/self.js";
 import { delay } from "../shared/timing.js";
 
 export type HeadSpeed = "relaxed" | "purposeful" | "snappy";
@@ -277,19 +278,9 @@ export async function aimAnglesImmediate(
 /** Programmatic-precision 1-tick world aim toward `targetPos`. */
 export async function aimImmediate(bot: Bot, targetPos: Vec3): Promise<void> {
   if (!bot.entity || typeof bot.look !== "function") return;
-  const eyeHeight = getLiveEyeHeight(bot);
-  const eyePos = bot.entity.position.offset(0, eyeHeight, 0);
+  const eyePos = bot.entity.position.offset(0, eyeHeight(bot), 0);
   const { yaw, pitch } = lookAnglesToward(eyePos, targetPos);
   await aimAnglesImmediate(bot, yaw, pitch);
-}
-
-/** Returns the bot's live eye height (`1.27` crouching, `1.62` standing, or live Mineflayer `eyeHeight`). */
-export function getLiveEyeHeight(bot: Bot): number {
-  const raw = (bot.entity as (Bot["entity"] & { eyeHeight?: number }) | undefined)?.eyeHeight;
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0.2 && raw < 2.5) {
-    return raw;
-  }
-  return bot.controlState?.sneak ? 1.27 : 1.62;
 }
 
 function wrapNotchianDegrees(deg: number): number {
@@ -323,7 +314,7 @@ export async function flushLookForServerRaycast(
   targetPos: Vec3,
   isCancelled: () => boolean = () => false,
 ): Promise<{ yaw: number; pitch: number; eyePos: Vec3 }> {
-  const eyePos = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+  const eyePos = bot.entity.position.offset(0, eyeHeight(bot), 0);
   const { yaw: targetYaw, pitch: targetPitch } = lookAnglesToward(eyePos, targetPos);
   if (!bot.entity || typeof bot.look !== "function" || isCancelled()) {
     return { yaw: targetYaw, pitch: targetPitch, eyePos };

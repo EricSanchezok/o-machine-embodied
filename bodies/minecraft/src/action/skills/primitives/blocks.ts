@@ -6,6 +6,7 @@
  * and replant mature crops when requested.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or manage landmarks.
  */
+import { eyeHeight } from "../../../observation/read/self.js";
 import { writeTerrain } from "../../terrain.js";
 import { guardedDig, protectedCellsFor } from "../../removal.js";
 
@@ -41,7 +42,6 @@ import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import {
   aimAnglesImmediate,
-  getLiveEyeHeight,
   waitOnePhysicsTick,
 } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
@@ -275,7 +275,7 @@ export async function placeBlockAtPositionDetailed(
     const existingType = existing.getProperties().type;
     placementFace = existingType === "top" ? new Vec3(0, -1, 0) : new Vec3(0, 1, 0);
   } else {
-    const eyePosNow = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const eyePosNow = bot.entity.position.offset(0, eyeHeight(bot), 0);
     const isVisibleFace = (face: readonly [number, number, number]): boolean => {
       // Paper 1.21.4 rejects back-face clicks: verify the player's eye is on the front half-space
       // of the clicked face (vertical for all blocks, and horizontal too for hanging entities so we
@@ -410,7 +410,7 @@ export async function placeBlockAtPositionDetailed(
   // Refresh selected placement face using post-approach live eye height so Paper 1.21.4 never
   // rejects a back-face click after climbing stairs or stepping aside.
   if (!underfoot && !upgradingDoubleSlab) {
-    const liveEyePos = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const liveEyePos = bot.entity.position.offset(0, eyeHeight(bot), 0);
     const isVisibleNow = (face: readonly [number, number, number]): boolean => {
       if (face[1] === 1 && liveEyePos.y < floored.y + 0.02) return false;
       if (face[1] === -1 && liveEyePos.y > floored.y + 0.98) return false;

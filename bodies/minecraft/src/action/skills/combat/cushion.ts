@@ -2,11 +2,11 @@
  * and a recovery are distinct physical effects, even when the same bucket is used. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { readCushionSupport } from "../../../observation/read/self.js";
+import { eyeHeight, readCushionSupport } from "../../../observation/read/self.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { getBlockInteractionRange, getEntityPhysicsFlags } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
-import { aimAnglesImmediate, getLiveEyeHeight, waitOnePhysicsTick } from "../../kinematics.js";
+import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { placeOnFace } from "../primitives/blocks.js";
 import { mayRecoverCushion, writeTerrain } from "../../terrain.js";
 
@@ -93,7 +93,7 @@ export async function executeFallCushion(bot: Bot, item: string, stopped: Stoppe
     const support = readCushionSupport(bot);
     if (!support || bot.heldItem?.name !== item || bot.entity.velocity.y >= 0) return false;
     const cell = support.position.offset(0, 1, 0);
-    const distance = bot.entity.position.y + getLiveEyeHeight(bot) - cell.y;
+    const distance = bot.entity.position.y + eyeHeight(bot) - cell.y;
     if (distance > getBlockInteractionRange(bot) - 0.05) {
       await waitOnePhysicsTick(bot);
       continue;

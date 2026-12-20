@@ -1,6 +1,6 @@
 /**
  * Observation Ingest (`observation/ingest/world_events.ts`) — Mineflayer world event listener
- * writing teammate damage, ALL-player item pickups, sunrise/sunset transitions, low health, and
+ * writing item pickups, sunrise/sunset transitions, low health, and
  * death landmarks into `ObservationStore`.
  *
  * Responsibility: Observe Mineflayer entity/time/health/death events, update `ObservationStore`
@@ -17,7 +17,6 @@ import { decodeDroppedItem } from "../decode/entities.js";
 
 import { isContainerBlock } from "../../knowledge/blocks.js";
 import { isDeepStrictEqual } from "node:util";
-import { PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
 import {
   formatHealthValue,
   getBlockProperties,
@@ -26,13 +25,12 @@ import {
 import { readLoadout } from "../read/inventory.js";
 import { detectBiomeName } from "../read/sensors.js";
 import { findNearestHostiles } from "../read/threats.js";
-import type { ObservationStore, SalientStimulus } from "../record/store.js";
+import type { ObservationStore } from "../record/store.js";
 
 export interface WorldEventIngestCallbacks {
   onObservedChange?: () => void;
   onBodyUpdate?: () => void;
   onCellUpdate?: (pos: Vec3, before: string, after: string | undefined, server: boolean) => void;
-  onSalientStimulus?: (stimulus: SalientStimulus) => void;
   onLowHealth?: (event: { health: number; maxHealth: number; threatNote: string }) => void;
   onDeath?: () => void;
 }
@@ -55,7 +53,6 @@ export function attachWorldEventIngest(
   store: ObservationStore,
   callbacks: WorldEventIngestCallbacks = {},
 ): () => void {
-  const lastTeammateHurtByPlayerMs = new Map<string, number>();
   let lastLowHealthAlertMs = 0;
   let lastObservedHealth = bot.health ?? 20;
   let lowHealthConfirmTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,63 +61,6 @@ export function attachWorldEventIngest(
   const onEntityDead = (entity: Bot["entity"]) => {
     store.combat.recordDeath(entity, store.entityRef(entity.id, entity.uuid), unixNowMs());
     callbacks.onBodyUpdate?.();
-  };
-
-  const onEntityHurt = (
-    entity: {
-      id?: number;
-      uuid?: string;
-      type?: string;
-      username?: string;
-      position: Vec3;
-    },
-    source?: { id?: number; uuid?: string; name?: string; username?: string } | null,
-  ) => {
-    if (!bot.entity || !entity || entity === (bot.entity as unknown) || entity.type !== "player") {
-      return;
-    }
-    const username = entity.username;
-    if (!username || username === bot.username) return;
-    const distanceMeters = entity.position.distanceTo(bot.entity.position);
-    const nowMs = unixNowMs();
-    const attackerName = source?.name ?? source?.username ?? null;
-    if (source && typeof source.id === "number" && source.id !== bot.entity.id) {
-      store.combat.recordCompanionAttack({
-        playerUsername: username,
-        attackerEntityId: source.id,
-        attackerName,
-        atMs: nowMs,
-        playerPos: entity.position.clone(),
-      });
-      if (attackerName && PROVOKABLE_NEUTRAL_MOBS.has(attackerName)) {
-        store.combat.markProvokedNeutral(source.id, 35_000, nowMs);
-      }
-    }
-    const lastCue = lastTeammateHurtByPlayerMs.get(username) ?? 0;
-    if (distanceMeters <= 24 && nowMs - lastCue > 3_000) {
-      lastTeammateHurtByPlayerMs.set(username, nowMs);
-      const stimulus = store.recordStimulus({
-        kind: "player_hurt",
-        urgency: "alert",
-        label: attackerName ? `${username} attacked by ${attackerName}` : `${username} took damage`,
-        pos: entity.position.clone(),
-        entityId: typeof source?.id === "number" ? source.id : entity.id,
-        entityRef:
-          typeof source?.id === "number"
-            ? store.entityRef(source.id, source.uuid)
-            : typeof entity.id === "number"
-              ? store.entityRef(entity.id, entity.uuid)
-              : null,
-        speaker: username,
-      });
-      if (stimulus) callbacks.onSalientStimulus?.(stimulus);
-      store.eventLog.push(
-        attackerName
-          ? `Teammate ${username} was attacked by ${attackerName} (${distanceMeters.toFixed(1)}m away)!`
-          : `Teammate ${username} just took damage (${distanceMeters.toFixed(1)}m away)!`,
-      );
-      callbacks.onObservedChange?.();
-    }
   };
 
   /** Keep observed pickups in the world log and surface relevant changes to the current player. */
@@ -400,7 +340,6 @@ export function attachWorldEventIngest(
   bot.on("entitySpawn", onPlayerPosition);
   bot.on("entityMoved", onPlayerPosition);
   bot.on("entityDead", onEntityDead);
-  bot.on("entityHurt", onEntityHurt as (...args: unknown[]) => void);
   const stopPickups = observePickups(bot, onPlayerCollect);
   bot.on("time", onTime);
   bot.on("health", onHealth);
@@ -421,7 +360,6 @@ export function attachWorldEventIngest(
     bot.off("entitySpawn", onPlayerPosition);
     bot.off("entityMoved", onPlayerPosition);
     bot.off("entityDead", onEntityDead);
-    bot.off("entityHurt", onEntityHurt as (...args: unknown[]) => void);
     stopPickups();
     bot.off("time", onTime);
     bot.off("health", onHealth);

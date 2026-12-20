@@ -1,3 +1,4 @@
+import { eyeHeight } from "../../../observation/read/self.js";
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -14,7 +15,7 @@ import {
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { waitForGuiClickOutcome } from "../../inventory_resync.js";
-import { aimImmediate, getLiveEyeHeight, waitOnePhysicsTick } from "../../kinematics.js";
+import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { travelToTarget } from "../mobility/travel.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { syncCombatEquipment } from "../primitives/loadout.js";
@@ -116,7 +117,7 @@ async function collectMarker(
   const height = Math.min(1.4, (entity.height || 1.9) * 0.75);
   const target = entity.position.offset(0, height, 0);
   const visible = () => {
-    const eye = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
+    const eye = bot.entity.position.offset(0, eyeHeight(bot), 0);
     return (
       eye.distanceTo(target) <= getEntityInteractionRange(bot) &&
       hasLineOfSightBetween(bot, eye, target) === true

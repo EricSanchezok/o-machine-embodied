@@ -924,7 +924,6 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       attachWorldEventIngest(bot, this.observationStore, {
         onBodyUpdate: schedule,
         onCellUpdate: (...event) => this.project.terrain?.observe(...event),
-        onSalientStimulus: (stimulus) => this.handleSalientStimulus(stimulus),
         onObservedChange: () => { void this.emitPerceptionIfReady(); },
         onLowHealth: ({ health, maxHealth, threatNote }) => this.reporter.reportLowHealth(health, maxHealth, threatNote),
         onDeath: () => {

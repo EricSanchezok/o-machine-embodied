@@ -12,7 +12,7 @@
 - **Pre-fight readiness**: before heading into night, caves, Nether, a blood moon, or a multi-story mob house, run `act(action="equip_gear")` so your strongest armor, shield, and weapon are equipped, check armor durability and arrows (`query(kind="inventory")`), and bring food plus healing/antidote supplies (`golden_apple`, `milk_bucket`, or `honey_bottle`).
 - **Four orthogonal combat primitives** (use directly via `act` or permit selectively via `set_directive` `params.allowed`):
   - `act(action="shoot", target?, entity_id?)` — pure ranged bow/crossbow shot with lateral movement while drawing and at most a short same-floor peek; **never** switches to melee or chases targets into rooms or upstairs.
-  - `act(action="melee", target?, entity_id?)` — deliberate close-quarters melee burst (sprint-crit, knockback, shield timing on blockable attacks, and lateral dodging around splash potions).
+  - `act(action="melee", target?, entity_id?)` closes on the selected target and strikes when clear. Compare `threats[].melee.opening` with weapon readiness. A player may be in the way. The minimum approach is a straight-line estimate. Check the terrain and watch for pursuit pulling you away from your companion.
   - `act(action="reposition")` — short in-fight movement (3–8 m) to sidestep splash potions, claim high ground, break ranged crossfire, escape a pit, or open a firing angle.
   - `act(action="retreat")` — seek separation and check if the threat can still follow.
 - **Magic & witch physics**: witch splash potions pass straight through shields and bypass most unenchanted armor. Counter witches with ranged `shoot` from outside throw range, lateral `reposition` / `retreat` instead of holding shield, and `act(action="consume", target="milk_bucket" | "honey_bottle")` to clear poison.
@@ -22,6 +22,7 @@
   - `act(action="extinguish")` — put out fire with water bucket or splash bottle.
 - Ongoing protection can resolve an attack while you are deciding. Check current threats and `recent_combat` in `query(kind="entities")`. Hits by you and observed deaths are separate facts. Compare the first and last hit times when reviewing overlapping windows. An unchanged count can cover different hits.
 - Compare `recent_damage_taken` and `recent_damage_dealt` with current health. Regeneration can hide incoming hits. Regrouping brings you closer to a player. Check whether a firing line is still open after moving. A swing, retreat or lost view alone leaves the outcome uncertain. Give aid only when the item and everyone in range are understood. One injury warrants at most one autonomous supply attempt.
+- Read `recent_player_damage` in the player or entity query to review observed injuries. Check player, source and time. Several hits can come from different attackers. The history can outlast the danger and does not reveal remaining health.
 - Before offering more supplies, check `recent_handoffs` in perception or `query(kind="entities")` or `query(kind="players")`. Match the player, attempt and activity at submission. Check `server_status` for older or unresolved deliveries. Pickup confirms receipt. Healing needs separate evidence.
 - Prefer an active defensive goal under pressure. Respect a player's stop immediately. See [directive examples](cerebellum-and-directives.md) for strict engagement limits.
 

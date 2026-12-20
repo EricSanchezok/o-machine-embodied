@@ -35,6 +35,7 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - In an escort and guard trial the observer confirmed three handoffs. The agent had to inspect project history to discover them and associated the first with the wrong activity. One return from aid also stalled on the lower rim of a small obstacle. A separate orientation reproduced a stall on a different shape beside an inside corner.
 - A guard hit a ranged attacker twice, took four hits, and made the next contact 16.16 seconds later. During that interval the policy repeatedly chose to approach its partner and change position. The observer confirmed four outgoing hits in total. Two successive reports each showed two hits from different time windows.
 - On returning from combat the player stood within 2.36 blocks of a post with a radius of four. Walking repeatedly reported arrival. The assignment still reported a blocked return 34 seconds later, until the agent requested another move. Twenty independent edge poses reproduced the disagreement.
+- On another ten encounters the observer saw seven injuries to the companion. The agent recalled two. Three controlled injuries produced six record writes on each of two protocols. All three later writes lost both participant references. The first effective strike against one nearby opponent took 14.49 seconds although the agent could have started closing immediately.
 
 ## Root cause
 
@@ -62,7 +63,11 @@ A walk to the partner was labelled as cover and given immediate priority on pote
 
 A landing checked the single block below the centre of the feet. Walking trusted the ground flag. Both observations could be correct while the assignment failed to recognize the supporting face of the neighbouring block. The previous trip's arrival remained visible during the next approach.
 
+The client emitted an entity event for the same damage packet already recorded by the Body. Both paths updated the latest injury. The second discarded the victim and source instances and could clear a supply submission. A single latest injury also hid earlier hits. The menu described distance between feet without showing the remaining gap to contact or a player obstructing a strike.
+
 ## Guardrails
+
+- [Protection tests](../../bodies/minecraft/tests/companion_safety.test.ts) replay a client echo after a supply submission, replacement actors, expired evidence and an untracked source. Check both player and entity queries. Compare clear reach, intervening players, cooldown and actual distance to contact.
 
 - [Landing tests](../../bodies/minecraft/tests/transit.test.ts) check the footprint on full and partial faces, a missing chunk across the edge, grazing contact, airborne samples and a single report after returning.
 

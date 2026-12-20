@@ -24,8 +24,12 @@ import {
 } from "../../../knowledge/combat.js";
 import {
   clearMeleeSegment,
+  eyeToHitboxDistance,
   meleeAim,
+  meleeApproach,
   meleeCenter,
+  meleeEye,
+  meleeLine,
   nearbyPlayerPositions,
 } from "../../../observation/read/combat_geometry.js";
 import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
@@ -42,9 +46,8 @@ import {
   findNearestHostiles,
 } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { getEntityInteractionRange } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
-import { aimImmediate, getLiveEyeHeight } from "../../kinematics.js";
+import { aimImmediate } from "../../kinematics.js";
 import { equipBestMeleeWeapon, syncCombatEquipment } from "../primitives/loadout.js";
 import type { AtomicActionContext } from "../../space_types.js";
 import { CombatMotion, COMBAT_MAX_DROP } from "./motion.js";
@@ -87,18 +90,6 @@ export function findUnblockableHazardPoints(bot: Bot, store?: ObservationStore):
   return points;
 }
 
-function eyeToHitboxDistance(bot: Bot, target: NonNullable<Bot["entities"][number]>): number {
-  const eyeX = bot.entity.position.x;
-  const eyeY = bot.entity.position.y + getLiveEyeHeight(bot);
-  const eyeZ = bot.entity.position.z;
-  const halfW = Math.max(0.3, (target.width ?? 0.6) * 0.5);
-  const height = Math.max(0.6, target.height ?? 1.8);
-  const cx = Math.max(target.position.x - halfW, Math.min(eyeX, target.position.x + halfW));
-  const cy = Math.max(target.position.y, Math.min(eyeY, target.position.y + height));
-  const cz = Math.max(target.position.z - halfW, Math.min(eyeZ, target.position.z + halfW));
-  return Math.hypot(eyeX - cx, eyeY - cy, eyeZ - cz);
-}
-
 function isPhantomDivingClose(
   bot: Bot,
   entity: NonNullable<Bot["entities"][number]>,
@@ -123,7 +114,7 @@ function threatsInReach(bot: Bot, hostiles: ReturnType<typeof findNearestHostile
       threat.access === "direct_los" &&
       !threat.is_swelling &&
       entity?.isValid &&
-      eyeToHitboxDistance(bot, entity) <= 3.2
+      eyeToHitboxDistance(meleeEye(bot), entity) <= 3.2
       ? [entity]
       : [];
   });
@@ -163,7 +154,7 @@ export async function meleeHostileBurst(
   let screened = false;
   let interruptedForAid = false;
   const partner = options.protectedPartner?.toLowerCase();
-  const partnerInjury = () => (partner ? store?.combat.companionAttacks.get(partner) : undefined);
+  const partnerInjury = () => (partner ? store?.combat.recentInjury(partner) : undefined);
   const previousInjury = partnerInjury();
   const started = Date.now();
   const result = () => ({
@@ -225,10 +216,9 @@ export async function meleeHostileBurst(
     }
   };
 
-  const reach = getEntityInteractionRange(bot) - 0.05;
+  const melee = meleeApproach(bot, targetEntity, profile.aimHeightRatio);
+  const { reach } = melee;
   const bystanders = () => nearbyPlayerPositions(bot, targetEntity.position, reach + 3);
-  const eye = () => bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
-  const melee = { target: targetEntity, heightRatio: profile.aimHeightRatio, reach };
 
   const startDist = targetEntity.position.distanceTo(bot.entity.position);
   let lastProgressDistance = startDist;
@@ -239,7 +229,7 @@ export async function meleeHostileBurst(
       if (!selected()) break;
       const liveEntity = targetEntity;
       const distance = liveEntity.position.distanceTo(bot.entity.position);
-      const hitboxDist = eyeToHitboxDistance(bot, liveEntity);
+      const hitboxDist = eyeToHitboxDistance(meleeEye(bot), liveEntity);
       const nearDropEdge = countAdjacentDropEdges(bot, bot.entity.position.floored()) > 0;
       if (nearDropEdge && bot.entity.position.y - liveEntity.position.y > COMBAT_MAX_DROP) {
         unsafeDrop = true;
@@ -341,13 +331,12 @@ export async function meleeHostileBurst(
       setShield(false);
 
       const players = bystanders();
-      const from = eye();
-      const aim = hitboxDist <= reach ? meleeAim(from, melee, players) : null;
-      const hasDirectMeleeLos = hasLineOfSightBetween(bot, from, aim ?? aimTarget);
-      screened =
-        !aim && hitboxDist <= reach && players.length > 0 && meleeAim(from, melee, []) !== null;
+      const from = meleeEye(bot);
+      const line = hitboxDist <= reach ? meleeLine(from, melee, players) : null;
+      const hasDirectMeleeLos = hasLineOfSightBetween(bot, from, line?.aim ?? aimTarget);
+      screened = line?.screened ?? false;
 
-      if (aim && hasDirectMeleeLos && elapsedSinceAttack >= attackCooldownMs) {
+      if (line?.aim && hasDirectMeleeLos && elapsedSinceAttack >= attackCooldownMs) {
         motion.stop();
         const canJumpCrit =
           swings > 0 &&
@@ -374,11 +363,11 @@ export async function meleeHostileBurst(
         }
 
         if (isCancelled() || !bot.entity || !selected()) break;
-        const contact = meleeAim(eye(), melee, bystanders());
+        const contact = meleeAim(meleeEye(bot), melee, bystanders());
         if (!contact) continue;
         await aimImmediate(bot, contact);
         if (isCancelled() || !bot.entity || !selected()) break;
-        const origin = eye();
+        const origin = meleeEye(bot);
         if (
           !clearMeleeSegment(origin, contact, liveEntity, bystanders(), reach) ||
           !hasLineOfSightBetween(bot, origin, contact)

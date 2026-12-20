@@ -244,10 +244,9 @@ function ingestDamageEventAttribution(
 ): void {
   if (!bot.entity) return;
   const nowMs = Date.now();
-  const causeEntity = causeId !== null ? bot.entities?.[causeId] : undefined;
-  const directEntity = directId !== null ? bot.entities?.[directId] : undefined;
-  const attackerEntity = causeEntity ?? directEntity;
   const attackerId = causeId ?? directId;
+  const attackerEntity = attackerId === null ? undefined : bot.entities?.[attackerId];
+  const sourceRef = attackerId === null ? null : store.entityRef(attackerId, attackerEntity?.uuid);
   const attackerName = attackerEntity?.name ?? attackerEntity?.username ?? null;
   const sourcePos =
     rawSourcePos &&
@@ -258,7 +257,6 @@ function ingestDamageEventAttribution(
       : (attackerEntity?.position?.clone() ?? null);
 
   if (victimId === bot.entity.id) {
-    const sourceRef = attackerEntity ? store.entityRef(attackerEntity.id, attackerEntity.uuid) : null;
     store.combat.recordSelfDamage({
       sourceRef,
       atMs: nowMs,
@@ -302,11 +300,13 @@ function ingestDamageEventAttribution(
   if (victim && victimUsername && victimUsername !== bot.username) {
     const dist = victim.position.distanceTo(bot.entity.position);
     if (dist <= 28 && attackerId !== bot.entity.id) {
+      // Mineflayer also emits entityHurt for this same packet. Keep its
+      // original participants and one submission record for the entire hit.
       store.combat.recordCompanionAttack({
         playerUsername: victimUsername,
         sourcePos,
         victimRef: store.entityRef(victim.id, victim.uuid),
-        attackerRef: attackerId === null ? null : store.entityRef(attackerId, attackerEntity?.uuid),
+        attackerRef: sourceRef,
         attackerEntityId: attackerId,
         attackerName: attackerName,
         atMs: nowMs,
@@ -323,13 +323,13 @@ function ingestDamageEventAttribution(
           : `${victimUsername} took damage`,
         pos: victim.position.clone(),
         entityId: attackerId ?? victim.id,
-        entityRef:
-          attackerId !== null
-            ? store.entityRef(attackerId, attackerEntity?.uuid)
-            : store.entityRef(victim.id, victim.uuid),
+        entityRef: attackerId === null ? store.entityRef(victim.id, victim.uuid) : sourceRef,
         speaker: victimUsername,
       });
-      if (stimulus) callbacks.onSalientStimulus?.(stimulus);
+      if (stimulus) {
+        store.eventLog.push(stimulus.label);
+        callbacks.onSalientStimulus?.(stimulus);
+      }
     }
   }
 }
