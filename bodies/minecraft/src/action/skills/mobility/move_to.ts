@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import { isWalkableStandingFootBlock } from "../../../knowledge/blocks.js";
+import { readFootContact } from "../../../observation/read/clearance.js";
 import { readGroundDestination, floorSeparates } from "../../../observation/read/destination.js";
 import type { AtomicActionParams } from "../../../shared/actions.js";
 import { formatBlockKey, measureDestination } from "../../../shared/coords.js";
@@ -123,7 +124,7 @@ export async function executeMoveToAction(
     );
   const footing = bot.blockAt(feet);
   const grounded = Boolean(
-    bot.entity.onGround !== false ||
+    (bot.entity.onGround !== false && readFootContact(bot)) ||
       footing?.name === "water" ||
       (footing && CLIMBABLE_BLOCK_NAMES.has(footing.name)),
   );

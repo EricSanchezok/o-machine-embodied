@@ -19,21 +19,23 @@ export function destinationRadius(params: Record<string, unknown>) {
   return typeof params.radius === "number" ? params.radius : 2;
 }
 
+export interface DestinationObservation extends DestinationReading {
+  position: Position;
+  controls?: { grounded: boolean };
+  hazards?: readonly string[];
+  isFlying?: boolean;
+  mobility?: {
+    mounted?: unknown;
+    elytra?: { flying?: boolean };
+    landing?: { phase: string; supported?: boolean };
+    journey?: { phase: string; settled?: boolean; passenger_position: Position };
+  };
+}
+
 /** A directive's radius is measured from the same resolved point on all three axes. */
 export function measureDestination(
   params: Record<string, unknown>,
-  view: DestinationReading & {
-    position: Position;
-    controls?: { grounded: boolean };
-    hazards?: readonly string[];
-    isFlying?: boolean;
-    mobility?: {
-      mounted?: unknown;
-      elytra?: { flying?: boolean };
-      landing?: { phase: string; supported?: boolean };
-      journey?: { phase: string; settled?: boolean; passenger_position: Position };
-    };
-  },
+  view: DestinationObservation,
 ) {
   const radius = destinationRadius(params);
   if (!params.destination || typeof radius !== "number" || !Number.isFinite(radius)) return;
@@ -55,6 +57,7 @@ export function measureDestination(
     routeRadius: view.destinationSeparated ? Math.min(TRAVEL_RADIUS, radius) : radius,
     distance,
     verified,
+    stable: Boolean(stable),
     reached: Boolean(verified && stable && !view.destinationSeparated && distance <= radius),
   };
 }

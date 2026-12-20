@@ -18,6 +18,7 @@ import {
   type VehicleControlKind,
 } from "../../knowledge/mobility.js";
 import type { ObservationStore } from "../record/store.js";
+import { readFootContact } from "./clearance.js";
 import { readInventory } from "./inventory.js";
 import { publicEvidence } from "../decode/evidence.js";
 
@@ -370,12 +371,9 @@ export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMo
   }
 
   const transit = store.mobility.transit;
-  const floor = bot.entity && bot.blockAt(bot.entity.position.offset(0, -0.05, 0));
+  const contact = readFootContact(bot);
   return {
-    landing: transit.landing(
-      !!floor && !!bot.blockAt(bot.entity.position),
-      Boolean(bot.entity?.onGround && floor && (floor.shapes?.length || floor.boundingBox === "block")),
-    ),
+    landing: transit.landing(contact !== undefined, Boolean(bot.entity?.onGround && contact)),
     journey: passengerStatus(bot, store),
     mounted,
     elytra,

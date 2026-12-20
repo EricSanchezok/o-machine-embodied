@@ -320,6 +320,7 @@ describe("3. Walkable standing foot blocks in move_to", () => {
 
   it("allows move_to to stand cleanly on yellow_carpet and still reports genuine barrel obstacles", async () => {
     const registry = getMinecraftRegistry({ version: "1.21.4" } as Bot);
+    const blocks = (await import("prismarine-block")).default("1.21.4");
     const makeMoveBot = (targetBlockName: string, startPos: Vec3) =>
       ({
         version: "1.21.4",
@@ -335,7 +336,9 @@ describe("3. Walkable standing foot blocks in move_to", () => {
           const y = Math.floor(pos.y);
           const z = Math.floor(pos.z);
           if (x === 10 && y === 64 && z === 20) {
-            return { name: targetBlockName, boundingBox: "block", position: new Vec3(x, y, z) };
+            const block = blocks.fromProperties(targetBlockName, {}, 0);
+            block.position = new Vec3(x, y, z);
+            return block;
           }
           if (y === 63) {
             return { name: "oak_planks", boundingBox: "block", position: new Vec3(x, y, z) };
@@ -367,6 +370,14 @@ describe("3. Walkable standing foot blocks in move_to", () => {
     );
     expect(onCarpet.ok).toBe(true);
     expect(onCarpet.summary).not.toContain("occupied by yellow_carpet");
+
+    const aboveCarpet = await executeAtomicAction(
+      makeMoveBot("yellow_carpet", new Vec3(10.5, 64.35, 20.5)),
+      { action: "move_to", pos: { x: 10, y: 64, z: 20 } },
+      makeCtx(),
+    );
+    expect(aboveCarpet.ok).toBe(false);
+    expect(aboveCarpet.summary).toContain("stable footing");
 
     // Stopped short of a carpet: never falsely blame yellow_carpet as an obstacle.
     const shortOfCarpet = await executeAtomicAction(

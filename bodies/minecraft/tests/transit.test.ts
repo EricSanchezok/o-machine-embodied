@@ -16,6 +16,7 @@ import { canSteer, passengerStatus } from "../src/observation/read/passenger.js"
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 import { createFakeBot } from "./fixtures/world.js";
+import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { assignment } from "./fixtures/activity.js";
 
 function travel() {
@@ -40,6 +41,66 @@ function travel() {
 }
 
 describe("Position, world and landing", () => {
+  it.each([
+    ["stone", 1, 0.94, 1.18],
+    ["stone_slab", 0.5, -0.17, 1.18],
+    ["red_carpet", 0.0625, 1.17, -0.15],
+  ] as const)("accepts the actual footprint on a %s edge exactly once", (name, top, x, z) => {
+    const { bot, transit, snapshot } = travel();
+    const destination = new Vec3(0, 64, 3);
+    const guard = assignment({ activity: "guard", destination, radius: 4 });
+    const travelTask = assignment({ activity: "travel", destination, until: { distance: 4 } });
+    bot.entity.onGround = true;
+    bot.entity.position.set(0, 64, 10);
+    guard.observe(snapshot(), null);
+    bot.__setBlock(0, 64, 0, name, 15, 0, {}, [[0, 0, 0, 1, top, 1]]);
+    bot.entity.position.set(x, 64 + top, z);
+    transit.enter("login");
+    transit.position(bot.entity.position);
+    transit.sample(bot.entity.position);
+    expect(travelTask.observe(snapshot(), null)).toBeUndefined();
+    transit.sample(bot.entity.position);
+    const atEdge = snapshot();
+    expect(atEdge.mobility.landing).toMatchObject({ phase: "stable", supported: true });
+    expect(travelTask.observe(atEdge, null)?.terminal).toBe(true);
+    expect(guard.observe(atEdge, null)?.terminal).toBe(false);
+    expect(guard.state?.phase).toBe("guarding");
+    expect(guard.observe(snapshot(), null)).toBeUndefined();
+    bot.entity.onGround = false;
+    guard.observe(snapshot(), null);
+    expect(guard.state?.phase).toBe("returning");
+    expect(guard.state?.result).toBeUndefined();
+    const history = new OptionHistory();
+    const params = guard.current!.params;
+    const airborne = snapshot();
+    history.observeDestinationHold(params, airborne, 1);
+    const later = airborne.nowMs + 16_000;
+    history.observeDestinationHold(params, { ...airborne, nowMs: later }, 1);
+    expect(history.getActiveStallNotice(1, later)).toContain("stable footing");
+    history.observeDestinationHold(params, { ...atEdge, nowMs: later + 1 }, 1);
+    expect(history.getActiveStallNotice(1, later + 1)).toBeUndefined();
+  });
+
+  it("requires actual contact with the top face, including across a chunk boundary", () => {
+    const { bot, transit, snapshot } = travel();
+    bot.entity.onGround = true;
+    bot.entity.position.set(16.2, 64.5, 0.5);
+    transit.enter("dimension");
+    transit.position(bot.entity.position);
+    transit.sample(bot.entity.position);
+    transit.sample(bot.entity.position);
+    const support = () => snapshot().mobility.landing;
+    bot.__setBlock(15, 64, 0, "stone_stairs", 15, 0, {}, [[0, 0, 0, 0.9, 0.5, 1]]);
+    expect(support()?.supported).toBe(false);
+    bot.entity.position.x -= 0.01;
+    expect(support()?.supported).toBe(true);
+    bot.entity.position.y += 0.03;
+    expect(support()?.supported).toBe(false);
+    const read = bot.blockAt.bind(bot);
+    bot.blockAt = (p) => p.x < 16 ? null : read(p);
+    expect(support()).toMatchObject({ chunk_loaded: false, supported: undefined });
+  });
+
   it("records relative corrections without moving the authority barrier or double adding offsets", () => {
     const { bot, store, position, relocated, transit } = travel();
     bot.entity.position.set(5, 64, 0);

@@ -15,7 +15,7 @@
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import type { Bot } from "mineflayer";
 import { readPassage } from "../../../observation/read/passage.js";
-import { climbStride, hasClearance, resolveStride } from "../../../observation/read/clearance.js";
+import { climbStride, hasClearance, readFootContact, resolveStride } from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
@@ -338,7 +338,7 @@ export async function moveContinuously(
         : explicitRange === undefined
           ? distance > stop || Math.abs(delta.y) > 1.6
           : distanceBetween(here, effectiveDestinationPos) > explicitRange ||
-            (!bot.entity.onGround && !inWater) ||
+            (!inWater && (!bot.entity.onGround || !readFootContact(bot))) ||
             !isStandableCell(bot, effectiveDestinationPos.floored()) ||
             floorSeparates(bot, here, effectiveDestinationPos, explicitRange);
       stepping =

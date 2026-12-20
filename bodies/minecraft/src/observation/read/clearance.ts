@@ -6,6 +6,10 @@ import { getBlockProperties, getBlockShapes } from "../../shared/mineflayer_ext.
 
 type Point = Pick<Vec3, "x" | "y" | "z">;
 
+function footprintRadius(bot: Bot) {
+  return (bot.entity?.width || 0.6) / 2 - 1e-5;
+}
+
 // Intersect the path of the avatar centre with the expanded collision box.
 // A tangent contact is legal. End-point tests alone miss thin leaves and corners.
 function crosses(a: Point, b: Point, x1: number, x2: number, z1: number, z2: number) {
@@ -38,7 +42,7 @@ function collisionBoxes(block: Block) {
 
 /** The pathfinder handles jump/drop support. Check the swept body above the higher tread. */
 export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false): boolean {
-  const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
+  const radius = footprintRadius(bot);
   const feet = Math.max(from.y, to.y);
   let support = feet;
   return sweep(feet) && (support === feet || sweep(support));
@@ -133,11 +137,18 @@ function landingObstacle(bot: Bot, at: Vec3, limits: StepLimits): StepObstacle |
     : "unsupported";
 }
 
-function overlapsSupport(bot: Bot, at: Point, cell: Vec3, block: Block, tolerance: number) {
-  const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
+function overlapsSupport(
+  bot: Bot,
+  at: Point,
+  cell: Vec3,
+  block: Block,
+  tolerance: number,
+  maxTop = 1,
+) {
+  const radius = footprintRadius(bot);
   const { x, y, z } = cell;
   for (const box of collisionBoxes(block)) {
-    if (Math.abs(y + box[4]! - at.y) > tolerance || box[4]! > 1) continue;
+    if (Math.abs(y + box[4]! - at.y) > tolerance || box[4]! > maxTop) continue;
     if (
       at.x + radius > x + box[0]! &&
       at.x - radius < x + box[3]! &&
@@ -147,6 +158,31 @@ function overlapsSupport(bot: Bot, at: Point, cell: Vec3, block: Block, toleranc
       return true;
   }
   return false;
+}
+
+/** Contact at the current pose is different from planning a safe step.
+ * A player can stand across an edge or on a tall shape they cannot walk up.
+ * A missing neighbour leaves support unknown unless another face proves it. */
+export function readFootContact(bot: Bot): boolean | undefined {
+  const at = bot.entity?.position;
+  if (!at || !bot.blockAt(at)) return;
+  const radius = footprintRadius(bot);
+  const tolerance = 0.001;
+  const feet = Math.floor(at.y + tolerance);
+  const maxX = Math.floor(at.x + radius);
+  const maxZ = Math.floor(at.z + radius);
+  let loaded = true;
+  for (let x = Math.floor(at.x - radius); x <= maxX; x++) {
+    for (let z = Math.floor(at.z - radius); z <= maxZ; z++) {
+      for (let y = feet - 1; y <= feet; y++) {
+        const cell = new Vec3(x, y, z);
+        const block = bot.blockAt(cell);
+        if (!block) loaded = false;
+        else if (overlapsSupport(bot, at, cell, block, tolerance, Infinity)) return true;
+      }
+    }
+  }
+  return loaded ? false : undefined;
 }
 
 /** Only the floor below the cell will remain after removing the current support. */

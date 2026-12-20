@@ -264,7 +264,6 @@ export class Assignment {
       const assisting = assistsPartner(params) && companionExposure(snapshot, params.partner);
       if (approach?.verified && approach.distance > approach.radius + STATIONARY_TOLERANCE) {
         this.farthestFromPost = Math.max(this.farthestFromPost, approach.distance);
-        this.lastResult = undefined;
       }
       this.phase = !approach
         ? "working"
@@ -273,6 +272,7 @@ export class Assignment {
           : !approach.reached
             ? "returning"
             : "guarding";
+      if (this.phase !== "guarding") this.lastResult = undefined;
     }
     const facts: string[] = [];
     const arrival = approach?.reached

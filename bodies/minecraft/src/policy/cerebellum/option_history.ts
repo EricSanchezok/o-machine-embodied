@@ -2,7 +2,7 @@
 
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
-import { distanceBetween, measureDestination, type DestinationReading } from "../../shared/coords.js";
+import { distanceBetween, measureDestination, type DestinationObservation } from "../../shared/coords.js";
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
   isSurvivalOptionId,
@@ -142,8 +142,7 @@ export class OptionHistory {
   /** An accepted hold can outlive a route failure and never emit an action completion. */
   observeDestinationHold(
     params: BodyProjectionContext["params"] | null,
-    snapshot: DestinationReading &
-      Pick<ConnectedWorldSnapshot, "position" | "connection" | "world" | "nowMs">,
+    snapshot: DestinationObservation & Pick<ConnectedWorldSnapshot, "connection" | "world" | "nowMs">,
     revision: number,
   ): void {
     const approach = params && measureDestination(params, snapshot);
@@ -174,7 +173,14 @@ export class OptionHistory {
     }
     const elapsed = nowMs - this.waiting.since;
     if (elapsed < 15_000) return;
-    const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, still ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). Arrival requires ${radius} or less${snapshot.destinationSeparated ? " on the requested floor" : ""}. Inspect the approach or choose an intermediate waypoint.`;
+    const missing = !approach.verified
+      ? "The destination or passenger position is unverified"
+      : !approach.stable
+        ? "Still missing stable footing or a settled ride"
+        : snapshot.destinationSeparated
+          ? "A floor separates you from the destination"
+          : `Arrival requires ${radius} blocks or less`;
+    const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). ${missing}. Inspect the approach or choose an intermediate waypoint.`;
     this.heldDestination = { summary, directiveRevision: revision, expiresAtMs: nowMs + 5_000 };
   }
 

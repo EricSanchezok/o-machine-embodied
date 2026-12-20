@@ -34,6 +34,7 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 - Across three server configurations the recipient collected 54 of 80 individual throws. In a separate replay the recipient collected all 83 items in eight split transfers. The Body attributed only eight.
 - In an escort and guard trial the observer confirmed three handoffs. The agent had to inspect project history to discover them and associated the first with the wrong activity. One return from aid also stalled on the lower rim of a small obstacle. A separate orientation reproduced a stall on a different shape beside an inside corner.
 - A guard hit a ranged attacker twice, took four hits, and made the next contact 16.16 seconds later. During that interval the policy repeatedly chose to approach its partner and change position. The observer confirmed four outgoing hits in total. Two successive reports each showed two hits from different time windows.
+- On returning from combat the player stood within 2.36 blocks of a post with a radius of four. Walking repeatedly reported arrival. The assignment still reported a blocked return 34 seconds later, until the agent requested another move. Twenty independent edge poses reproduced the disagreement.
 
 ## Root cause
 
@@ -59,7 +60,11 @@ Search rounded the feet up to a voxel node that cleared the turn. The departing 
 
 A walk to the partner was labelled as cover and given immediate priority on potential exposure. A short change of position rewarded distance even on an open firing line. An independent ray check initially normalized its input in place before reading the length, so it saw only the first block. Rerunning with the original length and checking segment intersections against wall coordinates isolated false progress in the open. The incoming damage record also outlived the cue but was absent from the next decision.
 
+A landing checked the single block below the centre of the feet. Walking trusted the ground flag. Both observations could be correct while the assignment failed to recognize the supporting face of the neighbouring block. The previous trip's arrival remained visible during the next approach.
+
 ## Guardrails
+
+- [Landing tests](../../bodies/minecraft/tests/transit.test.ts) check the footprint on full and partial faces, a missing chunk across the edge, grazing contact, airborne samples and a single report after returning.
 
 - [Assignment and effect tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) count physical writes across repeated observations and require changed evidence to reopen a failed response.
 - [Handoff tests](../../bodies/minecraft/tests/delivery_geometry.test.ts) exercise shifted elevations, near and diagonal throws, unsafe landing areas, movement during aim, missing stack metadata, merged quantities, bystanders and recollection. Repeat against a server with an independent inventory at each end. Include a new action while the item is in flight.
