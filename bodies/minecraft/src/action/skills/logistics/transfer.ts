@@ -5,7 +5,7 @@ import { resolveDoubleChestPair } from "../../../observation/read/warehouse.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { waitForWindowSlotSync } from "../../inventory_resync.js";
 import { delay } from "../../../shared/timing.js";
-import { sameStackAs } from "./delivery.js";
+import { sameStackAs } from "../../../observation/read/carried_item.js";
 
 type Container = Awaited<ReturnType<Bot["openContainer"]>>;
 

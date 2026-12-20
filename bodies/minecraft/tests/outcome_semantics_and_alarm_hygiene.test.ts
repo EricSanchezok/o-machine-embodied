@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { executeBlueprintAdvance } from "../src/action/skills/building/builder_runner.js";
-import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
 import { escapeSuffocation } from "../src/action/skills/mobility/entrapment.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { WorldProject } from "../src/interface/project.js";
@@ -345,7 +344,7 @@ describe("Typed disposition filtering, social emote immunity, and deduplicated r
     });
     bot.food = 20;
 
-    const eatRes = await consumeSurvivalItem(bot, "cooked_mutton", { isCancelled: () => false });
+    const eatRes = await executeAtomicAction(bot, { action: "consume", target: "cooked_mutton" }, { isCancelled: () => false });
     expect(eatRes.ok).toBe(false);
     expect(eatRes.disposition).toBe("benign");
 

@@ -15,8 +15,8 @@ import { executeAtomicAction } from "../src/action/space.js";
 import {
   emptyHandsSafe,
   equipSpecificItem,
-  resolveCarriedItem,
 } from "../src/action/skills/logistics/inventory_ops.js";
+import { resolveCarriedItem } from "../src/observation/read/carried_item.js";
 import { friendlyWave, hasAdvertisedEmoteCommand } from "../src/action/skills/social/social.js";
 import { isVehicleOrMount } from "../src/knowledge/entities.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";

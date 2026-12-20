@@ -408,7 +408,7 @@ export function invalidActionInput(params: AtomicActionParams): string | undefin
   if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 2304))
     return "Choose a positive whole count up to 2304.";
   if (
-    ["interact", "give", "drop"].includes(action) &&
+    ["interact", "give", "drop", "use", "consume"].includes(action) &&
     params.slot !== undefined &&
     (!Number.isInteger(Number(params.slot)) || Number(params.slot) < 9 || Number(params.slot) > 45)
   )
@@ -422,6 +422,8 @@ export function invalidActionInput(params: AtomicActionParams): string | undefin
   )
     return "Use reviewed_impact only for mining a specific reviewed position.";
   const mode = params.mode?.trim().toLowerCase();
+  if (action === "consume" && !target?.trim() && params.slot === undefined)
+    return "Choose the food or drink by item name or inventory slot.";
   if (
     action === "interact" &&
     (mode === "raycast_left" || mode === "raycast_right") &&

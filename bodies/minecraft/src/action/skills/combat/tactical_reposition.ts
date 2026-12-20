@@ -11,7 +11,7 @@ import {
   type TacticalGoalMode,
   type TacticalThreatInput,
 } from "../../../observation/read/tactical_terrain.js";
-import { findNearestHostiles, type HostileInfo } from "../../../observation/read/threats.js";
+import { exposedToAvatar, findNearestHostiles, type HostileInfo } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { getEntityMaxHealth } from "../../../shared/mineflayer_ext.js";
 import { navigateToGoal } from "../primitives/navigation.js";
@@ -55,10 +55,6 @@ function nearestDistance(threats: readonly HostileInfo[]) {
 
 function contactDistance(threats: readonly HostileInfo[]) {
   return nearestDistance(threats.filter((threat) => !threat.is_ranged || threat.is_swelling));
-}
-
-function exposedToAvatar(hostile: HostileInfo) {
-  return hostile.access === "open_path" || hostile.access === "direct_los";
 }
 
 export async function repositionTactically(

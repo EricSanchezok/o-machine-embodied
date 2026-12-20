@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { selectedUseItem } from "../observation/read/carried_item.js";
 import { resolveDoubleChestPair } from "../observation/read/warehouse.js";
 import { formatBlockKey } from "../shared/coords.js";
 import type { AtomicActionParams } from "../shared/actions.js";
@@ -6,16 +7,13 @@ import { floorPos } from "./space_types.js";
 
 /** Commands that only steer an ongoing controller have no persistent write to replay. */
 const inputs = new Set(["look", "move_to", "reposition", "retreat", "melee", "shoot", "glide"]);
-const inspections = new Set(["inspect", "audit", "preview"]);
 const transfers = new Set(["chest", "give", "drop", "trade", "smelt", "craft", "station"]);
 
 export function writesResources({ action, mode }: AtomicActionParams): boolean {
-  return (
-    !inputs.has(action) &&
-    !inspections.has(mode ?? "") &&
-    !(action === "chest" && !mode) &&
-    !(action === "window" && mode === "close")
-  );
+  if (action === "chest") return !!mode && mode !== "inspect" && mode !== "audit";
+  if (action === "trade") return !!mode && mode !== "inspect";
+  if (action === "window") return !!mode && mode !== "inspect" && mode !== "close";
+  return !inputs.has(action);
 }
 
 function normalized(name: string) {
@@ -49,6 +47,12 @@ export function affectedResources(operation: AtomicActionParams, bot?: Bot, deat
     const names = new Set(Object.keys(items ?? {}));
     if (target) names.add(target);
     for (const name of names) keys.add("inventory:" + normalized(name));
+  }
+  if (action === "use" || action === "consume") {
+    // The resolved name survives a hotbar swap. Before dispatch the selection
+    // may still be a slot or the current hand.
+    const name = (bot && selectedUseItem(bot, operation)?.name) ?? target;
+    if (name) keys.add("inventory:" + normalized(name));
   }
   if (slot !== undefined) keys.add("slot:" + slot);
   if (!keys.size) keys.add([action, normalized(target ?? ""), mode].join(":"));

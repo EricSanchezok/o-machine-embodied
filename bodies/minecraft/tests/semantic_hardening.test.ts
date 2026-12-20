@@ -4,7 +4,6 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
 import { collectNearbyDrops } from "../src/action/skills/primitives/navigation.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
@@ -254,14 +253,14 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
         bot.entity.yaw = yaw;
         bot.entity.pitch = pitch;
       });
-    (bot as unknown as { consume: () => Promise<void> }).consume = vi.fn(async () => {
+    bot.activateItem = vi.fn(() => {
       callOrder.push("consume");
       expect(bot.entity.pitch).toBeGreaterThanOrEqual(0.7);
       appleCount--;
       bot.food = 18;
     });
 
-    const outcome = await consumeSurvivalItem(bot, "apple", { isCancelled: () => false });
+    const outcome = await executeAtomicAction(bot, { action: "consume", target: "apple" }, { isCancelled: () => false });
     expect(outcome.ok).toBe(true);
     expect(callOrder[0]).toBe("equip");
     expect(callOrder.some((c) => c.startsWith("look:"))).toBe(true);

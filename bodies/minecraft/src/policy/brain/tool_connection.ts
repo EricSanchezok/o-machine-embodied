@@ -169,9 +169,11 @@ function buildServerStatusResult(
     items: { ...container.items },
   }));
   const respawnLandmark = worldRecord.getLandmark("respawn");
-  const combat = store.combat.recentCombat(Date.now());
+  const now = Date.now();
+  const combat = store.combat.recentCombat(now);
+  const injuries = store.combat.recentPlayerDamage(now);
   const overview = readServerOverview(store, host.getOnlinePlayers());
-  const hud = captureHudSnapshot(bot, store, Date.now());
+  const hud = captureHudSnapshot(bot, store, now);
   const position = bot.entity.position;
 
   const serializedBlueprint = blueprintProgress
@@ -220,6 +222,7 @@ function buildServerStatusResult(
     hazards: snapshot.connected ? snapshot.hazards : [],
     ...(snapshot.connected && { mobility: snapshot.mobility }),
     ...(combat.length && { recent_combat: combat }),
+    ...(injuries.length && { recent_player_damage: injuries }),
     ...(snapshot.connected && snapshot.recentMeleeInterruption && {
       recent_melee_interruption: snapshot.recentMeleeInterruption,
     }),

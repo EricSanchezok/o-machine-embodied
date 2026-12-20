@@ -1,6 +1,6 @@
 import { observePickups } from "../../../observation/ingest/pickups.js";
 import { recordOutgoing } from "../../../observation/record/outgoing.js";
-import { isDeepStrictEqual } from "node:util";
+import { sameStackAs } from "../../../observation/read/carried_item.js";
 import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { decodeDroppedItem, getMetadataByKey } from "../../../observation/decode/entities.js";
@@ -8,30 +8,6 @@ import { decodeNotchSlot } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 
 type Entity = Bot["entity"];
-
-/** Keep equality local. Components can contain private text and must never enter a receipt. */
-export function sameStackAs(item: unknown) {
-  function identity(value: unknown) {
-    const it = value as Record<string, unknown> | null;
-    if (!it?.name) return null;
-    const components =
-      it.componentMap instanceof Map && it.componentMap.size
-        ? [...it.componentMap.values()]
-        : it.components;
-    return structuredClone([
-      it.name,
-      it.metadata ?? 0,
-      it.nbt ?? null,
-      it.customName ?? null,
-      Array.isArray(components)
-        ? components.slice().sort((a, b) => String(a.type).localeCompare(String(b.type)))
-        : [],
-      it.removedComponents ?? it.removeComponents ?? [],
-    ]);
-  }
-  const snapshot = identity(item);
-  return (other: unknown) => snapshot !== null && isDeepStrictEqual(snapshot, identity(other));
-}
 
 /** Verify the exact frame instance and the stack transferred into it. */
 export function frameTransfer(bot: Bot, target: Bot["entity"], requested: boolean) {

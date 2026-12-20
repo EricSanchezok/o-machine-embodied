@@ -26,7 +26,6 @@ import { clampPitch, normalizeAngle, smoothLookAngles, smoothLookAt } from "./ki
 import { selectActionTarget, type ActionTarget } from "./target.js";
 import { meleeHostileBurst } from "./skills/combat/combat.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
-import { consumeSurvivalItem } from "./skills/combat/consume.js";
 import { aidTeammate, changeCombatPosition, extinguishSelf } from "./skills/combat/survival.js";
 import { recoverCorpse } from "./skills/logistics/recovery.js";
 import {
@@ -305,6 +304,14 @@ function unavailableTarget(
   params: AtomicActionParams,
   selection: ActionTarget,
 ): AtomicActionOutcome {
+  if (selection.kind === "item") {
+    return {
+      ok: false,
+      summary: "The selected item changed while waiting. Check the hand or inventory slot.",
+      disposition: "benign",
+      effect: "not_submitted",
+    };
+  }
   const label = params.entity_id ?? params.target ?? "no selection";
   const limit = selection.kind === "attack" ? ` within ${selection.reach}m` : "";
   return {
@@ -412,21 +419,6 @@ async function dispatchCombatAndSurvivalAction(
 
     case "extinguish":
       return extinguishSelf(bot, { isCancelled, markProgress });
-
-    case "consume":
-      if (!params.target) {
-        return {
-          ok: false,
-          summary:
-            "consume requires 'target' item name (e.g. golden_apple, potion, milk_bucket).",
-        };
-      }
-      return consumeSurvivalItem(bot, params.target, {
-        store,
-        isCancelled,
-        markProgress,
-        onSubmitted: context.onSubmitted,
-      });
 
     case "equip_gear": {
       const equipped = await syncCombatEquipment(bot, isCancelled);

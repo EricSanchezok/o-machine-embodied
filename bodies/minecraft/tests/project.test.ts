@@ -160,6 +160,28 @@ it("retains unresolved outcomes through cooldown, reload and facing changes unti
   expect(next.summary().pending).toHaveLength(0);
 });
 
+it.each(["consume", "use"] as const)("blocks a second use of the same food after an uncertain %s", (action) => {
+  const { open, bot } = setup();
+  const apple = { name: "apple", count: 3, slot: 36 };
+  Object.assign(bot, { heldItem: apple });
+  Object.assign(bot.inventory, { items: () => [apple] });
+  Object.assign(bot.inventory.slots, { 36: apple });
+  const { work } = open();
+  const pending = work.submit(bot, { action, target: "apple" });
+  pending(false, "Still waiting for inventory.", "unknown");
+  const next = open().work;
+  for (const use of [
+    { action: "consume", target: "apple" },
+    { action: "use", slot: 36 },
+    { action: "use" },
+    { action: "use", mode: "inspect", target: "apple" },
+    { action: "drop", target: "apple" },
+  ] as const) {
+    expect(next.conflict(use, bot)?.attemptId).toBe(next.summary().pending[0]!.attempt_id);
+  }
+  expect(next.conflict({ action: "consume", target: "bread" }, bot)).toBeUndefined();
+});
+
 it("never evicts unresolved effects to make room for a new packet", () => {
   const { open, bot } = setup();
   const { work } = open();

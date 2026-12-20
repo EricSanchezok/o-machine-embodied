@@ -5,7 +5,7 @@
 
 import { measureDestination } from "../../shared/coords.js";
 import { getCropSpec } from "../../knowledge/agriculture.js";
-import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
+import { ARROW_ITEM_NAMES, isValidFuel } from "../../knowledge/items.js";
 import {
   COMPRESSIBLE_STORAGE_RECIPES,
   parseToolTier,
@@ -13,7 +13,6 @@ import {
   requiredPickaxeTierForBlock,
   TOOL_TIER_RANK,
 } from "../../knowledge/resources.js";
-import { formatHealthValue } from "../../shared/mineflayer_ext.js";
 import { blockCenter, coordinate, makeTopic, point, type MenuBuilderContext, type Target } from "./context.js";
 
 const HELD_USABLE_ITEMS = new Set([
@@ -537,11 +536,9 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     params,
     item,
     count,
-    reserve,
     site,
     allowed,
     building,
-    hasDanger,
     isActiveBuild,
     isActiveGather,
     neededMaterials,
@@ -549,12 +546,6 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     mutable,
     act,
   } = ctx;
-
-  // If bestSafeFood is reserved, fall back to the next-best unreserved safe food in inventory.
-  const unreservedSafeFood =
-    view.bestSafeFood && available(view.bestSafeFood) > 0
-      ? view.bestSafeFood
-      : pickBestSafeFoodFromCounts(view.inventoryCounts, reserve);
 
   for (const name of Object.keys(view.inventoryCounts)) {
     if (available(name) <= 0) continue;
@@ -572,38 +563,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
     ) {
       act("equip:" + name, "Hold " + name, { action: "equip", target: name });
     }
-    const foodNow = view.food ?? 20;
-    const healthNow = view.health ?? 20;
-    const satNow = view.saturation ?? 0;
-    const shouldOfferEat =
-      name === unreservedSafeFood && (foodNow <= 18 || (healthNow < 18 && foodNow < 20));
-    // Java 1.21.4 physics: natural health regen halts completely below food=18, and fast combat
-    // regen (8x faster, +2 HP/s) requires full food=20 & saturation>0.
-    const regenStopped = foodNow < 18;
-    const needsFastCombatRegen = hasDanger && healthNow <= 13 && foodNow >= 18 && foodNow < 20;
-    const needsCombatRegen =
-      hasDanger && healthNow < 17 && (regenStopped || satNow <= 0.1) && foodNow < 20;
-    const urgentEat =
-      foodNow < 7 || (healthNow <= 13 && foodNow < 20) || needsCombatRegen;
-    if (shouldOfferEat) {
-      const regenNote = regenStopped
-        ? ", regen stopped <18"
-        : needsFastCombatRegen
-          ? ", fast regen needs 20/20"
-          : "";
-      const maxHp = view.maxHealth ?? 20;
-      const eatLabel = urgentEat
-        ? `Eat ${name} (HP=${formatHealthValue(healthNow)}/${formatHealthValue(maxHp)}, food=${foodNow}/20${regenNote}; moves to cover while eating)`
-        : `Eat ${name} (food=${foodNow}/20)`;
-      act(
-        "eat:" + name,
-        eatLabel,
-        { action: "use", target: name },
-        undefined,
-        urgentEat,
-        "survival",
-      );
-    } else if (view.heldItem === name && HELD_USABLE_ITEMS.has(name)) {
+    if (view.heldItem === name && HELD_USABLE_ITEMS.has(name)) {
       act("use:" + name, "Use held " + name, { action: "use", target: name });
     }
     if (params.discard === true && item === name && available(name) >= count) {

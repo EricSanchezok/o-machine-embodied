@@ -55,3 +55,4 @@ Chosen option: **Option 2**.
 - [ADR 0015](0015-minecraft-combat-substrate-and-tier0-traversal-loadout.md)
 - [ADR 0016](0016-minecraft-3d-mobility-entrapment-and-1214-vehicle-protocol.md)
 - [ADR 0026](0026-3d-subterranean-mining-planner-and-zero-ambiguity-menus.md)
+- [ADR 0046](0046-minecraft-consumption.md) supersedes the automatic movement during item use. The other tactical choices remain in effect.

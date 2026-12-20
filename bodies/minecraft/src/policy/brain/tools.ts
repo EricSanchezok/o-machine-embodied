@@ -24,7 +24,7 @@ import {
 import { publicEvidence } from "../../observation/decode/evidence.js";
 import { watchDialogue } from "./dialogue.js";
 import { handleVisualQuery } from "./tool_vision.js";
-import { parseNumericInventorySlot } from "../../action/skills/logistics/inventory_ops.js";
+import { parseNumericInventorySlot } from "../../observation/read/carried_item.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
 import { ActionAttempt, rejectAction } from "../../action/evidence.js";
 import { selectActionTarget } from "../../action/target.js";

@@ -377,13 +377,15 @@ export function decodeItemStack(
   return item;
 }
 
-/** Unknown or modified contents are not safe to administer to another player. */
+/** A label or unknown mixture cannot establish the effect of a remedy. */
+export function restorativeEffect(info: ItemRichInfo | null) {
+  if (!info?.potion || info.customEffects || info.is_custom) return;
+  if (/^(?:strong_|long_)?(?:healing|regeneration|fire_resistance)$/.test(info.potion))
+    return info.potion;
+}
+
 export function beneficialSplash(info: ItemRichInfo | null): boolean {
-  return (
-    !!info &&
-    info.name === "splash_potion" &&
-    !info.customEffects &&
-    !info.is_custom &&
-    /^(?:strong_|long_)?(?:healing|regeneration)$/.test(info.potion ?? "")
-  );
+  if (info?.name !== "splash_potion") return false;
+  const effect = restorativeEffect(info);
+  return !!effect && !effect.endsWith("fire_resistance");
 }

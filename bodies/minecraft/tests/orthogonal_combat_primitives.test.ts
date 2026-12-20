@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { executeAtomicAction } from "../src/action/space.js";
 import { findUnblockableHazardPoints } from "../src/action/skills/combat/combat.js";
-import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
 import { captureEntityTarget } from "../src/action/target.js";
 import { shootHostileBurst } from "../src/action/skills/combat/ranged.js";
 import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
@@ -536,7 +535,7 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     expect(best.overhead).toBe("open_sky");
   });
 
-  it("7. clears sprint and waits for WAN non-hotbar slot swap in consumeSurvivalItem, and offers honey_bottle when poisoned", async () => {
+  it("7. clears sprint and waits for WAN non-hotbar slot swap before use, and offers honey_bottle when poisoned", async () => {
     const mcData = getMinecraftRegistry(null);
     const bot = createArenaBot({
       startPos: new Vec3(0, 100, 0),
@@ -571,7 +570,7 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
       }
     });
     let activatedHeldName: string | null = null;
-    (bot as unknown as { consume: () => Promise<void> }).consume = vi.fn(async () => {
+    bot.activateItem = vi.fn(() => {
       activatedHeldName = bot.heldItem?.name ?? null;
       bot.food = 15;
       breadItem.count = 4;
@@ -591,7 +590,7 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     expect(menu.actions.get("consume:honey_bottle")?.urgent).toBe(true);
     expect(mcData).toBeDefined();
 
-    const consumeRes = await consumeSurvivalItem(bot, "bread", { isCancelled: () => false });
+    const consumeRes = await executeAtomicAction(bot, { action: "consume", target: "bread" }, { isCancelled: () => false });
     expect(consumeRes.ok).toBe(true);
     expect(sprintCleared).toBe(true);
     expect(activatedHeldName).toBe("bread");
@@ -669,6 +668,209 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     expect(shootOpt).toBeDefined();
     expect(shootOpt!.label).toContain("+6m upstairs");
     expect(shootOpt!.label).toContain("magic potions bypass shield");
+  });
+});
+
+describe("using a consumable under pressure", () => {
+  function encounter() {
+    const bot = createArenaBot({
+      startPos: new Vec3(0.5, 100, 0.5),
+      inventory: [{ name: "bread", count: 3, slot: 36 }],
+      food: 12,
+      health: 10,
+      entities: {
+        "28": {
+          id: 28, name: "husk", type: "mob", uuid: "husk-28", isValid: true,
+          position: new Vec3(2.5, 100, 0.5), velocity: new Vec3(0, 0, 0),
+        },
+      },
+    });
+    const item = bot.inventory.items()[0]!;
+    bot.inventory.slots[36] = item;
+    Object.assign(bot, { heldItem: item, equip: vi.fn(async () => {}) });
+    const controls = vi.spyOn(bot, "setControlState");
+    const submitted = vi.fn();
+    const activate = vi.fn(() => { setTimeout(() => { item.count--; }, 100); });
+    Object.assign(bot, { activateItem: activate });
+    return { bot, item, activate, controls, submitted };
+  }
+
+  it.each([
+    { action: "consume", target: "bread" },
+    { action: "use", target: "bread" },
+    { action: "use", slot: 36 },
+    { action: "use" },
+  ] as const)("keeps movement separate from $action with selector $target $slot", async operation => {
+    const { bot, activate, controls, submitted } = encounter();
+    const result = await executeAtomicAction(bot, operation, {
+      isCancelled: () => false, onSubmitted: submitted, store: new ObservationStore(),
+    });
+    expect(controls.mock.calls.filter(([, value]) => value)).toEqual([]);
+    expect(submitted).toHaveBeenCalledOnce();
+    expect(activate).toHaveBeenCalledOnce();
+    expect(result.ok).toBe(true);
+  });
+
+  it("shows the hand commitment and offers movement separately", () => {
+    const { bot } = encounter();
+    const snapshot = readWorldSnapshot({ bot, sequence: 1, store: new ObservationStore(), serverLabel: "test" });
+    if (!snapshot.connected) throw Error("missing snapshot");
+    const menu = buildDecisionMenu(buildProjectedWorldView(snapshot, null));
+    expect(menu.options.find(o => o.id === "eat:bread")?.label).toMatch(/in place/i);
+    expect(menu.actions.has("reposition")).toBe(true);
+  });
+
+  it("stops the optional step at the first adjacent cell during a delayed use", async () => {
+    const { bot, activate, item, controls } = encounter();
+    activate.mockImplementation(() => {
+      setTimeout(() => { bot.entity.position.x -= 1; }, 60);
+      setTimeout(() => { item.count--; }, 245);
+    });
+    const used = await executeAtomicAction(
+      bot, { action: "consume", target: "bread", mode: "evade" }, { isCancelled: () => false },
+    );
+    const enabled = controls.mock.calls.filter(([, value]) => value);
+    expect(enabled.length).toBeGreaterThan(0);
+    expect(enabled.some(([key]) => key === "sprint")).toBe(false);
+    expect(activate).toHaveBeenCalledOnce();
+    expect(used.data).toMatchObject({ remaining: 2, moved_m: 1 });
+    for (const [key] of enabled) {
+      const last = controls.mock.calls.filter(([name]) => name === key).at(-1);
+      expect(last).toEqual([key, false]);
+    }
+  });
+
+  it("does not offer mobile eating without exposure or when movement is restricted", () => {
+    const { bot } = encounter();
+    const options = (allowed?: string[]) => {
+      const snapshot = readWorldSnapshot({ bot, sequence: 1, store: new ObservationStore(), serverLabel: "test" });
+      if (!snapshot.connected) throw Error("missing snapshot");
+      const menu = buildDecisionMenu(buildProjectedWorldView(snapshot, null), {
+        directive_revision: 7, created_at_ms: Date.now(), intent: "Wait", rules: [], params: { allowed },
+      });
+      return [...menu.actions.keys()].filter(id => id.startsWith("eat:"));
+    };
+    expect(options()).toEqual(["eat:bread", "eat:bread:evade"]);
+    expect(options(["hold"])).toEqual(["eat:bread"]);
+    delete bot.entities[28];
+    expect(options()).toEqual(["eat:bread"]);
+  });
+
+  it("keeps an interrupted activation uncertain when only the food meter rises", async () => {
+    const { bot, activate, submitted } = encounter();
+    activate.mockImplementation(() => { bot.food = 20; });
+    const result = await executeAtomicAction(
+      bot, { action: "consume", target: "bread" }, { isCancelled: () => bot.food === 20, onSubmitted: submitted },
+    );
+    expect(submitted).toHaveBeenCalledOnce();
+    expect(activate).toHaveBeenCalledOnce();
+    expect(result.ok).toBe(false);
+  });
+
+  it("cannot confirm a meal by moving it or losing a different stack", async () => {
+    for (const shift of [true, false]) {
+      const { bot, item, activate } = encounter();
+      const other = { ...item, slot: 40 };
+      Object.assign(bot.inventory, { items: () => [item, other] });
+      let interrupted = false;
+      activate.mockImplementation(() => {
+        if (shift) {
+          item.count--;
+          other.count++;
+        } else {
+          other.count--;
+        }
+        interrupted = true;
+      });
+      const result = await executeAtomicAction(
+        bot, { action: "consume", target: "bread" }, { isCancelled: () => interrupted },
+      );
+      expect(result.ok).toBe(false);
+      expect(activate).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("never credits a replacement life for a pending meal", async () => {
+    const { bot, item, activate } = encounter();
+    activate.mockImplementation(() => {
+      Object.assign(bot, { entity: { ...bot.entity }, food: 20 });
+      item.count--;
+    });
+    const used = await executeAtomicAction(
+      bot, { action: "consume", target: item.name }, { isCancelled: () => false },
+    );
+    expect(used.ok).toBe(false);
+    expect(activate).toHaveBeenCalledOnce();
+  });
+
+  it.each(["use", "consume"] as const)("asks for a slot before %s by name across different variants", async action => {
+    const { bot, item, activate, submitted } = encounter();
+    Object.assign(item, { name: "potion", components: [{ type: "potion_contents", data: "harming" }] });
+    const other = { ...item, slot: 37, components: [{ type: "potion_contents", data: "healing" }] };
+    Object.assign(bot.inventory, { items: () => [item, other] });
+    bot.inventory.slots[37] = other;
+    const outcome = await executeAtomicAction(bot, { action, target: "potion" }, {
+      isCancelled: () => false, onSubmitted: submitted,
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.summary).toMatch(/slot/);
+    expect(bot.equip).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it("selects a known treatment among lookalikes and rejects a changed effect before equipping", async () => {
+    const { bot, item, activate, submitted } = encounter();
+    const potion = (potionId: string, slot: number, customEffects: unknown[] = []) => ({
+      ...item, name: "potion", slot, count: 1,
+      components: [{ type: "potion_contents", data: { potionId, customEffects } }],
+    });
+    const stacks = [
+      potion("harming", 36), potion("unknown", 37), potion("healing", 38, [{}]), potion("strong_healing", 39),
+    ];
+    Object.assign(bot.inventory, { items: () => stacks });
+    for (const stack of stacks) Object.assign(bot.inventory.slots, { [stack.slot]: stack });
+    const snapshot = readWorldSnapshot({ bot, sequence: 1, store: new ObservationStore(), serverLabel: "test" });
+    if (!snapshot.connected) throw Error("missing snapshot");
+    const menu = buildDecisionMenu(buildProjectedWorldView(snapshot, null));
+    expect(snapshot.remedies).toEqual([{ slot: 39, potion: "strong_healing" }]);
+    const choice = menu.actions.get("consume:potion:strong_healing")?.operation;
+    if (choice?.kind !== "act") throw Error("no remedy");
+    expect(choice.params).toMatchObject({ slot: 39, properties: { potion: "strong_healing" } });
+    Object.assign(stacks[3]!, potion("poison", 39));
+    const result = await executeAtomicAction(bot, choice.params, {
+      autonomous: true, isCancelled: () => false, onSubmitted: submitted,
+    });
+    expect(result.ok).toBe(false);
+    expect(bot.equip).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it("refuses a non-consumable before using or equipping it", async () => {
+    const { bot, activate, item, submitted } = encounter();
+    Object.assign(item, { name: "fire_charge" });
+    const result = await executeAtomicAction(bot, { action: "consume", target: item.name }, {
+      isCancelled: () => false, onSubmitted: submitted,
+    });
+    expect(result.ok).toBe(false);
+    expect(bot.equip).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it("checks the selected components after equip even when the item name is unchanged", async () => {
+    const { bot, item, activate, submitted } = encounter();
+    Object.assign(item, { name: "potion", components: [{ type: "potion_contents", data: "first" }] });
+    bot.equip = vi.fn(async () => {
+      Object.assign(bot, { heldItem: { ...item, components: [{ type: "potion_contents", data: "second" }] } });
+    });
+    const result = await executeAtomicAction(bot, { action: "use", slot: 36 }, {
+      isCancelled: () => false, onSubmitted: submitted,
+    });
+    expect(result.ok).toBe(false);
+    expect(submitted).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
   });
 });
 

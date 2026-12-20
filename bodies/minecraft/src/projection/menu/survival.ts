@@ -5,8 +5,59 @@
 
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { getArmorSlotKind, scoreArmorPiece } from "../../knowledge/combat.js";
+import { pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
+import { withinEvasionRange } from "../../observation/read/threats.js";
+import type { AtomicActionParams } from "../../shared/actions.js";
 import { formatHealthValue } from "../../shared/mineflayer_ext.js";
 import { coordinate, makeTopic, type MenuBuilderContext } from "./context.js";
+
+function offerConsumption(
+  ctx: MenuBuilderContext,
+  id: string,
+  label: string,
+  params: AtomicActionParams,
+  urgent: boolean,
+) {
+  ctx.act(id, label + " in place, hand busy", params, undefined, urgent, "survival");
+  if (
+    !ctx.view.mobility?.mounted &&
+    (!ctx.allowed || ctx.allowed.has("reposition")) &&
+    ctx.view.tacticalFooting?.adjacentStandingCells !== 0 &&
+    ctx.danger.immediateThreats.some(withinEvasionRange)
+  ) {
+    ctx.act(
+      id + ":evade",
+      label + " with one evasive step if possible, hand busy",
+      { ...params, mode: "evade" },
+      undefined,
+      urgent,
+      "survival",
+    );
+  }
+}
+
+export function offerFood(ctx: MenuBuilderContext) {
+  const { view, available, reserve, hasDanger } = ctx;
+  const name = view.bestSafeFood && available(view.bestSafeFood) > 0
+    ? view.bestSafeFood
+    : pickBestSafeFoodFromCounts(view.inventoryCounts, reserve);
+  if (!name || ctx.actions.has("consume:" + name)) return;
+
+  const food = view.food ?? 20;
+  const hp = view.health ?? 20;
+  if (food >= 20 || (food > 18 && hp >= 18)) return;
+  const needsRecovery = hasDanger && hp < 17 && (food < 18 || (view.saturation ?? 0) <= 0.1);
+  const urgent = food < 7 || hp <= 13 || needsRecovery;
+  const recovery = food < 18 ? ", regen stopped <18" : hasDanger && hp <= 13 ? ", fast regen needs full food" : "";
+  const vitals = urgent ? `HP=${formatHealthValue(hp)}/${formatHealthValue(view.maxHealth ?? 20)}, ` : "";
+  offerConsumption(
+    ctx,
+    "eat:" + name,
+    `Eat ${name} (${vitals}food=${food}/20${recovery})`,
+    { action: "use", target: name },
+    urgent,
+  );
+}
 
 export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
   const { view, params, destination, allowed, hasDanger, topics, available, add, act, move } = ctx;
@@ -130,53 +181,46 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
       "survival",
     );
   }
-  // Always-edible combat consumables (work even at 20/20 full hunger!).
   const hp = view.health ?? 20;
   const maxHp = view.maxHealth ?? 20;
   if (hp <= Math.max(12, maxHp * 0.6)) {
-    for (const apple of ["enchanted_golden_apple", "golden_apple"] as const) {
-      if (available(apple) > 0) {
-        act(
-          `consume:${apple}`,
-          `Eat ${apple} for absorption & regeneration (HP=${formatHealthValue(hp)}/${formatHealthValue(maxHp)})`,
-          { action: "consume", target: apple },
-          undefined,
-          hp <= Math.max(10, maxHp * 0.5),
-          "survival",
-        );
-        break;
-      }
+    const apple = ["enchanted_golden_apple", "golden_apple"].find(name => available(name) > 0);
+    if (apple) {
+      offerConsumption(
+        ctx,
+        "consume:" + apple,
+        `Eat ${apple} for absorption and regeneration (HP=${formatHealthValue(hp)}/${formatHealthValue(maxHp)})`,
+        { action: "consume", target: apple },
+        hp <= Math.max(10, maxHp * 0.5),
+      );
     }
   }
-  if (available("potion") > 0 && (hp <= 13 || (view.onFire && !view.hasFireResistance))) {
-    act(
-      "consume:potion",
-      "Drink healing/fire-resistance potion",
-      { action: "consume", target: "potion" },
-      undefined,
-      hp <= 10 || view.onFire,
-      "survival",
-    );
+  if (available("potion") > 0) {
+    for (const { slot, potion } of view.remedies ?? []) {
+      const fire = potion.endsWith("fire_resistance");
+      if (fire ? !view.onFire || view.hasFireResistance : hp > 13) continue;
+      const id = "consume:potion:" + potion;
+      if (ctx.actions.has(id)) continue;
+      offerConsumption(
+        ctx,
+        id,
+        `Drink ${potion} from slot ${slot}`,
+        { action: "consume", target: "potion", slot, properties: { potion } },
+        hp <= 10 || fire,
+      );
+    }
   }
   if (available("honey_bottle") > 0 && view.activeEffects.some((e) => e.name === "poison")) {
-    act(
-      "consume:honey_bottle",
-      "Drink honey_bottle to cure poison and restore hunger (preserves positive buffs)",
-      { action: "consume", target: "honey_bottle" },
-      undefined,
-      true,
-      "survival",
+    offerConsumption(
+      ctx, "consume:honey_bottle", "Drink honey to clear poison and retain other effects",
+      { action: "consume", target: "honey_bottle" }, true,
     );
   }
   if (available("milk_bucket") > 0 && view.hasNegativeEffect) {
-    const urgentMilk = view.activeEffects.some((e) => e.name === "poison" || e.name === "wither");
-    act(
-      "consume:milk_bucket",
-      `Drink milk_bucket to cure active negative effect (${view.activeEffects.map((e) => e.name).join(", ")})`,
+    offerConsumption(
+      ctx, "consume:milk_bucket", "Drink milk to clear all effects, including beneficial ones",
       { action: "consume", target: "milk_bucket" },
-      undefined,
-      urgentMilk,
-      "survival",
+      view.activeEffects.some((e) => e.name === "poison" || e.name === "wither"),
     );
   }
   // Corpse recovery is a deliberate tactical action (respects `params.allowed` and never hijacks

@@ -417,26 +417,27 @@ describe("hardening regressions", () => {
     const finishEat2 = project.submit(bot, eatOp);
     finishEat2(true, "ate");
 
-    // End-to-end tool call: hanging bot.consume() cancelled mid-eat must abort quickly and NEVER leak inFlight!
+    // End-to-end tool call: pending item use cancelled mid-eat must abort quickly and NEVER leak inFlight!
     const eatAdapter = new MinecraftBodyAdapter({ bodyId: "minecraft", enableVision: false });
     let consumeCalls = 0;
     const eatBot = createFakeBot({ food: 12 });
     const eatCancel = { isCancelled: false };
     Object.assign(eatBot, {
+      setControlState: vi.fn(),
       equip: async (item: unknown) => {
         Object.assign(eatBot, { heldItem: item });
       },
-      consume: () => {
+      activateItem: () => {
         consumeCalls++;
         if (consumeCalls === 1) {
-          // Simulate real Mineflayer bot.consume() hanging indefinitely after deactivateItem!
+          // The server never acknowledges the first activation.
           setTimeout(() => {
             eatCancel.isCancelled = true;
           }, 30);
-          return new Promise<void>(() => {});
+          return;
         }
+        eatBot.heldItem!.count--;
         eatBot.food = 20;
-        return Promise.resolve();
       },
       deactivateItem: vi.fn(),
     });

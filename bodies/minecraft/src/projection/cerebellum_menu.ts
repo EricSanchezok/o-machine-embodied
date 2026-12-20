@@ -23,7 +23,7 @@ import {
 } from "./menu/context.js";
 import { offerRoutesAndViews } from "./menu/mobility.js";
 import { offerCompanionship, offerResponsesToEntities } from "./menu/social.js";
-import { offerSurvivalAndWindow } from "./menu/survival.js";
+import { offerFood, offerSurvivalAndWindow } from "./menu/survival.js";
 import { offerHarvest, offerInteractions, offerInventoryActions } from "./menu/world_ops.js";
 
 export type { ActionChoice, DecisionMenu, GazeTarget, Operation, ProjectedWorldView, Target };
@@ -85,6 +85,7 @@ export function buildDecisionMenu(
     offerRoutesAndViews(ctx);
     offerInteractions(ctx);
     offerHarvest(ctx);
+    offerFood(ctx);
     offerInventoryActions(ctx);
     offerConstruction(ctx);
     if (
@@ -184,7 +185,7 @@ export function buildDecisionMenu(
     ];
     topics.danger = makeTopic(
       `Exposed threats/hazards near ${coordinate(view.position.floored())}: ${parts.join(", ")}. ` +
-        "Check live threats and recent_combat in the entities query before intervening.",
+        "Entities show current threats, recent_player_damage for injuries and recent_combat for your hits.",
       "high",
       false,
     );

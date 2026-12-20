@@ -1,7 +1,8 @@
 import { countPickupsDuring } from "../src/observation/ingest/pickups.js";
 import { recordOutgoing } from "../src/observation/record/outgoing.js";
 import { actionEffect, rejectAction } from "../src/action/evidence.js";
-import { sameStackAs, observeDelivery } from "../src/action/skills/logistics/delivery.js";
+import { sameStackAs } from "../src/observation/read/carried_item.js";
+import { observeDelivery } from "../src/action/skills/logistics/delivery.js";
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import type { Bot } from "mineflayer";

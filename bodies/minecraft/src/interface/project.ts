@@ -116,8 +116,15 @@ function backupCorruptFile(file: string): void {
 
 /** A cooldown expiring in an old record never proves an effect did not occur. */
 function restorePending(entry: Effect): Effect {
+  const { operation } = entry;
+  // Older named uses keyed the verb. Recover the shared inventory claim
+  // from the recorded selection only, never from today's hand or slot.
+  const restoreItem = (operation.action === "consume" || operation.action === "use") && operation.target;
   return {
     ...entry,
+    ...(restoreItem && {
+      resources: [...new Set([...(entry.resources ?? []), ...affectedResources(operation)])],
+    }),
     attempt_id: entry.attempt_id || randomUUID().slice(0, 8),
     status: entry.status === "uncertain_expired" ? "needs_review" : "unconfirmed",
     effect: entry.inFlight ? "unknown" : (entry.effect ?? "unknown"),

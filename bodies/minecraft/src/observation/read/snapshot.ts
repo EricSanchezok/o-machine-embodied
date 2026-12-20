@@ -13,7 +13,7 @@ import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../knowledge/blocks.js";
 import { isRawNaturalTerrainBlock } from "../../knowledge/mobility.js";
-import { ALWAYS_CONSUMABLE_ITEMS, NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
+import { NEGATIVE_STATUS_EFFECTS } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { searchAllRecipes, type RecipeSearchEntry } from "../../knowledge/recipes.js";
 import { extractRequestedOreBlocks } from "../../knowledge/resources.js";
@@ -25,12 +25,13 @@ import type {
   PortalLinkRecord,
 } from "../record/world_record.js";
 import {
+  ALWAYS_CONSUMABLE_ITEMS,
   ARROW_ITEM_NAMES,
   findBestSafeFood,
   isPlaceableItem,
   isValidFuel,
 } from "../../knowledge/items.js";
-import { beneficialSplash, type ItemRichInfo } from "../decode/items.js";
+import { beneficialSplash, restorativeEffect, type ItemRichInfo } from "../decode/items.js";
 import type {
   LastDeathRecord,
   ObservationStore,
@@ -208,6 +209,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   } | null;
   heldItem: string | null;
   combatConsumables: string[];
+  remedies?: Array<{ slot: number; potion: string }>;
   hasShieldInInventory: boolean;
   hasBeneficialSplash: boolean;
   hasTotemInInventory: boolean;
@@ -430,11 +432,15 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       }
     : null;
   const heldItem = held?.name ?? null;
+  const remedies = carried.flatMap((item) => {
+    const effect = item.name === "potion" && restorativeEffect(item);
+    return effect && item.slot !== undefined ? [{ slot: item.slot, potion: effect }] : [];
+  });
   const combatConsumables = [
     ...new Set(
       carried
         .map((item) => item.name)
-        .filter((name) => ALWAYS_CONSUMABLE_ITEMS.has(name)),
+        .filter((name) => name === "potion" ? remedies.length > 0 : ALWAYS_CONSUMABLE_ITEMS.has(name)),
     ),
   ];
   const hasShieldInInventory = (inventoryCounts["shield"] ?? 0) > 0 || offhandItem === "shield";
@@ -766,6 +772,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     offhandDetail,
     heldItem,
     combatConsumables,
+    ...(remedies.length && { remedies }),
     hasShieldInInventory,
     hasBeneficialSplash: carried.some(beneficialSplash),
     hasTotemInInventory,

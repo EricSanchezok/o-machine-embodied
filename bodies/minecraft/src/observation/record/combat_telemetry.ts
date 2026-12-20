@@ -281,19 +281,19 @@ export class CombatTelemetryRecord {
 
   recentInjury(player: string, nowMs = Date.now()) {
     const injury = this.companionAttacks.get(player.toLowerCase())?.at(-1);
-    if (injury && nowMs - injury.atMs <= INJURY_WINDOW_MS) return injury;
+    if (injury && injury.atMs <= nowMs && nowMs - injury.atMs <= INJURY_WINDOW_MS) return injury;
   }
 
   observedHits(player: string, nowMs: number) {
     const hits = this.companionAttacks.get(player.toLowerCase()) ?? [];
-    return hits.filter((hit) => nowMs - hit.atMs <= INJURY_WINDOW_MS).length;
+    return hits.filter((hit) => hit.atMs <= nowMs && nowMs - hit.atMs <= INJURY_WINDOW_MS).length;
   }
 
   /** Longer-lived evidence for review does not confer permission to act. */
   recentPlayerDamage(nowMs: number) {
     return [...this.companionAttacks.values()]
       .flat()
-      .filter((hit) => nowMs - hit.atMs <= COMBAT_HISTORY_MS)
+      .filter((hit) => hit.atMs <= nowMs && nowMs - hit.atMs <= COMBAT_HISTORY_MS)
       .sort((a, b) => a.atMs - b.atMs)
       .slice(-MAX_PLAYER_INJURIES)
       .map((hit) => ({

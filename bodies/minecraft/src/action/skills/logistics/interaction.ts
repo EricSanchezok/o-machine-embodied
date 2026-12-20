@@ -63,7 +63,8 @@ import { writeSignText } from "../primitives/fluids_and_signs.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "../primitives/doorway.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { transferContainerItems } from "./containers.js";
-import { emptyHandsSafe, resolveCarriedItem } from "./inventory_ops.js";
+import { resolveCarriedItem } from "../../../observation/read/carried_item.js";
+import { emptyHandsSafe } from "./inventory_ops.js";
 
 const { goals } = pathfinderPkg;
 

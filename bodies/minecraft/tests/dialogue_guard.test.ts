@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
+import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
@@ -764,6 +765,31 @@ describe("Dialogue while queued for the wire or actuator", () => {
   });
 });
 
+it("reviews injuries and attacks together without extending live danger", async () => {
+  const store = new ObservationStore();
+  const bot = makeFakeBot();
+  Object.assign(bot, { findBlock: () => null, findBlocks: () => [], registry: getMinecraftRegistry(null) });
+  const host = makeToolHost(bot, store);
+  const atMs = Date.now() - 15_000;
+  const targetRef = store.entityRef(46, "source")!;
+  store.combat.recordCompanionAttack({
+    atMs, playerUsername: "Alex", attackerName: "stray", attackerRef: targetRef,
+    attackerEntityId: 46, playerPos: null,
+  });
+  store.combat.recordDamageDealt({ targetRef, target: "stray", targetId: 46, atMs: atMs + 500, via: "direct" });
+  const status = await dispatchMinecraftTool(
+    { tool_name: "server_status", control_revision: 1, call_id: "review", args: {}, timeout_ms: 1500 },
+    host, dummySession, dummyCancel,
+  );
+  expect(status.result.is_error).toBe(false);
+  const report = status.result.parts.find(p => p.kind === "json")?.value;
+  expect(report).toMatchObject({
+    recent_player_damage: [{ player: "Alex", at_ms: atMs, source_ref: targetRef }],
+    recent_combat: [{ target_ref: targetRef, direct_hits: 1 }],
+  });
+  expect(report).not.toHaveProperty("companion_under_attack");
+});
+
 it("reports earlier autonomous hits even when the requested strike is too late", async () => {
   const bot = makeFakeBot();
   const store = new ObservationStore();
@@ -881,6 +907,28 @@ describe("Combat identity across the Brain queue", () => {
       expect(bot.look).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { action: "consume", target: "potion" },
+    { action: "use", slot: 36 },
+    { action: "use" },
+  ])("drops a queued $action if the selected bottle changes", async args => {
+    const { bot, attack: request, finish } = combatQueue();
+    const contents = { potionId: "healing" };
+    const bottle = { name: "potion", slot: 36, count: 1, components: [{ type: "potion_contents", data: contents }] };
+    Object.assign(bot.inventory, { items: () => [bottle] });
+    Object.assign(bot.inventory.slots, { 36: bottle });
+    const activateItem = vi.fn(() => { bottle.count--; });
+    const equip = vi.fn(async () => {});
+    Object.assign(bot, { heldItem: bottle, activateItem, equip });
+    const queued = request(args);
+    await new Promise(resolve => setImmediate(resolve));
+    contents.potionId = "harming";
+    await finish();
+    expect(await queued).toMatchObject({ effect: "not_submitted" });
+    expect(equip).not.toHaveBeenCalled();
+    expect(activateItem).not.toHaveBeenCalled();
+  });
 
   it.each(["interact", "mount", "hunt", "look"])(
     "does not direct a queued %s at a later spawn in the same object",

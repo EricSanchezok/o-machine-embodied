@@ -223,6 +223,21 @@ export function pickBestSafeFoodFromCounts(
   return selectBestSafeFoodName(availableNames, null);
 }
 
+/** Consumables usable even at full hunger (20/20). */
+export const ALWAYS_CONSUMABLE_ITEMS = new Set([
+  "golden_apple",
+  "enchanted_golden_apple",
+  "potion",
+  "milk_bucket",
+  "honey_bottle",
+  "chorus_fruit",
+  "ominous_bottle",
+]);
+
+export function isConsumableItem(bot: Bot, name: string) {
+  return ALWAYS_CONSUMABLE_ITEMS.has(name) || isEdibleItem(bot, name);
+}
+
 export function isEdibleItem(bot: Bot, itemName: string): boolean {
   const registry = getMinecraftRegistry(bot);
   return Boolean((registry.foodsByName as Record<string, unknown>)[itemName]);

@@ -14,13 +14,12 @@ import {
   isFurnaceBlock,
   isSignBlock,
 } from "../knowledge/blocks.js";
-import { ALWAYS_CONSUMABLE_ITEMS } from "../knowledge/combat.js";
-import { isEdibleItem, isPlaceableItem } from "../knowledge/items.js";
+import { parseNumericInventorySlot } from "../observation/read/carried_item.js";
+import { isPlaceableItem } from "../knowledge/items.js";
 import { getMinecraftRegistry } from "../knowledge/registry.js";
 import { countInventoryItem } from "../observation/read/inventory.js";
 import type { WorldRecord } from "../observation/record/world_record.js";
 import type { AtomicActionParams } from "../shared/actions.js";
-import { consumeSurvivalItem } from "./skills/combat/consume.js";
 import { interactWithOpenWindow, transferContainerItems } from "./skills/logistics/containers.js";
 import {
   compressCarryInventory,
@@ -37,8 +36,7 @@ import {
   dropInventoryItem,
   equipSpecificItem,
   giveItemToPlayer,
-  parseNumericInventorySlot,
-  useEquippedItem,
+  useCarriedItem,
 } from "./skills/logistics/inventory_ops.js";
 import { auditWarehouseContainers, restockGoalsFromWarehouse } from "./skills/logistics/warehouse.js";
 import { findNearbyPlacement, placeBlockAtPositionDetailed } from "./skills/primitives/blocks.js";
@@ -419,6 +417,9 @@ export async function dispatchWorldAndInventoryAction(
         store,
       });
 
+    case "consume":
+      return useCarriedItem(bot, params, context);
+
     case "use": {
       const targetName = params.target?.trim();
       if (
@@ -465,27 +466,7 @@ export async function dispatchWorldAndInventoryAction(
           markProgress,
         });
       }
-      if (
-        targetName &&
-        !params.pos &&
-        (isEdibleItem(bot, targetName) || ALWAYS_CONSUMABLE_ITEMS.has(targetName))
-      ) {
-        return consumeSurvivalItem(bot, targetName, {
-          store,
-          isCancelled,
-          markProgress,
-          onSubmitted: context.onSubmitted,
-        });
-      }
-      return useEquippedItem(bot, {
-        onSubmitted: context.onSubmitted,
-        markProgress,
-        store,
-        target: params.target,
-        slot: parseNumericInventorySlot(params.slot),
-        pos: params.pos,
-        isCancelled,
-      });
+      return useCarriedItem(bot, params, context);
     }
 
     case "window":

@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 
+import { sameStackAs, selectedUseItem } from "../observation/read/carried_item.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { ATTACK_START_RANGE, type AtomicActionParams } from "../shared/actions.js";
 
@@ -26,6 +27,7 @@ export function captureEntityTarget(bot: Bot, entity: Bot["entity"], store?: Obs
 export type EntityTarget = ReturnType<typeof captureEntityTarget>;
 
 export type ActionTarget =
+  | { kind: "item"; target: { current: () => boolean } }
   | { kind: "entity"; target?: EntityTarget }
   | { kind: "attack"; target?: EntityTarget; reviewRef: string | null; reach: number };
 
@@ -40,6 +42,15 @@ export function selectActionTarget(
   params: AtomicActionParams,
   store?: ObservationStore,
 ): ActionTarget | undefined {
+  if (params.action === "consume" || params.action === "use") {
+    const owner = bot.entity;
+    const read = () => selectedUseItem(bot, params, store);
+    const item = read();
+    // Snapshot components before a queued use. An empty hand or slot cannot
+    // become a selection just because an earlier action equipped something.
+    const matches = item ? sameStackAs(item) : (value: unknown) => value == null;
+    return { kind: "item", target: { current: () => bot.entity === owner && matches(read()) } };
+  }
   const id = params.entity_id;
   const entity = id === undefined ? undefined : bot.entities[id];
   if (params.action !== "melee" && params.action !== "shoot") {

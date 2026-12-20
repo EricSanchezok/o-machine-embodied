@@ -41,6 +41,8 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - On a new route around a wall the first hit took 25.586 seconds. At a separation of 1.4 blocks the attack reported no swings and no approach. The agent eventually stepped to a different cell under direct control. Four rotations reproduced the stalled pursuit. A complementary test found a swing through two walls meeting at a corner.
 
+- In an escort trial, a food request coincided with an attack. The first hit took 5.338 seconds. The controlled replay displaced the avatar more than five blocks on a named request while a slot request kept it in place. The operator saw attack counts but missed player injuries when reviewing a pair of opponents.
+
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request. Even after startup, applying a pose did not guarantee that the compositor displayed its pixels when the separate screenshot arrived.
@@ -79,11 +81,14 @@ The proximity list combined an open ranged line with a possible detour. The revi
 
 The chase stopped within a fixed radius even when the swing needed a different angle. Aim selection checked bystanders before trying the edges of the target but only tested terrain on the chosen ray. The ray walk could also cross simultaneous cell boundaries without examining the sides. The route, preview and strike now check the same opportunities up to first contact. A route continues to track only the selected entity. It uses the same live position for the initial node as movement clearance.
 
+The old food skill selected cover and continued to withdraw throughout the hold. Slot and hand use bypassed that skill. Both routes could submit the same uncertain item under different keys. A potion name alone could advertise healing even when the bottle contained a different mixture. The danger hint pointed to outgoing hits alone.
+
 ## Guardrails
 
 - [Companion safety](../../bodies/minecraft/tests/companion_safety.test.ts) checks the [request to resume](../specs/0020-body-directive-resumption.md) against permitted options, danger, active physical work and open windows. [Assignment evidence](../../bodies/minecraft/tests/assignment_evidence.test.ts) exercises both the menu and late command admission without blocking withdrawal or a new opponent.
 
 - [Queue tests](../../bodies/minecraft/tests/dialogue_guard.test.ts) replace targets before dispatch. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) change the generation during aim and transfer input ownership while sneaking. [Equipment](../../bodies/minecraft/tests/minecraft.test.ts) and [review](../../bodies/minecraft/tests/observation.test.ts) tests cover the last usable durability point and the lifetime of hand evidence.
+- [Item use tests](../../bodies/minecraft/tests/orthogonal_combat_primitives.test.ts) check position, a single adjacent step and stack identity. [Project tests](../../bodies/minecraft/tests/project.test.ts) switch selectors and verbs around an interrupted use. [Status tests](../../bodies/minecraft/tests/dialogue_guard.test.ts) distinguish current danger from earlier player injuries. See the [item decision](../decisions/0046-minecraft-consumption.md).
 - [Melee tests](../../bodies/minecraft/tests/orthogonal_combat_primitives.test.ts) compare offered equipment with the hand at impact. They cover targeted enchantments, reserves, explicit tool wear, replacement and cancellation during aim. [Combat history](../../bodies/minecraft/tests/companion_safety.test.ts) bounds attribution across targets and reports the scope alongside each count.
 
 - [Protection tests](../../bodies/minecraft/tests/companion_safety.test.ts) replay a client echo after a supply submission, replacement actors, expired evidence and an untracked source. Check both player and entity queries. Compare clear reach, intervening players, cooldown and actual distance to contact.

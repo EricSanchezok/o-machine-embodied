@@ -821,15 +821,6 @@ export function isAerialHostile(mobName: string): boolean {
   return getMobCombatProfile(mobName).isAerial;
 }
 
-/** Consumables usable even at full hunger (20/20). */
-export const ALWAYS_CONSUMABLE_ITEMS = new Set([
-  "golden_apple",
-  "enchanted_golden_apple",
-  "potion",
-  "milk_bucket",
-  "honey_bottle",
-]);
-
 /** Effects cleared cleanly by `milk_bucket`. */
 export const NEGATIVE_STATUS_EFFECTS = new Set([
   "poison",

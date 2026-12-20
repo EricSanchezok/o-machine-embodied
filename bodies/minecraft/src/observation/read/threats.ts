@@ -228,6 +228,18 @@ export function withinExposure(distance: number, rangedLine: boolean): boolean {
   return distance <= (rangedLine ? 20 : 7.5);
 }
 
+export function exposedToAvatar(hostile: HostileInfo) {
+  return hostile.access === "open_path" || hostile.access === "direct_los";
+}
+
+export function withinEvasionRange(hostile: HostileInfo) {
+  return (
+    (!hostile.is_neutral || hostile.is_provoked) &&
+    exposedToAvatar(hostile) &&
+    withinExposure(hostile.distance, !!hostile.is_ranged && !!hostile.has_los)
+  );
+}
+
 export function currentAttacker(bot: Bot, store: ObservationStore, injury: CompanionAttackRecord) {
   const id = injury.attackerEntityId;
   const entity = id === null ? null : bot.entities[id];

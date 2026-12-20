@@ -2,7 +2,8 @@ import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { expect, it, vi } from "vitest";
-import { observeDelivery, sameStackAs } from "../src/action/skills/logistics/delivery.js";
+import { sameStackAs } from "../src/observation/read/carried_item.js";
+import { observeDelivery } from "../src/action/skills/logistics/delivery.js";
 import { giveItemToPlayer } from "../src/action/skills/logistics/inventory_ops.js";
 import { createFakeBot } from "./fixtures/world.js";
 

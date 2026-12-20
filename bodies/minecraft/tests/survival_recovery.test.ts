@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
-import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
+import { executeAtomicAction } from "../src/action/space.js";
 import { extinguishSelf } from "../src/action/skills/combat/survival.js";
 import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
 import { syncCombatEquipment } from "../src/action/skills/primitives/loadout.js";
@@ -642,26 +642,24 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(store.lastDeath.recovered).toBe(false);
   });
 
-  it("waits for consumption after the library resolves on an unrelated slot update", async () => {
+  it("waits for the selected food after an unrelated slot update", async () => {
     const bot = makeMinimalBot({ food: 15 });
     bot.inventory.slots[36] = { name: "baked_potato", count: 2, slot: 36 } as any;
-    bot.consume = vi.fn(async () => {
+    bot.activateItem = vi.fn(() => {
       bot.inventory.slots[11] = { name: "stone", count: 1, slot: 11 } as any;
       setTimeout(() => {
         bot.food = 20;
         bot.inventory.slots[36]!.count--;
       }, 680);
     });
-    const outcome = await consumeSurvivalItem(bot, "baked_potato", { isCancelled: () => false });
+    const outcome = await executeAtomicAction(bot, { action: "consume", target: "baked_potato" }, { isCancelled: () => false });
     expect(outcome.ok).toBe(true);
-    expect(bot.consume).toHaveBeenCalledOnce();
-    expect(bot.activateItem).not.toHaveBeenCalled();
+    expect(bot.activateItem).toHaveBeenCalledOnce();
   });
 
-  it("consumes always-edible golden_apple at 20/20 hunger via manual hold even if bot.consume rejects full food", async () => {
+  it("consumes an always-edible golden apple even at full hunger", async () => {
     const bot = makeMinimalBot({ food: 20 });
     bot.inventory.slots[36] = { name: "golden_apple", count: 2, slot: 36 } as any;
-    (bot as any).consume = vi.fn().mockRejectedValue(new Error("Food is full"));
     (bot as any).activateItem = vi.fn(() => {
       // Simulate server consuming 1 golden_apple 100ms into hold.
       setTimeout(() => {
@@ -669,7 +667,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
       }, 60);
     });
 
-    const outcome = await consumeSurvivalItem(bot, "golden_apple", {
+    const outcome = await executeAtomicAction(bot, { action: "consume", target: "golden_apple" }, {
       isCancelled: () => false,
     });
     expect(outcome.ok).toBe(true);
