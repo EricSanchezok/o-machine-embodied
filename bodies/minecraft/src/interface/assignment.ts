@@ -1,6 +1,10 @@
 import type { TerrainGrants } from "../action/terrain_grants.js";
 import type { BodyProjectionContext } from "@omachine/body-sdk";
-import { isActiveHazard, type ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
+import {
+  evaluateActiveDanger,
+  isActiveHazard,
+  type ConnectedWorldSnapshot,
+} from "../observation/read/snapshot.js";
 import type { ActionChoice, Operation } from "../projection/cerebellum_menu.js";
 import { isSurvivalOptionId, type BlueprintProgress } from "../shared/actions.js";
 import { companionExposure } from "../observation/read/companion.js";
@@ -10,6 +14,7 @@ import {
   companionLimit,
   followingPartner,
   normalizeActivity,
+  STATIONARY_TOLERANCE,
   type ActivityParams,
 } from "../shared/activity.js";
 import type { AtomicActionParams } from "../shared/actions.js";
@@ -29,6 +34,7 @@ export class Assignment {
   private phase: Stage = "working";
   private lastResult?: Milestone;
   private follow?: FollowProgress;
+  private farthestFromPost = 0;
   private limit?: string;
   private reportedLimit?: string;
   private cancelledThrough = -1;
@@ -152,6 +158,7 @@ export class Assignment {
       this.reportedLimit = undefined;
     }
     this.follow = undefined;
+    this.farthestFromPost = 0;
     this.agreement = { ...context, params };
     this.phase = "working";
     this.lastResult = undefined;
@@ -164,6 +171,7 @@ export class Assignment {
     this.agreement = undefined;
     this.limit = undefined;
     this.follow = undefined;
+    this.farthestFromPost = 0;
     this.reportedLimit = undefined;
     this.lastResult = undefined;
     this.phase = "working";
@@ -254,11 +262,15 @@ export class Assignment {
     const approach = measureDestination(params, snapshot);
     if (activity === "guard") {
       const assisting = assistsPartner(params) && companionExposure(snapshot, params.partner);
-      this.phase = !params.destination
+      if (approach?.verified && approach.distance > approach.radius + STATIONARY_TOLERANCE) {
+        this.farthestFromPost = Math.max(this.farthestFromPost, approach.distance);
+        this.lastResult = undefined;
+      }
+      this.phase = !approach
         ? "working"
         : assisting
           ? "assisting"
-          : approach && !approach.reached
+          : !approach.reached
             ? "returning"
             : "guarding";
     }
@@ -306,5 +318,21 @@ export class Assignment {
       return this.transition(this.phase, this.limit);
     }
     if (pause) return this.transition(this.phase, pause);
+    if (
+      this.phase === "guarding" &&
+      this.farthestFromPost > 0 &&
+      approach?.reached &&
+      snapshot.controls.grounded &&
+      !snapshot.mobility?.mounted &&
+      !evaluateActiveDanger(snapshot).hasDanger
+    ) {
+      const result = this.transition(
+        "guarding",
+        `Within range of the guard post at ${formatBlockKey(approach.goal)}. ` +
+          `Distance to post decreased from ${this.farthestFromPost.toFixed(1)} to ${approach.distance.toFixed(1)} blocks`,
+      );
+      this.farthestFromPost = 0;
+      if (!params.quiet) return result;
+    }
   }
 }

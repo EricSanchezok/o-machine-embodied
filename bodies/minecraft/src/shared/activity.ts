@@ -4,6 +4,8 @@ import type { Position } from "./coords.js";
 /** The standard open-ground envelope also defines a shared stop. */
 export const FOLLOW_DISTANCE = 4.6;
 export const FOLLOW_HEIGHT = 1.25;
+/** Ignore sub-block drift at a shared stop or the edge of a post. */
+export const STATIONARY_TOLERANCE = 0.5;
 
 export interface PassageGrant {
   materials: string[];

@@ -1,7 +1,7 @@
 import type { Vec3 } from "vec3";
 import { companionExposure } from "../observation/read/companion.js";
 import { evaluateActiveDanger, type ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import { FOLLOW_DISTANCE, FOLLOW_HEIGHT } from "../shared/activity.js";
+import { FOLLOW_DISTANCE, FOLLOW_HEIGHT, STATIONARY_TOLERANCE } from "../shared/activity.js";
 import { formatBlockKey } from "../shared/coords.js";
 
 type Pair = { body: Vec3; partner: Vec3 };
@@ -51,8 +51,8 @@ export class FollowProgress {
     }
     if (
       !this.stop ||
-      body.distanceTo(this.stop.body) > 0.5 ||
-      partner.distanceTo(this.stop.partner) > 0.5
+      body.distanceTo(this.stop.body) > STATIONARY_TOLERANCE ||
+      partner.distanceTo(this.stop.partner) > STATIONARY_TOLERANCE
     ) {
       this.stop = { ...sample(), since: now };
       return;

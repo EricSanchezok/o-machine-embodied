@@ -193,8 +193,10 @@ it("retains one guard anchor through aid, then returns until replaced", () => {
     expect(options.has("visit:0,64,0")).toBe(true);
     expect(options.has("follow:Morgan")).toBe(false);
     bot.entity.position = original.clone();
-    task.observe(sense(params), null);
-    expect(task.state?.phase).toBe("guarding");
+    const arrival = task.observe(sense(params), null);
+    expect(arrival).toMatchObject({ terminal: false, evidence: expect.stringContaining("guard post") });
+    expect(task.state).toMatchObject({ phase: "guarding", anchor: original, result: arrival });
+    expect(task.observe(sense(params), null)).toBeUndefined();
   }
   task.accept({
     ...task.current!,
@@ -202,6 +204,62 @@ it("retains one guard anchor through aid, then returns until replaced", () => {
     params: { activity: "follow", partner: "Morgan" },
   });
   expect(task.state?.anchor).toBeUndefined();
+});
+
+it("keeps the observed return readable without waking a quiet assignment or its successor", () => {
+  const { bot, sense } = encounter();
+  bot.entities[4]!.position = new Vec3(32, 64, 0);
+  const task = assignment({ activity: "guard", quiet: true, radius: 3 });
+  const post = bot.entity.position.clone();
+  const observe = () => task.observe(sense(task.current!.params), null);
+  expect(observe()).toBeUndefined();
+  bot.entity.position = post.offset(8, 0, 0);
+  expect(observe()).toBeUndefined();
+  bot.entity.position = post;
+  expect(observe()).toBeUndefined();
+  expect(task.progress()).toMatchObject({
+    phase: "guarding",
+    active: true,
+    result: { terminal: false, evidence: expect.stringContaining("guard post") },
+  });
+  bot.entity.position = post.offset(8, 0, 0);
+  observe();
+  task.accept({
+    ...task.current!,
+    directive_revision: 2,
+    params: { activity: "guard", destination: post },
+  });
+  bot.entity.position = post;
+  expect(observe()).toBeUndefined();
+  expect(task.progress()?.result).toBeUndefined();
+});
+
+it("requires a real departure and a supported return to the same guard area", () => {
+  const { bot, sense } = encounter();
+  bot.entities[4]!.position = new Vec3(32, 64, 0);
+  const task = assignment({ activity: "guard", radius: 4 });
+  const post = bot.entity.position.clone();
+  const read = () => sense(task.current!.params);
+  const sample = (overrides = {}) => task.observe({ ...read(), ...overrides }, null);
+  expect(sample()).toBeUndefined();
+  expect(sample({ destinationUnverified: true })).toBeUndefined();
+  expect(sample()).toBeUndefined();
+  bot.entity.position = post.offset(4.05, 0, 0);
+  expect(sample()).toBeUndefined();
+  bot.entity.position = post.offset(3.95, 0, 0);
+  expect(sample()).toBeUndefined();
+  bot.entity.position = post.offset(-9, 0, 0);
+  expect(sample()).toBeUndefined();
+  bot.entity.position = post.offset(0, 3, 0);
+  expect(sample({ destinationSeparated: true })).toBeUndefined();
+  bot.entity.position = post;
+  expect(sample({ destinationUnverified: true })).toBeUndefined();
+  expect(sample({ controls: { ...read().controls, grounded: false } })).toBeUndefined();
+  expect(sample({ hazards: ["on_fire"] })).toBeUndefined();
+  const arrival = sample();
+  expect(arrival).toMatchObject({ terminal: false, evidence: expect.stringContaining("guard post") });
+  expect(task.progress()?.result).toEqual(arrival);
+  expect(sample()).toBeUndefined();
 });
 
 it("does not attack a same-name substitute or administer unknown splash contents", async () => {
