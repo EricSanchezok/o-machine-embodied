@@ -8,6 +8,7 @@ import {
   getWeaponAttackCooldownMs,
   predictProjectileImpact,
   PROJECTILE_PHYSICS_1_21_4,
+  SHIELD_BRACE_LIMIT_MS,
   scoreArmorPiece,
   scoreMeleeWeapon,
   solveBallisticLead,
@@ -154,6 +155,7 @@ describe("1.21.4 combat physics, ballistics, gear scoring & packet attribution",
       12: { id: 12, uuid: "ar-u", name: "arrow", position: new Vec3(0, 65.5, -10), velocity: new Vec3(0, 0.1, 2.5), height: 0.5 },
     };
 
+    let wallPresent = true;
     const bot = Object.assign(botEmitter, {
       _client: client,
       username: "Emily",
@@ -164,9 +166,9 @@ describe("1.21.4 combat physics, ballistics, gear scoring & packet attribution",
         Emily: { username: "Emily", entity: entities[1] },
         Eric: { username: "Eric", entity: entities[2] },
       },
-      // Put solid stone wall between bot and creeper at z=-3 to prove 360° behind-wall visibility!
+      // Both the creeper and arrow are behind this wall.
       blockAt: (p: Vec3) =>
-        Math.floor(p.z) === -3
+        wallPresent && Math.floor(p.z) === -3
           ? { name: "stone", boundingBox: "block", shapes: [[0, 0, 0, 1, 1, 1]], position: p.floored() }
           : { name: "air", boundingBox: "empty", shapes: [], position: p.floored() },
     }) as unknown as Bot;
@@ -218,8 +220,10 @@ describe("1.21.4 combat physics, ballistics, gear scoring & packet attribution",
     expect(creeper!.has_los).toBe(false);
     expect(creeper!.is_swelling).toBe(true);
 
-    // 5. Airborne arrow flying toward bot is detected; once `in_ground = true` it is ignored.
-    expect(findIncomingProjectiles(bot, store).length).toBe(1);
+    // 5. Neither a blocked nor embedded arrow can reach the avatar.
+    expect(findIncomingProjectiles(bot, store)).toHaveLength(0);
+    wallPresent = false;
+    expect(findIncomingProjectiles(bot, store)).toHaveLength(1);
     const inGroundKey = (registry.entitiesByName.arrow as any).metadataKeys.indexOf("in_ground");
     client.emit(
       "packet",
@@ -239,7 +243,7 @@ it("ages each incoming trajectory from the position packet, independent of other
   const store = new ObservationStore();
   const self = { id: 1, username: "Walker", position: new Vec3(0, 64, 0), height: 1.8 };
   const bot = Object.assign(new EventEmitter(), {
-    _client: client, username: self.username, registry, entity: self,
+    _client: client, username: self.username, registry, entity: self, blockAt: () => null,
     entities: { 1: self }, players: {}, inventory: { slots: { 45: { name: "shield" } } },
   }) as unknown as Bot;
   const detach = attachPacketIngest(bot, store, new SecretRedactor());
@@ -281,4 +285,33 @@ it("ages each incoming trajectory from the position packet, independent of other
     detach();
     vi.useRealTimers();
   }
+});
+
+it("braces while a single hold covers contact and checks the curved path against terrain", () => {
+  const store = new ObservationStore();
+  const self = { id: 1, position: new Vec3(0.5, 64, 0.5), height: 1.8 };
+  const arrow = {
+    id: 8, name: "arrow", position: new Vec3(0.5, 65.25, -7.5),
+    velocity: new Vec3(0, 0.29, 0.6),
+  };
+  let obstructionY = 65;
+  const bot = {
+    entity: self, entities: { 1: self, 8: arrow }, players: {},
+    inventory: { slots: { 45: { name: "shield" } } },
+    blockAt: (p: Vec3) => p.z === -4 && p.y === obstructionY
+      ? { name: "glass", shapes: [[0, 0, 0, 1, 1, 1]] }
+      : { name: "air", shapes: [] },
+  } as unknown as Bot;
+  const stamp = Date.now();
+  store.combat.updateEntityCombatMeta(arrow.id, { projectilePositionAtMs: stamp });
+  const eta = findIncomingProjectiles(bot, store, 32, stamp)[0]!.eta_ms;
+  expect(eta).toBeGreaterThan(550);
+  const first = stamp + eta - 550;
+  expect(projectImminentImpactBraceInput(bot, store, first - 1).triggered).toBe(false);
+  expect(projectImminentImpactBraceInput(bot, store, first)).toMatchObject({
+    reason: "incoming_projectile", holdMs: SHIELD_BRACE_LIMIT_MS,
+  });
+  obstructionY = 66;
+  expect(projectImminentImpactBraceInput(bot, store, first)).toEqual({ triggered: false });
+  expect(findIncomingProjectiles(bot, store, 32, first)).toEqual([]);
 });

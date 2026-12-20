@@ -8,17 +8,20 @@
  */
 
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 
 import {
   CREEPER_BLAST_RADIUS,
   CREEPER_FUSE_TICKS,
+  SHIELD_BRACE_LIMIT_MS,
   getMobCombatProfile,
   predictProjectileImpact,
+  type Vec3Like,
 } from "../../knowledge/combat.js";
 import {
   isHostileMob,
   isPassivelyNeutralMob,
+  isShieldBlockableProjectile,
   PROJECTILE_ENTITY_NAMES,
   PROVOKABLE_NEUTRAL_MOBS,
   RANGED_HOSTILE_NAMES,
@@ -128,7 +131,7 @@ export interface IncomingProjectileInfo {
   ref: string | null;
   name: string;
   pos: Vec3;
-  vel: Vec3;
+  impactPoint: Vec3;
   target: "self" | string;
   eta_ms: number;
   distance_m: number;
@@ -413,6 +416,16 @@ function projectileTargets(bot: Bot, store?: ObservationStore) {
   return targets;
 }
 
+function crossesKnownBlock(bot: Bot, origin: Vec3, path: readonly Vec3Like[]) {
+  let from = origin;
+  for (const { x, y, z } of path) {
+    const to = new Vec3(x, y, z);
+    if (hasLineOfSightBetween(bot, from, to) === false) return true;
+    from = to;
+  }
+  return false;
+}
+
 /** Velocity, metadata and duplicate positions cannot restart the flight. */
 export function findIncomingProjectiles(
   bot: Bot,
@@ -446,12 +459,13 @@ export function findIncomingProjectiles(
       });
       const remainingMs = prediction.etaMs - ageMs;
       if (!prediction.willHit || remainingMs <= 0 || remainingMs > 1_200) continue;
+      if (crossesKnownBlock(bot, entity.position, prediction.arcSamples)) continue;
       incoming.push({
         id: entity.id,
         ref: store?.entityRef(entity.id, entity.uuid) ?? null,
         name: entity.name,
         pos: entity.position.clone(),
-        vel: vel.clone(),
+        impactPoint: new Vec3(prediction.impactPoint.x, prediction.impactPoint.y, prediction.impactPoint.z),
         target: target.name,
         eta_ms: remainingMs,
         distance_m: Number(distance.toFixed(1)),
@@ -460,6 +474,31 @@ export function findIncomingProjectiles(
     }
   }
   return incoming.sort((a, b) => a.eta_ms - b.eta_ms);
+}
+
+/** Reserve two ticks for geometry and server contact after the forecast.
+ * A longer lead belongs to a voluntary action, not the immediate brace. */
+export function findImminentShieldImpact(incoming: readonly IncomingProjectileInfo[]) {
+  return incoming.find(
+    shot => shot.target === "self" &&
+      shot.eta_ms <= SHIELD_BRACE_LIMIT_MS - 100 &&
+      isShieldBlockableProjectile(shot.name),
+  );
+}
+
+/** Footwork avoids predicted splash points and observed lingering clouds. */
+export function findUnblockableHazardPoints(bot: Bot, incoming: readonly IncomingProjectileInfo[]) {
+  if (!bot.entity) return [];
+  const points: Vec3[] = [];
+  for (const shot of incoming) {
+    if (shot.target === "self" && shot.eta_ms <= 1_000 && !isShieldBlockableProjectile(shot.name))
+      points.push(shot.impactPoint);
+  }
+  for (const entity of Object.values(bot.entities ?? {})) {
+    if (entity?.isValid && entity.name === "area_effect_cloud" && entity.position.distanceTo(bot.entity.position) <= 7.5)
+      points.push(entity.position.clone());
+  }
+  return points;
 }
 
 /**

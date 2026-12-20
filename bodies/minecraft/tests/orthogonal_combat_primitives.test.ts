@@ -3,7 +3,6 @@ import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
 
 import { executeAtomicAction } from "../src/action/space.js";
-import { findUnblockableHazardPoints } from "../src/action/skills/combat/combat.js";
 import { captureEntityTarget } from "../src/action/target.js";
 import { shootHostileBurst } from "../src/action/skills/combat/ranged.js";
 import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
@@ -17,7 +16,12 @@ import {
   evaluateTacticalPositions,
   hostilesToTacticalThreats,
 } from "../src/observation/read/tactical_terrain.js";
-import { findNearbyPlayers, findNearestHostiles } from "../src/observation/read/threats.js";
+import {
+  findIncomingProjectiles,
+  findNearbyPlayers,
+  findNearestHostiles,
+  findUnblockableHazardPoints,
+} from "../src/observation/read/threats.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView, projectPerceptionFrame } from "../src/projection/perception_frame.js";
@@ -467,7 +471,7 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
       },
     });
     expect(projectImminentImpactBraceInput(botWithPotion, store).triggered).toBe(false);
-    const hazardPoints = findUnblockableHazardPoints(botWithPotion, store);
+    const hazardPoints = findUnblockableHazardPoints(botWithPotion, findIncomingProjectiles(botWithPotion, store));
     expect(hazardPoints.length).toBeGreaterThanOrEqual(2);
 
     const botWithArrow = createArenaBot({

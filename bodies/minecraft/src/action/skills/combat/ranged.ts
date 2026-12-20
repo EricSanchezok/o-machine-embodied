@@ -7,7 +7,7 @@
  *   move-while-drawing footwork (strafing / dodging unblockable splash potions while drawing),
  *   and at most a bounded 3m same-floor micro-peek for doorway clearance — NEVER swaps to melee
  *   or chases targets upstairs into another room.
- * - Never aborts bow draw to shield-brace unblockable splash potions (`isShieldBlockableProjectile`).
+ * - Never aborts bow draw to shield-brace unblockable splash potions.
  *
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or choose when
  * to shoot vs melee vs retreat (`policy/*`).
@@ -18,7 +18,6 @@ import type { EntityTarget } from "../../target.js";
 import { Vec3 } from "vec3";
 
 import { getMobCombatProfile, solveBallisticLead } from "../../../knowledge/combat.js";
-import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
 import { nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
 import { shieldReady } from "../../../observation/read/shield.js";
 import { readSight } from "../../../observation/read/sight.js";
@@ -26,7 +25,9 @@ import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwo
 import { hostilesToTacticalThreats } from "../../../observation/read/tactical_terrain.js";
 import {
   findExposedFuse,
+  findImminentShieldImpact,
   findIncomingProjectiles,
+  findUnblockableHazardPoints,
   findNearestHostiles,
 } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
@@ -34,7 +35,7 @@ import { beginItemUse } from "../primitives/item_use.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { equipBestRangedWeapon, syncCombatEquipment } from "../primitives/loadout.js";
-import { findUnblockableHazardPoints, type CombatEffectCallbacks } from "./combat.js";
+import type { CombatEffectCallbacks } from "./combat.js";
 import { CombatMotion } from "./motion.js";
 import { repositionTactically } from "./tactical_reposition.js";
 
@@ -155,7 +156,7 @@ export async function shootHostileBurst(
         maxRadius: 3,
         desiredDistance: 10,
         primaryTargetPos: targetEntity.position.offset(0, (targetEntity.height ?? 1.8) * 0.55, 0),
-        avoidImpactPoints: findUnblockableHazardPoints(bot, store),
+        avoidImpactPoints: findUnblockableHazardPoints(bot, findIncomingProjectiles(bot, store)),
         timeoutMs: 850,
         isCancelled,
         markProgress: callbacks?.markProgress,
@@ -191,12 +192,10 @@ export async function shootHostileBurst(
         abortedReason = "Aborted draw to avoid swelling creeper.";
         break;
       }
-      // Only abort bow draw to shield-block projectiles that shields actually stop (never potions!).
-      const blockableProj = findIncomingProjectiles(bot, store, 16).find(
-        (p) => p.target === "self" && p.eta_ms <= 320 && isShieldBlockableProjectile(p.name),
-      );
-      if (blockableProj && shieldReady(bot, store)) {
-        abortedReason = `Aborted draw to brace incoming ${blockableProj.name}.`;
+      const incoming = findIncomingProjectiles(bot, store);
+      const shieldImpact = findImminentShieldImpact(incoming);
+      if (shieldImpact && shieldReady(bot, store)) {
+        abortedReason = `Aborted draw to brace incoming ${shieldImpact.name}.`;
         break;
       }
 
@@ -227,7 +226,7 @@ export async function shootHostileBurst(
           primaryTargetPos: targetEntity.position,
           allThreats: hostilesToTacticalThreats(nearbyHostiles),
           allyPositions: nearbyPlayerPositions(bot, bot.entity.position, 12),
-          avoidImpactPoints: findUnblockableHazardPoints(bot, store),
+          avoidImpactPoints: findUnblockableHazardPoints(bot, incoming),
           mode: "ranged",
           preferHighGround: true,
         });

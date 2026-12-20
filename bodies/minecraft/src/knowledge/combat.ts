@@ -251,6 +251,7 @@ export interface ProjectileImpactPrediction {
   etaMs: number;
   closestDistance: number;
   impactPoint: Vec3Like;
+  arcSamples: Vec3Like[];
 }
 
 /**
@@ -273,6 +274,7 @@ export function predictProjectileImpact(options: {
       etaMs: Number.POSITIVE_INFINITY,
       closestDistance: Number.POSITIVE_INFINITY,
       impactPoint: { ...options.pos },
+      arcSamples: [],
     };
   }
   const spec = PROJECTILE_PHYSICS_1_21_4[options.projectileName] ?? {
@@ -310,10 +312,12 @@ export function predictProjectileImpact(options: {
         etaMs: Number.POSITIVE_INFINITY,
         closestDistance: initDist,
         impactPoint: { ...options.pos },
+        arcSamples: [],
       };
     }
   }
 
+  const arcSamples: Vec3Like[] = [];
   let px = options.pos.x;
   let py = options.pos.y;
   let pz = options.pos.z;
@@ -350,10 +354,12 @@ export function predictProjectileImpact(options: {
           etaMs: Math.round((t - 1 + frac) * 50),
           closestDistance: dist,
           impactPoint: bestPoint,
+          arcSamples: [...arcSamples, bestPoint],
         };
       }
     }
 
+    arcSamples.push({ x: px, y: py, z: pz });
     vx *= spec.drag;
     vy *= spec.drag;
     vz *= spec.drag;
@@ -365,6 +371,7 @@ export function predictProjectileImpact(options: {
     etaMs: Number.POSITIVE_INFINITY,
     closestDistance,
     impactPoint: bestPoint,
+    arcSamples,
   };
 }
 

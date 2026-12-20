@@ -16,7 +16,11 @@ import { findBestSafeFood } from "../../../knowledge/items.js";
 import { beneficialSplash, extractItemRichInfo } from "../../../observation/decode/items.js";
 import { hasLineOfSightBetween } from "../../../observation/read/tactical_terrain.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
-import { findNearestHostiles } from "../../../observation/read/threats.js";
+import {
+  findIncomingProjectiles,
+  findNearestHostiles,
+  findUnblockableHazardPoints,
+} from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { beginItemUse } from "../primitives/item_use.js";
 import { delay } from "../../../shared/timing.js";
@@ -27,7 +31,6 @@ import { applyBucket } from "./cushion.js";
 import { withTerrainRole } from "../../terrain.js";
 import { readSelfCombatVitals } from "../../../observation/read/self.js";
 import { navigateToGoal } from "../primitives/navigation.js";
-import { findUnblockableHazardPoints } from "./combat.js";
 import { repositionTactically } from "./tactical_reposition.js";
 
 const { goals } = pathfinderPkg;
@@ -291,7 +294,7 @@ export async function changeCombatPosition(
     goalMode,
     desiredDistance: goalMode === "retreat" ? 18 : 8,
     timeoutMs: goalMode === "retreat" ? 3400 : 2200,
-    avoidImpactPoints: findUnblockableHazardPoints(bot, options.store),
+    avoidImpactPoints: findUnblockableHazardPoints(bot, findIncomingProjectiles(bot, options.store)),
   });
   return {
     ok: result.ok,

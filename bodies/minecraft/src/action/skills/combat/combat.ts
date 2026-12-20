@@ -15,13 +15,11 @@
 
 import type { Bot } from "mineflayer";
 import type { EntityTarget } from "../../target.js";
-import { Vec3 } from "vec3";
 
 import {
   CREEPER_DEFUSE_DISTANCE,
   getMobCombatProfile,
   getWeaponAttackCooldownMs,
-  predictProjectileImpact,
 } from "../../../knowledge/combat.js";
 import {
   eyeToHitboxDistance,
@@ -34,7 +32,6 @@ import {
 } from "../../../observation/read/combat_geometry.js";
 import { ItemUse } from "../primitives/item_use.js";
 import { shieldReady } from "../../../observation/read/shield.js";
-import { isShieldBlockableProjectile } from "../../../knowledge/entities.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
   assessCurrentFooting,
@@ -44,7 +41,9 @@ import {
 } from "../../../observation/read/tactical_terrain.js";
 import {
   findExposedFuse,
+  findImminentShieldImpact,
   findIncomingProjectiles,
+  findUnblockableHazardPoints,
   findNearestHostiles,
 } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
@@ -58,39 +57,6 @@ import { repositionTactically } from "./tactical_reposition.js";
 export type CombatEffectCallbacks = Pick<
   AtomicActionContext, "onSubmitted" | "markProgress" | "onCombatSwing" | "onArrowShot"
 >;
-
-/**
- * Collects predicted impact points of incoming unblockable projectiles (`potion`, `dragon_fireball`,
- * `wither_skull`) and live lingering `area_effect_cloud` entities so 20Hz footwork sidesteps them
- * cleanly instead of futilely raising a shield.
- */
-export function findUnblockableHazardPoints(bot: Bot, store?: ObservationStore): Vec3[] {
-  if (!bot.entity) return [];
-  const points: Vec3[] = [];
-  const selfPos = bot.entity.position;
-  const incoming = findIncomingProjectiles(bot, store, 18);
-  for (const proj of incoming) {
-    if (proj.target !== "self" || isShieldBlockableProjectile(proj.name) || proj.eta_ms > 1_000) {
-      continue;
-    }
-    const pred = predictProjectileImpact({
-      projectileName: proj.name,
-      pos: proj.pos,
-      vel: proj.vel,
-      targetPos: selfPos,
-      targetHeight: bot.entity.height ?? 1.8,
-      targetRadius: 1.5,
-    });
-    points.push(new Vec3(pred.impactPoint.x, pred.impactPoint.y, pred.impactPoint.z));
-  }
-  for (const entity of Object.values(bot.entities ?? {})) {
-    if (!entity || !entity.isValid || entity.name !== "area_effect_cloud") continue;
-    if (entity.position.distanceTo(selfPos) <= 7.5) {
-      points.push(entity.position.clone());
-    }
-  }
-  return points;
-}
 
 function isPhantomDivingClose(
   bot: Bot,
@@ -323,9 +289,8 @@ export async function meleeHostileBurst(
               meta.handActiveSinceMs &&
               nowMs - meta.handActiveSinceMs >= 950)),
       );
-      const inboundBlockableProj = findIncomingProjectiles(bot, store, 18).find(
-        (p) => p.target === "self" && p.eta_ms <= 520 && isShieldBlockableProjectile(p.name),
-      );
+      const incoming = findIncomingProjectiles(bot, store);
+      const shieldImpact = findImminentShieldImpact(incoming);
       const divingPhantom = isPhantomDivingClose(bot, liveEntity);
       const meleeCooldownWeave =
         profile.meleeShieldRecommended &&
@@ -338,11 +303,11 @@ export async function meleeHostileBurst(
       if (
         canUseShieldNow() &&
         !nearbyAxeBreaker &&
-        (mobDrawingShot || inboundBlockableProj || divingPhantom || meleeCooldownWeave)
+        (mobDrawingShot || shieldImpact || divingPhantom || meleeCooldownWeave)
       ) {
         motion.stop();
         bot.setControlState("sprint", false);
-        await aimImmediate(bot, inboundBlockableProj ? inboundBlockableProj.pos : aimTarget);
+        await aimImmediate(bot, shieldImpact ? shieldImpact.pos : aimTarget);
         setShield(true);
         await delay(50);
         continue;
@@ -427,7 +392,7 @@ export async function meleeHostileBurst(
             allThreats: hostilesToTacticalThreats(nearbyHostiles),
             allyPositions: players,
             melee,
-            avoidImpactPoints: findUnblockableHazardPoints(bot, store),
+            avoidImpactPoints: findUnblockableHazardPoints(bot, incoming),
             mode: footMode,
             preferHighGround: true,
           });
@@ -454,7 +419,7 @@ export async function meleeHostileBurst(
                 store,
                 goalMode: profile.isAerial ? "ranged_los" : "high_ground",
                 primaryTargetPos: aimTarget,
-                avoidImpactPoints: findUnblockableHazardPoints(bot, store),
+                avoidImpactPoints: findUnblockableHazardPoints(bot, incoming),
                 timeoutMs: 1_200,
                 isCancelled,
                 markProgress: callbacks?.markProgress,

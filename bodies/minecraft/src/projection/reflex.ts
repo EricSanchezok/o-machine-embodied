@@ -2,7 +2,6 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { HAZARD_BLOCK_NAMES, isAirBlock } from "../knowledge/blocks.js";
 import { getFallCushionPriority, SHIELD_BRACE_LIMIT_MS } from "../knowledge/combat.js";
-import { isShieldBlockableProjectile } from "../knowledge/entities.js";
 import {
   readCushionSupport,
   type readBodyVolume,
@@ -10,7 +9,7 @@ import {
 } from "../observation/read/self.js";
 import { hasLineOfSightBetween } from "../observation/read/tactical_terrain.js";
 import { shieldReady } from "../observation/read/shield.js";
-import { findExposedFuse, findIncomingProjectiles } from "../observation/read/threats.js";
+import { findExposedFuse, findImminentShieldImpact, findIncomingProjectiles } from "../observation/read/threats.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { getEntityPhysicsFlags, getMountedVehicle } from "../shared/mineflayer_ext.js";
 
@@ -188,15 +187,14 @@ export function projectImminentImpactBraceInput(
     };
   }
 
-  const incoming = findIncomingProjectiles(bot, store, 18, nowMs).find(
-    shot => shot.target === "self" && shot.eta_ms <= 350 && isShieldBlockableProjectile(shot.name),
-  );
-  if (incoming) {
+  const incoming = findIncomingProjectiles(bot, store, 32, nowMs);
+  const shieldImpact = findImminentShieldImpact(incoming);
+  if (shieldImpact) {
     return {
       triggered: true,
       reason: "incoming_projectile",
-      facePos: incoming.pos,
-      holdMs: Math.min(600, Math.max(320, incoming.eta_ms + 220)),
+      facePos: shieldImpact.pos,
+      holdMs: Math.min(SHIELD_BRACE_LIMIT_MS, Math.max(320, shieldImpact.eta_ms + 220)),
     };
   }
 
