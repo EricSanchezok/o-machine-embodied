@@ -2,17 +2,12 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import { createGzip } from "node:zlib";
-import { AIR_BLOCK_NAMES } from "../../knowledge/blocks.js";
+import { adaptBlockModels } from "./viewer_models.js";
 
 const require = createRequire(import.meta.url);
 
-/**
- * PrismarineJS/prismarine-viewer 1.33.0 (MIT), viewer/lib/models.js,
- * getModelVariants: the shipped browser worker skips names containing "air",
- * including every staircase. Narrow that single predicate at the HTTP boundary.
- * Keep the dependency and its license intact. Recheck the predicate on upgrades.
- */
-export async function encodeViewerWorker(minY = -64): Promise<Buffer> {
+/** Adapt the pinned worker at the HTTP boundary, leaving its files and license intact. */
+export async function encodeViewerWorker(version: string, minY = -64): Promise<Buffer> {
   if (!Number.isSafeInteger(minY) || minY % 16) throw Error("Invalid world floor.");
   const file = require.resolve("prismarine-viewer/public/worker.js");
   const bundle = await readFile(file);
@@ -20,11 +15,6 @@ export async function encodeViewerWorker(minY = -64): Promise<Buffer> {
   const registry = bundle.lastIndexOf(",", firstFactory);
   if (firstFactory < 0 || registry < 0) throw Error("Missing viewer registry.");
   const models = bundle.toString("utf8", 0, registry);
-  const guard = '.name.includes("air")';
-  if (!models.includes(guard) || models.indexOf(guard) !== models.lastIndexOf(guard)) {
-    throw new Error("Unexpected viewer air predicate. Review the installed prismarine-viewer worker.");
-  }
-  const air = `.name.match(/^(?:${[...AIR_BLOCK_NAMES].join("|")})$/)`;
   // Keep only the compressed response. The uncompressed asset is over 60 MB.
   // The worker tests section presence twice using world Y as an array index.
   // Its chunk reader already uses the column's minimum Y. Keep both in agreement.
@@ -33,14 +23,8 @@ export async function encodeViewerWorker(minY = -64): Promise<Buffer> {
   const dispatch = bundle.toString("utf8", tail);
   const lookup = /(\w+)\.sections\[Math\.floor\((\w+)\/16\)\]/g;
   if (dispatch.match(lookup)?.length !== 2) throw Error("Unexpected viewer section checks.");
-  // The same release's liquid and opaque face cullers discard neighbours
-  // below absolute zero. Staircases without cull faces can mask this defect.
-  const cutoff = /\.position\.y<0\)continue/g;
-  if (models.match(cutoff)?.length !== 2) throw Error("Unexpected viewer floor checks.");
   const parts = [
-    Buffer.from(
-      skipAirScan(models.replace(guard, air).replace(cutoff, ".position.y<" + minY + ")continue")),
-    ),
+    Buffer.from(skipAirScan(adaptBlockModels(models, version, minY))),
     ...javaRegistryParts(models, bundle.subarray(registry, tail)),
     Buffer.from(dispatch.replace(lookup, "$1.sections[Math.floor(($2-($1.minY||0))/16)]")),
     Buffer.from(meshReceipts),

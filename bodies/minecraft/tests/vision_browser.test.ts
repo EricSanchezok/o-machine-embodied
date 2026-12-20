@@ -257,6 +257,22 @@ it.runIf(chrome).each([
           expect(colors(attachments[0]!.payload)).toEqual(["green", "green"]);
         }
       }
+      // A real block-entity model can have an empty static mesh. It must
+      // still occlude the green wall, and stop occluding it on removal.
+      const obstacle = new Vec3(8, y + 1, 10);
+      const setObstacle = async (name: string) => {
+        const old = bot.blockAt(obstacle);
+        column.setBlockStateId(obstacle, registry.blocksByName[name].defaultState);
+        bot.emit("blockUpdate", old, bot.blockAt(obstacle));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const [center] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
+          region: [0.47, 0.5, 0.53, 0.56],
+        });
+        return colors(center!.jpeg);
+      };
+      expect(await setObstacle("blue_shulker_box")).toEqual(["blue", "blue"]);
+      expect(await setObstacle("chest")).toEqual(["red", "red"]);
+      expect(await setObstacle("air")).toEqual(["green", "green"]);
       const self = () =>
         camera.captureStreams(bot, viewer, streams, undefined, 4000, { perspective: "self" });
       viewer.ownSkin = async () => null;

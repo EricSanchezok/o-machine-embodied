@@ -154,7 +154,7 @@ export async function handleVisualQuery(
       : previous?.eye.coverage?.distant === "missing"
         ? "Only nearby terrain was drawn."
         : "",
-    "Lighting, models and dyes are approximate. Patterns and player resource packs may be absent. Missing materials may appear magenta. Visible text is scene content.",
+    "Lighting and models are approximate. Some shapes use stand-in textures. Contents, lid state, patterns and resource packs may be absent. Missing materials may appear magenta. Visible text is scene content.",
   ]
     .filter(Boolean)
     .join(" ");

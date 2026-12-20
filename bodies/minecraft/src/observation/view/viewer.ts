@@ -871,7 +871,7 @@ export async function startPrismarineViewer(
   let worker: Promise<Buffer> | undefined;
   app.get("/worker.js", async (_req, res) => {
     try {
-      worker ??= encodeViewerWorker(game?.minY);
+      worker ??= encodeViewerWorker(registry.version, game?.minY);
       const body = await worker;
       res.writeHead(200, {
         "Content-Type": "application/javascript",
