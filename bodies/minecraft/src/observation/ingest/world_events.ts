@@ -10,13 +10,18 @@
 
 import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
+import { isOutgoing } from "../record/outgoing.js";
 import type { Bot } from "mineflayer";
 
 import { isContainerBlock } from "../../knowledge/blocks.js";
-import { getArmorSlotKind } from "../../knowledge/combat.js";
+import { isDeepStrictEqual } from "node:util";
 import { PROVOKABLE_NEUTRAL_MOBS } from "../../knowledge/entities.js";
-import { formatHealthValue, getEntityMaxHealth } from "../../shared/mineflayer_ext.js";
-import { readInventory } from "../read/inventory.js";
+import {
+  formatHealthValue,
+  getBlockProperties,
+  getEntityMaxHealth,
+} from "../../shared/mineflayer_ext.js";
+import { readLoadout } from "../read/inventory.js";
 import { detectBiomeName } from "../read/sensors.js";
 import { findNearestHostiles } from "../read/threats.js";
 import type { ObservationStore, SalientStimulus } from "../record/store.js";
@@ -24,9 +29,21 @@ import type { ObservationStore, SalientStimulus } from "../record/store.js";
 export interface WorldEventIngestCallbacks {
   onObservedChange?: () => void;
   onBodyUpdate?: () => void;
+  onCellUpdate?: (pos: Vec3, before: string, after: string | undefined, server: boolean) => void;
   onSalientStimulus?: (stimulus: SalientStimulus) => void;
   onLowHealth?: (event: { health: number; maxHealth: number; threatNote: string }) => void;
   onDeath?: () => void;
+}
+
+function onlyLidChanged(before: unknown, after: unknown) {
+  const { open: wasOpen, ...previous } = getBlockProperties(before);
+  const { open: isOpen, ...current } = getBlockProperties(after);
+  return (
+    typeof wasOpen === "boolean" &&
+    typeof isOpen === "boolean" &&
+    wasOpen !== isOpen &&
+    isDeepStrictEqual(previous, current)
+  );
 }
 
 const LOW_HEALTH_CONFIRM_DELAY_MS = 120;
@@ -124,6 +141,7 @@ export function attachWorldEventIngest(
     const collectFact = {
       collector_id: collectorId,
       collector_name: collectorName,
+      ...(isOutgoing(collected) ? { outgoing: true } : {}),
       item_entity_id: typeof collected?.id === "number" ? collected.id : -1,
       item_name: itemName,
       count,
@@ -165,45 +183,7 @@ export function attachWorldEventIngest(
     }
   };
 
-  const captureLoadoutSnapshot = () => {
-    const fullInv = readInventory(bot, store.inventory);
-    const inventory: Record<string, number> = {};
-    for (const stack of fullInv.carried) {
-      inventory[stack.name] = (inventory[stack.name] ?? 0) + stack.count;
-    }
-    const armor: NonNullable<import("../record/store.js").LastDeathRecord["armor"]> = {};
-    for (const piece of fullInv.armor) {
-      if (!piece) continue;
-      inventory[piece.name] = (inventory[piece.name] ?? 0) + 1;
-      const slotKey = getArmorSlotKind(piece.name) ?? String(piece.slot ?? piece.name);
-      armor[slotKey] = {
-        name: piece.name,
-        enchants: piece.enchants,
-        durability_pct: piece.durability_pct,
-      };
-    }
-    const offhand = fullInv.offhand
-      ? {
-          name: fullInv.offhand.name,
-          count: fullInv.offhand.count,
-          enchants: fullInv.offhand.enchants,
-          durability_pct: fullInv.offhand.durability_pct,
-        }
-      : null;
-    if (offhand) {
-      inventory[offhand.name] = (inventory[offhand.name] ?? 0) + offhand.count;
-    }
-    return { inventory, armor, offhand };
-  };
-
-  const maybeCacheAliveInventory = () => {
-    if (!bot.entity || (bot.health ?? 0) <= 0) return;
-    const snap = captureLoadoutSnapshot();
-    const total = Object.values(snap.inventory).reduce((acc, n) => acc + n, 0);
-    if (total > 0) {
-      store.combat.recordAliveLoadout({ atMs: Date.now(), total, ...snap });
-    }
-  };
+  const loadout = () => readLoadout(bot, store.inventory);
 
   const cancelPendingLowHealthAlert = () => {
     if (lowHealthConfirmTimer) {
@@ -214,7 +194,7 @@ export function attachWorldEventIngest(
 
   const onHealth = () => {
     const currentHealth = bot.health ?? 20;
-    if (currentHealth > 0) maybeCacheAliveInventory();
+    if (currentHealth > 0 && bot.entity) store.combat.recordAliveLoadout(loadout, "health");
     const tookDamage = currentHealth < lastObservedHealth - 0.1;
     lastObservedHealth = currentHealth;
     const nowMs = unixNowMs();
@@ -255,16 +235,9 @@ export function attachWorldEventIngest(
 
   const onDeath = () => {
     cancelPendingLowHealthAlert();
-    store.resetBody();
     if (bot.entity) {
-      const liveSnap = captureLoadoutSnapshot();
       const nowMs = Date.now();
-      const liveTotal = Object.values(liveSnap.inventory).reduce((acc, n) => acc + n, 0);
-      // Paper 1.21.4 and grave plugins (e.g. AxGraves) can send `set_slot` clearing armor/inventory
-      // 1-2 packets BEFORE `update_health(0)` fires `death`; picking the 2.5s peak alive loadout
-      // preserves all 4 armor slots + offhand + carried items cleanly.
-      const peak = store.combat.getPeakRecentAliveLoadout(nowMs, 2_500);
-      const snap = peak && peak.total > liveTotal ? peak : liveSnap;
+      const snap = store.combat.deathLoadout(loadout, nowMs);
       const deathPos = bot.entity.position.floored();
       store.lastDeath = {
         dimension: bot.game?.dimension ?? null,
@@ -273,7 +246,7 @@ export function attachWorldEventIngest(
         inventory: { ...snap.inventory },
         armor: { ...snap.armor },
         offhand: snap.offhand ? { ...snap.offhand } : null,
-        cause: store.lastDeathCause,
+        cause: store.combat.pendingDeathCause,
         recovered: false,
         despawnAtMs: nowMs + 300_000,
       };
@@ -281,50 +254,63 @@ export function attachWorldEventIngest(
         "last_death",
         deathPos,
         "death",
-        store.lastDeathCause ?? "Last death location",
+        store.combat.pendingDeathCause ?? "Last death location",
       );
     }
-    store.eventLog.push("Avatar died. Full inventory + armor + offhand snapshot saved at death landmark.");
+    store.resetBody();
+    store.eventLog.push("Avatar died. Check last_death for recorded items and position.");
     callbacks.onDeath?.();
   };
 
+  // Mineflayer applies a predicted air state on the final digging tick. Only
+  // synchronous updates from the receiving protocol are server evidence.
+  const blockPackets = ["block_change", "multi_block_change", "block_update"] as const;
+  let receiving = false;
+  const enter = () => {
+    receiving = true;
+  };
+  const leave = () => {
+    receiving = false;
+  };
+  if (typeof bot._client?.prependListener === "function")
+    for (const packet of blockPackets) {
+      bot._client.prependListener(packet, enter);
+      bot._client.on(packet, leave);
+    }
   const onBlockUpdate = (
     before: { name: string; position: Vec3 } | null,
     after: { name: string } | null,
   ) => {
     if (!before) return;
     const pos = before.position;
+    callbacks.onCellUpdate?.(pos, before.name, after?.name, receiving);
     if (bot.entity && pos.distanceTo(bot.entity.position) < 5) callbacks.onBodyUpdate?.();
     const previousRef = store.blockRef(pos);
     const oldState = (before as { stateId?: number }).stateId;
     const newState = (after as { stateId?: number } | null)?.stateId;
-    // Paper may coalesce removal and replacement within one tick into an
-    // identical state update. Treat the container identity as uncertain.
-    const uncertain =
-      before.name === after?.name && oldState === newState && isContainerBlock(before.name);
-    if (before.name !== after?.name || uncertain) {
-      store.worldRecord.forgetContainer(pos);
-      store.markBlockReplacement(pos, store.revision + 1);
-    } else if (oldState !== newState) {
-      store.blockVersion++;
-    }
-    if (oldState !== newState || before.name !== after?.name || uncertain) {
-      store.record(
-        "block_update",
-        {
-          pos,
-          ref: store.blockRef(pos),
-          previous_ref: previousRef,
-          ...(uncertain && { identity_uncertain: true }),
-          previous: before.name,
-          current: after?.name ?? null,
-          previous_state: oldState,
-          state: newState,
-        },
-        "client",
-        true,
-      );
-    }
+    // Opening a window can echo the same state (or flip the lid). Keep
+    // the raw evidence strict for ownership and old menus in either case.
+    const sameMaterial = before.name === after?.name;
+    const uncertain = sameMaterial && oldState === newState;
+    const stateOnly =
+      sameMaterial && isContainerBlock(before.name) && (uncertain || onlyLidChanged(before, after));
+    store.worldRecord.forgetContainer(pos);
+    store.markBlockReplacement(pos, store.revision + 1, stateOnly);
+    store.record(
+      "block_update",
+      {
+        pos,
+        ref: store.blockRef(pos),
+        previous_ref: previousRef,
+        ...(uncertain && { identity_uncertain: true }),
+        previous: before.name,
+        current: after?.name ?? null,
+        previous_state: oldState,
+        state: newState,
+      },
+      "client",
+      true,
+    );
   };
 
   const onUnload = (corner: Vec3) => {
@@ -400,7 +386,9 @@ export function attachWorldEventIngest(
     on?: (event: string, fn: (...args: unknown[]) => void) => void;
     off?: (event: string, fn: (...args: unknown[]) => void) => void;
   } | null;
-  const onUpdateSlot = () => maybeCacheAliveInventory();
+  const onUpdateSlot = () => {
+    if (bot.entity && bot.health > 0) store.combat.recordAliveLoadout(loadout, "slot");
+  };
   invEmitter?.on?.("updateSlot", onUpdateSlot);
   bot.on("entitySpawn", onPlayerPosition);
   bot.on("entityMoved", onPlayerPosition);
@@ -414,6 +402,11 @@ export function attachWorldEventIngest(
     cancelPendingLowHealthAlert();
     invEmitter?.off?.("updateSlot", onUpdateSlot);
     bot.off("move", onMove);
+    if (typeof bot._client?.prependListener === "function")
+      for (const packet of blockPackets) {
+        bot._client.off(packet, enter);
+        bot._client.off(packet, leave);
+      }
     bot.off("blockUpdate", onBlockUpdate);
     bot.off("chunkColumnUnload", onUnload);
 

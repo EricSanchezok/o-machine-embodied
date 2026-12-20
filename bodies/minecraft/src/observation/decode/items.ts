@@ -20,6 +20,7 @@ export interface ItemRichInfo {
   durability_pct?: number;
   repair_cost?: number;
   potion?: string;
+  customEffects?: boolean;
   firework?: { flight_duration: number; has_explosions: boolean };
   is_custom: boolean;
   item_id?: number;
@@ -220,6 +221,8 @@ export function extractItemRichInfo(
     info.repair_cost = rawRepairCost;
   }
   if (potion) info.potion = potion;
+  const effects = potionComponent?.customEffects ?? potionComponent?.custom_effects;
+  if (effects != null && (!Array.isArray(effects) || effects.length > 0)) info.customEffects = true;
   if (firework) info.firework = firework;
   const rawTrim = components?.get("trim")?.data;
   if (rawTrim !== undefined && rawTrim !== null) {
@@ -368,4 +371,15 @@ export function decodeItemStack(
     if (!definition) item.unknown_reason = "unrecognized_item_id";
   }
   return item;
+}
+
+/** Unknown or modified contents are not safe to administer to another player. */
+export function beneficialSplash(info: ItemRichInfo | null): boolean {
+  return (
+    !!info &&
+    info.name === "splash_potion" &&
+    !info.customEffects &&
+    !info.is_custom &&
+    /^(?:strong_|long_)?(?:healing|regeneration)$/.test(info.potion ?? "")
+  );
 }

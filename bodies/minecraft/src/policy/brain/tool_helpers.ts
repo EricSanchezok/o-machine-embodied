@@ -29,13 +29,20 @@ export interface MinecraftToolHost {
   getViewer?(): import("../../observation/view/viewer.js").ViewerHandle | null;
   project: {
     readonly viewDirectory?: string;
-    summary(): unknown;
+    summary(terrainOffset?: number): unknown;
     update(note: string, reviewed?: string): void;
     duplicateReason?(params: AtomicActionParams): string | undefined;
-    submit(bot: Bot, params: AtomicActionParams): import("../../action/evidence.js").SettleAttempt;
+    submit(
+      bot: Bot,
+      params: AtomicActionParams,
+      optionId?: string,
+      attempt?: string,
+    ): import("../../action/evidence.js").SettleAttempt;
     saveDesign(plans: BlueprintBuilder): void;
     remember(store: ObservationStore): void;
   };
+  getActivityProgress?(): Record<string, unknown> | undefined;
+  getProtectedPartner?(): string | undefined;
   getBot(): Bot | null;
   getServerLabel(): string | null;
   getObservationStore(): ObservationStore;
@@ -47,7 +54,7 @@ export interface MinecraftToolHost {
   getOnlinePlayers(): string[];
   isVisionReady(): boolean;
   getLastDisconnectReason(): string | null;
-  sendCommandAndCapture(command: string, maxWaitMs?: number): Promise<string[]>;
+  sendCommandAndCapture(command: string, maxWaitMs?: number, beforeSend?: () => void): Promise<string[]>;
   flushPendingDialogue(): Promise<void>;
   prunePlayerChatCues(): void;
   pushCue(text: string): void;

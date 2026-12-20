@@ -9,7 +9,9 @@
  */
 
 import type { Bot } from "mineflayer";
-import { hasClearance } from "./clearance.js";
+import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
+import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
+import { canTraverseEdge, type StepLimits } from "../../../observation/read/clearance.js";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -26,7 +28,6 @@ import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import {
   getBlockInteractionRange,
-  getBlockProperties,
   getBlockShapes,
   getPathfinderEx,
 } from "../../../shared/mineflayer_ext.js";
@@ -36,12 +37,11 @@ import { aimImmediate } from "../../kinematics.js";
 const { Movements, goals } = pathfinderPkg;
 
 export interface MovementBuildOptions {
+  obstacles?: RouteObstacles;
   /** Allow opening closed hand-openable doors during intentional movement (default true). */
   allowOpenClosedDoors?: boolean;
   /** Allow routing through closed `*_fence_gate` blocks (default follows `allowOpenClosedDoors`; set false for pass-by/companion routing). */
   allowOpenClosedFenceGates?: boolean;
-  /** Only true for explicit excavation tasks; movement/approach defaults strictly to false. */
-  allowDig?: boolean;
   /** Optional vertical drop ceiling (blocks); defaults to 2 (cautious) or 3 (normal/urgent). */
   maxDropDown?: number;
 }
@@ -75,6 +75,17 @@ export interface DoorAwareMovementInstance {
   exclusionAreasStep: Array<(block: PathfinderBlockLike) => number>;
 }
 
+/** A voxel node describes a whole cell. A turn that clips the inside corner from
+ * the actual feet can still be reached by crossing the same cell in two clear legs. */
+function routeDeparture(bot: Bot, from: Vec3, to: Vec3, limits: StepLimits) {
+  if (canTraverseEdge(bot, from, to, limits)) return from;
+  const center = new Vec3(Math.floor(from.x) + 0.5, from.y, Math.floor(from.z) + 0.5);
+  if (center.distanceTo(from) < 0.05) return null;
+  return canTraverseEdge(bot, from, center, limits) && canTraverseEdge(bot, center, to, limits)
+    ? center
+    : null;
+}
+
 /**
  * Constructs a `Movements` instance with global `canDig = false` (zero wall tunneling) and
  * clean wooden-door / fence-gate / trapdoor passability.
@@ -86,13 +97,12 @@ export function buildDoorAwareMovements(
 ): DoorAwareMovementInstance {
   const allowOpenClosedDoors = options.allowOpenClosedDoors ?? true;
   const allowOpenClosedFenceGates = options.allowOpenClosedFenceGates ?? allowOpenClosedDoors;
-  const allowDig = options.allowDig ?? false;
 
   const movements = new Movements(bot) as unknown as DoorAwareMovementInstance & {
     getNeighbors: (node: PathNodeLike) => PathNodeLike[];
     getBlock: (pos: Vec3, dx: number, dy: number, dz: number) => PathfinderBlockLike;
   };
-  movements.canDig = allowDig;
+  movements.canDig = false;
   movements.canOpenDoors = false;
   movements.allowOpenClosedDoors = allowOpenClosedDoors;
   movements.allowOpenClosedFenceGates = allowOpenClosedFenceGates;
@@ -162,9 +172,33 @@ export function buildDoorAwareMovements(
   const neighbors = movements.getNeighbors.bind(movements);
   const center = (node: PathNodeLike) => new Vec3(node.x + 0.5, node.y, node.z + 0.5);
   movements.getNeighbors = (node) => {
-    const from = center(node);
-    return neighbors(node).filter((next) =>
-      hasClearance(bot, from, center(next), allowOpenClosedDoors),
+    const nominal = center(node);
+    const feet = bot.entity.position;
+    const here = feet.floored();
+    const from =
+      here.x === node.x && here.z === node.z && Math.abs(feet.y - node.y) < 0.2 ? feet : nominal;
+    return neighbors(node).filter(
+      (
+        next: PathNodeLike & {
+          toBreak?: unknown[];
+          toPlace?: unknown[];
+          cost?: number;
+        },
+      ) => {
+        if (next.toBreak?.length || next.toPlace?.length) return false;
+        const to = center(next);
+        if (
+          !routeDeparture(bot, from, to, {
+            mayOpen: allowOpenClosedDoors,
+            maxDrop: movements.maxDropDown,
+            allowWater: true,
+          })
+        )
+          return false;
+        if (options.obstacles && next.cost !== undefined)
+          next.cost += options.obstacles.penalty(from, to);
+        return true;
+      },
     );
   };
   return movements;
@@ -174,7 +208,7 @@ export function buildDoorAwareMovements(
  * Computes the walkable center offset `(offsetX, offsetZ)` inside a 1x1 door block that avoids
  * the thin 0.1875 door leaf so the bot does not snag on the doorframe.
  */
-export function computeDoorClearCenter(shapes: readonly number[][] | undefined): [number, number] {
+export function clearWaypointCenter(shapes: readonly number[][] | undefined): [number, number] {
   if (!shapes || shapes.length === 0) return [0.5, 0.5];
   const firstShape = shapes[0];
   if (!firstShape || firstShape.length < 6) return [0.5, 0.5];
@@ -199,15 +233,26 @@ export function computeDoorClearCenter(shapes: readonly number[][] | undefined):
  * Fixes `mineflayer-pathfinder`'s `postProcessPath` bug where `getPositionOnTopOf` lifts a
  * door waypoint's Y coordinate by `+1` onto the top of the door leaf.
  */
-export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): void {
-  for (const node of pathNodes) {
+export function normalizeRouteWaypoints(bot: Bot, pathNodes: PathNodeLike[]): void {
+  for (const [index, node] of pathNodes.entries()) {
     const floorX = Math.floor(node.x);
     const floorY = Math.floor(node.y);
     const floorZ = Math.floor(node.z);
 
     const blockBelow = bot.blockAt(new Vec3(floorX, floorY - 1, floorZ));
+    // A pathfinder waypoint on the upper rim of a thin climbable intersects
+    // its backing wall. Walk into the shaft, climb from each foothold, then exit.
+    if (blockBelow && CLIMBABLE_BLOCK_NAMES.has(blockBelow.name)) {
+      const next = pathNodes[index + 1];
+      const previous = pathNodes[index - 1] ?? bot.entity.position;
+      if (previous.y < floorY && next && next.y >= floorY && getBlockShapes(blockBelow)?.length)
+        node.y = floorY - 1;
+      node.x = floorX + 0.5;
+      node.z = floorZ + 0.5;
+      continue;
+    }
     if (blockBelow && isDoorLikeBlock(blockBelow.name)) {
-      const [offsetX, offsetZ] = computeDoorClearCenter(getBlockShapes(blockBelow));
+      const [offsetX, offsetZ] = clearWaypointCenter(getBlockShapes(blockBelow));
       node.x = floorX + offsetX;
       node.y = floorY - 1;
       node.z = floorZ + offsetZ;
@@ -216,15 +261,23 @@ export function normalizeDoorWaypoints(bot: Bot, pathNodes: PathNodeLike[]): voi
 
     const blockAtNode = bot.blockAt(new Vec3(floorX, floorY, floorZ));
     if (blockAtNode && isDoorLikeBlock(blockAtNode.name)) {
-      const [offsetX, offsetZ] = computeDoorClearCenter(getBlockShapes(blockAtNode));
+      const [offsetX, offsetZ] = clearWaypointCenter(getBlockShapes(blockAtNode));
       node.x = floorX + offsetX;
       node.z = floorZ + offsetZ;
     }
   }
+  const first = pathNodes[0];
+  const feet = bot.entity?.position;
+  if (!first || !feet) return;
+  const departure = routeDeparture(bot, feet, new Vec3(first.x, first.y, first.z), {
+    mayOpen: true,
+    maxDrop: 3,
+    allowWater: true,
+  });
+  if (departure && departure !== feet) pathNodes.unshift(departure);
 }
 
-export interface OpenedFenceGateRecord {
-  cell: Vec3;
+export interface OpenedFenceGateRecord extends DoorState {
   openedAtMs: number;
   entered: boolean;
 }
@@ -285,24 +338,24 @@ export function openClosedDoorAlongPath(
         continue;
       }
     }
-    const properties = getBlockProperties(block);
-    if (properties["open"]) continue;
+    const before = readDoor(bot, block);
+    if (!before || before.open) continue;
 
     const doorKey = `${cell.x},${cell.y},${cell.z}`;
     const lastClickedMs = lastClickedDoorMsByKey.get(doorKey) ?? Number.NEGATIVE_INFINITY;
     if (nowMs - lastClickedMs < 1_100) continue;
 
     lastClickedDoorMsByKey.set(doorKey, nowMs);
-    if (isFenceGate && options.openedFenceGates) {
-      options.openedFenceGates.set(doorKey, {
-        cell: cell.clone(),
-        openedAtMs: nowMs,
-        entered: false,
-      });
-    }
     state.openingInFlight = true;
-    void bot
-      .activateBlock(block)
+    void toggleDoor(bot, before, (live) => bot.activateBlock(live))
+      .then((after) => {
+        if (after && isFenceGate)
+          options.openedFenceGates?.set(doorKey, {
+            ...after,
+            openedAtMs: nowMs,
+            entered: false,
+          });
+      })
       .catch(() => {})
       .finally(() => {
         state.openingInFlight = false;
@@ -336,19 +389,16 @@ export function closePassedFenceGates(
       continue;
     }
     const readyToClose =
-      (rec.entered && dist >= 1.15) ||
-      (!rec.entered && nowMs - rec.openedAtMs >= 2_500 && dist >= 1.35);
+      (rec.entered && dist >= 1.15) || (!rec.entered && nowMs - rec.openedAtMs >= 2_500 && dist >= 1.35);
     if (!readyToClose) continue;
-    const block = bot.blockAt(rec.cell);
-    if (!block || !block.name.endsWith("_fence_gate") || !getBlockProperties(block)["open"]) {
-      openedFenceGates.delete(doorKey);
-      continue;
-    }
     openedFenceGates.delete(doorKey);
+    if (!sameDoor(bot, rec)) continue;
     lastClickedDoorMsByKey.set(doorKey, nowMs);
     state.openingInFlight = true;
-    void bot
-      .activateBlock(block)
+    void toggleDoor(bot, rec, (live) => bot.activateBlock(live))
+      .then((after) => {
+        if (!after && sameDoor(bot, rec)) openedFenceGates.set(doorKey, rec);
+      })
       .catch(() => {})
       .finally(() => {
         state.openingInFlight = false;
@@ -370,7 +420,7 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
 
   const onPathUpdate = (results: { path?: PathNodeLike[] } | undefined) => {
     if (!results?.path || !Array.isArray(results.path)) return;
-    normalizeDoorWaypoints(bot, results.path);
+    normalizeRouteWaypoints(bot, results.path);
     latestPath = results.path;
   };
 
@@ -423,6 +473,8 @@ export async function navigateToGoal(
   goal: unknown,
   options: {
     pace?: string;
+    onFrontier?: (end: Vec3) => void;
+    obstacles?: RouteObstacles;
     allowOpenClosedDoors?: boolean;
     maxDropDown?: number;
     timeoutMs?: number;
@@ -437,12 +489,14 @@ export async function navigateToGoal(
   pathfinder.setMovements(
     buildDoorAwareMovements(bot, options.pace ?? "normal", {
       allowOpenClosedDoors: options.allowOpenClosedDoors ?? true,
-      allowDig: false,
       maxDropDown: options.maxDropDown,
+      obstacles: options.obstacles,
     }),
   );
 
   const timeoutMs = options.timeoutMs ?? 8_000;
+  const origin = bot.entity.position.clone();
+  let departure: Vec3 | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -455,6 +509,9 @@ export async function navigateToGoal(
         if (settled) return;
         settled = true;
         cleanup();
+        if (options.isCancelled?.()) return reject(err);
+        if (bot.entity && departure && origin.distanceTo(bot.entity.position) < 0.5)
+          options.obstacles?.record(origin, departure);
         try {
           pathfinder.setGoal?.(null);
         } catch {
@@ -469,11 +526,11 @@ export async function navigateToGoal(
         resolve();
       };
       const onPathUpdate = (result: { status?: string; path?: unknown[] } | undefined) => {
-        if (
-          result &&
-          result.status === "noPath" &&
-          (!Array.isArray(result.path) || result.path.length === 0)
-        ) {
+        const first = result?.path?.[0] as PathNodeLike | undefined;
+        if (first) departure = new Vec3(first.x, first.y, first.z);
+        if (result?.status === "noPath") {
+          const end = result.path?.at(-1) as PathNodeLike | undefined;
+          if (end) options.onFrontier?.(new Vec3(end.x, end.y, end.z));
           fail(new Error("no path to goal"));
         }
       };
@@ -598,12 +655,13 @@ export async function nudgeTowardPointSafely(
         break;
       }
       await aimImmediate(bot, new Vec3(target.x, bot.entity.position.y + 1.2, target.z));
+      if (options.isCancelled?.() || !bot.entity) break;
       bot.setControlState("forward", true);
       await delay(65);
     }
   } finally {
     try {
-      bot.setControlState("forward", false);
+      if (!options.isCancelled?.()) bot.setControlState("forward", false);
     } catch {
       // Ignore disconnect control errors.
     }

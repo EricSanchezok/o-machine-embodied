@@ -157,11 +157,17 @@ export function buildDecisionMenu(
       if (h.height_diff >= 2) tags.push(`+${h.height_diff}m upstairs`);
       else if (h.height_diff <= -2) tags.push(`${h.height_diff}m below`);
       if (h.is_swelling) tags.push("swelling");
-      if (h.targeting_player) tags.push(`near ${h.targeting_player}`);
+      if (h.targeting_player) tags.push(`hit ${h.targeting_player}`);
       else if (h.is_charging_ranged) tags.push("drawing");
       return `${h.display_name ?? h.name}@${h.distance.toFixed(0)}m(${tags.join(",")})`;
     });
+    const injury = ctx.companionRisk?.hurt;
     const parts = [
+      ...(injury
+        ? [
+            `${injury.player} took damage${injury.attackerName ? " from " + injury.attackerName : ", source unknown"}`,
+          ]
+        : []),
       ...danger.activeHazards,
       ...threatSummaries,
       ...(view.incomingProjectiles.length > 0

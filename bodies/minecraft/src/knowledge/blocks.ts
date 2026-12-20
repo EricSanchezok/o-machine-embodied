@@ -192,6 +192,19 @@ export function isFurnaceBlock(blockName: string): boolean {
   return blockName === "furnace" || blockName === "blast_furnace" || blockName === "smoker";
 }
 
+/** Placed, persistent sources of light visible in the local terrain survey. */
+export const LIGHT_FIXTURE_NAMES: ReadonlySet<string> = new Set([
+  "torch",
+  "wall_torch",
+  "soul_torch",
+  "soul_wall_torch",
+  "lantern",
+  "soul_lantern",
+  "glowstone",
+  "sea_lantern",
+  "shroomlight",
+]);
+
 export function isDoorLikeBlock(blockName: string): boolean {
   return (
     blockName.endsWith("_door") ||

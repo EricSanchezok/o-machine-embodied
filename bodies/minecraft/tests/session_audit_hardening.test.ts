@@ -12,10 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
-import {
-  transferContainerItems,
-  transferContainerSlotsSafe,
-} from "../src/action/skills/logistics/containers.js";
+import { transferContainerItems } from "../src/action/skills/logistics/containers.js";
+import { transferContainerSlotsSafe } from "../src/action/skills/logistics/transfer.js";
 import { useAnvil } from "../src/action/skills/stations/anvil.js";
 import {
   openStationWindow,

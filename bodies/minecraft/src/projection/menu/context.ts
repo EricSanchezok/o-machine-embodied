@@ -11,6 +11,8 @@ import type {
 } from "@omachine/body-sdk";
 import { Vec3 } from "vec3";
 
+import { assistsPartner, type ActivityParams } from "../../shared/activity.js";
+import { companionExposure } from "../../observation/read/companion.js";
 import { resolveResourceRoutes } from "../../knowledge/resources.js";
 import type { NearbyInteractable } from "../../observation/read/sensors.js";
 import {
@@ -84,7 +86,8 @@ export interface ActionChoice {
   blueprintRevision?: number;
   continuation?: ActionChoice[];
   once?: boolean;
-  finishAssignment?: boolean;
+  primary?: boolean;
+  protection?: boolean;
   required?: Record<string, number>;
 }
 
@@ -125,7 +128,8 @@ export function makeTopic(
 
 export interface MenuBuilderContext {
   readonly view: ProjectedWorldView;
-  readonly params: Record<string, unknown>;
+  readonly params: ActivityParams;
+  readonly companionRisk: ReturnType<typeof companionExposure>;
   readonly actions: Map<string, ActionChoice>;
   readonly options: DiscreteOption[];
   readonly topics: Record<string, BodyProjectionTopic>;
@@ -180,7 +184,7 @@ export interface MenuBuilderContext {
 
 export function createMenuContext(
   view: ProjectedWorldView,
-  assignment: BodyProjectionContext | undefined,
+  assignment: (BodyProjectionContext & { outgoingMaterials?: ReadonlySet<string> }) | undefined,
   gazeChoices: Record<string, string>,
 ): MenuBuilderContext {
   const actions = new Map<string, ActionChoice>();
@@ -188,7 +192,7 @@ export function createMenuContext(
   const topics: Record<string, BodyProjectionTopic> = {};
   const gaze = new Map<string, GazeTarget>();
   const optionTiers = new Map<string, OptionPriorityTier>();
-  const params = (assignment?.params ?? {}) as Record<string, unknown>;
+  const params = (assignment?.params ?? {}) as ActivityParams;
   const item = typeof params.material === "string" ? params.material : null;
   const count = typeof params.count === "number" ? params.count : 1;
   const reserve = (params.reserve ?? {}) as Record<string, number>;
@@ -205,7 +209,8 @@ export function createMenuContext(
   const dense = view.interactables.length > 24;
 
   const danger = evaluateActiveDanger(view);
-  const hasDanger = danger.hasDanger;
+  const companionRisk = assistsPartner(params) ? companionExposure(view, params.partner) : undefined;
+  const hasDanger = danger.hasDanger || Boolean(companionRisk);
 
   const hasBlueprintMaterialGap = Boolean(
     building &&
@@ -229,13 +234,21 @@ export function createMenuContext(
       if (gap > 0) neededMaterials.set(mat, Math.max(neededMaterials.get(mat) ?? 0, gap));
     }
   }
-  if (item) {
-    neededMaterials.set(item, Math.max(neededMaterials.get(item) ?? 0, count));
-  }
+  for (const name of assignment?.outgoingMaterials ?? []) neededMaterials.delete(name);
   const isActiveGather = !isActiveBuild && neededMaterials.size > 0;
   const targetSourceBlocks = new Set<string>();
   const targetDropMobs = new Set<string>();
-  for (const mat of neededMaterials.keys()) {
+  // A named action can narrow harvesting without inventing an inventory deficit.
+  const resources = new Set(neededMaterials.keys());
+  if (
+    item &&
+    !untilInventory &&
+    !assignment?.outgoingMaterials?.has(item) &&
+    (allowed?.has("mine") || allowed?.has("farm") || allowed?.has("hunt"))
+  ) {
+    resources.add(item);
+  }
+  for (const mat of resources) {
     targetSourceBlocks.add(mat);
     for (const route of resolveResourceRoutes(mat)) {
       if (
@@ -261,6 +274,14 @@ export function createMenuContext(
     tier,
   ) => {
     if (actions.has(id)) return;
+    if (
+      view.mobility?.mounted &&
+      (operation.kind === "move" ||
+        (operation.kind === "act" &&
+          operation.params.action === "move_to" &&
+          view.mobility.mounted.control !== "steerable"))
+    )
+      return;
     const verb =
       operation.kind === "act"
         ? operation.params.action
@@ -269,7 +290,7 @@ export function createMenuContext(
           : operation.kind === "build_advance"
             ? "place"
             : operation.kind;
-    // Survival & immediate-aid options are NEVER stripped by `params.allowed` or `isActiveBuild`.
+    // Life-preserving inputs are independent of offensive and world-write authority.
     const isSurvivalOption =
       isSurvivalOptionId(id) ||
       (id === "dismount" && hasDanger) ||
@@ -293,6 +314,45 @@ export function createMenuContext(
     ) {
       return;
     }
+    if (
+      !isSurvivalOption &&
+      view.mobility?.journey?.phase === "unknown" &&
+      (operation.kind === "move" || verb === "move_to")
+    )
+      return;
+    if (params.transfer && !isSurvivalOption && tier !== "aid") {
+      const access =
+        operation.kind === "move" &&
+        (operation.mode === "travel" ||
+          (operation.mode === "approach" && site && target?.pos && atSite(target.pos)));
+      if (!access && verb !== "chest" && !urgent) return;
+    }
+    if (params.activity && !isSurvivalOption) {
+      const companionStep =
+        operation.kind === "move" &&
+        (operation.mode === "approach" || operation.mode === "follow" || operation.mode === "away") &&
+        target?.player === params.partner &&
+        (params.activity === "follow" || companionRisk);
+      const navigation =
+        (operation.kind === "move" &&
+          operation.mode === "travel" &&
+          !!destination &&
+          target?.arrivalRange !== undefined) ||
+        (operation.kind === "act" && verb === "move_to");
+      const protection = tier === "aid" || verb === "melee" || verb === "shoot";
+      const work = isActiveBuild || isActiveGather || params.transfer || allowed?.has(verb);
+      if (
+        !companionStep &&
+        !navigation &&
+        !protection &&
+        !work &&
+        operation.kind !== "nod" &&
+        operation.kind !== "wave"
+      )
+        return;
+      if (params.activity === "guard" && !companionRisk && operation.kind === "move" && !navigation)
+        return;
+    }
     const resolvedTier: OptionPriorityTier =
       tier ??
       (isSurvivalOption && id !== "hold_position"
@@ -305,16 +365,22 @@ export function createMenuContext(
               ? "ambient"
               : "assignment_primary");
     optionTiers.set(id, resolvedTier);
-    const choice: ActionChoice = { id, operation, target, urgent };
+    const choice: ActionChoice = {
+      id,
+      operation,
+      target,
+      urgent,
+      primary: resolvedTier === "assignment_primary" && !isSurvivalOption,
+      protection: resolvedTier === "aid" || (urgent && ["melee", "shoot"].includes(verb)),
+    };
     if (operation.kind === "act") {
       const action = operation.params;
       if (action.action === "window") {
         choice.window = view.window?.id;
         choice.slotItem = view.window?.slots.find((slot) => slot.slot === action.slot)?.item;
       }
-      choice.finishAssignment = params.once === true && !isSurvivalOption;
       choice.once =
-        (params.once === true && !isSurvivalOption) ||
+        (params.once === true && choice.primary === true) ||
         ["drop", "chest", "window"].includes(action.action);
       if (
         (action.target &&
@@ -346,7 +412,6 @@ export function createMenuContext(
       }
     } else if (operation.kind === "build_advance" && building) {
       choice.blueprintRevision = building.revision;
-      choice.finishAssignment = params.once === true;
       choice.once = params.once === true;
     }
     actions.set(id, choice);
@@ -386,6 +451,7 @@ export function createMenuContext(
     building,
     dense,
     danger,
+    companionRisk,
     hasDanger,
     hasBlueprintMaterialGap,
     isActiveBuild,

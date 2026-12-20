@@ -1,3 +1,4 @@
+import { writeTerrain } from "./terrain.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
@@ -26,6 +27,10 @@ const decision = new AsyncLocalStorage<{ bot: Bot; id: string; cell: string }>()
 export function bindRemovalRules(bot: Bot, rules: Omit<Rules, "pending">) {
   bindings.set(bot, { ...rules, pending: new Map() });
 }
+export function cellReference(bot: Bot, pos: Vec3) {
+  return bindings.get(bot)?.ref(pos);
+}
+
 export function protectedCellsFor(bot: Bot) {
   return bindings.get(bot)?.scope().protectedCells;
 }
@@ -143,8 +148,15 @@ export async function guardedDig(
   if (cancelled()) throw new Error("Removal cancelled.");
   const reason = checkRemoval(bot, block, manageFalls);
   if (reason) throw new Error(reason);
-  beforeWrite?.();
-  return bot.dig(block, forceLook);
+  const impact = inspectRemovals(bot, [block.position], protectedCellsFor(bot), manageFalls);
+  const dependents = impact?.affected.map(
+    ({ cell }) => new Vec3(...(cell.split(",").map(Number) as [number, number, number])),
+  );
+  return writeTerrain(
+    bot,
+    { pos: block.position, expected: "air", dependents, cancelled, beforeWrite },
+    () => bot.dig(block, forceLook),
+  );
 }
 
 export function removalScope(

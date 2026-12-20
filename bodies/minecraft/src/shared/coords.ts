@@ -1,6 +1,8 @@
 import type { Vec3 } from "vec3";
 
-type Position = Pick<Vec3, "x" | "y" | "z">;
+export type Position = Pick<Vec3, "x" | "y" | "z">;
+
+export const TRAVEL_RADIUS = 1.05;
 
 /** A directive's radius is measured from the same resolved point on all three axes. */
 export function measureDestination(
@@ -8,17 +10,40 @@ export function measureDestination(
   view: {
     position: Position;
     resolvedDestination?: { pos: Position };
+    destinationUnverified?: boolean;
     controls?: { grounded: boolean };
     hazards?: readonly string[];
     isFlying?: boolean;
+    mobility?: {
+      mounted?: unknown;
+      elytra?: { flying?: boolean };
+      landing?: { phase: string; supported?: boolean };
+      journey?: { phase: string; settled?: boolean; passenger_position: Position };
+    };
   },
 ) {
-  const radius = (params.until as { distance?: number } | undefined)?.distance;
+  const radius =
+    (params.until as { distance?: number } | undefined)?.distance ??
+    (params.activity === "guard" ? (params.radius ?? 2) : TRAVEL_RADIUS);
   if (!params.destination || typeof radius !== "number" || !Number.isFinite(radius)) return;
   const goal = view.resolvedDestination?.pos ?? (params.destination as Position);
   const distance = distanceBetween(view.position, goal);
-  const stable = view.controls?.grounded !== false || view.isFlying || view.hazards?.includes("in_water");
-  return { goal, radius, distance, reached: Boolean(stable && distance <= radius) };
+  const { mounted, journey, landing, elytra } = view.mobility ?? {};
+  const flying = view.isFlying || elytra?.flying;
+  const stable = mounted
+    ? journey?.phase === "moving" &&
+      journey.settled &&
+      distanceBetween(journey.passenger_position, view.position) < 0.5
+    : (view.controls?.grounded !== false || flying || view.hazards?.includes("in_water")) &&
+      (!landing || (landing.phase === "stable" && (landing.supported || flying)));
+  const verified = !view.destinationUnverified && journey?.phase !== "unknown";
+  return {
+    goal,
+    radius,
+    distance,
+    verified,
+    reached: Boolean(verified && stable && distance <= radius),
+  };
 }
 
 export function distanceBetween(a: Position, b: Position): number {

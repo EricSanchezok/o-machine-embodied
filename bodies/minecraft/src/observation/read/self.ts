@@ -1,3 +1,4 @@
+import { canSteer, passengerStatus } from "./passenger.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import {
@@ -243,7 +244,11 @@ export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
   };
 }
 
+type Transit = ObservationStore["mobility"]["transit"];
+
 export interface SelfMobilityState {
+  landing?: ReturnType<Transit["landing"]>;
+  journey?: Transit["journey"];
   mounted: {
     entity_id: number;
     name: string;
@@ -251,6 +256,7 @@ export interface SelfMobilityState {
     tamed: boolean;
     saddled: boolean;
     can_jump: boolean;
+    control: "observe" | "steerable";
   } | null;
   elytra: {
     equipped: boolean;
@@ -262,6 +268,8 @@ export interface SelfMobilityState {
   ender_pearls_count: number;
   ender_pearl_cooldown_ms: number;
   carried_boats: string[];
+  crossing?: import("./terrain_graph.js").ForwardWaterCrossing;
+  site?: { danger: "observed" | "unknown" | "none_seen"; companion?: "observed" | "unknown" };
   suffocating_or_trapped: {
     blocked: boolean;
     block_name: string | null;
@@ -292,6 +300,7 @@ export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMo
       tamed: flags.tamed,
       saddled: flags.saddled,
       can_jump: profile.canJump,
+      control: canSteer(bot, store, rawVehicle) ? "steerable" : "observe",
     };
   }
 
@@ -343,7 +352,14 @@ export function readSelfMobilityState(bot: Bot, store: ObservationStore): SelfMo
     }
   }
 
+  const transit = store.mobility.transit;
+  const floor = bot.entity && bot.blockAt(bot.entity.position.offset(0, -0.05, 0));
   return {
+    landing: transit.landing(
+      !!floor && !!bot.blockAt(bot.entity.position),
+      Boolean(bot.entity?.onGround && floor && (floor.shapes?.length || floor.boundingBox === "block")),
+    ),
+    journey: passengerStatus(bot, store),
     mounted,
     elytra,
     safe_fireworks_count: safeFireworksCount,

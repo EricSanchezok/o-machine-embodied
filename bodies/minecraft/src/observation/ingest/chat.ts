@@ -32,7 +32,6 @@ const AUTHME_SYSTEM_NOISE_PATTERN =
 
 const NEARBY_RELEVANCE_RADIUS_M = 24;
 const RECENT_SPEAKER_RELEVANCE_MS = 15 * 60_000;
-const WHISPER_DEDUP_WINDOW_MS = 250;
 const TURN_CONTEXT_PAIR_WINDOW_MS = 1_500;
 
 export interface ChatIngestCallbacks {
@@ -87,7 +86,9 @@ function computeDialogueRelevance(params: {
 export class ChatIngest {
   private readonly commandCaptures = new Map<number, (line: string) => void>();
   private nextCaptureId = 1;
-  private lastWhisperDedup: { key: string; atMs: number } | null = null;
+  // Mineflayer fans one raw ChatMessage out to message, messagestr and pattern handlers.
+  // Separate packets with identical text must each advance the dialogue watermark.
+  private readonly deliveredMessages = new WeakSet<object>();
   private lastGenericSystemLine: { text: string; atMs: number } | null = null;
 
   constructor(
@@ -115,7 +116,6 @@ export class ChatIngest {
     // `messagestr` regex only inspects the bare `plainMessage` (`msg.toString()`), so we resolve
     // the speaker directly from `senderUuid` here and suppress any duplicate/mis-parsed `chat`
     // event for that exact `jsonMsg` instance.
-    let handledRawPlayerChatMsg: unknown = null;
 
     const onMessage = (
       jsonMsg: { translate?: string; unsigned?: { toString?: () => string }; toString?: () => string } | null,
@@ -129,17 +129,23 @@ export class ChatIngest {
       const speakerEntry = Object.values(bot.players ?? {}).find((p) => p?.uuid === senderUuid);
       const speaker = speakerEntry?.username?.trim();
       if (!speaker) return;
-      handledRawPlayerChatMsg = jsonMsg;
-      if (speaker === bot.username) return;
+      if (speaker === bot.username) {
+        this.deliveredMessages.add(jsonMsg);
+        return;
+      }
       const unsignedLine =
         typeof jsonMsg.unsigned.toString === "function"
           ? stripMinecraftFormatting(jsonMsg.unsigned.toString())
           : "";
-      if (unsignedLine && isAnyWhisperLine(unsignedLine, bot.username)) return;
+      if (unsignedLine && isAnyWhisperLine(unsignedLine, bot.username)) {
+        this.handleIncomingSystemMessage(bot, unsignedLine, "system", jsonMsg);
+        this.deliveredMessages.add(jsonMsg);
+        return;
+      }
       const plainText =
         typeof jsonMsg.toString === "function" ? stripMinecraftFormatting(jsonMsg.toString()) : "";
       if (!plainText) return;
-      this.handleIncomingPlayerChat(bot, speaker, plainText, "chat");
+      this.handleIncomingPlayerChat(bot, speaker, plainText, "chat", jsonMsg);
     };
 
     const onChat = (
@@ -148,7 +154,6 @@ export class ChatIngest {
       _translate?: string | null,
       jsonMsg?: { toString?: () => string } | null,
     ) => {
-      if (jsonMsg && jsonMsg === handledRawPlayerChatMsg) return;
       if (username === bot.username) return;
       // Mineflayer's built-in `LEGACY_VANILLA_CHAT_REGEX` mis-matches EssentialsX/plugin whispers
       // (`[Eric -> me] secret`, `[me -> Eric] reply`) as public `chat` events! Drop them here.
@@ -169,7 +174,7 @@ export class ChatIngest {
       ) {
         return;
       }
-      this.handleIncomingPlayerChat(bot, username, message, "chat");
+      this.handleIncomingPlayerChat(bot, username, message, "chat", jsonMsg);
     };
     const onWhisper = (
       username: string,
@@ -183,10 +188,10 @@ export class ChatIngest {
           : "";
       if (rawLine && isOutgoingWhisperEcho(rawLine, bot.username)) return;
       if (isSelfWhisperToken(username, bot.username)) return;
-      this.handleIncomingPlayerChat(bot, username, message, "whisper");
+      this.handleIncomingPlayerChat(bot, username, message, "whisper", jsonMsg);
     };
-    const onMessageStr = (message: string, messagePosition?: string) => {
-      this.handleIncomingSystemMessage(bot, message, messagePosition);
+    const onMessageStr = (message: string, messagePosition?: string, jsonMsg?: object) => {
+      this.handleIncomingSystemMessage(bot, message, messagePosition, jsonMsg);
     };
 
     bot.on("message", onMessage as never);
@@ -209,6 +214,7 @@ export class ChatIngest {
     username: string,
     message: string,
     channel: "chat" | "whisper",
+    source?: object | null,
   ): void {
     const scrubbedMessage = this.redactor.scrub(message).trim();
     if (!scrubbedMessage) return;
@@ -220,17 +226,10 @@ export class ChatIngest {
     const nowMs = Date.now();
     const wireChannel = channel === "whisper" ? "whisper" : "public";
 
-    if (wireChannel === "whisper") {
-      if (isSelfWhisperToken(username, bot?.username)) return;
-      const dedupKey = `${username.toLowerCase()}\0${scrubbedMessage}`;
-      if (
-        this.lastWhisperDedup &&
-        this.lastWhisperDedup.key === dedupKey &&
-        nowMs - this.lastWhisperDedup.atMs <= WHISPER_DEDUP_WINDOW_MS
-      ) {
-        return;
-      }
-      this.lastWhisperDedup = { key: dedupKey, atMs: nowMs };
+    if (wireChannel === "whisper" && isSelfWhisperToken(username, bot?.username)) return;
+    if (source && typeof source === "object") {
+      if (this.deliveredMessages.has(source)) return;
+      this.deliveredMessages.add(source);
     }
 
     const player = bot?.players?.[username];
@@ -313,7 +312,13 @@ export class ChatIngest {
     this.callbacks.onPlayerMessage?.(utterance);
   }
 
-  handleIncomingSystemMessage(bot: Bot | null, rawMessage: string, messagePosition?: string): void {
+  handleIncomingSystemMessage(
+    bot: Bot | null,
+    rawMessage: string,
+    messagePosition?: string,
+    source?: object,
+  ): void {
+    if (source && this.deliveredMessages.has(source)) return;
     if (messagePosition === "chat") return;
     if (messagePosition === "game_info") {
       const cleanedActionBar = stripMinecraftFormatting(this.redactor.scrub(rawMessage));
@@ -333,14 +338,14 @@ export class ChatIngest {
     // Route Paper/EssentialsX/CMI/localized private whispers directly to the isolated whisper channel.
     const pluginWhisper = parsePluginWhisper(cleaned, bot?.username);
     if (pluginWhisper) {
-      this.handleIncomingPlayerChat(bot, pluginWhisper.speaker, pluginWhisper.text, "whisper");
+      this.handleIncomingPlayerChat(bot, pluginWhisper.speaker, pluginWhisper.text, "whisper", source);
       return;
     }
 
     // Route Paper/plugin-formatted public chat (when Mineflayer's vanilla chat regex didn't match) to player chat.
     const pluginChat = parsePluginPublicChat(cleaned);
     if (pluginChat && pluginChat.speaker !== bot?.username && bot?.players?.[pluginChat.speaker]) {
-      this.handleIncomingPlayerChat(bot, pluginChat.speaker, pluginChat.text, "chat");
+      this.handleIncomingPlayerChat(bot, pluginChat.speaker, pluginChat.text, "chat", source);
       return;
     }
 

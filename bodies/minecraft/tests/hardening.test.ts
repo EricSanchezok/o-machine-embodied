@@ -15,7 +15,7 @@ import { UnreachableBlocks } from "../src/action/reachability.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { escapeLava } from "../src/action/skills/combat/survival.js";
 import { interactWithWorldTarget } from "../src/action/skills/logistics/interaction.js";
-import { companionOffset } from "../src/action/skills/mobility/locomotion.js";
+import { companionOffset } from "../src/action/skills/mobility/companion_motion.js";
 import { performAuthMeHandshake } from "../src/connection/authme.js";
 import { ProfileStore } from "../src/connection/profiles.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
@@ -397,7 +397,7 @@ describe("hardening regressions", () => {
     expect(chat).not.toHaveBeenCalled();
   });
 
-  it("ProfileStore refuses to silently wipe corrupt JSON while WorldProject recovers corrupt JSON & auto-expires pending after 15s", async () => {
+  it("ProfileStore refuses to silently wipe corrupt JSON while WorldProject recovers corrupt JSON and retains uncertain effects", async () => {
     const dir = makeTempDir("mc-hardening-");
     const profilesPath = path.join(dir, "profiles.json");
     writeFileSync(profilesPath, "{corrupt json", "utf8");
@@ -410,10 +410,10 @@ describe("hardening regressions", () => {
     const project = new WorldProject(dir, "emily");
     project.open(bot, "local", obs, plans);
 
-    // Non-locking `use` (eat) can be retried immediately even if interrupted or throwing!
+    // An interruption before submission permits an immediate retry.
     const eatOp = { action: "use" as const, target: "cooked_beef" };
     const finishEat = project.submit(bot, eatOp);
-    finishEat(false, "interrupted");
+    finishEat(false, "interrupted", "not_submitted");
     const finishEat2 = project.submit(bot, eatOp);
     finishEat2(true, "ate");
 
@@ -480,7 +480,7 @@ describe("hardening regressions", () => {
     expect(consumeCalls).toBe(2);
     expect(eatBot.food).toBe(20);
 
-    // Locking mutating `chest` store gets unique attempt_id and auto-expires after 15s (never permanent lockout!).
+    // The review window only changes the status of a pending write.
     const chestOp = {
       action: "chest" as const,
       mode: "store",
@@ -492,9 +492,11 @@ describe("hardening regressions", () => {
     finishChest(false, "transfer unconfirmed");
     expect(project.summary().pending).toHaveLength(1);
     expect(project.summary().pending[0]?.attempt_id).toBeTruthy();
-    project.reconcileAndExpire(Date.now() + 16_000);
-    expect(project.summary().pending).toHaveLength(0);
-    expect(project.summary().recent.at(-1)?.status).toBe("uncertain_expired");
+    project.reconcilePending(Date.now() + 16_000);
+    expect(project.summary().pending[0]?.status).toBe("needs_review");
+    expect(() => project.submit(bot, chestOp)).toThrow(/uncertain/);
+    project.update("Checked the chest and player inventory.", finishChest.attemptId);
+    expect(project.summary().recent.at(-1)?.status).toBe("reviewed");
   });
 
   it("projectBrainView exposes threats without raw gazeSamples, command blocks /authme, interaction refuses Nether bed & iron door, and reporting uses avatar_died", async () => {

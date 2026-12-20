@@ -192,6 +192,21 @@ it("returns distinct media references in order, without recapturing a recall", a
   expect(bot.entity.position).toEqual(position);
 });
 
+it("requires pixel evidence for an explicit distant view and accepts near-only pictures by default", async () => {
+  const { query, captureStreams } = setup();
+  await expect(query({ require_horizon: true })).rejects.toThrow("No distant terrain");
+  const hidden = sample();
+  const terrain = { sections: 1, outer_section_blocks: 64, detail: "approximate" };
+  hidden.eye.terrain = { ...terrain, visible: false };
+  captureStreams.mockResolvedValueOnce([hidden]);
+  await expect(query({ require_horizon: true })).rejects.toThrow("No distant terrain");
+  const shown = sample();
+  shown.eye.terrain = { ...terrain, visible: true };
+  captureStreams.mockResolvedValueOnce([shown]);
+  expect((await query({ require_horizon: true })).attachments).toHaveLength(1);
+  expect((await query()).attachments).toHaveLength(1);
+});
+
 it("drops a delayed picture on a world switch or cancellation, never substituting prior media", async () => {
   const { query, store, cancel, captureStreams } = setup();
   captureStreams.mockResolvedValueOnce([]);

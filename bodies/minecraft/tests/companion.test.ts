@@ -1,3 +1,6 @@
+import { EventEmitter } from "node:events";
+import { assignment, completion } from "./fixtures/activity.js";
+import { WorldProject } from "../src/interface/project.js";
 /** Regression probes for the numbered decision situations in the companion design.
  * Server effects and model preferences require separate live acceptance. */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +11,7 @@ import { executeAtomicAction } from "../src/action/space.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { transferContainerItems } from "../src/action/skills/logistics/containers.js";
-import { companionOffset } from "../src/action/skills/mobility/locomotion.js";
+import { companionOffset } from "../src/action/skills/mobility/companion_motion.js";
 import { MinecraftBodyAdapter } from "../src/interface/adapter.js";
 import { MinecraftSession } from "../src/connection/session.js";
 import { ObservationStore } from "../src/observation/record/store.js";
@@ -99,9 +102,61 @@ async function issued() {
     return emitPerception.mock.calls.at(-1)![0];
   };
   const frame = await sense();
-  return { bot, adapter, activity, frame, sense };
+  return { bot, adapter, activity, frame, sense, emitPerception };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it("keeps ordinary corrections but drops the activity and old permission after relocation", async () => {
+  const {adapter,bot,sense,emitPerception}=await issued();
+  const client=Object.assign(new EventEmitter(),{write:vi.fn()});
+  const connected = Object.assign(new EventEmitter(),bot,{_client:client});
+  const emitEvent=vi.fn(async()=>{});
+  Object.assign(adapter,{activeSession:{emitEvent,emitPerception}});
+  const {hooks}=adapter.getSession() as unknown as {hooks:{onBeforeSpawn:(b:typeof bot)=>void}};
+  hooks.onBeforeSpawn(connected);
+  const position=(delta:number)=>client.emit("packet",{
+    x:bot.entity.position.x+delta,y:bot.entity.position.y,z:bot.entity.position.z,flags:{},
+  },{name:"position",state:"play"});
+  position(0);
+  const activity = {intent:"Wait here",params:{activity:"guard"},rules:[],directive_revision:2,created_at_ms:Date.now()};
+  await adapter.onProjectionContext(activity);
+  position(0.25);
+  expect((await sense()).state.activity_progress).toMatchObject({active:true,revision:2});
+  position(96);
+  await adapter.onProjectionContext(activity);
+  expect((await sense()).state.activity_progress).toBeUndefined();
+  expect(emitEvent).toHaveBeenCalledWith(expect.objectContaining({code:"avatar_relocated",halt_cerebellum:true}));
+  await adapter.onProjectionContext({...activity,directive_revision:3});
+  expect((await sense()).state.activity_progress).toMatchObject({active:true,revision:3});
+  await adapter.onDisconnected("test");
+});
+
+it("coalesces sensor bursts into the next negotiated frame with fresh evidence", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter, emitPerception, bot, sense } = await issued();
+    expect(emitPerception).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10);
+    for (let i = 0; i < 25; i++) await adapter.emitPerceptionIfReady();
+    await vi.advanceTimersByTimeAsync(189);
+    expect(emitPerception).toHaveBeenCalledOnce();
+    bot.health = 8;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(emitPerception).toHaveBeenCalledTimes(2);
+    expect(emitPerception.mock.calls.at(-1)![0].state).toMatchObject({ self: { health: 8 } });
+    await adapter.emitPerceptionIfReady();
+    await sense();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(emitPerception).toHaveBeenCalledTimes(3);
+    await sense();
+    await adapter.emitPerceptionIfReady();
+    await adapter.onDisconnected("test");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(emitPerception).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("Resource instances and production", () => {
   it("01 keeps the more distant tree when its neighbor is protected", () => {
@@ -165,11 +220,11 @@ describe("Resource instances and production", () => {
     expect(menu.actions.has("craft:birch_planks")).toBe(false);
   });
   it("06 leaves submitted furnace work unresolved when interrupted", () => {
-    const log = new OptionHistory();
-    log.markPending("smelt:iron:2,64,0", "Check output at 2,64,0");
-    log.beginAssignment();
-    expect(log.blocks("smelt:iron:2,64,0")).toBe(true);
-    expect(log.blocks("smelt:iron:3,64,0")).toBe(false);
+    const project = new WorldProject("", "test");
+    const operation = { action: "smelt" as const, pos: location };
+    project.submit(world().bot, operation)(false, "Check output", "unknown");
+    expect(project.duplicateReason(operation)).toContain("uncertain");
+    expect(project.duplicateReason({ ...operation, pos: location.offset(1, 0, 0) })).toBeUndefined();
   });
   it("07 separates two identical drops", () => {
     const view = world().view();
@@ -448,7 +503,7 @@ describe("Company, ownership and coordination", () => {
     const { adapter, bot, sense } = await issued();
     bot.__setBlock(2, 64, 0, "chest");
     const frame = await sense();
-    adapter.getObservationStore().replacements.set("2,64,0", 412);
+    adapter.getObservationStore().markBlockReplacement(new Vec3(2, 64, 0), 412);
     expect((await adapter.onExecute(command(frame.sequence, "inspect:2,64,0"))).status).toBe(
       "stale_dropped",
     );
@@ -460,18 +515,20 @@ describe("Company, ownership and coordination", () => {
     });
   });
   it("39 a single completed inspection still allows rest and safety", () => {
-    const log = new OptionHistory();
-    log.resolve("inspect:2,64,0", true, true);
-    expect(log.blocks("inspect:3,64,0")).toBe(true);
-    expect(log.blocks("hold_position")).toBe(false);
-    expect(log.blocks("surface")).toBe(false);
-    log.beginAssignment();
-    expect(log.blocks("inspect:2,64,0")).toBe(false);
+    const task = assignment({ once: true });
+    const inspect = { id: "inspect:2,64,0", primary: true };
+    task.confirmed(inspect, "Observed inventory");
+    expect(task.permits({ id: "inspect:3,64,0" })).toBe(false);
+    expect(task.permits({ id: "hold_position" })).toBe(true);
+    expect(task.permits({ id: "surface" })).toBe(true);
+    task.accept({ directive_revision: 2, params: {}, intent: "New work", rules: [] });
+    expect(task.permits(inspect)).toBe(true);
   });
   it("40 pending gifts prevent a second toss", () => {
-    const log = new OptionHistory();
-    log.markPending("give:Eric:apple", "Toss sent, receiver unknown");
-    expect(log.blocks("give:Eric:apple")).toBe(true);
+    const log = new WorldProject("", "test");
+    const gift = { action: "give" as const, player: "Eric", target: "apple" };
+    log.submit(world().bot, gift)(false, "Toss sent, receiver unknown", "partial");
+    expect(log.duplicateReason(gift)).toContain("uncertain");
     expect(log.pendingEffects()).toMatchObject([{ detail: "Toss sent, receiver unknown" }]);
   });
   it("41 allows observation without offering unsolicited conversation while keeping survival actions", () => {
@@ -558,10 +615,12 @@ describe("Lifecycle and asynchronous decisions", () => {
     );
   });
   it("50 an interrupted submission remains pending through reassignment", () => {
-    const history = new OptionHistory();
-    history.markPending("store:1", "check after interruption");
-    history.beginAssignment();
-    expect(history.blocks("store:1")).toBe(true);
+    const project = new WorldProject("", "test");
+    const store = { action: "chest" as const, mode: "store", pos: location };
+    project.submit(world().bot, store)(false, "check after interruption", "unknown");
+    const task = assignment({ transfer: "store" });
+    task.cancel();
+    expect(project.duplicateReason(store)).toContain("uncertain");
   });
   it("51 plugin window contents by themselves cannot approve a purchase", () => {
     const v = world().view();
@@ -706,9 +765,10 @@ describe("Lifecycle and asynchronous decisions", () => {
     expect(log.isTabu("inspect:1", 110, "after")).toBe(false);
   });
   it("65 completing a different action leaves unresolved evidence visible", () => {
-    const log = new OptionHistory();
-    log.markPending("give", "unconfirmed");
-    log.resolve("place", true);
+    const log = new WorldProject("", "test");
+    const bot = world().bot;
+    log.submit(bot, { action: "give", target: "apple" })(false, "unconfirmed", "partial");
+    log.submit(bot, { action: "place", pos: location })(true, "observed");
     expect(log.pendingEffects()).toMatchObject([{ detail: "unconfirmed" }]);
   });
   it("66 untrusted text cannot invent an action", () => {
@@ -818,43 +878,31 @@ describe("Design geometry, limits and permission", () => {
 });
 
 it("pauses once on simultaneous observations, then accepts a revised agreement", () => {
-  const history = new OptionHistory();
   const s = world().snapshot();
   const params = {
     until: { distance: 2, inventory: { birch_planks: 4 } },
     destination: { x: s.position.x, y: s.position.y + 2, z: s.position.z },
   };
   expect(
-    history.finishIfObserved(
-      { ...params, destination: { ...params.destination, y: s.position.y + 3 } },
-      s,
-      null,
-    ),
+    completion({ ...params, destination: { ...params.destination, y: s.position.y + 3 } }, s, null),
   ).toBeUndefined();
-  expect(
-    history.finishIfObserved(params, { ...s, inventoryCounts: { birch_planks: 3 } }, null),
-  ).toBeUndefined();
-  expect(history.finishIfObserved(params, s, null)).toContain("birch_planks");
-  expect(history.blocks("collect:1")).toBe(true);
-  expect(history.blocks("surface")).toBe(false);
-  expect(history.finishIfObserved(params, s, null)).toBeUndefined();
-  history.beginAssignment();
-  expect(history.blocks("collect:1")).toBe(false);
-  expect(
-    history.finishIfObserved({ until: { built: true }, build_revision: 4 }, s, null),
-  ).toBeUndefined();
+  expect(completion(params, { ...s, inventoryCounts: { birch_planks: 3 } }, null)).toBeUndefined();
+  const task = assignment(params);
+  expect(task.observe(s, null)?.evidence).toContain("birch_planks");
+  expect(task.permits({ id: "collect:1" })).toBe(false);
+  expect(task.permits({ id: "surface" })).toBe(true);
+  expect(task.observe(s, null)).toBeUndefined();
+  task.accept({ directive_revision: 2, intent: "Continue", rules: [], params: {} });
+  expect(task.permits({ id: "collect:1" })).toBe(true);
+  expect(completion({ until: { built: true }, build_revision: 4 }, s, null)).toBeUndefined();
   const plan = {
     complete: true,
     revision: 3,
     unknown: 0,
     total: 12,
   } as import("../src/shared/actions.js").BlueprintProgress;
-  expect(
-    history.finishIfObserved({ until: { built: true }, build_revision: 4 }, s, plan),
-  ).toBeUndefined();
-  expect(
-    history.finishIfObserved({ until: { built: true }, build_revision: 3 }, s, plan),
-  ).toContain("12 cells");
+  expect(completion({ until: { built: true }, build_revision: 4 }, s, plan)).toBeUndefined();
+  expect(completion({ until: { built: true }, build_revision: 3 }, s, plan)).toContain("12 cells");
 });
 
 it("requires the matching second cell and never clears obstructions while placing a bed", async () => {

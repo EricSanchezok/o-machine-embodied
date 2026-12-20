@@ -24,8 +24,13 @@ import type {
   LandmarkRecord,
   PortalLinkRecord,
 } from "../record/world_record.js";
-import { ARROW_ITEM_NAMES, findBestSafeFood, isPlaceableItem, isValidFuel } from "../../knowledge/items.js";
-import type { ItemRichInfo } from "../decode/items.js";
+import {
+  ARROW_ITEM_NAMES,
+  findBestSafeFood,
+  isPlaceableItem,
+  isValidFuel,
+} from "../../knowledge/items.js";
+import { beneficialSplash, type ItemRichInfo } from "../decode/items.js";
 import type {
   LastDeathRecord,
   ObservationStore,
@@ -41,7 +46,13 @@ import {
   type SelfMobilityState,
 } from "./self.js";
 import type { NearbyPortalInfo } from "./chunk_scanner.js";
-import { findBestPickaxeInfo, findBestWeaponName, readInventory } from "./inventory.js";
+import {
+  loadoutDeficit,
+  loadoutTotals,
+  findBestPickaxeInfo,
+  findBestWeaponName,
+  readInventory,
+} from "./inventory.js";
 import { captureHudSnapshot, summarizeOpenWindow, type HudSnapshot } from "./scans.js";
 import {
   computeEffectiveLightLevel,
@@ -61,7 +72,7 @@ import {
 } from "./sensors.js";
 import { scanOreVeinsCached, type OreVeinCluster } from "./resources.js";
 import { assessCurrentFooting, type TacticalFootingAssessment } from "./tactical_terrain.js";
-import { resolveStandableTarget } from "./terrain_graph.js";
+import { detectForwardWaterCrossing, resolveStandableTarget } from "./terrain_graph.js";
 import {
   findIncomingProjectiles,
   findNearbyPlayers,
@@ -78,6 +89,8 @@ import {
   getEntityPhysicsFlags,
 } from "../../shared/mineflayer_ext.js";
 
+import { LIGHT_FIXTURE_NAMES } from "../../knowledge/blocks.js";
+import { getWeaponAttackCooldownMs } from "../../knowledge/combat.js";
 import { readBuildingSupplies } from "./building_supplies.js";
 
 export interface WorldSnapshotInput {
@@ -113,6 +126,7 @@ export interface ConnectedWorldSnapshot {
   resolvedDestination?: { pos: Vec3; snappedFromY: number; snapDeltaY: number };
   /** True when `assignmentParams.destination` is loaded but buried inside solid terrain with no adjacent standable cell. */
   destinationBuried?: boolean;
+  destinationUnverified?: boolean;
   /** True when a torch/lantern already sits within 6 blocks so S1 avoids spamming redundant torches. */
   nearbyLightFixture?: boolean;
   /** True while the server has placed the avatar in flight (`abilities` flags & 0x02). */
@@ -147,6 +161,9 @@ export interface ConnectedWorldSnapshot {
   hasFireResistance: boolean;
   hasNegativeEffect: boolean;
   shieldCooldownMs: number;
+  meleeCooldownMs: number;
+  recentDamageDealt: ReturnType<ObservationStore["combat"]["recentDamageDealt"]>;
+  shieldBlockedAt?: number;
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
   placeable: string[];
@@ -188,6 +205,7 @@ export interface ConnectedWorldSnapshot {
   heldItem: string | null;
   combatConsumables: string[];
   hasShieldInInventory: boolean;
+  hasBeneficialSplash: boolean;
   hasTotemInInventory: boolean;
   hasWaterBucket: boolean;
   mountedVehicle: string | null;
@@ -196,8 +214,21 @@ export interface ConnectedWorldSnapshot {
   portalLinks: PortalLinkRecord[];
   hostiles: HostileInfo[];
   incomingProjectiles: IncomingProjectileInfo[];
-  companionUnderAttack: { player: string; attackerId: number | null; attackerName: string | null } | null;
-  lastDeath: (LastDeathRecord & { distance_m: number | null; despawn_eta_s: number | null; missing_items_count: number }) | null;
+  companionUnderAttack: {
+    ageMs?: number;
+    sourcePos?: Vec3 | null;
+    player: string;
+    attackerId: number | null;
+    attackerName: string | null;
+  } | null;
+  lastDeath:
+    | (LastDeathRecord & {
+        distance_m: number | null;
+        despawn_eta_s: number | null;
+        missing_items_count: number;
+        missing_items?: Record<string, number>;
+      })
+    | null;
   players: NearbyPlayerFact[];
   drops: NearbyDropInfo[];
   /** Unranked factual nearby interactables; salience ranking happens in `projection/salience.ts`. */
@@ -254,28 +285,21 @@ function countNaturalTerrainOverhead(bot: Bot, feetCell: Vec3): number {
   return naturalSolidCount;
 }
 
-function hasNearbyLightFixture(bot: Bot, origin: Vec3, radius = 6): boolean {
+function hasNearbyLightFixture(bot: Bot, origin: Vec3, fixtures?: readonly Vec3[]): boolean {
+  const radius = 6;
   if (typeof bot.blockAt !== "function") return false;
   const base = origin.floored();
+  const isLit = (cell: Vec3) => LIGHT_FIXTURE_NAMES.has(bot.blockAt(cell)?.name ?? "");
+  if (fixtures)
+    return fixtures.some((cell) => {
+      const { x, y, z } = cell.minus(base);
+      return y >= -2 && y <= 3 && x * x + z * z <= radius * radius && isLit(cell);
+    });
   for (let dx = -radius; dx <= radius; dx++) {
     for (let dz = -radius; dz <= radius; dz++) {
       if (dx * dx + dz * dz > radius * radius) continue;
       for (let dy = -2; dy <= 3; dy++) {
-        const blk = bot.blockAt(base.offset(dx, dy, dz));
-        if (!blk) continue;
-        if (
-          blk.name === "torch" ||
-          blk.name === "wall_torch" ||
-          blk.name === "soul_torch" ||
-          blk.name === "soul_wall_torch" ||
-          blk.name === "lantern" ||
-          blk.name === "soul_lantern" ||
-          blk.name === "glowstone" ||
-          blk.name === "sea_lantern" ||
-          blk.name === "shroomlight"
-        ) {
-          return true;
-        }
+        if (isLit(base.offset(dx, dy, dz))) return true;
       }
     }
   }
@@ -373,7 +397,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     armor,
     held,
     offhand,
-  } = readInventory(bot, input.store.inventory);
+  } = readInventory(bot, input.store.inventory, input.store.getServerItemRegistries());
   const customItems = carried
     .filter((item) => item.is_custom || item.enchants?.length)
     .slice(0, 8)
@@ -420,11 +444,20 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
   const activeCompanionAttacks = input.store.combat.getActiveCompanionAttacks(nowMs, 10_000);
-  const companionUnderAttack = activeCompanionAttacks[0]
+  const recent = activeCompanionAttacks.find((attack) => {
+    if (attack.playerUsername !== input.assignmentParams?.partner) return false;
+    const player = bot.players[attack.playerUsername]?.entity;
+    return (
+      player && (!attack.victimRef || input.store.entityRef(player.id, player.uuid) === attack.victimRef)
+    );
+  });
+  const companionUnderAttack = recent
     ? {
-        player: activeCompanionAttacks[0].playerUsername,
-        attackerId: activeCompanionAttacks[0].attackerEntityId,
-        attackerName: activeCompanionAttacks[0].attackerName,
+        player: recent.playerUsername,
+        attackerId: recent.attackerEntityId,
+        attackerName: recent.attackerName,
+        ageMs: nowMs - recent.atMs,
+        sourcePos: recent.sourcePos,
       }
     : null;
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
@@ -438,21 +471,15 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
       typeof rawDeath.despawnAtMs === "number"
         ? Math.max(0, Math.round((rawDeath.despawnAtMs - nowMs) / 1_000))
         : null;
-    const totalNow: Record<string, number> = { ...inventoryCounts };
-    for (const piece of armor) totalNow[piece.name] = (totalNow[piece.name] ?? 0) + 1;
-    if (offhand) totalNow[offhand.name] = (totalNow[offhand.name] ?? 0) + offhand.count;
-    let missingItemsCount = 0;
-    for (const [name, expectedCount] of Object.entries(rawDeath.inventory)) {
-      if ((totalNow[name] ?? 0) < expectedCount) {
-        missingItemsCount += expectedCount - (totalNow[name] ?? 0);
-      }
-    }
+    const current = loadoutTotals({ totals: inventoryCounts, armor, offhand });
+    const { total: missingItemsCount, missing } = loadoutDeficit(rawDeath.inventory, current);
     lastDeath = {
       ...rawDeath,
       pos: rawDeath.pos.clone(),
       distance_m: sameDim ? Number(rawDeath.pos.distanceTo(position).toFixed(1)) : null,
       despawn_eta_s: despawnEtaS,
       missing_items_count: missingItemsCount,
+      missing_items: Object.fromEntries(missing),
     };
   }
 
@@ -473,6 +500,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const windowSnapshot = openSummary
     ? {
         id: openSummary.window_id,
+        ...(openSummary.predicted_slots ? { predicted_slots: openSummary.predicted_slots } : {}),
         slots: openSummary.slots.map((entry) => ({
           slot: entry.slot,
           item: entry.item.name,
@@ -554,9 +582,27 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hostiles.some(
       (h) =>
         (!h.is_neutral || h.is_provoked) &&
-        (h.access !== "blocked_by_barrier" || h.targeting_player !== null) &&
+        (h.access !== "blocked_by_barrier" ||
+          h.targeting_player !== null ||
+          h.exposed_players?.length) &&
         (h.has_los || h.distance <= 16),
     );
+  if (mobility.landing) {
+    const partner = input.assignmentParams?.partner;
+    mobility.site = {
+      danger:
+        hasRelevantTacticalThreat || hazards.some(isActiveHazard)
+          ? "observed"
+          : mobility.landing.phase === "stable" && mobility.landing.chunk_loaded
+            ? "none_seen"
+            : "unknown",
+      companion: partner
+        ? players.some((p) => p.username === partner)
+          ? "observed"
+          : "unknown"
+        : undefined,
+    };
+  }
   const tacticalFooting =
     input.includeTacticalFooting || hasRelevantTacticalThreat
       ? assessCurrentFooting(bot, position, hostiles, interactables)
@@ -568,6 +614,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     | undefined;
   let resolvedDestination: ConnectedWorldSnapshot["resolvedDestination"];
   let destinationBuried = false;
+  let destinationUnverified = false;
   if (
     rawDest &&
     typeof rawDest.x === "number" &&
@@ -578,25 +625,37 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     Number.isFinite(rawDest.z)
   ) {
     const destVec = new Vec3(rawDest.x, rawDest.y, rawDest.z);
-    const resolved = resolveStandableTarget(bot, position, destVec, {
-      maxVerticalSnap: 12,
-      allowAdjacentSnap: true,
-    });
-    if (resolved.targetLoaded && resolved.snapped && !resolved.isFrontier) {
-      resolvedDestination = {
-        pos: resolved.pos,
-        snappedFromY: rawDest.y,
-        snapDeltaY: resolved.snapDeltaY,
-      };
-    } else if (
-      resolved.targetLoaded &&
-      !resolved.originalStandable &&
-      !resolved.snapped &&
-      !resolved.isFrontier
-    ) {
-      const destBlk = bot.blockAt(destVec.floored());
-      if (destBlk && destBlk.boundingBox === "block") {
-        destinationBuried = true;
+    if (mobility.carried_boats.length && !mobility.mounted)
+      mobility.crossing = detectForwardWaterCrossing(bot, position, destVec) ?? undefined;
+    if (mobility.mounted) {
+      // The seat may be on rails, afloat, or moving above the terrain.
+      // The requested position must be loaded, with no snap to a nearby floor.
+      destinationUnverified = !bot.blockAt(destVec.floored());
+    } else {
+      const resolved = resolveStandableTarget(bot, position, destVec, {
+        maxVerticalSnap: 12,
+        allowAdjacentSnap: true,
+      });
+      destinationUnverified =
+        resolved.isFrontier ||
+        !resolved.targetLoaded ||
+        (!resolved.originalStandable && !resolved.snapped);
+      if (resolved.targetLoaded && resolved.snapped && !resolved.isFrontier) {
+        resolvedDestination = {
+          pos: resolved.pos,
+          snappedFromY: rawDest.y,
+          snapDeltaY: resolved.snapDeltaY,
+        };
+      } else if (
+        resolved.targetLoaded &&
+        !resolved.originalStandable &&
+        !resolved.snapped &&
+        !resolved.isFrontier
+      ) {
+        const destBlk = bot.blockAt(destVec.floored());
+        if (destBlk && destBlk.boundingBox === "block") {
+          destinationBuried = true;
+        }
       }
     }
   }
@@ -626,7 +685,8 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     tacticalFooting,
     ...(resolvedDestination ? { resolvedDestination } : {}),
     ...(destinationBuried ? { destinationBuried } : {}),
-    nearbyLightFixture: hasNearbyLightFixture(bot, position, 6),
+    ...(destinationUnverified ? { destinationUnverified } : {}),
+    nearbyLightFixture: hasNearbyLightFixture(bot, position, neighborhood.lightPositions),
     isFlying: input.store.serverFlying,
     controls: {
       walk: !!bot.controlState?.forward,
@@ -677,6 +737,12 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hasFireResistance,
     hasNegativeEffect,
     shieldCooldownMs,
+    recentDamageDealt: input.store.combat.recentDamageDealt(nowMs),
+    meleeCooldownMs: Math.max(
+      0,
+      input.store.combat.lastSwingAt + getWeaponAttackCooldownMs(bestWeapon) - nowMs,
+    ),
+    shieldBlockedAt: input.store.combat.lastShieldBlockAt || undefined,
     breathing,
     velocity: bot.entity.velocity?.clone() ?? null,
     placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),
@@ -713,6 +779,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     heldItem,
     combatConsumables,
     hasShieldInInventory,
+    hasBeneficialSplash: carried.some(beneficialSplash),
     hasTotemInInventory,
     hasWaterBucket,
     mountedVehicle,
@@ -779,6 +846,16 @@ export interface ActiveDangerAssessment {
   companionUnderAttack: ConnectedWorldSnapshot["companionUnderAttack"];
 }
 
+export function isActiveHazard(hazard: string) {
+  return (
+    hazard === "in_lava" ||
+    hazard === "on_fire" ||
+    hazard === "freezing" ||
+    hazard === "hazard_block_contact" ||
+    hazard === "low_oxygen"
+  );
+}
+
 /**
  * Single-source danger predicate shared across `adapter.ts`, `cerebellum_menu.ts`,
  * `perception_frame.ts`, and `brain_view.ts` (eliminates legacy 14m vs 24m split).
@@ -802,6 +879,7 @@ export function evaluateActiveDanger(
       (h.access === undefined && h.has_los);
     const isImmediate =
       physicallyAccessible ||
+      Boolean(h.exposed_players?.length) ||
       h.targeting_player !== null ||
       (h.is_swelling && h.has_los);
     if (isImmediate && h.distance <= 20) {
@@ -810,14 +888,7 @@ export function evaluateActiveDanger(
       occludedThreats.push(h);
     }
   }
-  const activeHazards = view.hazards.filter(
-    (h) =>
-      h === "in_lava" ||
-      h === "on_fire" ||
-      h === "freezing" ||
-      h === "hazard_block_contact" ||
-      h === "low_oxygen",
-  );
+  const activeHazards = view.hazards.filter(isActiveHazard);
   const hasDanger =
     activeHazards.length > 0 ||
     immediateThreats.some((h) => h.distance <= 16 || h.targeting_player !== null || h.is_swelling) ||

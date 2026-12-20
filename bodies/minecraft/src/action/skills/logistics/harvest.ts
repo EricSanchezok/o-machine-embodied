@@ -19,10 +19,12 @@ import { Vec3 } from "vec3";
 
 const { goals } = pathfinderPkg;
 
+import { passageMaterial, withTerrainRole } from "../../terrain.js";
+import { pillarUp, reclaimTemporaryTraversalBlocks } from "../primitives/traversal_primitives.js";
 import { isAirBlock, isLogBlock } from "../../../knowledge/blocks.js";
 import { isGravityBlock } from "../../../knowledge/placement.js";
 import { resolveResourceRoutes } from "../../../knowledge/resources.js";
-import { countInventoryItem, readCarriedItems } from "../../../observation/read/inventory.js";
+import { countInventoryItem, readInventory, readCarriedItems } from "../../../observation/read/inventory.js";
 import { scanOreVeins, scanOreVeinsCached, scanWildTrees } from "../../../observation/read/resources.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import { readSight } from "../../../observation/read/sight.js";
@@ -34,11 +36,10 @@ import type { UnreachableBlocks } from "../../reachability.js";
 import {
   analyzeDigSafety,
   digBlockWithTimeout,
-  equipBestToolForBlock,
   mineTargetBlock,
-  placeBlockAtPosition,
   type BlockActionOutcome,
 } from "../primitives/blocks.js";
+import { equipBestToolForBlock } from "../primitives/loadout.js";
 import { pourFluidAtPosition, scoopFluidSource } from "../primitives/fluids_and_signs.js";
 import {
   approachBlockWithinReach,
@@ -49,6 +50,7 @@ import { ensureExpendableTool } from "./crafting.js";
 import {
   excavateAndCollectDrops,
   excavateToTarget,
+  hasImmediateTunnelCombatThreat,
   maybePlaceMineTorch,
   type SubterraneanLightingState,
 } from "./subterranean_miner.js";
@@ -137,7 +139,9 @@ async function clearHeadroomForTrappedVeinDrops(
     if (!reached || options.isCancelled()) continue;
     const fresh = bot.blockAt(headPos);
     if (!fresh || !NATURAL_POCKET_CEILING_BLOCKS.has(fresh.name)) continue;
-    await equipBestToolForBlock(bot, fresh, { serverRegistries: options.serverRegistries });
+    await equipBestToolForBlock(bot, fresh, options.isCancelled, {
+      serverRegistries: options.serverRegistries,
+    });
     const dug = await digBlockWithTimeout(bot, fresh, options.isCancelled, options.serverRegistries);
     if (dug) {
       clearedAny = true;
@@ -379,6 +383,7 @@ export async function mineOreVein(
     target?: string;
     pos?: { x: number; y: number; z: number };
     maxBlocks?: number;
+    inventoryTargets?: Record<string, number>;
     store?: ObservationStore;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
@@ -420,8 +425,7 @@ export async function mineOreVein(
     const exactKey = formatBlockKey(
       new Vec3(Math.floor(options.pos.x), Math.floor(options.pos.y), Math.floor(options.pos.z)),
     );
-    selectedVein =
-      veins.find((v) => v.positions.some((p) => formatBlockKey(p) === exactKey)) ?? selectedVein;
+    selectedVein = veins.find((v) => v.positions.some((p) => formatBlockKey(p) === exactKey)) ?? null;
   }
   if (!selectedVein) {
     return {
@@ -430,6 +434,26 @@ export async function mineOreVein(
     };
   }
 
+  const targets = Object.entries(options.inventoryTargets ?? {}).filter(
+    ([name]) =>
+      targetBlocks.includes(name) ||
+      resolveResourceRoutes(name).some((route) => targetBlocks.includes(route.sourceName)),
+  );
+  const startHealth = bot.health;
+  const startedAt = Date.now();
+  const pauseReason = () => {
+    if (hasImmediateTunnelCombatThreat(bot, startHealth, options.store)) return "combat_or_damage";
+    if (targets.length && targets.every(([name, goal]) => countInventoryItem(bot, name) >= goal))
+      return "inventory_goal_met";
+    const stacks = readCarriedItems(bot);
+    if (
+      stacks.length >= 36 &&
+      !stacks.some((it) => targets.some(([name]) => name === it.name) && it.count < it.stackSize)
+    )
+      return "inventory_full";
+  };
+  const paused = pauseReason();
+  if (paused) return { ok: false, summary: "Mining paused: " + paused, data: { aborted_reason: paused } };
   let minedCount = 0;
   let skippedHazardous = 0;
   let torchesPlaced = 0;
@@ -473,6 +497,11 @@ export async function mineOreVein(
   try {
     for (const pos of orderedPositions.slice(0, effectiveMaxBlocks)) {
       if (options.isCancelled() || !bot.entity) break;
+      const pause = pauseReason();
+      if (pause) {
+        tunnelAbortReason = pause;
+        break;
+      }
       const live = bot.blockAt(pos);
       if (!live || !targetBlocks.includes(live.name)) continue;
 
@@ -557,7 +586,7 @@ export async function mineOreVein(
         continue;
       }
 
-      let toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
+      let toolPick = await equipBestToolForBlock(bot, fresh, options.isCancelled, { serverRegistries });
       const lowExpendableOrePick =
         toolPick.ok &&
         toolPick.durability &&
@@ -570,7 +599,7 @@ export async function mineOreVein(
           markProgress: options.markProgress,
         });
         if (crafted) {
-          toolPick = await equipBestToolForBlock(bot, fresh, { serverRegistries });
+          toolPick = await equipBestToolForBlock(bot, fresh, options.isCancelled, { serverRegistries });
         }
         if (!toolPick.ok) {
           const requiredTier = inferRequiredPickaxeTier(fresh.name);
@@ -595,6 +624,11 @@ export async function mineOreVein(
         }
       }
 
+      const beforeDig = pauseReason();
+      if (beforeDig) {
+        tunnelAbortReason = beforeDig;
+        break;
+      }
       const dug = await digBlockWithTimeout(
         bot,
         fresh,
@@ -612,6 +646,7 @@ export async function mineOreVein(
         await delay(isOreVein ? 100 : 30);
         // Incremental loot sweep every 6 mined blocks so drops stay collected without frequent pauses.
         if (
+          targets.some(([name, goal]) => goal - countInventoryItem(bot, name) <= sinceLastSweep) ||
           sinceLastSweep >= 6 ||
           findNearbyDrops(bot, options.store, 7).length >= 5
         ) {
@@ -627,10 +662,17 @@ export async function mineOreVein(
       }
     }
   } finally {
-    const clearedSoFar = selectedVein.positions.filter(
-      (p) => !targetBlocks.includes(bot.blockAt(p)?.name ?? ""),
-    ).length;
-    if ((minedCount > 0 || clearedSoFar > 0) && !options.isCancelled() && bot.entity) {
+    const clearedSoFar = selectedVein.positions.filter((p) => {
+      const block = bot.blockAt(p);
+      return block && !targetBlocks.includes(block.name);
+    }).length;
+    if (
+      (minedCount > 0 || clearedSoFar > 0) &&
+      !options.isCancelled() &&
+      bot.entity &&
+      !hasImmediateTunnelCombatThreat(bot, startHealth, options.store) &&
+      tunnelAbortReason !== "inventory_full"
+    ) {
       await collectNearbyDrops(bot, lastCenter, {
         store: options.store,
         maxRadius: 11,
@@ -693,18 +735,30 @@ export async function mineOreVein(
     }
   }
 
-  if (earlyReturn) return earlyReturn;
+  const received: Record<string, number> = {};
+  for (const fact of options.store?.recentCollects ?? []) {
+    if (fact.at_ms < startedAt || fact.collector_id !== bot.entity?.id || fact.outgoing || !fact.item_name)
+      continue;
+    received[fact.item_name] = (received[fact.item_name] ?? 0) + fact.count;
+  }
+  const remaining = Object.fromEntries(
+    targets.map(([name, goal]) => [name, Math.max(0, goal - countInventoryItem(bot, name))]),
+  );
+  if (earlyReturn) return { ...earlyReturn, data: { ...earlyReturn.data, received, remaining } };
 
-  const clearedOre = selectedVein.positions.filter(
-    (p) => !targetBlocks.includes(bot.blockAt(p)?.name ?? ""),
-  ).length;
-  const effectiveMined = Math.max(minedCount, clearedOre);
+  const clearedOre = selectedVein.positions.filter((p) => {
+    const block = bot.blockAt(p);
+    return block && !targetBlocks.includes(block.name);
+  }).length;
+  const effectiveMined = minedCount;
 
   // Mark buried / completely unreachable veins in UnreachableBlocks (unless yielded to combat!).
   if (
     effectiveMined === 0 &&
     !options.isCancelled() &&
-    tunnelAbortReason !== "combat_or_damage"
+    !["combat_or_damage", "inventory_goal_met", "inventory_full", "missing_tool_tier"].includes(
+      tunnelAbortReason ?? "",
+    )
   ) {
     options.unreachable.mark(
       new Vec3(selectedVein.anchor.x, selectedVein.anchor.y, selectedVein.anchor.z),
@@ -729,7 +783,9 @@ export async function mineOreVein(
     data: {
       block: selectedVein.block,
       mined: effectiveMined,
-      swings: minedCount,
+      no_longer_present: clearedOre,
+      received,
+      remaining,
       vein_size: selectedVein.count,
       tunnel_steps: tunnelSteps,
       tunnel_blocks_dug: tunnelBlocksDug,
@@ -782,8 +838,7 @@ export async function chopWildTree(
   let mined = 0;
   const basePos = new Vec3(tree.base.x, tree.base.y, tree.base.z);
   const tempPillars: Vec3[] = [];
-  const pillarMaterial =
-    readCarriedItems(bot).find((i) => i.name === "dirt" || i.name === "cobblestone")?.name ?? null;
+  const pillarMaterial = passageMaterial(bot, readInventory(bot).totals);
 
   // Approach trunk base first.
   await approachBlockWithinReach(bot, basePos, {
@@ -813,24 +868,16 @@ export async function chopWildTree(
         });
         dist = bot.entity.position.offset(0, 1.62, 0).distanceTo(logPos.offset(0.5, 0.5, 0.5));
         if (!approached && dist > 4.4 && pillarMaterial && countInventoryItem(bot, pillarMaterial) > 0) {
-          // Pillar up 1 block safely to reach upper trunk logs of tall 2x2 spruce/oak trees.
-          const feet = bot.entity.position.floored();
-          const headroom = bot.blockAt(feet.offset(0, 2, 0));
-          if (headroom && (isAirBlock(headroom.name) || headroom.name.endsWith("_leaves"))) {
-            if (headroom.name.endsWith("_leaves")) {
-              await digBlockWithTimeout(bot, headroom, options.isCancelled, serverRegistries);
-            }
-            const placed = await placeBlockAtPosition(
-              bot,
-              feet,
-              pillarMaterial,
-              options.isCancelled,
-              undefined,
-              {},
-              options.markProgress,
-            );
-            if (placed) tempPillars.push(feet.clone());
-          }
+          const steps = await withTerrainRole("passage", () =>
+            pillarUp(bot, {
+              targetStandY: Math.floor(bot.entity.position.y) + 1,
+              maxSteps: 1,
+              material: pillarMaterial,
+              isCancelled: options.isCancelled,
+              markProgress: options.markProgress,
+            }),
+          );
+          tempPillars.push(...steps.placedCells);
           dist = bot.entity.position.offset(0, 1.62, 0).distanceTo(logPos.offset(0.5, 0.5, 0.5));
         }
       }
@@ -838,14 +885,8 @@ export async function chopWildTree(
 
       const fresh = bot.blockAt(logPos);
       if (!fresh || fresh.name !== tree.block) continue;
-      // Clear any leaf block directly obstructing line-of-sight between eye and upper trunk log.
-      const eyeNow = bot.entity.position.offset(0, 1.62, 0);
-      const midPos = eyeNow.plus(logPos.offset(0.5, 0.5, 0.5)).scaled(0.5).floored();
-      const midBlk = bot.blockAt(midPos);
-      if (midBlk && midBlk.name.endsWith("_leaves")) {
-        await digBlockWithTimeout(bot, midBlk, options.isCancelled, serverRegistries).catch(() => {});
-      }
-      await equipBestToolForBlock(bot, fresh, { serverRegistries });
+      await equipBestToolForBlock(bot, fresh, options.isCancelled, { serverRegistries });
+      if (options.isCancelled() || hasImmediateTunnelCombatThreat(bot, bot.health, options.store)) break;
       const dug = await digBlockWithTimeout(
         bot,
         fresh,
@@ -867,21 +908,12 @@ export async function chopWildTree(
       }
     }
   } finally {
-    // Reclaim any temporary pillar blocks from top down.
-    for (const p of [...tempPillars].reverse()) {
-      if (options.isCancelled() || !bot.entity) break;
-      const b = bot.blockAt(p);
-      if (b && pillarMaterial && b.name === pillarMaterial) {
-        if (bot.entity.position.floored().offset(0, -1, 0).equals(p)) {
-          // Step aside before reclaiming underfoot pillar block.
-          await navigateToGoal(bot, new goals.GoalNear(basePos.x, basePos.y, basePos.z, 2.5), {
-            timeoutMs: 3_000,
-            isCancelled: options.isCancelled,
-          });
-        }
-        await digBlockWithTimeout(bot, b, options.isCancelled, serverRegistries).catch(() => {});
-      }
-    }
+    if (pillarMaterial)
+      await reclaimTemporaryTraversalBlocks(bot, tempPillars, {
+        material: pillarMaterial,
+        isCancelled: options.isCancelled,
+        markProgress: options.markProgress,
+      });
   }
 
   // Account for server Timber/TreeCapitator plugins that fell the whole trunk on the first swing.

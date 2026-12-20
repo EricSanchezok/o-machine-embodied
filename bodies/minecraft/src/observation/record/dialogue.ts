@@ -94,12 +94,10 @@ export class DialogueTracker {
     };
   }
 
-  markWhisperReplied(): void {
-    this.lastRepliedWhisperSeq = Math.max(this.lastRepliedWhisperSeq, this.latestWhisperSeq);
-  }
-
-  acknowledgePublicAfterWhisper(): void {
-    this.lastRepliedWhisperSeq = Math.max(this.lastRepliedWhisperSeq, this.latestWhisperSeq);
+  acknowledgeWhisper(sequence: number, peer?: string): void {
+    if (sequence !== this.latestWhisperSeq) return;
+    if (peer && peer.toLowerCase() !== this.latestWhisperPeer?.toLowerCase()) return;
+    this.lastRepliedWhisperSeq = sequence;
   }
 
   /**

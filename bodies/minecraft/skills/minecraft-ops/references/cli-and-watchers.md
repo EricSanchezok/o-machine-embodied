@@ -28,59 +28,40 @@ om-call -o json minecraft query --kind containers
   - Upload a workspace file as a tool blob input: `--blob-file blueprint_blob=./plan.json` (optional metadata: `--blob-file field=./tmpfile;mime=application/json;name=plan.json`).
   - Save returned PNG previews or spilled JSON blobs directly into your workspace: `--save-blobs ./out` (the saved file path is returned in `blobs[].saved_path` and `blob_id` in `blobs[].blob_id`).
 
-## Zero-Turn Background Watchers (`exec(background=true)`)
+## Watching an extra condition
 
-Whenever a player asks you to **keep an eye out for something while doing another task** — e.g.:
-- *"Walk east with me and tell me as soon as we spot a village, ocean, or spruce biome"*
-- *"Let me know when all the furnaces finish smelting"*
-- *"Watch if night is falling or if any player approaches base while I build"*
+Use existing chat, activity, transport and turn events for ordinary play. Let the live controller keep moving. For a player-requested observation with no event, run a bounded read-only check in `exec(background=true)`. Choose a suitable interval for the change of interest. Stop the watcher on a goal change or disconnect. Keep private material out of notifications.
 
-**Do NOT** stop walking every few seconds or block your turn in a `sleep` loop! Instead:
-1. Keep your main goal running smoothly with `set_directive`.
-2. Launch a short Python script via `exec(background=true)` that:
-   - Polls read-only `om-call -o json minecraft ...` every `3`–`6` seconds (`query`, `server_status`, `inspect_blueprint` never pause movement and never disrupt dialogue guards!);
-   - Deduplicates findings so it does not spam repeated alerts;
-   - Calls `om-call notify "<concise factual finding>"` the moment a condition triggers (waking you immediately with the finding while continuing to watch if desired, or exiting cleanly once the one-shot condition is met!).
-3. Stop any standing watcher cleanly when the task ends via `proc(proc_id=..., kill=true)`.
-
-### Minimal Watcher Template
+For example, when asked to announce a different biome on a trip, compare against the observed starting biome. End after the first finding or the agreed watch period.
 
 ```python
-import os, sys, time
+import os
+import sys
+import time
 
 sys.path.insert(
     0, os.path.join(os.environ["OMACHINE_SKILLS_DIR"], "minecraft-ops", "scripts")
 )
 import mc_toolkit
 
-seen = set()
-while True:
+
+def biome():
     status = mc_toolkit.mc_call("server_status")["data"]
     if not status.get("connected"):
-        time.sleep(5)
-        continue
-    biome = status.get("biome", "unknown")
-    pos = status.get("feet_cell", {})
-    if (
-        biome in ("ocean", "deep_ocean", "taiga", "old_growth_spruce_taiga")
-        and biome not in seen
-    ):
-        seen.add(biome)
-        mc_toolkit.notify(
-            f"Spotted biome '{biome}' at ({pos.get('x')}, {pos.get('y')}, {pos.get('z')})."
-        )
-    # Also scan loaded chunks for village bells/villagers every tick
-    villagers = mc_toolkit.mc_call("query", {"kind": "villagers", "radius": 48})[
-        "data"
-    ].get("villagers", [])
-    if villagers and "village" not in seen:
-        seen.add("village")
-        v0 = villagers[0]
-        mc_toolkit.notify(
-            f"Found {len(villagers)} villager(s) nearby ({v0.get('bearing')} ~{v0.get('distance')}m)!"
-        )
+        return None
+    return status.get("biome")
+
+
+start = biome()
+deadline = time.monotonic() + 120
+while start and start != "unknown" and time.monotonic() < deadline:
+    time.sleep(10)
+    current = biome()
+    if not current:
         break
-    time.sleep(4)
+    if current not in (start, "unknown"):
+        mc_toolkit.notify(f"The observed biome changed from {start} to {current}.")
+        break
 ```
 
 ## `mc_toolkit.py` Helper Reference

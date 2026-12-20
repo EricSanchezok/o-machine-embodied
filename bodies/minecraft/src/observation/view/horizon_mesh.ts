@@ -36,13 +36,11 @@ function paintHorizon(frame, scene, columns, sky) {
   // Batch distant cells by region. Keep near cells separate so a changed
   // local chunk never rebuilds an entire neighborhood.
   const active=new Map();
-  let drawn=0;
   for(const [k,tile] of surfaces){
     const x=tile.x*64, z=tile.z*64;
     let mask=0;
     for(let i=0;i<16;i++) if(columns.has((x+(i>>2)*16)+','+(z+(i&3)*16)))mask|=1<<i;
     if(mask===65535)continue;
-    drawn++;
     const id=tile.step<8?k:'far'+Math.floor(tile.x/4)+','+Math.floor(tile.z/4);
     if(!active.has(id))active.set(id,[]);
     active.get(id).push({tile,mask});
@@ -58,8 +56,40 @@ function paintHorizon(frame, scene, columns, sky) {
     if(mesh)scene.add(mesh);
     batches.set(id,{parts,mesh});
   }
+  let drawn=0;
+  for (const batch of batches.values()) if (batch.mesh?.parent === scene) drawn+=batch.parts.length;
   return {sections:drawn, outer_section_blocks:data.farthest, detail:"approximate terrain, may be incomplete or outdated"};
 }
+// For an explicit distant view only, compare the requested crop with and without
+// the retained terrain in the same browser turn. A loaded tile behind a wall
+// contributes no pixels. The presented frame always has its normal material.
+function drawWithHorizonCheck(region, draw) {
+  const source = document.querySelector('canvas');
+  if (!source || !material) { draw(); return false; }
+  const [x,y,r,b] = region;
+  const left = Math.floor(x*source.width), top = Math.floor(y*source.height);
+  const target = document.createElement('canvas');
+  const w = target.width = Math.ceil(r*source.width)-left;
+  const h = target.height = Math.ceil(b*source.height)-top;
+  const ctx = target.getContext('2d', {willReadFrequently:true});
+  function pixels(){
+    ctx.drawImage(source,left,top,w,h,0,0,w,h);
+    return new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);
+  }
+  let nearby;
+  try {
+    material.visible = false;
+    draw();
+    nearby = pixels();
+  } finally {
+    material.visible = true;
+    draw();
+  }
+  const full = pixels();
+  for(let i=0;i<full.length;i++) if(nearby[i]!==full[i]) return true;
+  return false;
+}
+
 function surfaceMesh(T,parts,floor) {
   const origin=parts[0].tile;
   const p=[], c=[], ix=[];

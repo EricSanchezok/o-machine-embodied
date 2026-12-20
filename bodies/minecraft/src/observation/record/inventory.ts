@@ -7,6 +7,8 @@ interface WindowState {
   inventoryType: number | null;
   stateId: number | null;
   full: boolean;
+  inventoryStart: number;
+  predictedSlots: Set<number>;
   slots: (ItemRichInfo | null)[];
   properties: Record<string, number>;
   trades: unknown[];
@@ -42,6 +44,8 @@ export class InventoryRecord {
       inventoryType,
       stateId: null,
       full: false,
+      inventoryStart: 0,
+      predictedSlots: new Set<number>(),
       slots: [],
       properties: {},
       trades: [],
@@ -52,6 +56,27 @@ export class InventoryRecord {
   close() {
     if (this.window) this.closed.add(this.window.id);
     this.window = null;
+  }
+
+  /** Only slots actually sent for this window are predictions. Keep server values intact
+   * for effect reconciliation, even when the server omits an echo for a correct click. */
+  predictClick(windowId: number, locations: readonly number[]) {
+    const window = this.window;
+    if (!window?.full || window.id !== windowId) return;
+    for (const slot of locations) {
+      if (Number.isInteger(slot) && slot >= 0 && slot < window.slots.length) {
+        window.predictedSlots.add(slot);
+      }
+    }
+    this.cursor = undefined;
+  }
+
+  confirmPlayerSlot(slot: number, item: ItemRichInfo | null) {
+    this.player.set(slot, item ? { ...item, slot } : null);
+    const window = this.window;
+    if (window && slot >= 9 && slot < 45) {
+      window.predictedSlots.delete(window.inventoryStart + slot - 9);
+    }
   }
 
   /** Clears a potentially stale player slot override so `readInventory` falls back to live Mineflayer slots. */
@@ -138,6 +163,8 @@ export class InventoryRecord {
       active.stateId = stateId ?? previous;
       if (slot === undefined) {
         active.full = true;
+        active.inventoryStart = update.inventoryStart;
+        active.predictedSlots.clear();
         this.closed.delete(windowId);
         active.slots = new Array<ItemRichInfo | null>(update.slotCount).fill(null);
       } else if (active.slots.length < update.slotCount) {
@@ -151,10 +178,13 @@ export class InventoryRecord {
 
     for (const [index, item] of items.entries()) {
       const local = start + index;
-      if (active) active.slots[local] = item;
+      if (active) {
+        active.slots[local] = item;
+        active.predictedSlots.delete(local);
+      }
       const playerSlot = active ? local - update.inventoryStart + 9 : local;
       if (!active || (playerSlot >= 9 && playerSlot <= 44)) {
-        this.player.set(playerSlot, item ? { ...item, slot: playerSlot } : null);
+        this.confirmPlayerSlot(playerSlot, item);
       }
     }
     if (update.cursor !== undefined) this.cursor = update.cursor;

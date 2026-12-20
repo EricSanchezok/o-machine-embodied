@@ -6,7 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
-import { resolveWhisperCommand } from "../src/action/skills/social/chat.js";
+import {
+  resolveWhisperCommand,
+  sendChatMessage,
+  sendCommandAndCapture,
+} from "../src/action/skills/social/chat.js";
 import { BodyReporter } from "../src/interface/reporting.js";
 import {
   isAnyWhisperLine,
@@ -196,9 +200,21 @@ describe("Whisper isolation, dedup, channel-pure batching, and zero leakage", ()
     try {
       // Public message #1
       chatIngest.handleIncomingPlayerChat(bot, "Eric", "大家好", "chat");
-      // Whisper #2 via plugin format + duplicate native whisper within 250ms (must dedup!)
-      chatIngest.handleIncomingSystemMessage(bot, "[Eric -> me] 密码是 SuperSecretPwd99 和 暗号A");
-      chatIngest.handleIncomingPlayerChat(bot, "Eric", "密码是 SuperSecretPwd99 和 暗号A", "whisper");
+      // Whisper #2 arrives through both Mineflayer listeners.
+      const packet = {};
+      chatIngest.handleIncomingSystemMessage(
+        bot,
+        "[Eric -> me] 密码是 SuperSecretPwd99 和 暗号A",
+        "system",
+        packet,
+      );
+      chatIngest.handleIncomingPlayerChat(
+        bot,
+        "Eric",
+        "密码是 SuperSecretPwd99 和 暗号A",
+        "whisper",
+        packet,
+      );
       // Outgoing echo must be completely ignored (both raw messagestr and Mineflayer's buggy whisper("me", ...) event)!
       chatIngest.handleIncomingSystemMessage(bot, "[me -> Eric] 收到暗号A");
       chatIngest.handleIncomingPlayerChat(bot, "me", "收到暗号A", "whisper");
@@ -265,14 +281,20 @@ describe("Whisper isolation, dedup, channel-pure batching, and zero leakage", ()
     // Simulate Mineflayer firing whisper + bogus public chat + messagestr(system) for one EssentialsX whisper
     listeners.get("whisper")?.("Eric", "秘密暗号-ALPHA-9", null, rawIncoming);
     listeners.get("chat")?.("Eric", "me] 秘密暗号-ALPHA-9", null, rawIncoming);
-    listeners.get("messagestr")?.("[Eric -> me] 秘密暗号-ALPHA-9", "system");
+    listeners.get("messagestr")?.("[Eric -> me] 秘密暗号-ALPHA-9", "system", rawIncoming);
 
     // Simulate Mineflayer firing bogus whisper("me") + bogus chat("me") + messagestr for outgoing echo
     listeners.get("whisper")?.("me", "收到暗号-BETA-7", null, rawOutgoing);
     listeners.get("chat")?.("me", "Eric] 收到暗号-BETA-7", null, rawOutgoing);
-    listeners.get("messagestr")?.("[me -> Eric] 收到暗号-BETA-7", "system");
+    listeners.get("messagestr")?.("[me -> Eric] 收到暗号-BETA-7", "system", rawOutgoing);
 
     expect(received).toEqual([{ channel: "whisper", text: "秘密暗号-ALPHA-9" }]);
+    const repeat = { ...rawIncoming };
+    listeners.get("messagestr")?.(repeat.toString(), "system", repeat);
+    listeners.get("whisper")?.("Eric", "秘密暗号-ALPHA-9", null, repeat);
+    listeners.get("whisper")?.("Eric", "秘密暗号-ALPHA-9", null, rawIncoming);
+    expect(received).toHaveLength(2);
+    expect(store.dialogue.latestRelevantSeq).toBe(2);
     expect(store.eventLog.list()).toHaveLength(0);
     expect(store.dialogue.checkWhisperLeakGuard()).toMatchObject({ blocked: true, peer: "Eric" });
   });
@@ -479,7 +501,7 @@ describe("Pre-commit checkAction dialogue watermark gate and relevance filtering
       dummyCancel,
     );
     expect(cmdAllowed.is_error).toBe(false);
-    expect(sendCmdSpy).toHaveBeenCalledWith("/list", 650);
+    expect(sendCmdSpy).toHaveBeenCalledWith("/list", 650, expect.any(Function));
 
     // Now partner Eric yells "停！别拆了！" (#2, relevant = true!)
     chatIngest.handleIncomingPlayerChat(bot, "Eric", "停！别拆了！", "chat");
@@ -658,4 +680,85 @@ it("does not carry command references through a world change", async () => {
     blobs: {}, dialogue_watermark: 0, timeout_ms: 5000,
   }, host, dummySession, dummyCancel);
   expect(result.parts.find(p => p.kind === "json")?.value).toEqual({ replies: ["OK"] });
+});
+
+describe("Dialogue while queued for the wire or actuator", () => {
+  it("cancels a command after rate limiting and checks public privacy at dispatch", async () => {
+    vi.useFakeTimers();
+    try {
+      const bot = makeFakeBot();
+      const store = new ObservationStore();
+      const redactor = new SecretRedactor();
+      const ingest = new ChatIngest(store, redactor);
+      const host = makeToolHost(bot, store);
+      host.sendCommandAndCapture = (cmd, wait, check) =>
+        sendCommandAndCapture(bot, cmd, ingest, redactor, wait, check);
+      await sendChatMessage(bot, "first");
+      const issue = (tool_name: string, args: Record<string, unknown>) =>
+        dispatchMinecraftTool(
+          {
+            control_revision: 1,
+            call_id: "paced",
+            tool_name,
+            args,
+            blobs: {},
+            dialogue_watermark: 0,
+            timeout_ms: 5000,
+          },
+          host,
+          dummySession,
+          dummyCancel,
+        );
+
+      const command = issue("command", { command: "/home" });
+      const publicMessage = issue("chat", { message: "second", confirm_public: true });
+      ingest.handleIncomingPlayerChat(bot, "Eric", "change of plan", "whisper");
+      await vi.advanceTimersByTimeAsync(1200);
+      expect((await command).result).toMatchObject({ is_error: true, dialogue_watermark: 1 });
+      expect(JSON.stringify((await publicMessage).result.parts)).toContain("whisper_privacy_guard");
+      expect(bot.chat).toHaveBeenCalledTimes(1);
+      expect(bot.chat).toHaveBeenCalledWith("first");
+      expect(store.dialogue.checkWhisperLeakGuard().blocked).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks the original watermark when the physical queue releases", async () => {
+    const bot = makeFakeBot();
+    const store = new ObservationStore();
+    const host = makeToolHost(bot, store);
+    const ingest = new ChatIngest(store, new SecretRedactor());
+    let release!: () => void;
+    const busy = host.getArbiter().runBrainAction(
+      bot,
+      "busy",
+      async () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const queued = dispatchMinecraftTool(
+      {
+        control_revision: 1,
+        call_id: "queued",
+        tool_name: "act",
+        args: { action: "mine", pos: { x: 1, y: 64, z: 0 } },
+        blobs: {},
+        dialogue_watermark: 0,
+        timeout_ms: 5000,
+      },
+      host,
+      dummySession,
+      dummyCancel,
+    );
+    ingest.handleIncomingPlayerChat(bot, "Eric", "another place", "chat");
+    release();
+    await busy;
+    const { result } = await queued;
+    expect(result).toMatchObject({ is_error: true, dialogue_watermark: 1 });
+    expect(JSON.stringify(result.parts)).toContain("not_submitted");
+    expect(host.project.submit).not.toHaveBeenCalled();
+    expect(host.flushPendingDialogue).toHaveBeenCalledOnce();
+  });
 });

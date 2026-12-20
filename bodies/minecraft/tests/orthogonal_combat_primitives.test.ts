@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { findUnblockableHazardPoints } from "../src/action/skills/combat/combat.js";
 import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
 import { shootHostileBurst } from "../src/action/skills/combat/ranged.js";
-import { recoverCorpse } from "../src/action/skills/combat/survival.js";
+import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
 import {
   isShieldBlockableProjectile,
   SHIELD_BLOCKABLE_PROJECTILE_NAMES,

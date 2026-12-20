@@ -1,3 +1,4 @@
+import { WorldProject } from "../src/interface/project.js";
 import { expect, it } from "vitest";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
@@ -16,7 +17,12 @@ it("keeps an uncertain effect without asking about the same event on every coold
   if (!snapshot.connected) throw Error("missing world");
   const history = new OptionHistory();
   const id = "mine:oak_log:7,65,6";
-  history.markPending(id, "Check the riverside oak", snapshot.nowMs);
+  const project = new WorldProject("", "test");
+  project.submit(createFakeBot(), { action: "mine", target: "oak_log" }, id)(
+    false,
+    "Check the riverside oak",
+    "unknown",
+  );
   history.recordOutcome("visit", false, "Route changed", 1, snapshot.nowMs);
   const read = (age: number, quiet = false, active = false) =>
     projectPerceptionFrame({
@@ -32,14 +38,13 @@ it("keeps an uncertain effect without asking about the same event on every coold
         ? { action_id: id, elapsed_ms: age, interruptible: true, stalled: false }
         : null,
       redactor: new SecretRedactor(),
-      pendingEffects: history.pendingEffects(),
+      pendingEffects: project.pendingEffects(),
       recentOutcomes: history.getRecentOutcomes(6, 1, 35000, snapshot.nowMs + age),
       blueprintProgress: null,
     });
 
   expect(read(500, false, true).projection?.topics).not.toHaveProperty("check");
   expect(read(1000).projection?.topics).toMatchObject({
-    check: { summary: "Check the riverside oak", urgency: "normal", halt_cerebellum: false },
     blocked: { summary: "Route changed", urgency: "normal", halt_cerebellum: false },
   });
   for (const frame of [read(1500, true), read(15000), read(30000)]) {
@@ -47,11 +52,15 @@ it("keeps an uncertain effect without asking about the same event on every coold
     expect(frame.projection?.topics).not.toHaveProperty("blocked");
     expect(frame.state).toMatchObject({ unconfirmed: ["Check the riverside oak"] });
   }
-  expect(history.blocks(id)).toBe(true);
-  history.markPending("give:Eric:apple", "Check the apple", snapshot.nowMs + 30000);
-  expect(read(30500).projection?.topics.check).toEqual({
-    summary: "Check the apple",
-    urgency: "normal",
-    halt_cerebellum: false,
+  expect(project.duplicateReason({ action: "mine", target: "oak_log" })).toContain("uncertain");
+  project.submit(
+    createFakeBot(),
+    { action: "give", player: "Eric", target: "apple" },
+    "give:Eric:apple",
+  )(false, "Check the apple", "partial");
+  expect(project.takeReviewNotice(new Set(), snapshot.nowMs + 30_000)).toContain("2 unresolved");
+  expect(project.takeReviewNotice(new Set(), snapshot.nowMs + 60_000)).toBeUndefined();
+  expect(read(60_000).state).toMatchObject({
+    unconfirmed: ["Check the riverside oak", "Check the apple"],
   });
 });

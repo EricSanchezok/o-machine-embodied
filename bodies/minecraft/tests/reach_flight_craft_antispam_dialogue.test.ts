@@ -547,7 +547,7 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
     expect(dugCount).toBe(1);
   });
 
-  it("#6: confirms deposit into hopper_minecart or server-synced auto-sorter chest without false Transfer unconfirmed", async () => {
+  it("#6: a hopper minecart plus a player slot packet cannot prove a delivery", async () => {
     const registry = getMinecraftRegistry(null);
     const breadDef = registry.itemsByName["bread"]!;
     const client = new EventEmitter();
@@ -628,8 +628,13 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
       store: new ObservationStore(),
       isCancelled: () => false,
     });
-    expect(res.ok).toBe(true);
-    expect(res.data?.drained_by_hopper).toBe(32);
+    expect(res.ok).toBe(false);
+    expect(res.data).toMatchObject({
+      unconfirmed: true,
+      possible_drain: true,
+      inventory_change: -32,
+      container_change: 0,
+    });
   });
 
   it("#7: suppresses unsolicited spruce_trapdoor toggles from Cerebellum menu unless explicitly targeted", () => {

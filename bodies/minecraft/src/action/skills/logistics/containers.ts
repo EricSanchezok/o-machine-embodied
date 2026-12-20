@@ -8,6 +8,7 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
+import { transferStack, watchContainer } from "./transfer.js";
 import { prepareStationHand } from "../primitives/loadout.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -96,146 +97,6 @@ function checkContainerActive(isCancelled: () => boolean): void {
 }
 
 /**
- * Java 1.21.4 DataComponent-safe container slot transfer shared by `containers.ts` and
- * `warehouse.ts`.
- *
- * Mineflayer's legacy `window.deposit(type, null, count)` ignores 1.21.4 item `components`
- * (e.g. `ominous_bottle_amplifier`, potions, enchanted books, renamed gear) and tries to merge
- * incompatible stacks onto existing container slots, faking local success before Paper bounces
- * the items back. Here:
- *  - Whole stacks (`count <= remaining`) use server-authoritative Shift-Click (`mode=1`), letting
- *    Paper 1.21.4 match DataComponents or route cleanly into empty slots.
- *  - Partial stacks (`remaining < count`) pick up the source stack and place into a truly empty
- *    destination slot (`mode=0`), returning the remainder cleanly to the source slot.
- *  - Waits for authoritative server slot sync + a brief rollback settle window so bounced stacks
- *    never report false-positive success.
- */
-export async function transferContainerSlotsSafe(
-  bot: Bot,
-  openContainer: Awaited<ReturnType<Bot["openContainer"]>>,
-  direction: "deposit" | "withdraw",
-  itemName: string,
-  itemType: number,
-  requestedAmount: number,
-  isCancelled: () => boolean,
-): Promise<void> {
-  const slots = openContainer.slots as Array<{ name?: string; type?: number; count: number } | null> | undefined;
-  const invStart =
-    typeof openContainer.inventoryStart === "number" ? openContainer.inventoryStart : -1;
-  const invEnd =
-    typeof openContainer.inventoryEnd === "number"
-      ? openContainer.inventoryEnd
-      : Array.isArray(slots)
-        ? slots.length
-        : -1;
-
-  const srcLo = direction === "deposit" ? invStart : 0;
-  const srcHi = direction === "deposit" ? invEnd : invStart;
-  const dstLo = direction === "deposit" ? 0 : invStart;
-  const dstHi = direction === "deposit" ? invStart : invEnd;
-
-  const findSourceSlots = (): number[] => {
-    if (!Array.isArray(slots) || srcLo < 0 || srcHi <= srcLo) return [];
-    const found: number[] = [];
-    for (let i = srcLo; i < srcHi; i++) {
-      const it = slots[i];
-      if (it && it.name === itemName && it.count > 0) found.push(i);
-    }
-    return found;
-  };
-
-  const canUseDirectClicks =
-    typeof bot.clickWindow === "function" &&
-    invStart > 0 &&
-    invEnd > invStart &&
-    findSourceSlots().length > 0;
-
-  if (!canUseDirectClicks) {
-    if (direction === "deposit") {
-      await openContainer.deposit(itemType, null, requestedAmount);
-    } else {
-      await openContainer.withdraw(itemType, null, requestedAmount);
-    }
-    return;
-  }
-
-  const clickWithServerSync = async (slot: number, mouseButton: 0 | 1, mode: 0 | 1) => {
-    const sync = waitForWindowSlotSync(bot, openContainer.id, 260);
-    await bot.clickWindow(slot, mouseButton, mode);
-    await sync;
-  };
-
-  const findEmptyDestSlot = (): number => {
-    if (!Array.isArray(slots)) return -1;
-    for (let i = dstLo; i < dstHi; i++) {
-      if (!slots[i]) return i;
-    }
-    return -1;
-  };
-
-  let remaining = requestedAmount;
-  for (let guard = 0; guard < 64 && remaining > 0 && !isCancelled(); guard++) {
-    if (bot.currentWindow !== openContainer) break;
-    const candidates = findSourceSlots();
-    if (candidates.length === 0) break;
-
-    // Prefer whole stacks (`count <= remaining`) first so Paper Shift-Click handles full stacks in 1 click.
-    const wholeSlot = candidates.find((idx) => (slots![idx]?.count ?? 0) <= remaining);
-    if (wholeSlot !== undefined) {
-      const beforeCount = slots![wholeSlot]!.count;
-      await clickWithServerSync(wholeSlot, 0, 1);
-      const afterItem = slots![wholeSlot];
-      const afterCount = afterItem && afterItem.name === itemName ? afterItem.count : 0;
-      const moved = beforeCount - afterCount;
-      if (moved <= 0) break;
-      remaining -= moved;
-      continue;
-    }
-
-    // Partial stack (`srcCount > remaining`): place strictly into an empty destination slot so
-    // 1.21.4 DataComponents never collide with an existing occupied slot.
-    const partialSlot = candidates[0]!;
-    const srcCount = slots![partialSlot]!.count;
-    const emptyDest = findEmptyDestSlot();
-    if (emptyDest < 0) {
-      // Destination has zero empty slots; fall back to Mineflayer stack-merge attempt as last resort.
-      if (direction === "deposit") {
-        await openContainer.deposit(itemType, null, remaining);
-      } else {
-        await openContainer.withdraw(itemType, null, remaining);
-      }
-      break;
-    }
-
-    const keepCount = srcCount - remaining;
-    await clickWithServerSync(partialSlot, 0, 0);
-    if (remaining <= keepCount) {
-      for (let k = 0; k < remaining && !isCancelled() && bot.currentWindow === openContainer; k++) {
-        await clickWithServerSync(emptyDest, 1, 0);
-      }
-      if (!isCancelled() && bot.currentWindow === openContainer) {
-        await clickWithServerSync(partialSlot, 0, 0);
-      }
-    } else {
-      for (let k = 0; k < keepCount && !isCancelled() && bot.currentWindow === openContainer; k++) {
-        await clickWithServerSync(partialSlot, 1, 0);
-      }
-      if (!isCancelled() && bot.currentWindow === openContainer) {
-        await clickWithServerSync(emptyDest, 0, 0);
-      }
-    }
-    remaining = 0;
-  }
-
-  // Brief authoritative settle window on live sockets so any delayed Paper rollback packet arrives
-  // before callers assert final inventory/container deltas.
-  if (bot._client && !isCancelled() && bot.currentWindow === openContainer) {
-    await waitForWindowSlotSync(bot, openContainer.id, 140);
-    await delay(80);
-  }
-}
-
-/**
  * Inspects, deposits into, or withdraws from any reachable container and updates `WorldRecord`
  * for shared physical containers (never writing private `ender_chest` contents to shared memory).
  */
@@ -244,6 +105,7 @@ export async function transferContainerItems(
   options: {
     mode?: string;
     target?: string;
+    slot?: number;
     count?: number;
     items?: Record<string, number>;
     pos?: { x: number; y: number; z: number };
@@ -294,6 +156,7 @@ export async function transferContainerItems(
 
   // Resolve double-chest canonical pair & pre-check lid occlusion before walking/opening (prevents 10s hang!).
   const pair = resolveDoubleChestPair(bot, containerBlock.position);
+  const targetChanged = watchContainer(bot, store, containerBlock.position);
   if (isChestLidBlocked(bot, pair.canonicalPos, pair.otherHalfPos)) {
     return {
       ok: false,
@@ -331,7 +194,8 @@ export async function transferContainerItems(
   if (mode !== "inspect" && mode !== "store" && mode !== "take") {
     return { ok: false, summary: "Choose inspect, store or take for a container." };
   }
-  if (options.targetChanged?.()) return { ok: false, summary: "The selected container changed." };
+  if (targetChanged() || options.targetChanged?.())
+    return { ok: false, summary: "The selected container changed." };
 
   if (bot.currentWindow) {
     try {
@@ -342,17 +206,17 @@ export async function transferContainerItems(
     await delay(100);
   }
 
+  checkContainerActive(isCancelled);
+  if (targetChanged() || options.targetChanged?.())
+    return { ok: false, summary: "The selected container changed." };
   const startedAtMs = Date.now();
   const prevActionBar = store?.getLastActionBar()?.text ?? null;
   prepareStationHand(bot);
-  const openContainer = await bot.openContainer(containerBlock);
+  let openContainer = await bot.openContainer(containerBlock);
   try {
     await waitForWindowSlotSync(bot, openContainer.id, 220);
     checkContainerActive(isCancelled);
-    if (
-      bot.currentWindow !== openContainer ||
-      bot.blockAt(containerBlock.position)?.name !== containerBlock.name
-    ) {
+    if (bot.currentWindow !== openContainer || targetChanged()) {
       return { ok: false, summary: "The container closed or changed before the transfer." };
     }
     const rawWindowTitle = (openContainer as { title?: unknown }).title;
@@ -377,7 +241,7 @@ export async function transferContainerItems(
             hasHopperMinecartBelow(pair.otherHalfPos)),
       );
     let movedCount = 0;
-    let drainedByHopperTotal = 0;
+
     const transferred: Record<string, number> = {};
     const shortages: Record<string, number> = {};
     const transferOneItem = async (
@@ -410,141 +274,52 @@ export async function transferContainerItems(
         shortages[targetItem] = desired - amount;
       }
 
-      const nearbyDropIdsBefore = new Set<number>(
-        Object.values(bot.entities ?? {})
-          .filter(
-            (ent) =>
-              ent?.name === "item" &&
-              ent.position &&
-              bot.entity?.position &&
-              ent.position.distanceTo(bot.entity.position) <= 3.0,
-          )
-          .map((ent) => ent.id),
-      );
-      options.onSubmitted?.();
-      await transferContainerSlotsSafe(
-        bot,
-        openContainer,
-        depositing ? "deposit" : "withdraw",
-        targetItem,
-        stack.type,
+      const evidence = await transferStack(bot, {
+        container: openContainer,
+        position: containerBlock.position,
+        direction: depositing ? "deposit" : "withdraw",
+        name: targetItem,
         amount,
+        slot: options.slot,
         isCancelled,
-      );
-      const expected = depositing ? amount : -amount;
-      const readDeltas = () => ({
-        inventoryChange: countInventoryItem(bot, targetItem) - inventoryBefore,
-        containerChange:
-          openContainer
-            .containerItems()
-            .filter((it) => it.name === targetItem)
-            .reduce((sum, it) => sum + it.count, 0) - containerBefore,
+        onSubmitted: options.onSubmitted,
+        targetChanged,
       });
-      // Wait for BOTH chest and player-slot `set_slot` updates to arrive (especially over WAN latency).
-      // For hopper-fed or plugin auto-sorter containers, items deposited into the chest may drain out
-      // immediately (`inventoryChange === -amount`, `0 <= containerChange <= amount`).
-      const isTransferSettled = (invDelta: number, contDelta: number) =>
-        invDelta === -expected &&
-        (contDelta === expected ||
-          (depositing && hasHopperDrain && contDelta >= 0 && contDelta <= amount));
-      let sawServerWindowSync = false;
-      const syncDeadline = Date.now() + 750;
-      let { inventoryChange, containerChange } = readDeltas();
-      if (depositing && hasHopperDrain && inventoryChange === -expected && containerChange < expected) {
-        // Brief settle tick so any server refusal or partial hopper drain resolves cleanly.
-        if (await waitForWindowSlotSync(bot, openContainer.id, 160)) sawServerWindowSync = true;
-        ({ inventoryChange, containerChange } = readDeltas());
-      }
-      while (
-        !isCancelled() &&
-        bot.currentWindow === openContainer &&
-        !isTransferSettled(inventoryChange, containerChange) &&
-        Date.now() < syncDeadline
-      ) {
-        if (
-          await waitForWindowSlotSync(bot, openContainer.id, Math.min(200, syncDeadline - Date.now()))
-        ) {
-          sawServerWindowSync = true;
-        }
-        ({ inventoryChange, containerChange } = readDeltas());
-      }
+      openContainer = evidence.container;
       options.markProgress?.();
-      let settled = isTransferSettled(inventoryChange, containerChange);
-      let drainedByAutoSorter = false;
-      if (
-        !settled &&
-        depositing &&
-        !isCancelled() &&
-        bot.currentWindow === openContainer &&
-        inventoryChange === -expected &&
-        containerChange >= 0 &&
-        containerChange < expected &&
-        !openContainer.selectedItem
-      ) {
-        // General server-confirmed auto-sorter verification (covers redstone pipes and server-side
-        // sorting plugins without hardcoding plugin names): requires genuine server window sync
-        // (preserving unconfirmed-desync safety when a client delta has zero server confirmation),
-        // no loot-chest refusal, and no fresh ground drop near feet.
-        if (await waitForWindowSlotSync(bot, openContainer.id, 180)) sawServerWindowSync = true;
-        ({ inventoryChange, containerChange } = readDeltas());
-        const feedbackCheck = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
-        const refusedByServer =
-          (feedbackCheck.server_messages ?? []).some((m) => READ_ONLY_LOOT_REFUSAL_PATTERN.test(m)) ||
-          (feedbackCheck.action_bar ? READ_ONLY_LOOT_REFUSAL_PATTERN.test(feedbackCheck.action_bar) : false);
-        const freshGroundDrop = Object.values(bot.entities ?? {}).some(
-          (ent) =>
-            ent?.name === "item" &&
-            !nearbyDropIdsBefore.has(ent.id) &&
-            ent.position &&
-            bot.entity?.position &&
-            ent.position.distanceTo(bot.entity.position) <= 3.0,
-        );
-        if (
-          sawServerWindowSync &&
-          !refusedByServer &&
-          !freshGroundDrop &&
-          !openContainer.selectedItem &&
-          inventoryChange === -expected &&
-          containerChange >= 0 &&
-          containerChange < expected
-        ) {
-          settled = true;
-          drainedByAutoSorter = true;
-        }
-      }
-      if (isCancelled() || bot.currentWindow !== openContainer || !settled) {
+      if (evidence.reason) {
         const feedback = collectRecentServerFeedback(store, startedAtMs, prevActionBar);
-        const lootRefused =
+        const refused =
           depositing &&
-          ((feedback.server_messages ?? []).some((m) => READ_ONLY_LOOT_REFUSAL_PATTERN.test(m)) ||
-            (feedback.action_bar ? READ_ONLY_LOOT_REFUSAL_PATTERN.test(feedback.action_bar) : false));
-        if (lootRefused) {
-          worldRecord.forgetContainer(pair.canonicalPos);
-          return attachServerFeedback(
-            {
-              ok: false,
-              summary:
-                "Container refused deposit (per-player or read-only loot container). Take items instead of storing.",
-              data: {
-                read_only_loot_container: true,
-                instanced_loot: true,
-                ...feedback,
-              },
-            },
-            store,
-            startedAtMs,
-            prevActionBar,
-            { includeActionBar: true },
+          [...(feedback.server_messages ?? []), feedback.action_bar ?? ""].some((message) =>
+            READ_ONLY_LOOT_REFUSAL_PATTERN.test(message),
           );
-        }
+        worldRecord.forgetContainer(pair.canonicalPos);
+        const { inventoryChange, containerChange, submitted } = evidence;
+        const possibleDrain =
+          depositing &&
+          hasHopperDrain &&
+          inventoryChange < 0 &&
+          containerChange >= 0 &&
+          containerChange < -inventoryChange;
         return attachServerFeedback(
           {
             ok: false,
-            summary: `Transfer unconfirmed. ${targetItem} changed by ${inventoryChange} in inventory and ${containerChange} in the container. Inspect both before retrying.`,
+            summary: refused
+              ? "Container refused deposit (per-player or read-only loot container)."
+              : (submitted
+                  ? `Transfer unconfirmed. ${targetItem} changed by ${inventoryChange} in inventory and ${containerChange} in the container. `
+                  : "") +
+                evidence.reason +
+                (possibleDrain ? " A hopper could have removed items." : ""),
             data: {
-              unconfirmed: true,
+              transferred,
+              shortages: { ...shortages, [targetItem]: desired },
+              unconfirmed: submitted,
               inventory_change: inventoryChange,
               container_change: containerChange,
+              ...(possibleDrain ? { possible_drain: true } : {}),
+              ...(refused ? { read_only_loot_container: true, instanced_loot: true } : {}),
               ...feedback,
             },
           },
@@ -554,11 +329,9 @@ export async function transferContainerItems(
           { includeActionBar: true },
         );
       }
-      if (depositing && (hasHopperDrain || drainedByAutoSorter) && containerChange < expected) {
-        drainedByHopperTotal += expected - Math.max(0, containerChange);
-      }
-      movedCount += amount;
-      transferred[targetItem] = (transferred[targetItem] ?? 0) + amount;
+      movedCount += evidence.quantity;
+      transferred[targetItem] = evidence.quantity;
+      if (evidence.quantity < desired) shortages[targetItem] = desired - evidence.quantity;
       return null;
     };
 
@@ -627,13 +400,9 @@ export async function transferContainerItems(
             .join(", ")})`
         : "";
 
-    const hopperNote =
-      drainedByHopperTotal > 0
-        ? ` (${drainedByHopperTotal} immediately drained by hopper below)`
-        : "";
     const summary =
       mode === "store"
-        ? `Deposited ${isBatchMode ? batchSummary : `${movedCount}x ${itemName ?? "items"}`} into ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${hopperNote}${shortageNote}. Container now holds: ${contentsSummary}.`
+        ? `Deposited ${isBatchMode ? batchSummary : `${movedCount}x ${itemName ?? "items"}`} into ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
         : mode === "take"
           ? `Withdrew ${isBatchMode ? batchSummary : `${movedCount}x ${itemName}`} from ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z})${shortageNote}. Container now holds: ${contentsSummary}.`
           : `Inspected ${containerBlock.name} at (${positionPayload.x},${positionPayload.y},${positionPayload.z}) (${emptySlots} empty slot(s)): ${contentsSummary}.`;
@@ -649,8 +418,7 @@ export async function transferContainerItems(
         ...(customName ? { custom_name: customName } : {}),
         ...(instancedLoot ? { instanced_loot: true } : {}),
         moved: movedCount,
-        ...(drainedByHopperTotal > 0 ? { drained_by_hopper: drainedByHopperTotal } : {}),
-        ...(isBatchMode ? { transferred, shortages } : {}),
+        ...(mode !== "inspect" ? { transferred, shortages } : {}),
         empty_slots: emptySlots,
         totals: snapshotTotals,
         items: richItems,
@@ -658,10 +426,10 @@ export async function transferContainerItems(
       },
     };
   } finally {
-    if (bot.currentWindow === openContainer) {
+    if (!isCancelled() && bot.currentWindow === openContainer) {
       await parkWindowCursorSafe(bot, openContainer, isCancelled);
       try {
-        openContainer.close();
+        if (!isCancelled() && bot.currentWindow === openContainer) openContainer.close();
       } catch {
         // Ignore close errors.
       }
@@ -730,6 +498,9 @@ export async function interactWithOpenWindow(
       4,
       serverRegistries,
     );
+    if (mode === "quick_move" && !clickedItem) {
+      return { ok: false, summary: "The source slot is empty. Inspect the current window." };
+    }
     checkContainerActive(options.isCancelled);
     if (bot.currentWindow !== activeWindow) throw new Error("Window changed.");
     const startedAtMs = Date.now();
@@ -754,8 +525,13 @@ export async function interactWithOpenWindow(
       ? extractItemRichInfo(bot.currentWindow.selectedItem, registry, 2, serverRegistries)
       : null;
     const itemLabel = clickedItem?.custom_name ?? clickedItem?.name ?? "empty";
-    const baseSummary =
-      clickOutcome.transition === "opened" && updatedWindow
+    const pending =
+      mode === "quick_move" &&
+      bot.currentWindow === activeWindow &&
+      options.store?.inventory.window?.predictedSlots.has(slotIndex);
+    const baseSummary = pending
+      ? `Clicked slot ${slotIndex} (${itemLabel}). Transfer predicted. Check inventory after the window closes.`
+      : clickOutcome.transition === "opened" && updatedWindow
         ? `Clicked slot ${slotIndex} (${itemLabel}); opened '${updatedWindow.title}' (${updatedWindow.slots.length} non-empty slot(s)).`
         : clickOutcome.transition === "closed" || !updatedWindow
           ? `Clicked slot ${slotIndex} (${itemLabel}); window closed.`
@@ -769,6 +545,7 @@ export async function interactWithOpenWindow(
         summary: baseSummary,
         data: {
           clicked_slot: slotIndex,
+          ...(pending ? { transfer_predicted: true } : {}),
           clicked_item: clickedItem,
           window_transition: clickOutcome.transition,
           window_still_open: Boolean(updatedWindow),

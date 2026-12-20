@@ -3,6 +3,7 @@
  * doors, beds, animals), resource/crop harvesting, inventory equip/eat/use/place, and crafting.
  */
 
+import { measureDestination } from "../../shared/coords.js";
 import { getCropSpec } from "../../knowledge/agriculture.js";
 import { ARROW_ITEM_NAMES, isValidFuel, pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
 import {
@@ -37,30 +38,6 @@ const HELD_USABLE_ITEMS = new Set([
   "shears",
 ]);
 
-function isEssentialSupplyItem(name: string): boolean {
-  return (
-    name === "torch" ||
-    name === "arrow" ||
-    name === "shield" ||
-    name === "bow" ||
-    name === "crafting_table" ||
-    name === "bread" ||
-    name === "golden_apple" ||
-    name.startsWith("cooked_") ||
-    name.endsWith("_pickaxe") ||
-    name.endsWith("_axe") ||
-    name.endsWith("_shovel") ||
-    name.endsWith("_sword")
-  );
-}
-
-function isLowStockEssential(name: string, carried: number): boolean {
-  if (!isEssentialSupplyItem(name)) return false;
-  if (name === "torch" || name === "bread" || name.startsWith("cooked_")) return carried < 8;
-  if (name === "arrow") return carried < 16;
-  return carried === 0;
-}
-
 export function offerInteractions(ctx: MenuBuilderContext): void {
   const {
     view,
@@ -91,7 +68,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
 
   // High-leverage warehouse batch actions replace O(M x N) container x inventory Cartesian spam.
   // Sorting/depositing into specific labeled chests is Brain-owned (never guessed by S1).
-  if (containerEntries.length > 0) {
+  if (!site && !params.transfer && containerEntries.length > 0) {
     const restockItems: Record<string, number> = {};
     if (neededMaterials.size > 0 && params.allow_chest_restock !== false) {
       const aggregateKnown: Record<string, number> = {};
@@ -109,7 +86,7 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
     }
     if (isActiveBuild && params.allow_chest_restock !== false && view.buildingSupplies) {
       for (const [mat, amount] of Object.entries(view.buildingSupplies.ingredients_in_known_chests)) {
-        restockItems[mat] = (restockItems[mat] ?? 0) + amount;
+        restockItems[mat] = Math.max(restockItems[mat] ?? 0, amount);
       }
     }
     if (Object.keys(restockItems).length > 0) {
@@ -193,50 +170,35 @@ export function offerInteractions(ctx: MenuBuilderContext): void {
       if (!suppressIdleInspect) {
         act("inspect:" + key, "Inspect " + what, { action: "chest", mode: "inspect", pos }, target);
       }
-      // Targeted single-chest store ONLY when directive pins a specific item + exact site (zero M x N spam!).
-      if (item && site && atSite(pos) && available(item) >= count) {
-        act(
-          `store:${key}:${item}`,
-          `Put ${count} ${item} in ${what}`,
-          { action: "chest", mode: "store", pos, target: item, count },
-          target,
+      if (params.transfer && item && site && atSite(pos) && count > 0) {
+        const store = params.transfer === "store";
+        const amount = Math.min(
+          count,
+          store ? Math.max(0, available(item)) : (remembered?.items[item] ?? count),
         );
-      }
-      const allowChestRestock = params.allow_chest_restock !== false;
-      const skipRedundantBuildTake =
-        (isActiveBuild || isActiveGather) &&
-        !item &&
-        !site &&
-        !allowed?.has("chest") &&
-        actions.has("warehouse:restock");
-      if (
-        !skipRedundantBuildTake &&
-        (!isWarehouseScale || Boolean(item) || Boolean(site)) &&
-        (allowChestRestock || allowed?.has("chest") || Boolean(item) || !isActiveBuild)
-      ) {
-        for (const [material, total] of Object.entries(remembered?.items ?? {})) {
-          if (item && material !== item) continue;
-          if (
-            (isActiveBuild || isActiveGather) &&
-            !allowed?.has("chest") &&
-            !item &&
-            !neededMaterials.has(material) &&
-            !isLowStockEssential(material, available(material))
-          ) {
-            continue;
-          }
-          const neededQty = neededMaterials.get(material);
-          const takeCount =
-            neededQty !== undefined && !params.once
-              ? Math.min(Math.max(1, neededQty), total, 2304)
-              : count;
-          if (total < takeCount) continue;
+        if (amount > 0) {
           act(
-            `take:${key}:${material}`,
-            `Take ${takeCount} ${material} from ${what} if still there`,
-            { action: "chest", mode: "take", pos, target: material, count: takeCount },
+            `${params.transfer}:${key}:${item}`,
+            store ? `Put ${amount} ${item} in ${what}` : `Take ${amount} ${item} from ${what}`,
+            { action: "chest", mode: params.transfer, pos, target: item, count: amount },
             target,
           );
+        }
+      } else if (
+        !params.transfer &&
+        !actions.has("warehouse:restock") &&
+        params.allow_chest_restock !== false
+      ) {
+        for (const [material, needed] of neededMaterials) {
+          const quantity = Math.min(needed, remembered?.items[material] ?? 0, 2304);
+          if (quantity > 0) {
+            act(
+              `take:${key}:${material}`,
+              `Take ${quantity} ${material} from ${what}`,
+              { action: "chest", mode: "take", pos, target: material, count: quantity },
+              target,
+            );
+          }
         }
       }
     } else {
@@ -339,10 +301,14 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   // During active construction, still allow harvesting whenever blueprint materials are short.
   if (params.build_revision !== undefined && !hasBlueprintMaterialGap) return;
   const hasUnreachedDestination = Boolean(
-    ctx.destination &&
-      (Math.hypot(ctx.destination.x + 0.5 - view.position.x, ctx.destination.z + 0.5 - view.position.z) >= 2.2 ||
-        Math.abs(ctx.destination.y - view.position.y) > 1.5),
+    ctx.destination && !measureDestination({ ...params, destination: ctx.destination }, view)?.reached,
   );
+  // Scope is a property of the assignment, independent of the current shortage.
+  // Satisfying a need or handing goods over must never unlock unrelated terrain.
+  const focused = Boolean(item || params.until?.inventory);
+  const matchesSource = (block: string, seed?: string | null) =>
+    ctx.targetSourceBlocks.has(block) || Boolean(seed && ctx.targetSourceBlocks.has(seed));
+  if (focused && !ctx.targetSourceBlocks.size) return;
   const travelHarvestCapOnly =
     hasUnreachedDestination &&
     !ctx.isActiveGather &&
@@ -351,17 +317,24 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     !ctx.allowed?.has("mine");
 
   // High-leverage regenerating contraption farming when directive targets an exact farm cell.
-  if (site && (item === "cobblestone" || item === "stone" || item === "basalt" || ctx.neededMaterials.has("cobblestone"))) {
-    const farmQty = Math.min(64, Math.max(8, ctx.neededMaterials.get(item ?? "cobblestone") ?? 16));
+  const farmMaterial = item ?? (ctx.neededMaterials.has("cobblestone") ? "cobblestone" : null);
+  if (
+    site &&
+    farmMaterial &&
+    matchesSource(farmMaterial) &&
+    ["cobblestone", "stone", "basalt"].includes(farmMaterial)
+  ) {
+    const farmQty = Math.min(64, Math.max(8, ctx.neededMaterials.get(farmMaterial) ?? 16));
     act(
       `farm_cell:${coordinate(site)}`,
-      `Farm regenerating ${item ?? "cobblestone"} cell @${coordinate(site)} (up to ${farmQty})`,
-      { action: "mine", mode: "farm_cell", pos: site, target: item ?? undefined, count: farmQty },
-      { ref: null, pos: site, block: item ?? "cobblestone" },
+      `Farm regenerating ${farmMaterial} cell @${coordinate(site)} (up to ${farmQty})`,
+      { action: "mine", mode: "farm_cell", pos: site, target: farmMaterial, count: farmQty },
+      { ref: null, pos: site, block: farmMaterial },
     );
   }
 
-  // High-leverage O(1) polyculture harvest option replaces O(N) per-crop menu spam on real farms!
+  // An unrestricted farm can harvest a mix. Focused batches name the crop
+  // being harvested so execution cannot expand to other crops in the area.
   const matureActionable = view.matureCrops.filter((c) => {
     const spec = getCropSpec(c.name);
     if (spec?.replantItem && params.replant === true && available(spec.replantItem) < 1) {
@@ -370,19 +343,25 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     return (
       mutable(c.pos) &&
       !building?.footprint?.has(coordinate(c.pos)) &&
-      (!item || c.name.includes(item))
+      (!focused || matchesSource(c.name, spec?.replantItem))
     );
   });
-  const isFarmScale = matureActionable.length >= 4 && !site;
-  if (matureActionable.length > 0 && !site && (!ctx.isActiveBuild || matureActionable.some((c) => ctx.neededMaterials.has(c.name)))) {
-    const cropTypes = [...new Set(matureActionable.map((c) => c.name))].slice(0, 4).join(", ");
+  const crops = new Set(matureActionable.map((crop) => crop.name));
+  const canBatch = !site && (!focused || crops.size === 1);
+  const isFarmScale = matureActionable.length >= 4 && canBatch;
+  if (
+    canBatch &&
+    matureActionable.length &&
+    (!ctx.isActiveBuild || matureActionable.some((c) => ctx.neededMaterials.has(c.name)))
+  ) {
+    const cropTypes = [...crops].slice(0, 4).join(", ");
     act(
       "farm:harvest_mature",
       `Harvest ${matureActionable.length} mature crop(s) nearby (${cropTypes}) and replant safely`,
       {
         action: "farm",
         mode: "harvest",
-        ...(item ? { target: item } : {}),
+        ...(focused ? { target: matureActionable[0]!.name } : {}),
         replant: params.replant !== false,
       },
     );
@@ -391,7 +370,6 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   // High-leverage ore-vein / tree / mob-drop options when directive has active inventory goals.
   const offeredVeinTargets = new Set<string>();
   const offeredTreeTargets = new Set<string>();
-  const deepVeinBlocksOffered = new Set<string>();
   const carriedPickaxeTier = view.bestPickaxe ? parseToolTier(view.bestPickaxe.name) : "none";
   const carriedPickaxeRank = TOOL_TIER_RANK[carriedPickaxeTier];
   const canAutoCraftStonePickaxe =
@@ -416,8 +394,9 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     const actionableDeepVeins = (view.deepOreVeins ?? []).filter((vein) => {
       const anchorPos = point(vein.anchor);
       return (
-        (vein.block === item || ctx.targetSourceBlocks.has(vein.block)) &&
+        matchesSource(vein.block) &&
         canHarvestOreVeinNow(vein.block) &&
+        (vein.exposed || !!ctx.params.excavation) &&
         !view.isUnreachableBlock?.(anchorPos) &&
         mutable(anchorPos) &&
         !building?.footprint?.has(coordinate(anchorPos))
@@ -427,13 +406,12 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
       const anchorPos = point(vein.anchor);
       const anchorCoord = coordinate(anchorPos);
       const dyText = `${vein.dy >= 0 ? "+" : ""}${vein.dy}`;
-      const exposure = vein.exposed ? "exposed" : "buried 3D auto-stair";
+      const exposure = vein.exposed ? "exposed" : "buried, requires access cuts";
       const hazard = vein.has_lava_hazard ? ", lava nearby" : "";
       offeredVeinTargets.add(vein.block);
-      deepVeinBlocksOffered.add(vein.block);
       act(
         `mine_vein:${vein.block}:${anchorCoord}`,
-        `Mine ${vein.block} vein (${vein.count} blocks, ${vein.distance_m}m ${vein.bearing ?? "here"}, dy=${dyText}, ${exposure}${hazard}) — auto 3D stairs, torches & drop sweep`,
+        `Mine ${vein.block} vein (${vein.count} blocks, ${vein.distance_m}m ${vein.bearing ?? "here"}, dy=${dyText}, ${exposure}${hazard}) within assigned limits`,
         {
           action: "mine",
           mode: "vein",
@@ -453,24 +431,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
   const harvestList = isFarmScale
     ? [...view.harvestableResources]
     : [...view.matureCrops, ...view.harvestableResources];
-  const focusGatherHarvest = ctx.isActiveGather && !site && !ctx.allowed?.has("mine");
-  const hasVisibleTargetResource =
-    focusGatherHarvest &&
-    (deepVeinBlocksOffered.size > 0 ||
-      harvestList.some(
-        (r) =>
-          !view.isUnreachableBlock?.(r.pos) &&
-          mutable(r.pos) &&
-          !building?.footprint?.has(coordinate(r.pos)) &&
-          (r.name === item || ctx.targetSourceBlocks.has(r.name)),
-      ));
-  const lacksWoodForTools =
-    !Object.keys(view.inventoryCounts).some(
-      (n) => (n.endsWith("_log") || n.endsWith("_planks")) && available(n) > 0,
-    ) && available("stick") < 2;
-  const lacksLightFuel = available("torch") < 4 && available("coal") < 2;
-  let ambientGatherBlocks = 0;
-
+  const preferVeins = focused && !site && !ctx.allowed?.has("mine");
   for (const resource of harvestList) {
     const { name, pos, ref } = resource;
     if (view.isUnreachableBlock?.(pos)) continue;
@@ -482,7 +443,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
-    const matchesTargetMaterial = name === item || ctx.targetSourceBlocks.has(name);
+    const matchesTargetMaterial = matchesSource(name, cropSpec?.replantItem);
     const isUnderfoot = pos.equals(view.position.floored().offset(0, -1, 0));
     if (
       !mutable(pos) ||
@@ -491,31 +452,13 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     ) {
       continue;
     }
-    const isNeededPrereqResource =
-      (lacksWoodForTools && name.endsWith("_log")) ||
-      (lacksLightFuel && (name === "coal_ore" || name === "deepslate_coal_ore"));
-    if (travelHarvestCapOnly) {
-      // During open travel, keep nearest low-supply essentials (wood/coal/crops) gently available
-      // without flooding the menu with ambient stone/ore blocks.
-      if (!isNeededPrereqResource && !cropSpec) continue;
-      if ((perMaterial.get(name) ?? 0) >= 1) continue;
-    } else if (focusGatherHarvest && !matchesTargetMaterial && !isNeededPrereqResource && !cropSpec) {
-      if (hasVisibleTargetResource) {
-        // Keep at most 1 nearest exposed wood/coal support resource gently accessible instead of hard-zeroing.
-        const isGeneralSupport = name.endsWith("_log") || name === "coal_ore" || name === "deepslate_coal_ore";
-        if (!isGeneralSupport || (perMaterial.get(name) ?? 0) >= 1) continue;
-      } else if (ambientGatherBlocks >= 6 || (perMaterial.get(name) ?? 0) >= 1) {
-        continue;
-      } else {
-        ambientGatherBlocks++;
-      }
-    }
+    if (travelHarvestCapOnly || (focused && !matchesTargetMaterial)) continue;
     if (name.endsWith("_ore") && !offeredVeinTargets.has(name)) {
       if (!canHarvestOreVeinNow(name)) continue;
       offeredVeinTargets.add(name);
       act(
         `mine_vein:${name}:${coordinate(pos)}`,
-        `Mine entire connected ${name} vein safely @${coordinate(pos)} — auto 3D stairs, torches & drop sweep`,
+        `Mine entire connected ${name} vein safely @${coordinate(pos)} within assigned limits`,
         { action: "mine", mode: "vein", target: name, pos, count: 16 },
         { ref, pos, block: name },
       );
@@ -530,7 +473,7 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     }
     // During focused gathering, suppress redundant single-block `mine:<ore>:*` whenever
     // `mine_vein:<ore>` already covers it (eliminates S1 option ambiguity without losing capability).
-    if (focusGatherHarvest && name.endsWith("_ore") && offeredVeinTargets.has(name) && !site) {
+    if (preferVeins && name.endsWith("_ore") && offeredVeinTargets.has(name)) {
       continue;
     }
     const seen = perMaterial.get(name) ?? 0;
@@ -548,6 +491,16 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
     );
   }
 
+  if (
+    !params.excavation &&
+    !offeredVeinTargets.size &&
+    view.deepOreVeins?.some((vein) => !vein.exposed && ctx.targetSourceBlocks.has(vein.block))
+  ) {
+    ctx.topics.access = makeTopic(
+      "The known resource is buried. Find exposed material or agree on a bounded excavation.",
+      "normal",
+    );
+  }
   if (missingVeinToolNotice && offeredVeinTargets.size === 0) {
     const { block, required } = missingVeinToolNotice;
     const carried = view.bestPickaxe?.name ?? "no pickaxe";
@@ -559,15 +512,10 @@ export function offerHarvest(ctx: MenuBuilderContext): void {
 
   // Offer active hunting (`hunt`) for nearby hostile/mob-drop goals when requested by directive.
   if (ctx.neededMaterials.size > 0 || ctx.allowed?.has("hunt")) {
-    const filterByTargetMobs =
-      ctx.isActiveGather && !ctx.allowed?.has("hunt") && ctx.targetDropMobs.size > 0;
     const seenHuntTargets = new Set<string>();
     for (const h of view.hostiles) {
       if (seenHuntTargets.has(h.name) || h.distance > 28) continue;
-      if (filterByTargetMobs && !ctx.targetDropMobs.has(h.name)) continue;
-      if (ctx.isActiveGather && !ctx.allowed?.has("hunt") && ctx.targetDropMobs.size === 0) {
-        continue;
-      }
+      if (focused && !ctx.targetDropMobs.has(h.name)) continue;
       seenHuntTargets.add(h.name);
       act(
         `hunt:${h.name}:${h.id}`,

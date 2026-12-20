@@ -11,6 +11,7 @@ import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import { classifySoundEvent } from "../../knowledge/sounds.js";
 import { reconcileServerSneakDesync } from "../../shared/mineflayer_ext.js";
 import { extractComponentPlainText } from "../decode/text.js";
+import { readLoadout } from "../read/inventory.js";
 import type { EntityCombatMeta } from "../record/combat_telemetry.js";
 import type { ObservationStore, SalientStimulus } from "../record/store.js";
 
@@ -87,9 +88,14 @@ export function handleCooldownAndStatusPacket(
     return;
   }
 
+  const captureLoadout = () => readLoadout(bot, store.inventory);
   if (kind === "entity_status" && bot.entity && packet.entityId === bot.entity.id) {
     const status = Number(packet.entityStatus);
-    if (status === 30) {
+    if (status === 3 && bot.health > 0) {
+      store.combat.recordFatalLoadout(captureLoadout);
+    } else if (status === 29) {
+      store.combat.lastShieldBlockAt = Date.now();
+    } else if (status === 30) {
       store.eventLog.push("Shield broke or was disabled!");
       const stimulus = store.recordStimulus({
         kind: "sound",
@@ -111,14 +117,14 @@ export function handleCooldownAndStatusPacket(
     return;
   }
 
-  if (kind === "death_combat_event") {
-    const msg = extractComponentPlainText(packet.message);
-    if (msg) {
-      store.lastDeathCause = msg;
-      if (store.lastDeath && !store.lastDeath.cause) {
-        store.lastDeath.cause = msg;
-      }
-    }
+  if (kind !== "death_combat_event" || !bot.entity) return;
+  if (packet.playerId !== undefined && packet.playerId !== bot.entity.id) return;
+  const cause = extractComponentPlainText(packet.message);
+  if (bot.health > 0) {
+    store.combat.recordFatalLoadout(captureLoadout);
+    if (cause) store.combat.pendingDeathCause = cause;
+  } else if (cause && store.lastDeath && !store.lastDeath.cause) {
+    store.lastDeath.cause = cause;
   }
 }
 
@@ -284,63 +290,47 @@ function ingestDamageEventAttribution(
   }
 
   const victim = bot.entities?.[victimId];
+  if (victim && attackerId === bot.entity.id) {
+    const ref = store.entityRef(victim.id, victim.uuid);
+    if (ref)
+      store.combat.recordDamageDealt({
+        targetRef: ref,
+        target: victim.username ?? victim.name ?? "unknown",
+        atMs: nowMs,
+        via: directId === null ? "unknown" : directId === bot.entity.id ? "direct" : "indirect",
+      });
+  }
   const victimUsername =
     victim?.username ??
     Object.values(bot.players ?? {}).find((p) => p.entity?.id === victimId)?.username ??
     null;
   if (victim && victimUsername && victimUsername !== bot.username) {
     const dist = victim.position.distanceTo(bot.entity.position);
-    let resolvedAttackerId = attackerId;
-    let resolvedAttackerName = attackerName;
-    let resolvedAttackerEntity = attackerEntity;
-    // Fallback for Paper plugins that strip `sourceCauseId`: attribute the nearest hostile within 4.2m.
-    if (resolvedAttackerId === null) {
-      const closestMob = Object.values(bot.entities ?? {})
-        .filter(
-          (e) =>
-            Boolean(e) &&
-            e.isValid &&
-            e.id !== bot.entity.id &&
-            e.id !== victimId &&
-            e.name &&
-            isHostileMob(bot, e.name) &&
-            e.position.distanceTo(victim.position) <= 4.2,
-        )
-        .sort(
-          (a, b) => a.position.distanceTo(victim.position) - b.position.distanceTo(victim.position),
-        )[0];
-      if (closestMob) {
-        resolvedAttackerId = closestMob.id;
-        resolvedAttackerName = closestMob.name ?? null;
-        resolvedAttackerEntity = closestMob;
-      }
-    }
-    if (dist <= 28 && resolvedAttackerId !== bot.entity.id) {
+    if (dist <= 28 && attackerId !== bot.entity.id) {
       store.combat.recordCompanionAttack({
         playerUsername: victimUsername,
-        attackerEntityId: resolvedAttackerId,
-        attackerName: resolvedAttackerName,
+        sourcePos,
+        victimRef: store.entityRef(victim.id, victim.uuid),
+        attackerRef: attackerId === null ? null : store.entityRef(attackerId, attackerEntity?.uuid),
+        attackerEntityId: attackerId,
+        attackerName: attackerName,
         atMs: nowMs,
         playerPos: victim.position.clone(),
       });
-      if (
-        resolvedAttackerId !== null &&
-        resolvedAttackerName &&
-        PROVOKABLE_NEUTRAL_MOBS.has(resolvedAttackerName)
-      ) {
-        store.combat.markProvokedNeutral(resolvedAttackerId, 35_000, nowMs);
+      if (attackerId !== null && attackerName && PROVOKABLE_NEUTRAL_MOBS.has(attackerName)) {
+        store.combat.markProvokedNeutral(attackerId, 35_000, nowMs);
       }
       const stimulus = store.recordStimulus({
         kind: "player_hurt",
         urgency: "alert",
-        label: resolvedAttackerName
-          ? `${victimUsername} attacked by ${resolvedAttackerName}`
+        label: attackerName
+          ? `${victimUsername} attacked by ${attackerName}`
           : `${victimUsername} took damage`,
         pos: victim.position.clone(),
-        entityId: resolvedAttackerId ?? victim.id,
+        entityId: attackerId ?? victim.id,
         entityRef:
-          resolvedAttackerId !== null
-            ? store.entityRef(resolvedAttackerId, resolvedAttackerEntity?.uuid)
+          attackerId !== null
+            ? store.entityRef(attackerId, attackerEntity?.uuid)
             : store.entityRef(victim.id, victim.uuid),
         speaker: victimUsername,
       });

@@ -58,6 +58,7 @@ import { type BlockActionOutcome, findReachableBlocks } from "../primitives/bloc
 import { intersectRayBlockFace } from "../primitives/block_face.js";
 import { prepareStationHand } from "../primitives/loadout.js";
 import { writeSignText } from "../primitives/fluids_and_signs.js";
+import { readDoor, sameDoor, toggleDoor, type DoorState } from "../primitives/doorway.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import { transferContainerItems } from "./containers.js";
 import { emptyHandsSafe, resolveCarriedItem } from "./inventory_ops.js";
@@ -679,7 +680,7 @@ export async function interactWithWorldTarget(
   // Own the turn separately from the click. Mineflayer's activateBlock awaits
   // a walking update internally, so cancellation there can otherwise leave an
   // unobservable click pending until a later owner turns the head.
-  const activateTarget = async () => {
+  const activateTarget = async (door?: DoorState) => {
     if (isCancelled() || !bot.entity) throw new Error("Interaction interrupted before aiming.");
     if (!hasExplicitHandControl) prepareStationHand(bot);
     const pos = freshBlock.position;
@@ -687,7 +688,8 @@ export async function interactWithWorldTarget(
     await smoothLookAt(bot, center, { speed: "snappy", isCancelled });
     if (isCancelled() || !bot.entity) throw new Error("Interaction interrupted before clicking.");
     const live = bot.blockAt(pos);
-    if (!live || live.name !== freshBlock.name) throw new Error("Target block changed while aiming.");
+    if (!live || live.name !== freshBlock.name || (door && !sameDoor(bot, door)))
+      throw new Error("Target block changed while aiming.");
     const eye = bot.entity.position.offset(0, getLiveEyeHeight(bot), 0);
     const hit = intersectRayBlockFace(eye, center.minus(eye).normalize(), live);
     const point = pos.offset(hit.cursor.x, hit.cursor.y, hit.cursor.z);
@@ -751,8 +753,9 @@ export async function interactWithWorldTarget(
         data: { block: freshBlock.name, hand_openable: false, pos: freshBlock.position },
       };
     }
-    const propertiesBefore = getBlockProperties(freshBlock);
-    const wasOpen = Boolean(propertiesBefore["open"]);
+    const before = readDoor(bot, freshBlock);
+    if (!before) return { ok: false, summary: "Door state or collision is unknown." };
+    const wasOpen = before.open;
     const desiredMode = (options.mode ?? "toggle").toLowerCase();
     if (desiredMode === "open" && wasOpen) {
       return {
@@ -768,19 +771,10 @@ export async function interactWithWorldTarget(
         data: { block: freshBlock.name, open: false, changed: false, pos: freshBlock.position },
       };
     }
-    await activateTarget();
-    await delay(160);
+    const after = await toggleDoor(bot, before, () => activateTarget(before), isCancelled);
+    if (!after) return { ok: false, summary: "The door change was not confirmed." };
     options.markProgress?.();
-    const updatedBlock = bot.blockAt(freshBlock.position);
-    const propertiesAfter = getBlockProperties(updatedBlock);
-    const nowOpen = Boolean(propertiesAfter["open"]);
-    if (
-      updatedBlock?.name !== freshBlock.name ||
-      typeof propertiesAfter.open !== "boolean" ||
-      wasOpen === nowOpen
-    ) {
-      return { ok: false, summary: "The door change was not confirmed." };
-    }
+    const nowOpen = after.open;
     return {
       ok: true,
       summary: `${nowOpen ? "Opened" : "Closed"} ${freshBlock.name} at (${freshBlock.position.x}, ${freshBlock.position.y}, ${freshBlock.position.z}).`,

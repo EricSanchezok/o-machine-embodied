@@ -1,0 +1,217 @@
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { CLIMBABLE_BLOCK_NAMES } from "../../knowledge/mobility.js";
+import { HAZARD_BLOCK_NAMES, isHandOpenableDoorLike } from "../../knowledge/blocks.js";
+import { getBlockProperties, getBlockShapes } from "../../shared/mineflayer_ext.js";
+
+type Point = Pick<Vec3, "x" | "y" | "z">;
+
+// Intersect the path of the avatar centre with the expanded collision box.
+// A tangent contact is legal. End-point tests alone miss thin leaves and corners.
+function crosses(a: Point, b: Point, x1: number, x2: number, z1: number, z2: number) {
+  let enter = 0,
+    leave = 1;
+  for (const [start, end, low, high] of [
+    [a.x, b.x, x1, x2],
+    [a.z, b.z, z1, z2],
+  ] as const) {
+    const d = end - start;
+    if (Math.abs(d) < 1e-7) {
+      if (start <= low || start >= high) return false;
+      continue;
+    }
+    const t1 = (low - start) / d,
+      t2 = (high - start) / d;
+    enter = Math.max(enter, Math.min(t1, t2));
+    leave = Math.min(leave, Math.max(t1, t2));
+    if (enter >= leave) return false;
+  }
+  return true;
+}
+
+type Block = NonNullable<ReturnType<Bot["blockAt"]>>;
+const solidCube = [[0, 0, 0, 1, 1, 1]];
+
+function collisionBoxes(block: Block) {
+  return getBlockShapes(block) ?? (block.boundingBox === "block" ? solidCube : []);
+}
+
+/** The pathfinder handles jump/drop support. Check the swept body above the higher tread. */
+export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false): boolean {
+  const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
+  const feet = Math.max(from.y, to.y);
+  let support = feet;
+  return sweep(feet) && (support === feet || sweep(support));
+
+  // A player can step onto shallow floor shapes. Recheck the entire raised
+  // volume for headroom without allowing a second rise in the same sweep.
+  function sweep(base: number): boolean {
+    const top = base + (bot.entity?.height || 1.8);
+    const maxX = Math.floor(Math.max(from.x, to.x) + radius);
+    const maxZ = Math.floor(Math.max(from.z, to.z) + radius);
+    if (Math.abs(from.x - to.x) + Math.abs(from.z - to.z) > 10) return false;
+    for (let x = Math.floor(Math.min(from.x, to.x) - radius); x <= maxX; x++) {
+      for (let z = Math.floor(Math.min(from.z, to.z) - radius); z <= maxZ; z++) {
+        for (let y = Math.floor(base) - 1; y < top; y++) {
+          const block = bot.blockAt(new Vec3(x, y, z));
+          if (!block) return false;
+          const shapes = collisionBoxes(block);
+          if (!shapes?.length) continue;
+          if (mayOpen && isHandOpenableDoorLike(block.name) && !getBlockProperties(block).open) continue;
+          for (const shape of shapes) {
+            const [left, bottom, near, right, high, far] = shape as [
+              number,
+              number,
+              number,
+              number,
+              number,
+              number,
+            ];
+            if (y + high <= base + 0.001 || y + bottom >= top - 0.001) continue;
+            if (
+              crosses(
+                from,
+                to,
+                x + left - radius,
+                x + right + radius,
+                z + near - radius,
+                z + far + radius,
+              )
+            ) {
+              if (
+                base === feet &&
+                y + bottom <= feet &&
+                y + high <= feet + 0.6 &&
+                left === 0 &&
+                right === 1 &&
+                near === 0 &&
+                far === 1 &&
+                high < 1
+              ) {
+                support = Math.max(support, y + high);
+                continue;
+              }
+              return false;
+            }
+          }
+        }
+      }
+    }
+    return true;
+  }
+}
+
+export type StepObstacle = "unknown" | "hazard" | "unsupported" | "drop" | "rise" | "collision";
+
+export interface StepLimits {
+  mayOpen?: boolean;
+  maxDrop?: number;
+  allowWater?: boolean;
+}
+
+/** A landing must actually overlap a support shape. A fence in the current
+ * cell, a thin door leaf or headroom at the joint can invalidate both ends. */
+function landingObstacle(bot: Bot, at: Vec3, limits: StepLimits): StepObstacle | null {
+  const cell = at.floored();
+  const floor = bot.blockAt(cell.offset(0, -1, 0));
+  const feet = bot.blockAt(cell);
+  const head = bot.blockAt(cell.offset(0, 1, 0));
+  if (!floor || !feet || !head) return "unknown";
+  if (
+    HAZARD_BLOCK_NAMES.has(feet.name) ||
+    HAZARD_BLOCK_NAMES.has(head.name) ||
+    HAZARD_BLOCK_NAMES.has(floor.name)
+  )
+    return "hazard";
+  if (CLIMBABLE_BLOCK_NAMES.has(feet.name) || CLIMBABLE_BLOCK_NAMES.has(floor.name)) return null;
+  if (feet.name === "water" || floor.name === "water") return limits.allowWater ? null : "unsupported";
+  const radius = (bot.entity?.width || 0.6) / 2 - 1e-5;
+  for (const block of [floor, feet]) {
+    const base = block === floor ? cell.y - 1 : cell.y;
+    for (const box of collisionBoxes(block)) {
+      const support = base + box[4]!;
+      if (Math.abs(support - at.y) > 0.6 || box[4]! > 1) continue;
+      if (
+        at.x + radius > cell.x + box[0]! &&
+        at.x - radius < cell.x + box[3]! &&
+        at.z + radius > cell.z + box[2]! &&
+        at.z - radius < cell.z + box[5]!
+      )
+        return null;
+    }
+  }
+  return "unsupported";
+}
+
+/** The same geometry is checked on expansion, selection and immediately before
+ * actuation. Only a plan may anticipate an open door. */
+export function stepObstacle(
+  bot: Bot,
+  from: Vec3,
+  to: Vec3,
+  limits: StepLimits = {},
+): StepObstacle | null {
+  if (to.y - from.y > 1.25) return "rise";
+  if (from.y - to.y > (limits.maxDrop ?? 2) + 0.01) return "drop";
+  const landing = landingObstacle(bot, to, limits);
+  if (landing) return landing;
+  if (!hasClearance(bot, from, to, limits.mayOpen)) return "collision";
+  if (to.y < from.y && !hasClearance(bot, to, to, limits.mayOpen)) return "collision";
+  if (to.y > from.y && !hasClearance(bot, from, from, limits.mayOpen)) return "collision";
+  return null;
+}
+
+/** The moving target may still be climbing. Its current cell need not have
+ * a walkable floor. Prove only the next vertical stride, then sample again. */
+export function climbStride(bot: Bot, from: Vec3, delta: Vec3): Vec3 | null {
+  if (delta.y <= 0.3) return null;
+  const feet = from.floored();
+  const goal = from.plus(delta).floored();
+  if (
+    feet.x !== goal.x ||
+    feet.z !== goal.z ||
+    !CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(feet)?.name ?? "")
+  )
+    return null;
+  const up = new Vec3(0, Math.min(1, delta.y), 0);
+  return stepObstacle(bot, from, from.plus(up)) ? null : up;
+}
+
+/** Validate one movement tick along an existing route. At a ceiling boundary,
+ * move out from under the beam before jumping or off the high tread before falling. */
+export function resolveStride(
+  bot: Bot,
+  here: Vec3,
+  step: Vec3,
+  onPath: boolean,
+  limits: StepLimits = { allowWater: onPath, maxDrop: onPath ? 3 : 2 },
+): Vec3 | null {
+  const flat = Math.hypot(step.x, step.z);
+  const stride = step.scaled(Math.min(1, 1.25 / Math.max(0.01, flat)));
+  if (step.y > 0 && step.y <= 1.25) stride.y = step.y;
+  const end = here.plus(stride);
+  const obstacle = stepObstacle(bot, here, end, limits);
+  if (!obstacle) return step;
+  if (obstacle !== "collision") return null;
+  if (!onPath || Math.abs(step.y) <= 0.35 || flat < 0.05) return null;
+  if (step.y < 0) {
+    const next = stride.scaled(Math.min(1, 0.12 / stride.norm()));
+    return hasClearance(bot, here, here.plus(next), limits.mayOpen) ? next : null;
+  }
+  const radius = (bot.entity.width || 0.6) / 2;
+  const approach = new Vec3(step.x, 0, step.z).scaled(Math.min(1, radius / flat));
+  const edge = here.plus(approach);
+  return !stepObstacle(bot, here, edge, limits) && !stepObstacle(bot, edge, end, limits)
+    ? approach
+    : null;
+}
+
+/** A route can leave a low beam horizontally before rising. Revalidation must
+ * accept the same approach as the actuator, including fractional landings. */
+export function canTraverseEdge(bot: Bot, from: Vec3, to: Vec3, limits: StepLimits = {}) {
+  const blocked = stepObstacle(bot, from, to, limits);
+  if (!blocked) return true;
+  if (blocked !== "collision" || to.y <= from.y || Math.abs(to.y - from.y) <= 0.35) return false;
+  if (Math.hypot(to.x - from.x, to.z - from.z) > 1.5) return false;
+  return !!resolveStride(bot, from, to.minus(from), true, limits);
+}

@@ -1,5 +1,6 @@
 /** One actuator owner. Async continuations must still own their original execution. */
 import { type ActiveExecution, BodyControl, unixNowMs } from "@omachine/body-sdk";
+import { cancelDraw } from "./skills/primitives/draw.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import {
@@ -11,6 +12,7 @@ import { getPathfinderEx } from "../shared/mineflayer_ext.js";
 const CANCEL_CLEANUP_MS = 1_500;
 
 interface Execution {
+  controller: AbortController;
   owner: "reflex" | "brain" | "cerebellum";
   actionId: string;
   startedAtMs: number;
@@ -19,6 +21,7 @@ interface Execution {
 }
 
 export interface CerebellumTaskContext {
+  signal: AbortSignal;
   isCancelled: () => boolean;
   markProgress: () => void;
   finish: (ok: boolean, detail: string, disposition?: ActionOutcomeDisposition) => void;
@@ -39,7 +42,7 @@ function clearActuators(bot: Bot | null, closeOrphanedWindow = false): void {
     // Ignore when not digging.
   }
   try {
-    bot.deactivateItem();
+    if (!cancelDraw(bot) && bot.usingHeldItem) bot.deactivateItem();
   } catch {
     // Ignore when no item active.
   }
@@ -147,6 +150,7 @@ export class BodyArbiter {
     if (owner === "reflex") this.control.invalidate();
     const now = unixNowMs();
     this.current = {
+      controller: new AbortController(),
       owner,
       actionId,
       startedAtMs: now,
@@ -168,7 +172,9 @@ export class BodyArbiter {
     const previousId = this.current?.actionId ?? null;
     if (wasReflex && this.lastInterruption) this.lastInterruption.outcome = "cancelled";
     if (this.current && this.current.owner === "reflex") this.control.invalidate();
+    const previous = this.current;
     this.current = null;
+    previous?.controller.abort();
 
     const releaseReflex = this.activeReflexRelease;
     this.activeReflexRelease = null;
@@ -408,7 +414,7 @@ export class BodyArbiter {
       clearActuators(bot, !ok && Boolean(bot.currentWindow) && !action.actionId.startsWith("window:"));
       options.onFinished(ok, detail, disposition);
     };
-    void task({ isCancelled, markProgress, finish }).catch((error) =>
+    void task({ signal: action.controller.signal, isCancelled, markProgress, finish }).catch((error) =>
       finish(false, error instanceof Error ? error.message : String(error), "blocked"),
     );
     return "executed";

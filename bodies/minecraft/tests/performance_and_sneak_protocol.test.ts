@@ -156,6 +156,29 @@ describe("Single-pass chunk scanner & spatial hysteresis cache", () => {
     expect(scan.nearbyPortals.some((p) => p.kind === "nether_portal" && p.pos.y === 65)).toBe(true);
   });
 
+  it("checks a light at the edge of a cached survey against current position and replacement", () => {
+    const { bot, mcData } = createRealChunkBot1214();
+    const store = new ObservationStore();
+    store.connection = 1;
+    store.world = 1;
+    const column = (bot.world as any).getColumn(0, 0);
+    const cell = new Vec3(7, 65, 0);
+    const lit = () => {
+      const snap = readWorldSnapshot({ bot, store, sequence: 1, serverLabel: "test" });
+      return snap.connected && snap.nearbyLightFixture;
+    };
+    column.setBlockStateId(cell, mcData.blocksByName.lantern.defaultState);
+    expect(lit()).toBe(false);
+    bot.entity.position.x += 1;
+    expect(lit()).toBe(true);
+    column.setBlockStateId(cell, mcData.blocksByName.air.defaultState);
+    expect(lit()).toBe(false);
+    const closer = new Vec3(2, 65, 1);
+    column.setBlockStateId(closer, mcData.blocksByName.glowstone.defaultState);
+    store.markBlockReplacement(closer, 123);
+    expect(lit()).toBe(true);
+  });
+
   it("reuses cache within 3m while refreshing live distances, pruning air blocks, and detecting immediate <=3m lava", () => {
     const { bot, mcData } = createRealChunkBot1214();
     const store = new ObservationStore({ redactor: new SecretRedactor() });

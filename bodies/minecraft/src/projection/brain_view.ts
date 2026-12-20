@@ -49,7 +49,9 @@ export function projectBrainView(
         ...(s.freezing ? { freezing: true } : {}),
         ...(s.activeEffects.length > 0 ? { active_effects: s.activeEffects } : {}),
         ...(s.shieldCooldownMs > 0 ? { shield_cooldown_ms: s.shieldCooldownMs } : {}),
-        ...(s.mobility.mounted ||
+        ...(s.mobility.landing ||
+        s.mobility.journey ||
+        s.mobility.mounted ||
         s.mobility.elytra.equipped ||
         s.mobility.elytra.in_inventory ||
         s.mobility.ender_pearls_count > 0 ||
@@ -79,6 +81,7 @@ export function projectBrainView(
           ? { recent_system_messages: s.recentSystemMessages }
           : {}),
         threats: projectThreats(s.hostiles, 8),
+        ...(s.recentDamageDealt?.length && { recent_damage_dealt: s.recentDamageDealt }),
         ...(s.tacticalFooting
           ? { tactical_footing: projectTacticalFooting(s.tacticalFooting, s.food) }
           : {}),
@@ -125,6 +128,7 @@ export function projectBrainView(
           note: landmark.note ?? null,
         })),
         activity: assignment?.intent,
+        ...(context.activityProgress && { activity_progress: context.activityProgress }),
         ...(context.stallNotice ? { activity_stalled: context.stallNotice } : {}),
         ...(directiveTtlRemainingS !== null
           ? { directive_ttl_remaining_s: directiveTtlRemainingS }

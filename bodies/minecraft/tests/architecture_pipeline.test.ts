@@ -1,3 +1,4 @@
+import { completion } from "./fixtures/activity.js";
 import minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -14,7 +15,6 @@ import {
   renderBlueprintAsciiSummary,
   renderBlueprintPreviewPng,
 } from "../src/observation/view/blueprint_preview.js";
-import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView } from "../src/projection/perception_frame.js";
 
@@ -589,7 +589,6 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
     expect(progressScaffold.complete).toBe(false);
     expect(progressScaffold.nextScaffoldClearCell).toEqual(new Vec3(1, 64, 0));
 
-    const history = new OptionHistory();
     const snapScaffold = readWorldSnapshot({
       sequence: 3,
       bot: doneWithScaffoldBot,
@@ -598,11 +597,7 @@ describe("Multi-sector construction, scaffolding, menu de-noising, XYZ runs, and
     });
     if (!snapScaffold.connected) throw new Error("expected connected");
     expect(
-      history.finishIfObserved(
-        { build_revision: 3, until: { built: true } },
-        snapScaffold,
-        progressScaffold,
-      ),
+      completion({ build_revision: 3, until: { built: true } }, snapScaffold, progressScaffold),
     ).toBeUndefined();
 
     const menuClear = buildDecisionMenu(buildProjectedWorldView(snapScaffold, progressScaffold), {

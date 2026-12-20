@@ -12,18 +12,21 @@ Gathering in Minecraft spans **underground veins, forests, fluid sources (water/
    - `materials` automatically deducts carried inventory AND known warehouse chests, expands recipes, recommends `blast_furnace`/`smoker`/`crafting_table`, flags missing tool tiers (e.g., `diamond_pickaxe` for `obsidian`), and reports nearby loaded availability.
    - For multi-chest warehouse audits or complex restocking, pull `om-call -o json minecraft query --kind containers` in Python, aggregate stock across every chest, and build exact `items` maps!
 
+When using `window`, a click acknowledges the input. `query(kind="inventory")` and `query(kind="window")` label any `predicted_slots` in their respective grids. Recheck inventory after closing the window before relying on a transfer.
+
 ## Subterranean Mining & Field Gathering
 
 - **Continuous gathering via `set_directive`**:
   - Use `params: { until: { inventory: { raw_iron: 24 } } }` and leave `params.allowed` omitted.
-  - The live controller automatically plans 3D walkable staircases/tunnels, places torches in dark shafts, detours around lava, swaps to the best pickaxe/axe/shovel, and sweeps dropped items before moving on.
+  - The controller can harvest the requested resource. Check tool tier, spare slots, exits and the route back. Extra access cuts require a decision about scope. For example, `excavation: {center: {x,y,z}, radius: 5, materials: ["stone"], max_removals: 4}` permits those cuts. `mining_supplies: {materials: ["torch"], max_placements: 3}` allows light placement. Include suitable blocks for fluid barriers if needed. Passage supports use a separate `temporary_passage` limit. Respect `protected` cells and `reserve` throughout.
+  - Review remaining allowance and unresolved effects before extending work. Confirm ore removed, items recovered, items stored and supplies received as separate facts.
 - **Targeted `act` gathering sub-modes**:
   - `act(action="mine", mode="vein"|"tree"|"harvest"|"farm_cell"|"recover_drops"|"tunnel_to"|"tunnel_surface"|"clear", target?, pos?, count?)`
     - `vein`: mines a contiguous ore vein cleanly and sweeps drops.
     - `tree`: fells a full tree trunk/canopy and sweeps saplings/logs.
-    - `recover_drops`: sweeps nearby loose ground drops cleanly.
+    - `recover_drops`: retrieves drops and may cut through natural terrain for access. Check the cost first.
     - `tunnel_to`: plans a walkable stepped route to an underground target `pos`, checks support loss and can stop for [impact review](../SKILL.md#checking-an-action).
-    - `tunnel_surface`: digs a safe walkable stepped tunnel back up toward daylight.
+    - `tunnel_surface`: requests a stepped cut up through natural terrain. Confirm that excavation is appropriate first.
     - `farm_cell`: harvests a cobblestone/stone/basalt generator cell cleanly without breaking containment.
   - `act(action="use", mode="scoop", target="water"|"lava", pos?)` — fills an empty bucket from a stationary level-0 fluid source.
   - `act(action="hunt", target="skeleton"|"cow"|"blaze"|..., count?)` — hunts target mobs for drops (bones, leather, wool, gunpowder, ender pearls, blaze rods) while protecting named, tamed, and fenced livestock.
@@ -38,7 +41,7 @@ Always prefer **single-call batches** over opening chests or crafting one item a
    - Pass `mode="compress"` to pack ingots/coal/redstone/wheat into storage blocks for long expeditions.
 2. **Batch container transfers** (`act(action="chest", ...)`):
    - Always verify no hostile mob is in melee range before opening a container.
-   - `mode="take"` or `mode="store"` with `items: { oak_log: 128, cobblestone: 256 }` transfers multiple items and stacks (up to `count: 2304`) in **one** open/close cycle!
+   - `mode="take"` or `mode="store"` with `items: { oak_log: 128, cobblestone: 256 }` attempts the batch in one window. Check both inventories and remaining space. Decide where any remainder should go. Give a new goal to reverse an earlier transfer. For a continuing job use `transfer`, `material`, `target` and `count`.
    - `mode="restock"` (with optional `items` map, or omitted to pull active blueprint shortages) gathers required items across known containers and matching item frames automatically.
    - `mode="inspect"` or `mode="audit"` updates the container index.
    - `query(kind="containers")` returns every container's `pos`, `is_double`, `lid_blocked`, `custom_name` (when anvil-renamed and opened), all attached `signs` (`pos`, `placement`, `facing`, `lines`), `framed_items`, `known_items`, **plus** top-level `nearby_signs` (every non-empty sign in the scanned region with coordinates and facing, including 4th-row header signs above stacked chests, beam signs, hanging signs, and aisle directory boards). Read those signs and container contents directly to decide exact `mode="store"` destinations!

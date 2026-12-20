@@ -1,12 +1,9 @@
 import type { Bot } from "mineflayer";
 
-import { scoreMeleeWeapon } from "../../knowledge/combat.js";
+import { getArmorSlotKind, scoreMeleeWeapon } from "../../knowledge/combat.js";
 import { getMinecraftRegistry } from "../../knowledge/registry.js";
-import {
-  extractItemRichInfo,
-  type ItemRichInfo,
-  type ServerItemRegistries,
-} from "../decode/items.js";
+import { extractItemRichInfo, type ItemRichInfo, type ServerItemRegistries } from "../decode/items.js";
+import type { LoadoutSnapshot } from "../record/combat_telemetry.js";
 import type { InventoryRecord } from "../record/inventory.js";
 
 /** A container's last 36 player slots map to inventory slots 9–44. Do not count both copies. */
@@ -93,11 +90,22 @@ export function readInventory(
   bot: Bot,
   record?: InventoryRecord,
   serverRegistries?: ServerItemRegistries,
+  mode: "confirmed" | "preview" = "confirmed",
 ) {
+  const window = record?.window;
+  const preview = mode === "preview" && window && bot.currentWindow?.id === window.id ? window : null;
+  const predictedSlots: number[] = [];
   const registry = getMinecraftRegistry(bot);
   const slots = Array.from(readPlayerSlots(bot), (raw, slot) => {
     const known = record?.player.get(slot);
-    if (known !== undefined) return structuredClone(known);
+    if (
+      preview &&
+      slot >= 9 &&
+      slot <= 44 &&
+      preview.predictedSlots.has(slot - 9 + preview.inventoryStart)
+    ) {
+      predictedSlots.push(slot);
+    } else if (known !== undefined) return structuredClone(known);
     const item = extractItemRichInfo(raw, registry, Infinity, serverRegistries);
     if (item) item.slot = slot;
     return item;
@@ -111,10 +119,62 @@ export function readInventory(
     : extractItemRichInfo(bot.heldItem, registry, Infinity, serverRegistries);
   return {
     slots,
+    predictedSlots,
     carried,
     totals,
     held,
     armor: slots.slice(5, 9).filter(occupied),
     offhand: slots[45] ?? null,
   };
+}
+
+/** Death snapshots include equipment even though carried inventory excludes it. */
+export function loadoutTotals(
+  inventory: Pick<ReturnType<typeof readInventory>, "totals" | "armor" | "offhand">,
+) {
+  const result = { ...inventory.totals };
+  for (const item of [...inventory.armor, inventory.offhand]) {
+    if (item) result[item.name] = (result[item.name] ?? 0) + (item.count ?? 1);
+  }
+  return result;
+}
+
+export function readLoadout(bot: Bot, record: InventoryRecord): LoadoutSnapshot {
+  const items = readInventory(bot, record);
+  const inventory = loadoutTotals(items);
+  const armor: LoadoutSnapshot["armor"] = {};
+  for (const piece of items.armor) {
+    const slotKey = getArmorSlotKind(piece.name) ?? String(piece.slot ?? piece.name);
+    armor[slotKey] = {
+      name: piece.name,
+      enchants: piece.enchants,
+      durability_pct: piece.durability_pct,
+    };
+  }
+  const offhand = items.offhand
+    ? {
+        name: items.offhand.name,
+        count: items.offhand.count,
+        enchants: items.offhand.enchants,
+        durability_pct: items.offhand.durability_pct,
+      }
+    : null;
+  return {
+    inventory,
+    armor,
+    offhand,
+    total: Object.values(inventory).reduce((sum, count) => sum + count, 0),
+  };
+}
+
+export function loadoutDeficit(expected: Record<string, number>, actual: Record<string, number>) {
+  const missing = new Map<string, number>();
+  let total = 0;
+  for (const [name, quantity] of Object.entries(expected)) {
+    const short = quantity - (actual[name] ?? 0);
+    if (short <= 0) continue;
+    missing.set(name, short);
+    total += short;
+  }
+  return { missing, total };
 }

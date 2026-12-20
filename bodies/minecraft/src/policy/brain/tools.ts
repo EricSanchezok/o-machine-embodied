@@ -18,14 +18,15 @@ import {
   type ToolResponse,
   jsonPart,
   mediaPart,
-  textPart,
   type ToolCancelToken,
 } from "@omachine/body-sdk";
 
+import { publicEvidence } from "../../observation/decode/evidence.js";
+import { watchDialogue } from "./dialogue.js";
 import { handleVisualQuery } from "./tool_vision.js";
 import { parseNumericInventorySlot } from "../../action/skills/logistics/inventory_ops.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
-import { actionEffect, rejectAction } from "../../action/evidence.js";
+import { ActionAttempt, rejectAction } from "../../action/evidence.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { watchVisibleChanges } from "../../observation/read/changes.js";
 import { executeWorldQuery } from "../../observation/read/query.js";
@@ -56,74 +57,7 @@ const VALID_WHISPER_TARGET_PATTERN = /^[A-Za-z0-9_]{1,32}$/;
 const SENSITIVE_COMMAND_PATTERN =
   /^\/(?:\w+:)?(?:login|l|register|reg|changepassword|cp|password|authme|unregister|email)\b/i;
 
-function formatUtcIso(ms: number): string {
-  try {
-    return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
-  } catch {
-    return String(ms);
-  }
-}
-
 const DIALOGUE_YIELDABLE_SYNC_ACTIONS = new Set<AtomicActionName>(["farm", "move_to"]);
-
-function formatNewDialogueNotice(
-  host: MinecraftToolHost,
-  sinceWatermark: number,
-): { detail: string; privacyReminder: string; latestRelevantSeq: number } {
-  const dialogue = host.getObservationStore().dialogue;
-  const redactor = host.getRedactor();
-  const newer = dialogue.relevantSince(sinceWatermark);
-  const hasWhisper = newer.some((u) => u.channel === "whisper");
-  const lines = newer.map((u) => {
-    const utc = formatUtcIso(u.received_at_ms);
-    const text = redactor.scrub(u.text);
-    if (u.channel === "whisper") {
-      const peer = u.peer ?? u.speaker;
-      return `- [${utc} #${u.sequence} PRIVATE WHISPER from ${peer}] ${text}`;
-    }
-    return `- [${utc} #${u.sequence}] ${u.speaker}: ${text}`;
-  });
-  const detail =
-    lines.length > 0
-      ? `\n${lines.join("\n")}\n`
-      : "\n(New relevant player dialogue arrived; check recent conversation.)\n";
-  const privacyReminder = hasWhisper
-    ? " Keep private whisper content out of public chat and reply privately with whisper_to."
-    : "";
-  return { detail, privacyReminder, latestRelevantSeq: dialogue.latestRelevantSeq };
-}
-
-/**
- * Single authoritative pre-commit `checkAction` dialogue watermark gate.
- * Covers Body debounce buffer, WS in-flight transit, and upstream LLM thinking windows in one
- * check because every utterance originates at the Body first.
- */
-async function checkActionDialogueGate(
-  command: BodyInvokeToolCommand,
-  actionLabel: string,
-  host: MinecraftToolHost,
-): Promise<BodyToolResult | null> {
-  if (typeof command.dialogue_watermark !== "number") return null;
-  const dialogue = host.getObservationStore().dialogue;
-  if (dialogue.latestRelevantSeq <= command.dialogue_watermark) return null;
-
-  await host.flushPendingDialogue().catch(() => {});
-  const { detail, privacyReminder, latestRelevantSeq } = formatNewDialogueNotice(
-    host,
-    command.dialogue_watermark,
-  );
-
-  return {
-    call_id: command.call_id,
-    is_error: true,
-    dialogue_watermark: latestRelevantSeq,
-    parts: [
-      textPart(
-        `[dialogue_interrupted] ${actionLabel} was NOT executed because newer relevant dialogue arrived after you began this step:${detail}Review the new message above before deciding whether to revise, cancel, or retry.${privacyReminder}`,
-      ),
-    ],
-  };
-}
 
 export async function dispatchMinecraftTool(
   command: BodyInvokeToolCommand,
@@ -159,7 +93,7 @@ export async function dispatchMinecraftTool(
         if (command.tool_name === "query" && args.kind === "vision") {
           return await handleVisualQuery(command, host, cancelToken);
         }
-        return await handleCommunicationTool(command, args, host);
+        return await handleCommunicationTool(command, args, host, cancelToken);
 
       case "act":
         return { result: await handleAtomicActTool(command, args, host, cancelToken) };
@@ -199,11 +133,17 @@ async function handleCommunicationTool(
   command: BodyInvokeToolCommand,
   args: Record<string, unknown>,
   host: MinecraftToolHost,
+  cancelToken: ToolCancelToken,
 ): Promise<ToolResponse> {
   const redactor = host.getRedactor();
+  const bot = requireConnectedBot(host);
+  const checkSender = () => {
+    if (cancelToken.isCancelled || host.getBot() !== bot || !bot.entity) {
+      throw new Error("Cancelled before sending.");
+    }
+  };
 
   if (command.tool_name === "command") {
-    requireConnectedBot(host);
     const line = String(args.command ?? "").trim();
     if (
       !/^\/[^/\s][^\r\n]{0,198}$/.test(line) ||
@@ -212,14 +152,24 @@ async function handleCommunicationTool(
     ) {
       throw new Error("Provide one non-sensitive server command.");
     }
-    const interrupted = await checkActionDialogueGate(command, `Command '${line}'`, host);
-    if (interrupted) return { result: interrupted };
-    const rawWait = typeof args.wait_ms === "number" && Number.isFinite(args.wait_ms)
-      ? Math.round(args.wait_ms)
-      : 650;
+    const gate = watchDialogue(host, command);
+    if (gate.changed()) return { result: await gate.blocked("Command") };
+    const rawWait =
+      typeof args.wait_ms === "number" && Number.isFinite(args.wait_ms) ? Math.round(args.wait_ms) : 650;
     const waitMs = Math.max(150, Math.min(5_000, rawWait));
     const readChanges = watchVisibleChanges(host.getObservationStore());
-    const replies = await host.sendCommandAndCapture(line, waitMs);
+    let replies: string[];
+    let interrupted = false;
+    try {
+      replies = await host.sendCommandAndCapture(line, waitMs, () => {
+        checkSender();
+        interrupted = gate.changed();
+        if (interrupted) throw new Error("New dialogue before dispatch.");
+      });
+    } catch (error) {
+      if (interrupted) return { result: await gate.blocked("Command") };
+      throw error;
+    }
     const feedback = visibleFeedback(readChanges);
     return {
       result: okToolResult(
@@ -231,7 +181,6 @@ async function handleCommunicationTool(
   }
 
   if (command.tool_name === "query") {
-    const bot = requireConnectedBot(host);
     const result = executeWorldQuery(args, { bot, store: host.getObservationStore() });
     const attachments = result.attachments;
     const mediaParts: BodyToolPart[] = (attachments ?? []).map((att) =>
@@ -263,7 +212,6 @@ async function handleCommunicationTool(
     };
   }
 
-  const bot = requireConnectedBot(host);
   const rawMessage = String(args["message"] ?? "").trim();
   if (!rawMessage) {
     return { result: errorToolResult(command.call_id, "chat requires a non-empty message.") };
@@ -303,8 +251,9 @@ async function handleCommunicationTool(
     }
     const targetPlayer = matchedPlayer ?? rawWhisperTo;
     const advertised = host.getObservationStore().getAvailableCommands().commands;
-    const whisperCmd = sendWhisperMessage(bot, targetPlayer, safeMessage, advertised);
-    dialogue.markWhisperReplied();
+    const sequence = dialogue.latestWhisperSeq;
+    const whisperCmd = await sendWhisperMessage(bot, targetPlayer, safeMessage, advertised, checkSender);
+    dialogue.acknowledgeWhisper(sequence, targetPlayer);
     return {
       result: okToolResult(command.call_id, `Sent private whisper to ${targetPlayer}: ${safeMessage}`, {
         sent: safeMessage,
@@ -327,11 +276,16 @@ async function handleCommunicationTool(
       ),
     };
   }
-  if (leakGuard.blocked && confirmPublic) {
-    dialogue.acknowledgePublicAfterWhisper();
-  }
-
-  sendChatMessage(bot, safeMessage);
+  await sendChatMessage(bot, safeMessage, () => {
+    checkSender();
+    const current = dialogue.checkWhisperLeakGuard();
+    if (current.blocked && (!confirmPublic || current.whisperSeq !== leakGuard.whisperSeq)) {
+      throw new Error(
+        "[whisper_privacy_guard] Public chat held. Check the new whisper before replying.",
+      );
+    }
+  });
+  if (confirmPublic) dialogue.acknowledgeWhisper(leakGuard.whisperSeq);
   host.prunePlayerChatCues();
   return {
     result: okToolResult(command.call_id, `Sent public chat message: ${safeMessage}`, {
@@ -436,58 +390,64 @@ async function handleAtomicActTool(
 
   const rejected = rejectAction(bot, actionParams) ?? host.project.duplicateReason?.(actionParams);
   if (rejected) return errorToolResult(command.call_id, rejected, { effect: "not_submitted" });
-  if (DIALOGUE_GATED_ACTION_SET.has(action)) {
-    const interrupted = await checkActionDialogueGate(command, `Action '${action}'`, host);
-    if (interrupted) return interrupted;
-  }
+  const gated = DIALOGUE_GATED_ACTION_SET.has(action);
+  const gate = watchDialogue(host, command, gated);
+  const label = `Action '${action}'`;
+  if (gated && gate.changed()) return gate.blocked(label);
 
   const observed = host.getObservationStore();
   const readChanges = watchVisibleChanges(observed);
   const world = observed.world;
   const health = bot.health;
-  const startDialogueSeq = observed.dialogue.latestRelevantSeq;
-  const shouldYieldForDialogue = DIALOGUE_YIELDABLE_SYNC_ACTIONS.has(action)
-    ? () => observed.dialogue.latestRelevantSeq > startDialogueSeq
-    : undefined;
-  let receipt: ReturnType<MinecraftToolHost["project"]["submit"]> | undefined;
-  let receiptSettled = false;
-  let outcome: Awaited<ReturnType<typeof executeAtomicAction>>;
+  const shouldYieldForDialogue = DIALOGUE_YIELDABLE_SYNC_ACTIONS.has(action) ? gate.changed : undefined;
+  const attempt = new ActionAttempt(
+    actionParams,
+    (operation, id) => host.project.submit(bot, operation, undefined, id),
+    (text) => redactor.scrub(text),
+  );
+  let resultOfAction: Awaited<ReturnType<ActionAttempt["run"]>>;
   const cancelOnDamage = CANCEL_ON_DAMAGE_ACTION_SET.has(action);
+  const partner = cancelOnDamage ? host.getProtectedPartner?.() : undefined;
+  const injuryAtStart = partner
+    ? observed.combat.companionAttacks.get(partner.toLowerCase())
+    : undefined;
   const survivesTransition = SURVIVES_WORLD_TRANSITION_SET.has(action);
 
   try {
-    outcome = await host.getArbiter().runBrainAction(
+    resultOfAction = await host.getArbiter().runBrainAction(
       bot,
       `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
-      async (isCancelled, markProgress) =>
-        withReviewedImpact(
-          bot,
-          action === "mine" ? actionParams.properties?.reviewed_impact : undefined,
-          actionParams.pos,
-          () =>
-            executeAtomicAction(bot, actionParams, {
-              worldRecord: observed.worldRecord,
-              unreachable: host.getUnreachableBlocks(),
-              store: observed,
-              blueprintMissing:
-                action === "chest" && actionParams.mode === "restock" && !actionParams.items
-                  ? host.getBlueprints().evaluateProgress(bot, observed)?.missing
-                  : undefined,
-              markProgress,
-              onSubmitted: () => {
-                receipt ??= host.project.submit(bot, actionParams);
-              },
-              isCancelled,
-              shouldYieldForDialogue,
-              onCue: (text) => host.pushCue(text),
-              onGiftTossed: () => host.notifyGiftTossed(),
-            }),
+      (isCancelled, markProgress) =>
+        attempt.run(() =>
+          withReviewedImpact(
+            bot,
+            action === "mine" ? actionParams.properties?.reviewed_impact : undefined,
+            actionParams.pos,
+            () =>
+              executeAtomicAction(bot, actionParams, {
+                worldRecord: observed.worldRecord,
+                unreachable: host.getUnreachableBlocks(),
+                store: observed,
+                blueprintMissing:
+                  action === "chest" && actionParams.mode === "restock" && !actionParams.items
+                    ? host.getBlueprints().evaluateProgress(bot, observed)?.missing
+                    : undefined,
+                markProgress,
+                attemptId: attempt.id,
+                onSubmitted: () => attempt.submit(() => isCancelled() || (gated && gate.changed())),
+                isCancelled,
+                shouldYieldForDialogue,
+                onCue: (text) => host.pushCue(text),
+                onGiftTossed: () => host.notifyGiftTossed(),
+              }),
+          ),
         ),
       () => {
         if (cancelToken.isCancelled) {
           const reason = cancelToken.reason?.trim() || "stopped by caller or timeout";
           return `Action interrupted before completion (${reason}).`;
         }
+        if (gated && !shouldYieldForDialogue && gate.changed()) return "New player dialogue.";
         if (
           cancelOnDamage &&
           !(action === "move_to" && bot.inventory?.slots?.[6]?.name === "elytra") &&
@@ -497,6 +457,11 @@ async function handleAtomicActTool(
           const hpAfter = Number((bot.health ?? 0).toFixed(1));
           return `Action interrupted because you took damage (HP ${hpBefore} -> ${hpAfter}); check nearby threats before retrying.`;
         }
+        if (partner && host.getProtectedPartner?.() === partner) {
+          const injury = observed.combat.companionAttacks.get(partner.toLowerCase());
+          if (injury && injury !== injuryAtStart && Date.now() - injury.atMs < 5000)
+            return `Interrupted. ${partner} took damage. Recheck their position and what changed before continuing.`;
+        }
         if (!survivesTransition && observed.world !== world) {
           return "Action interrupted by a world or dimension transition; inspect the new surroundings before retrying.";
         }
@@ -504,47 +469,41 @@ async function handleAtomicActTool(
       },
     );
   } catch (error) {
-    if (receipt && !receiptSettled) {
-      receiptSettled = true;
-      const message = redactor.scrub(error instanceof Error ? error.message : String(error));
-      receipt(false, message, "unknown");
-      if (receipt.attemptId) {
-        return errorToolResult(
-          command.call_id,
-          `Attempt ${receipt.attemptId} is unresolved. ${message} Verify the effect in the current world and server_status. Record verified evidence with update_project(note=..., reviewed="${receipt.attemptId}") before retrying.`,
-          { effect: "unknown", attempt_id: receipt.attemptId },
-        );
-      }
+    attempt.interrupt();
+    const id = attempt.attemptId;
+    const changed = (gated || shouldYieldForDialogue) && gate.changed();
+    if (changed && !attempt.submitted) return gate.blocked(label);
+    const message = redactor.scrub(error instanceof Error ? error.message : String(error));
+    const observed = attempt.observation;
+    if (observed && observed.effect !== "unknown" && observed.effect !== "not_submitted") {
+      resultOfAction = {
+        effect: observed.effect,
+        outcome: { ...observed.outcome, ok: false, summary: message + " " + observed.outcome.summary },
+      };
+    } else {
+      const result = errorToolResult(
+        command.call_id,
+        id
+          ? `Attempt ${id} is unresolved. ${message} Check server_status and the world. Record evidence with update_project(note=..., reviewed="${id}") before retrying.`
+          : message,
+        { effect: attempt.submitted ? "unknown" : "not_submitted", ...(id ? { attempt_id: id } : {}) },
+      );
+      return changed ? gate.withUpdate(result) : result;
     }
-    throw error;
   }
-
+  const { outcome, effect } = resultOfAction;
   let cleanSummary = redactor.scrub(outcome.summary);
-  let yieldWatermark: number | undefined;
-  if (outcome.data?.yielded_for_dialogue === true) {
-    await host.flushPendingDialogue().catch(() => {});
-    const { detail, privacyReminder, latestRelevantSeq } = formatNewDialogueNotice(
-      host,
-      startDialogueSeq,
-    );
-    yieldWatermark = latestRelevantSeq;
-    cleanSummary = `${cleanSummary}\nNew player dialogue arrived:${detail}Reply promptly before deciding whether to continue or hand off ongoing work via set_directive.${privacyReminder}`;
-  }
-  const effect = actionEffect(actionParams, outcome, !!receipt);
-  if (receipt && !receiptSettled) {
-    receiptSettled = true;
-    receipt(effect === "confirmed", cleanSummary, effect);
-  }
-  if (receipt?.attemptId && (effect === "partial" || effect === "unknown")) {
-    cleanSummary += ` Check attempt ${receipt.attemptId} before repeating (${effect}).`;
+  if (attempt.attemptId && (effect === "partial" || effect === "unknown")) {
+    cleanSummary += ` Check attempt ${attempt.attemptId} before repeating (${effect}).`;
   }
   const feedback = visibleFeedback(readChanges);
   cleanSummary += feedback.note;
-  const evidence = { effect, ...feedback.data, ...(receipt?.attemptId ? { attempt_id: receipt.attemptId } : {}) };
-  if (!outcome.ok) return errorToolResult(command.call_id, cleanSummary, evidence);
-  const result = okToolResult(command.call_id, cleanSummary, { ...outcome.data, ...evidence });
-  if (yieldWatermark !== undefined) {
-    result.dialogue_watermark = yieldWatermark;
-  }
-  return result;
+  const evidence = {
+    ...(publicEvidence(outcome.data, redactor) as Record<string, unknown> | undefined),
+    effect,
+    ...feedback.data,
+    ...(attempt.attemptId ? { attempt_id: attempt.attemptId } : {}),
+  };
+  const result = (outcome.ok ? okToolResult : errorToolResult)(command.call_id, cleanSummary, evidence);
+  return (gated || shouldYieldForDialogue) && gate.changed() ? gate.withUpdate(result) : result;
 }

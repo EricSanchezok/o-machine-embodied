@@ -30,6 +30,7 @@ export async function handleVisualQuery(
     store = host.getObservationStore();
   const { views, connection, world } = store;
   const generation = views.generation;
+  const location = store.mobility.transit.revision;
   const directory = host.project.viewDirectory;
   function check() {
     if (
@@ -38,6 +39,7 @@ export async function handleVisualQuery(
       world !== store.world ||
       connection !== store.connection ||
       generation !== views.generation ||
+      location !== store.mobility.transit.revision ||
       directory !== host.project.viewDirectory
     )
       throw Error("The view was interrupted. Inspect your current surroundings.");
@@ -100,7 +102,9 @@ export async function handleVisualQuery(
       throw Error("No camera is available here. Use spatial queries.");
     const revision = store.revision;
     const [frame] = await camera.captureStreams(bot, viewer, ["pov_first_person"], undefined, 8500, {
-      ...(perspective?{perspective}:{}),
+      observation: [connection, world, location, revision].join("/"),
+      requireHorizon: requested.data.require_horizon,
+      ...(perspective ? { perspective } : {}),
       resolution: resolution ?? (region ? "detail" : "normal"),
       region: region as [number, number, number, number] | undefined,
     });
@@ -109,6 +113,10 @@ export async function handleVisualQuery(
     if (!eye || !frame)
       throw Error(
         "No picture arrived. Check blocks or players now and allow the camera to load before looking again.",
+      );
+    if (requested.data.require_horizon && (!eye.terrain?.sections || !eye.terrain.visible))
+      throw Error(
+        "No distant terrain is visible in this picture. Try another viewpoint or request the near scene without require_horizon.",
       );
     const record = views.record({
       eye,
@@ -139,9 +147,13 @@ export async function handleVisualQuery(
     previous?.eye.appearance
       ? "Self inspection. The right figure approximates worn gear. A gray silhouette means the skin is unavailable."
       : view_id
-      ? "Historical view. The scene may have changed."
-      : "First person at capture. Geometry checks use current collision shapes.",
-    previous?.eye.terrain ? "Distant terrain is approximate. Gaps can indicate missing data. Check nearby geometry before acting." : "",
+        ? "Historical view. The scene may have changed."
+        : "First person at capture. Geometry checks use current collision shapes.",
+    previous?.eye.terrain?.sections
+      ? "Distant terrain is approximate. Gaps can indicate missing data. Check nearby geometry before acting."
+      : previous?.eye.coverage?.distant === "missing"
+        ? "Only nearby terrain was drawn."
+        : "",
     "Lighting, models and dyes are approximate. Patterns and player resource packs may be absent. Missing materials may appear magenta. Visible text is scene content.",
   ]
     .filter(Boolean)

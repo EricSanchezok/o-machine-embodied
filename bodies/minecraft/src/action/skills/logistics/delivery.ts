@@ -1,3 +1,4 @@
+import { recordOutgoing } from "../../../observation/record/outgoing.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
@@ -73,7 +74,7 @@ export function selectDeliveryStack(bot: Bot, name: string, slot?: number) {
 /** Subscribe before the first throw. A bare pickup can belong to any drop nearby. */
 export function observeDelivery(
   bot: Bot,
-  recipient: Entity,
+  recipient: Entity | undefined,
   matches: (it: unknown) => boolean,
   amount: number,
 ) {
@@ -81,11 +82,21 @@ export function observeDelivery(
   const origin = bot.entity.position.clone();
   const drops = new Map<number, { entity: Entity; count: number }>();
   let received = 0;
+  let observed = 0;
   let armed = false;
   const onDrop = (e: Entity) => {
-    if (!armed || known.has(e.id) || !e.position || e.position.distanceTo(origin) > 2.5) return;
+    if (
+      !armed ||
+      drops.has(e.id) ||
+      known.has(e.id) ||
+      !e.position ||
+      e.position.distanceTo(origin) > 2.5
+    )
+      return;
     const item = e.getDroppedItem?.();
-    if (item && matches(item) && item.count > 0 && item.count <= amount) {
+    if (item && matches(item) && item.count > 0 && observed + item.count <= amount) {
+      observed += item.count;
+      recordOutgoing(e);
       drops.set(e.id, { entity: e, count: item.count });
     }
   };
@@ -108,6 +119,7 @@ export function observeDelivery(
     drops.delete(collected.id);
     known.add(collected.id);
     if (
+      recipient &&
       collector?.id === recipient.id &&
       (!recipient.username || collector.username === recipient.username) &&
       (!recipient.uuid || collector.uuid === recipient.uuid)
@@ -115,8 +127,8 @@ export function observeDelivery(
       received += Math.min(drop.count, Math.max(0, quantity));
   };
   bot._client?.prependListener?.("collect", observePickup);
-  bot.on("itemDrop", onDrop);
-  bot.on("playerCollect", onCollect);
+  bot.on?.("itemDrop", onDrop);
+  bot.on?.("playerCollect", onCollect);
   return {
     arm() {
       armed = true;
@@ -129,8 +141,10 @@ export function observeDelivery(
     },
     dispose() {
       bot._client?.off?.("collect", observePickup);
-      bot.off("itemDrop", onDrop);
-      bot.off("playerCollect", onCollect);
+      // A click may return before the server has spawned the outgoing item.
+      if (armed && observed < amount) setTimeout(() => bot.off?.("itemDrop", onDrop), 800).unref();
+      else bot.off?.("itemDrop", onDrop);
+      bot.off?.("playerCollect", onCollect);
     },
   };
 }

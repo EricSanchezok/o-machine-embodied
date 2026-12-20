@@ -9,6 +9,7 @@ import {
   assessCurrentFooting,
   countAdjacentDropEdges,
   evaluateLocalCombatStep,
+  knockbackRisk,
   evaluateTacticalPositions,
   hasLineOfSightBetween,
   hasOpenPathWithoutBarrier,
@@ -249,6 +250,28 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     expect(step.cell.equals(new Vec3(0, 100, 1))).toBe(false);
     // Should step toward safe high ground or open kite arc (not trapped in a pit).
     expect(step.walkableExits).toBeGreaterThanOrEqual(4);
+  });
+
+  it("steps out of a blocked melee line instead of holding the ideal attack distance", () => {
+    for (const [dx, dz] of [
+      [1, 0],
+      [0, -1],
+      [-1, 0],
+      [0, 1],
+    ] as const) {
+      const startPos = new Vec3(0.5, 100, 0.5);
+      const bot = createVoxelArenaBot({ startPos });
+      const target = startPos.offset(2.85 * dx, 0, 2.85 * dz);
+      const ally = startPos.offset(1.24 * dx, 0, 1.24 * dz);
+      const step = evaluateLocalCombatStep(bot, startPos, {
+        primaryTargetPos: target,
+        allyPositions: [ally],
+        allThreats: [{ pos: target, name: "zombie" }],
+        mode: "kite",
+      });
+      expect(step.stayInPlace).toBe(false);
+      expect(step.cell.x * dz - step.cell.z * dx).not.toBe(0);
+    }
   });
 
   it("triggers S0 millisecond shield brace for an imminent diving phantom", () => {
@@ -564,4 +587,19 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     expect(zPillar.access).toBe("open_path");
     expect(evaluateActiveDanger(pillarSnap).hasDanger).toBe(true);
   });
+});
+
+it("prefers a clear impact lane and never mistakes an empty survey for a missing one", () => {
+  const target = new Vec3(2, 64, 0);
+  const from = target.offset(-3, 0, 0);
+  const beyond = target.offset(1.5, 0, 0);
+  expect(knockbackRisk(from, target, beyond)).toBeGreaterThan(0);
+  expect(knockbackRisk(target.offset(0, 0, 3), target, beyond)).toBe(0);
+  expect(knockbackRisk(from, target, beyond.offset(0, 4, 0))).toBe(0);
+  expect(knockbackRisk(from, target, from.offset(-1, 0, 0))).toBe(0);
+  const bot = createFakeBot();
+  bot.findBlocks = () => {
+    throw new Error("repeated spatial scan");
+  };
+  expect(assessCurrentFooting(bot, bot.entity.position, [], []).nearestPhysicalDoorway).toBeNull();
 });

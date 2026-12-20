@@ -15,61 +15,36 @@
 
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
-import { hasClearance, resolveStride } from "../primitives/clearance.js";
+import {
+  canTraverseEdge,
+  hasClearance,
+  resolveStride,
+  stepObstacle,
+} from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
-import {
-  HAZARD_BLOCK_NAMES,
-  isHandOpenableDoorLike,
-  isWalkableStandingFootBlock,
-} from "../../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import {
   getBlockShapes,
   getPathfinderEx,
   type PathfinderResultLike,
 } from "../../../shared/mineflayer_ext.js";
-import {
-  type DoorAwareMovementInstance,
-  normalizeDoorWaypoints,
-} from "../primitives/navigation.js";
+import { type DoorAwareMovementInstance, normalizeRouteWaypoints } from "../primitives/navigation.js";
 
 const PATH_MOVEMENT_HAZARDS = new Set<string>(HAZARD_BLOCK_NAMES);
 
 export function clearStep(bot: Bot, delta: Vec3): boolean {
   const feet = bot.entity.position;
-  // Offset by +0.15 so standing on 0.9375-tall blocks (`farmland`, `dirt_path`, `soul_sand`)
-  // resolves `cell` to the open air/crop space above the block rather than inside the floor block.
-  const standY = Math.floor(feet.y + 0.15);
   const length = Math.hypot(delta.x, delta.z);
   if (length < 0.05 || Math.abs(delta.y) > 0.6) return false;
-  const end = feet.plus(delta.scaled(Math.min(length, 3.2) / length));
-  if (!hasClearance(bot, feet, end)) return false;
-  for (const distance of [0.45, 1, 1.7, 2.5, 3.2]) {
-    const scale = Math.min(length, distance) / length;
-    const cell = new Vec3(
-      Math.floor(feet.x + delta.x * scale),
-      standY,
-      Math.floor(feet.z + delta.z * scale),
-    );
-    const floor = bot.blockAt(cell.offset(0, -1, 0));
-    const body = bot.blockAt(cell);
-    const head = bot.blockAt(cell.offset(0, 1, 0));
-    if (
-      !floor ||
-      !body ||
-      !head ||
-      PATH_MOVEMENT_HAZARDS.has(floor.name) ||
-      PATH_MOVEMENT_HAZARDS.has(body.name) ||
-      PATH_MOVEMENT_HAZARDS.has(head.name)
-    )
-      return false;
-    const bodyWalkable =
-      body.boundingBox === "empty" || isWalkableStandingFootBlock(body.name);
-    if (floor.boundingBox !== "block" || !bodyWalkable || head.boundingBox !== "empty") {
-      return false;
-    }
+  const reach = Math.min(length, 3.2);
+  let from = feet;
+  for (let distance = 0.45; ; distance += 0.45) {
+    const to = feet.plus(delta.scaled(Math.min(distance, reach) / length));
+    if (stepObstacle(bot, from, to)) return false;
+    if (distance >= reach) return true;
+    from = to;
   }
-  return true;
 }
 
 /** A voxel route starts at the top of a solid cell even when our feet still
@@ -111,8 +86,8 @@ export function advancePathCarrot(
     const node = activePath[idx]!;
     const horiz = Math.hypot(node.x - here.x, node.z - here.z);
     const dy = node.y - here.y;
-    // Never skip an upward step/stair node (dy > 0.35) while still on the lower elevation.
-    const reachedVertical = dy <= 0.35 && dy >= -1.1;
+    // Overlapping the landing in XZ does not prove the feet left the old tread.
+    const reachedVertical = Math.abs(dy) <= 0.35;
     if (!reachedVertical || horiz >= 1.45) break;
     const next = activePath[idx + 1];
     // If we already passed `node` along the horizontal segment toward `next`, skip monotonically.
@@ -125,6 +100,7 @@ export function advancePathCarrot(
       if (segX * toNodeX + segZ * toNodeZ >= -0.15) break;
     }
     // Near a corner, proximity or projection alone can skip the only clear approach.
+    if (next && next.y - here.y > 1.25) break;
     if (next && horiz > 0.05 && !resolveStride(bot, here, next.minus(here), true)) break;
     idx++;
   }
@@ -164,29 +140,8 @@ export function isPathAheadBlocked(
   const end = Math.min(activePath.length, pathIndex + 2);
   for (let i = pathIndex; i < end; i++) {
     const node = activePath[i]!;
-    if (!hasClearance(bot, i === pathIndex ? bot.entity.position : activePath[i - 1]!, node, true))
-      return true;
-    const cell = new Vec3(Math.floor(node.x), Math.floor(node.y + 0.15), Math.floor(node.z));
-    const body = bot.blockAt(cell);
-    const head = bot.blockAt(cell.offset(0, 1, 0));
-    const floor = bot.blockAt(cell.offset(0, -1, 0));
-    if (
-      !body ||
-      !head ||
-      PATH_MOVEMENT_HAZARDS.has(body.name) ||
-      PATH_MOVEMENT_HAZARDS.has(head.name) ||
-      (floor && PATH_MOVEMENT_HAZARDS.has(floor.name))
-    ) {
-      return true;
-    }
-    const bodyPassable =
-      body.boundingBox === "empty" ||
-      isHandOpenableDoorLike(body.name) ||
-      isWalkableStandingFootBlock(body.name);
-    const headPassable = head.boundingBox === "empty" || isHandOpenableDoorLike(head.name);
-    if (!bodyPassable || !headPassable) {
-      return true;
-    }
+    const from = i === pathIndex ? bot.entity.position : activePath[i - 1]!;
+    if (!canTraverseEdge(bot, from, node, { mayOpen: true, maxDrop: 3, allowWater: true })) return true;
   }
   return false;
 }
@@ -230,6 +185,7 @@ export type PathPlanStep =
     };
 
 export interface IncrementalPathStepOptions {
+  canExtend?: (from: Vec3) => boolean;
   goalRange?: number;
   totalBudgetMs?: number;
   sliceBudgetMs?: number;
@@ -252,6 +208,7 @@ function finalizePathResult(
   result: PathfinderResultLike | undefined,
   startPos: Vec3,
   goalPos: Vec3,
+  canExtend?: (from: Vec3) => boolean,
 ): PathPlanStep {
   const startDist = startPos.distanceTo(goalPos);
   if (!result) {
@@ -260,7 +217,7 @@ function finalizePathResult(
   const rawPath = Array.isArray(result.path) ? result.path : [];
   const status = result.status ?? (rawPath.length > 0 ? "success" : "noPath");
 
-  if (status === "noPath" || rawPath.length === 0) {
+  if (rawPath.length === 0 || (status === "noPath" && !canExtend)) {
     return {
       state: "blocked",
       reason: "no_path",
@@ -269,7 +226,7 @@ function finalizePathResult(
     };
   }
 
-  normalizeDoorWaypoints(bot, rawPath);
+  normalizeRouteWaypoints(bot, rawPath);
   const path = rawPath.map((n) => new Vec3(n.x, n.y, n.z));
   const tread = approachUpperTread(bot, startPos, path[0]!);
   if (tread && status === "success") path.unshift(tread);
@@ -277,6 +234,18 @@ function finalizePathResult(
   const endDist = endPos.distanceTo(goalPos);
   const netGainM = startDist - endDist;
 
+  if (status === "noPath") {
+    // An exhausted search may reach the start of an authorized span. It
+    // never proves arrival, and a partial route alone cannot authorize a write.
+    if (netGainM > 0 && !endPos.floored().equals(startPos.floored()) && canExtend?.(endPos))
+      return { state: "ready", status: "partial", path, goal: goalPos.clone(), netGainM };
+    return {
+      state: "blocked",
+      reason: "no_path",
+      visitedNodes: result.visitedNodes ?? 0,
+      bestDistM: endDist,
+    };
+  }
   if (status === "success") {
     return {
       state: "ready",
@@ -329,7 +298,10 @@ export class Incremental3DPathPlanner {
     goalPos: Vec3,
     options: IncrementalPathStepOptions = {},
   ): PathPlanStep {
-    const goalRange = options.goalRange ?? 1;
+    // The caller still needs movement. An adjacent goal inside GoalNear's
+    // radius would return a successful empty path, even across two levels.
+    const radius = options.goalRange ?? 1;
+    const goalRange = startPos.floored().distanceTo(goalPos.floored()) <= radius ? 0 : radius;
     const nowMs = options.nowMs ?? Date.now();
     const sliceBudgetMs = Math.max(10, options.sliceBudgetMs ?? DEFAULT_SLICE_BUDGET_MS);
     const totalBudgetMs =
@@ -377,7 +349,7 @@ export class Incremental3DPathPlanner {
       } else if (typeof pf.getPathTo === "function") {
         // Lightweight single-shot adapter for minimal test stubs that omit `getPathFromTo`.
         const result = pf.getPathTo(movements, goalObj, totalBudgetMs);
-        return finalizePathResult(bot, result, startPos, goalPos);
+        return finalizePathResult(bot, result, startPos, goalPos, options.canExtend);
       } else {
         return {
           state: "blocked",
@@ -408,7 +380,7 @@ export class Incremental3DPathPlanner {
     }
 
     this.pending = null;
-    return finalizePathResult(bot, result, active.startPos, active.goalPos);
+    return finalizePathResult(bot, result, active.startPos, active.goalPos, options.canExtend);
   }
 }
 
@@ -455,7 +427,7 @@ export class GoalProgressGuard {
     nowMs: number,
   ): void {
     const dist = here.distanceTo(goal);
-    if (!this.goalAnchor || this.goalAnchor.distanceTo(goal) > 2.0) {
+    if (!this.goalAnchor) {
       this.goalAnchor = goal.clone();
       this.bestGoalDistM = dist;
       this.lastGoalProgressMs = nowMs;
@@ -466,14 +438,22 @@ export class GoalProgressGuard {
       return;
     }
 
-    if (dist <= this.bestGoalDistM - 0.8) {
+    // The leader moving changes distance, never the evidence about our own motion.
+    if (this.goalAnchor.distanceTo(goal) > 2) {
+      this.goalAnchor = goal.clone();
       this.bestGoalDistM = dist;
+    }
+    if (here.distanceTo(this.goalAnchor) <= this.bestGoalDistM - 0.8) {
+      this.bestGoalDistM = here.distanceTo(this.goalAnchor);
       this.lastGoalProgressMs = nowMs;
       this.consecutiveBlockedPlans = 0;
     }
 
     if (this.activePathKind === "complete" && pathLength > 0 && pathIndex > this.highestPathIndex) {
       this.highestPathIndex = pathIndex;
+      if (this.replanOriginAnchor && this.replanOriginAnchor.distanceTo(here) >= 1) {
+        this.lastGoalProgressMs = nowMs;
+      }
     }
   }
 

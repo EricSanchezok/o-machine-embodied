@@ -68,7 +68,7 @@ export async function handleConnectionTool(
     }
 
     case "server_status":
-      return buildServerStatusResult(command.call_id, host);
+      return buildServerStatusResult(command.call_id, host, Number(args.terrain_offset ?? 0));
 
     case "update_project": {
       requireConnectedBot(host);
@@ -125,7 +125,11 @@ export async function handleConnectionTool(
   }
 }
 
-function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyToolResult {
+function buildServerStatusResult(
+  callId: string,
+  host: MinecraftToolHost,
+  offset: number,
+): BodyToolResult {
   const redactor = host.getRedactor();
   const bot = host.getBot();
   const savedProfiles = host.listSavedProfiles();
@@ -148,6 +152,7 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
     bot,
     serverLabel: host.getServerLabel(),
     store,
+    assignmentParams: { partner: host.getProtectedPartner?.() },
     includeTacticalFooting: true,
   });
   const blueprintProgress = host.getBlueprints().evaluateProgress(bot, store);
@@ -211,7 +216,10 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
       : {}),
     breathing: snapshot.connected ? snapshot.breathing : null,
     hazards: snapshot.connected ? snapshot.hazards : [],
+    ...(snapshot.connected && { mobility: snapshot.mobility }),
     threats: snapshot.connected ? projectThreats(snapshot.hostiles, 6) : [],
+    ...(snapshot.connected &&
+      snapshot.recentDamageDealt?.length && { recent_damage_dealt: snapshot.recentDamageDealt }),
     ...(snapshot.connected && snapshot.tacticalFooting
       ? { tactical_footing: projectTacticalFooting(snapshot.tacticalFooting, snapshot.food) }
       : {}),
@@ -237,7 +245,8 @@ function buildServerStatusResult(callId: string, host: MinecraftToolHost): BodyT
       snapshot.connected && snapshot.lastDeath
         ? projectLastDeathSummary(snapshot.lastDeath)
         : store.lastDeath,
-    project: host.project.summary(),
+    activity_progress: host.getActivityProgress?.(),
+    project: host.project.summary(offset),
     pending_impacts: pendingImpacts(bot),
     known_containers: knownContainers,
     hud,

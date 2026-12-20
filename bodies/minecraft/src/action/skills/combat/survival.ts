@@ -2,7 +2,7 @@
  * Tier-1 Substrate A Skill (`action/skills/survival.ts`) — Critical self-preservation,
  * S0/S1 physical rescue primitives (`startAscent`, `escapeLava`, `executeMlgFallSave`,
  * `executeShieldBrace`), fire/hazard extinguishing, always-edible consumables, tactical
- * reposition/retreat, companion healing aid, and full batch death corpse recovery.
+ * reposition/retreat and companion healing aid.
  *
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
@@ -13,17 +13,16 @@ import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES, isAirBlock, REPLACEABLE_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import { findBestSafeFood } from "../../../knowledge/items.js";
-import { readCarriedItems, readInventory } from "../../../observation/read/inventory.js";
-import { findNearbyDrops } from "../../../observation/read/sensors.js";
+import { beneficialSplash, extractItemRichInfo } from "../../../observation/decode/items.js";
+import { hasLineOfSightBetween } from "../../../observation/read/tactical_terrain.js";
+import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { forceReleaseSneak, writeUseEntityPacket } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { giveItemToPlayer } from "../logistics/inventory_ops.js";
-import { travelToTarget } from "../mobility/travel.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
-import { equipFallCushionItem, syncCombatEquipment } from "../primitives/loadout.js";
+import { equipFallCushionItem } from "../primitives/loadout.js";
 import { navigateToGoal } from "../primitives/navigation.js";
 import { findUnblockableHazardPoints } from "./combat.js";
 import { repositionTactically } from "./tactical_reposition.js";
@@ -438,393 +437,29 @@ export async function extinguishSelf(
   return { ok: true, summary: "Stepped away from hazard block." };
 }
 
-/**
- * In-fight 3D tactical reposition (`reposition`, 3-8m): breaks ranged/potion LOS, finds clean
- * footing/high ground, sidesteps splash potions, and climbs out of pits/overhangs while staying
- * ready to continue the fight.
- */
-export async function executeTacticalReposition(
+/** Reposition and retreat differ in objective and time budget, not success criteria. */
+export async function changeCombatPosition(
   bot: Bot,
+  goalMode: "retreat" | "reposition",
   options: {
     store?: ObservationStore;
+    partner?: string;
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
 ): Promise<BlockActionOutcome> {
   const result = await repositionTactically(bot, {
-    store: options.store,
-    goalMode: "reposition",
-    desiredDistance: 9,
-    timeoutMs: 2_200,
-    allowTerrainEscape: true,
+    ...options,
+    goalMode,
+    desiredDistance: goalMode === "retreat" ? 18 : 9,
+    timeoutMs: goalMode === "retreat" ? 3400 : 2200,
     avoidImpactPoints: findUnblockableHazardPoints(bot, options.store),
-    isCancelled: options.isCancelled,
-    markProgress: options.markProgress,
   });
   return {
     ok: result.ok,
     summary: result.summary,
-    ...(result.ok ? {} : { disposition: "transient" as const }),
-  };
-}
-
-/**
- * Full 3D tactical retreat (`retreat`, 12-24m): disengages decisively out of enclosed kill-boxes
- * or multi-mob surrounds toward open sky, lower exits, and maximal clearance from threats.
- */
-export async function executeTacticalRetreat(
-  bot: Bot,
-  options: {
-    store?: ObservationStore;
-    isCancelled: () => boolean;
-    markProgress?: () => void;
-  },
-): Promise<BlockActionOutcome> {
-  const result = await repositionTactically(bot, {
-    store: options.store,
-    goalMode: "retreat",
-    desiredDistance: 18,
-    timeoutMs: 3_400,
-    allowTerrainEscape: true,
-    avoidImpactPoints: findUnblockableHazardPoints(bot, options.store),
-    isCancelled: options.isCancelled,
-    markProgress: options.markProgress,
-  });
-  return {
-    ok: result.ok,
-    summary: result.summary,
-    ...(result.ok ? {} : { disposition: "transient" as const }),
-  };
-}
-
-/**
- * Batch death corpse recovery (`recover_corpse`): navigates safely toward `lastDeath.pos`
- * (using chunk-safe relays if distant), sweeps all nearby dropped items in one clean pass,
- * auto-equips recovered armor/weapon/shield/totem via `loadout.ts`, and reconciles `lastDeath`.
- */
-export async function recoverCorpse(
-  bot: Bot,
-  options: {
-    store?: ObservationStore;
-    entityId?: number;
-    onSubmitted?: () => void;
-    targetPos?: { x: number; y: number; z: number };
-    isCancelled: () => boolean;
-    markProgress?: () => void;
-  },
-): Promise<BlockActionOutcome> {
-  if (!bot.entity || options.isCancelled()) {
-    return { ok: false, summary: "Corpse recovery cancelled." };
-  }
-  const explicitEntity =
-    options.entityId !== undefined ? bot.entities[options.entityId] : undefined;
-  if (options.entityId !== undefined && !explicitEntity && !options.targetPos) {
-    return {
-      ok: false,
-      summary: `Target grave/corpse entity (id=${options.entityId}) is not loaded or no longer present.`,
-    };
-  }
-  const death = options.store?.lastDeath;
-  const dest = options.targetPos
-    ? new Vec3(
-        Math.floor(options.targetPos.x),
-        Math.floor(options.targetPos.y),
-        Math.floor(options.targetPos.z),
-      )
-    : explicitEntity?.position
-      ? explicitEntity.position.floored()
-      : (death?.pos?.clone() ?? null);
-  if (!dest) {
-    return { ok: false, summary: "No active death location recorded." };
-  }
-
-  const dist = bot.entity.position.distanceTo(dest);
-  if (dist > 4.5) {
-    await travelToTarget(bot, dest, {
-      arrivalRange: 3.0,
-      allowTerrainBlocks: true,
-      allowAutoBoat: true,
-      allowAutoElytra: true,
-      store: options.store,
-      timeoutMs: 12_000,
-      isCancelled: options.isCancelled,
-      markProgress: options.markProgress,
-    });
-    options.markProgress?.();
-    if (options.isCancelled() || !bot.entity) {
-      return { ok: false, summary: "Corpse recovery interrupted en route." };
-    }
-    if (bot.entity.position.distanceTo(dest) > 10) {
-      return {
-        ok: true,
-        summary: `Advanced toward corpse at (${dest.x},${dest.y},${dest.z}); ${bot.entity.position.distanceTo(dest).toFixed(1)}m remaining.`,
-        data: { arrived: false, remaining_m: Number(bot.entity.position.distanceTo(dest).toFixed(1)) },
-      };
-    }
-  }
-
-  const GRAVE_ENTITY_NAMES = new Set([
-    "armor_stand",
-    "interaction",
-    "item_display",
-    "text_display",
-  ]);
-  const GRAVE_BLOCK_NAMES = new Set([
-    "player_head",
-    "player_wall_head",
-    "chest",
-    "trapped_chest",
-    "barrel",
-    "shulker_box",
-  ]);
-
-  const countTotalItems = () => {
-    const inv = readInventory(bot, options.store?.inventory);
-    let total = 0;
-    for (const c of Object.values(inv.totals)) total += c;
-    total += inv.armor.length;
-    if (inv.offhand) total += inv.offhand.count;
-    return total;
-  };
-
-  const lootOpenGraveWindow = async (): Promise<number> => {
-    const win = bot.currentWindow;
-    if (!win || typeof win.inventoryStart !== "number" || win.inventoryStart <= 0) return 0;
-    let looted = 0;
-    for (let slot = 0; slot < win.inventoryStart; slot++) {
-      if (options.isCancelled() || bot.currentWindow !== win) break;
-      if (!win.slots[slot]) continue;
-      try {
-        const before = win.slots[slot]!.count;
-        options.onSubmitted?.();
-        await bot.clickWindow(slot, 0, 1);
-        await delay(50);
-        if ((win.slots[slot]?.count ?? 0) < before) looted++;
-      } catch {
-        // Ignore locked/filler GUI decoration slots.
-      }
-    }
-    if (bot.currentWindow === win) {
-      try {
-        bot.closeWindow(win);
-      } catch {
-        // Ignore close errors.
-      }
-      await delay(100);
-    }
-    return looted;
-  };
-
-  // Step 1: Universal grave/corpse interaction (supports AxGraves, Graves, AngelChest, death chests
-  // and vanilla skulls/containers without hardcoding any plugin name).
-  let graveLootedCount = 0;
-  const itemsBeforeGrave = countTotalItems();
-  const findNearbyGraveEntities = () => {
-    const nearby = Object.values(bot.entities ?? {})
-      .filter(
-        (e) =>
-          Boolean(e) &&
-          e.isValid !== false &&
-          e.id !== bot.entity.id &&
-          e.name &&
-          GRAVE_ENTITY_NAMES.has(e.name) &&
-          e.position.distanceTo(dest) <= 4.0,
-      )
-      .sort((a, b) => a.position.distanceTo(dest) - b.position.distanceTo(dest));
-    if (explicitEntity && explicitEntity.isValid !== false) {
-      return [explicitEntity, ...nearby.filter((e) => e.id !== explicitEntity.id)];
-    }
-    return nearby;
-  };
-
-  const graveEntities = findNearbyGraveEntities();
-  for (const graveEntity of graveEntities.slice(0, 3)) {
-    if (options.isCancelled() || !bot.entity) break;
-    if (graveEntity.position.distanceTo(bot.entity.position) > 2.8) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(graveEntity.position.x, graveEntity.position.y, graveEntity.position.z, 2.0),
-        { pace: "urgent", timeoutMs: 2_500, isCancelled: options.isCancelled },
-      );
-    }
-    if (options.isCancelled() || !bot.entity) break;
-    await aimImmediate(bot, graveEntity.position.offset(0, 1.4, 0));
-    const sendInteractAt = async (sneaking: boolean) => {
-      if (options.isCancelled() || bot.entities[graveEntity.id] !== graveEntity) return;
-      options.onSubmitted?.();
-      if (
-        !writeUseEntityPacket(bot, graveEntity.id, {
-          mouse: 2,
-          targetOffset: { x: 0, y: 1.4, z: 0 },
-          sneaking,
-          swingArm: false,
-        })
-      ) {
-        await bot.activateEntity(graveEntity);
-      }
-    };
-    // Try Sneak + Right-Click first (instant-pickup convention in AxGraves / Graves).
-    try {
-      bot.setControlState("sneak", true);
-      await delay(80);
-      await sendInteractAt(true);
-      await delay(350);
-    } catch {
-      // Ignore interact rejections on display-only sub-entities.
-    } finally {
-      forceReleaseSneak(bot);
-    }
-    if (bot.currentWindow) {
-      graveLootedCount += await lootOpenGraveWindow();
-    }
-    if (countTotalItems() > itemsBeforeGrave || graveLootedCount > 0) {
-      options.markProgress?.();
-      break;
-    }
-    // Fallback: normal Right-Click (opens grave inventory GUI on servers without shift-pickup).
-    if (!options.isCancelled() && bot.entities[graveEntity.id]) {
-      try {
-        await sendInteractAt(false);
-        await delay(350);
-      } catch {
-        // Ignore interact rejections.
-      }
-      if (bot.currentWindow) {
-        graveLootedCount += await lootOpenGraveWindow();
-      }
-      if (countTotalItems() > itemsBeforeGrave || graveLootedCount > 0) {
-        options.markProgress?.();
-        break;
-      }
-    }
-  }
-
-  // Step 1b: Also check for physical death-chest / skull block at death site if nothing recovered yet.
-  if (countTotalItems() <= itemsBeforeGrave && !options.isCancelled() && bot.entity) {
-    const graveBlock = bot.findBlock({
-      point: dest,
-      maxDistance: 3,
-      matching: (b) => Boolean(b) && GRAVE_BLOCK_NAMES.has(b.name),
-    });
-    if (graveBlock) {
-      if (graveBlock.position.distanceTo(bot.entity.position) > 3.2) {
-        await navigateToGoal(
-          bot,
-          new goals.GoalNear(graveBlock.position.x, graveBlock.position.y, graveBlock.position.z, 2.2),
-          { pace: "urgent", timeoutMs: 2_500, isCancelled: options.isCancelled },
-        );
-      }
-      if (!options.isCancelled() && bot.entity) {
-        try {
-          bot.setControlState("sneak", true);
-          await delay(80);
-          await bot.activateBlock(graveBlock);
-          await delay(320);
-        } catch {
-          // Ignore activateBlock errors.
-        } finally {
-          try {
-            bot.setControlState("sneak", false);
-          } catch {
-            // Ignore disconnect errors.
-          }
-        }
-        if (bot.currentWindow) {
-          graveLootedCount += await lootOpenGraveWindow();
-        }
-        if (countTotalItems() <= itemsBeforeGrave && !options.isCancelled()) {
-          try {
-            await bot.activateBlock(graveBlock);
-            await delay(320);
-          } catch {
-            // Ignore activateBlock errors.
-          }
-          if (bot.currentWindow) {
-            graveLootedCount += await lootOpenGraveWindow();
-          }
-        }
-        if (countTotalItems() > itemsBeforeGrave || graveLootedCount > 0) {
-          options.markProgress?.();
-        }
-      }
-    }
-  }
-
-  // Step 2: Batch-sweep all vanilla ground dropped items within 9.5m of the death site in one loop!
-  let collectedPasses = 0;
-  for (let pass = 0; pass < 16; pass++) {
-    if (options.isCancelled() || !bot.entity) break;
-    const nearbyDrops = findNearbyDrops(bot, options.store, 10)
-      .filter((d) => d.pos.distanceTo(dest) <= 9.5);
-    if (nearbyDrops.length === 0) break;
-    const nextDrop = nearbyDrops[0]!;
-    await navigateToGoal(
-      bot,
-      new goals.GoalNear(nextDrop.pos.x, nextDrop.pos.y, nextDrop.pos.z, 0.9),
-      { pace: "urgent", timeoutMs: 2_200, isCancelled: options.isCancelled },
-    );
-    await delay(140);
-    collectedPasses++;
-    options.markProgress?.();
-  }
-
-  // Allow the final inventory change to arrive before comparing the loadout.
-  if (!options.isCancelled()) {
-    await delay(140);
-  }
-  const itemsGained = Math.max(0, countTotalItems() - itemsBeforeGrave);
-  const invAfter = readInventory(bot, options.store?.inventory);
-  const remainingDropsNearDeath = findNearbyDrops(bot, options.store, 10).filter(
-    (d) => d.pos.distanceTo(dest) <= 9.5,
-  ).length;
-  let remainingMissingAfter = 0;
-  if (death) {
-    const totalAfter: Record<string, number> = { ...invAfter.totals };
-    for (const piece of invAfter.armor) totalAfter[piece.name] = (totalAfter[piece.name] ?? 0) + 1;
-    if (invAfter.offhand) {
-      totalAfter[invAfter.offhand.name] =
-        (totalAfter[invAfter.offhand.name] ?? 0) + invAfter.offhand.count;
-    }
-    for (const [name, expectedCount] of Object.entries(death.inventory)) {
-      if ((totalAfter[name] ?? 0) < expectedCount) {
-        remainingMissingAfter += expectedCount - (totalAfter[name] ?? 0);
-      }
-    }
-  }
-  const knownLoadout =
-    !!death &&
-    death.pos.distanceTo(dest) <= 4.5 &&
-    (!death.dimension || !bot.game?.dimension || death.dimension === bot.game.dimension) &&
-    Object.values(death.inventory).some((count) => count > 0);
-  const graveClearedAndSatisfied =
-    knownLoadout &&
-    remainingMissingAfter === 0 &&
-    !options.isCancelled() &&
-    options.store?.lastDeath === death;
-
-  if (death && graveClearedAndSatisfied) {
-    death.recovered = true;
-    options.store?.worldRecord.removeLandmark("last_death");
-  }
-
-  // Step 4: Auto re-equip all recovered armor, shield, and totem immediately!
-  const equipped = await syncCombatEquipment(bot, options.isCancelled);
-
-  return {
-    ok: true,
-    summary: graveClearedAndSatisfied
-      ? `Recovered corpse gear at (${dest.x},${dest.y},${dest.z}) (gained=${itemsGained} item(s), grave_slots=${graveLootedCount}, sweeps=${collectedPasses}; equipped: ${equipped.join(", ") || "unchanged"}).`
-      : `Recovery unconfirmed (${knownLoadout ? remainingMissingAfter + " missing" : "no loadout to compare"}; ${remainingDropsNearDeath} drop(s) still nearby; gained=${itemsGained}; equipped: ${equipped.join(", ") || "unchanged"}).`,
-    data: {
-      arrived: true,
-      items_gained: itemsGained,
-      grave_slots_looted: graveLootedCount,
-      sweeps: collectedPasses,
-      equipped,
-      remaining_drops: remainingDropsNearDeath,
-      recovered: graveClearedAndSatisfied,
-      missing_items: knownLoadout ? remainingMissingAfter : null,
-    },
+    disposition: result.ok ? "ok" : "transient",
+    data: { moved_m: result.movedM, ...result.evidence },
   };
 }
 
@@ -840,6 +475,8 @@ export async function aidTeammate(
     isCancelled: () => boolean;
     markProgress?: () => void;
     onGiftTossed?: () => void;
+    onSubmitted?: () => void;
+    reserve?: Record<string, number>;
   },
 ): Promise<BlockActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
@@ -852,7 +489,11 @@ export async function aidTeammate(
 
   const carried = readCarriedItems(bot);
   // 1. Prefer splash healing/regeneration potion if available and within 6m.
-  const splashPotion = carried.find((i) => i.name === "splash_potion");
+  const safeSplash = (item: unknown) =>
+    beneficialSplash(extractItemRichInfo(item, undefined, 0, options.store?.getServerItemRegistries()));
+  const free = (name: string) =>
+    carried.reduce((n, i) => n + (i.name === name ? i.count : 0), 0) - (options.reserve?.[name] ?? 0);
+  const splashPotion = free("splash_potion") > 0 && carried.find(safeSplash);
   if (splashPotion) {
     if (player.position.distanceTo(bot.entity.position) > 4.5) {
       await navigateToGoal(
@@ -863,19 +504,39 @@ export async function aidTeammate(
     }
     if (options.isCancelled() || !bot.entity) return { ok: false, summary: "Companion aid interrupted." };
     await bot.equip(splashPotion, "hand").catch(() => {});
-    await aimImmediate(bot, player.position.offset(0, 0.3, 0));
+    if (options.isCancelled() || bot.players[playerName]?.entity !== player || !safeSplash(bot.heldItem))
+      return { ok: false, summary: "Could not verify a beneficial potion and recipient." };
+    const impact = player.position.offset(0, 0.3, 0);
+    await aimImmediate(bot, impact);
+    if (
+      options.isCancelled() ||
+      !bot.entity ||
+      bot.players[playerName]?.entity !== player ||
+      player.position.distanceTo(impact) > 1 ||
+      bot.entity.position.distanceTo(impact) > 4.5 ||
+      !safeSplash(bot.heldItem) ||
+      !hasLineOfSightBetween(bot, bot.entity.position.offset(0, 1.5, 0), impact) ||
+      findNearestHostiles(bot, 10, options.store).some((h) => h.pos.distanceTo(impact) <= 4)
+    )
+      return { ok: false, summary: "No clear, isolated splash area around the intended recipient." };
+    options.onSubmitted?.();
     bot.activateItem();
-    await delay(100);
-    bot.deactivateItem();
     options.markProgress?.();
-    return { ok: true, summary: `Threw splash potion to aid ${playerName}.`, data: { player: playerName, item: "splash_potion" } };
+    return {
+      ok: true,
+      summary: `Threw a beneficial splash toward ${playerName}. Healing unconfirmed.`,
+      data: { player: playerName, item: "splash_potion", partial: true, healing_observed: false },
+    };
   }
 
   // 2. Otherwise toss surplus golden apple or best safe food directly to the teammate.
   const foodToGive =
-    carried.some((i) => i.name === "golden_apple")
+    free("golden_apple") > 0
       ? "golden_apple"
-      : findBestSafeFood(bot, carried);
+      : findBestSafeFood(
+          bot,
+          carried.filter((item) => free(item.name) >= 2),
+        );
   if (!foodToGive) {
     return { ok: false, summary: "No healing potion or safe food available to share." };
   }
@@ -887,5 +548,6 @@ export async function aidTeammate(
     isCancelled: options.isCancelled,
     markProgress: options.markProgress,
     onGiftTossed: options.onGiftTossed,
+    onSubmitted: options.onSubmitted,
   });
 }

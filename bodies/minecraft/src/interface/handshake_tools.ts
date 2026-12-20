@@ -118,10 +118,17 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
       surface: "cli_only",
       effect: { type: "read_only" },
       description:
-        "Read-only compact snapshot of connection status, coordinates, vitals, breathing, threats, gear, inventory totals, online_players, recently advertised commands, confirmed respawn_point, known_containers, live HUD, vision_ready, active blueprint progress, landmarks, saved profiles, and last disconnect reason.",
+        "Inspect activity_progress, pending changes, terrain repairs and allowances, location, vitals, threats, gear, inventory, players, transport, blueprint, landmarks and connection state.",
       params_schema: {
         type: "object",
-        properties: {},
+        properties: {
+          terrain_offset: {
+            type: "integer",
+            minimum: 0,
+            description:
+              "Read another page of changed or unverified cells using project.terrain.next_offset.",
+          },
+        },
         additionalProperties: false,
       },
       interrupt_policy: "cancel",
@@ -278,12 +285,12 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           mode: {
             type: "string",
             description:
-              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_to'|'tunnel_surface'|'clear' (use 'tunnel_to' with pos to carve a walkable 3D stepped tunnel to any underground coordinate). For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'|'raycast_right'|'raycast_left' (raycast aims at pos/entity without walking and sends a right- or left-click). For window: inspect|click|right_click|quick_move|close.",
+              "Action sub-mode. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_to'|'tunnel_surface'|'clear' (tunneling permits cutting natural terrain toward a goal. Check support and impact first). For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'|'raycast_right'|'raycast_left' (raycast aims at pos/entity without walking and sends a right- or left-click). For window: inspect|click|right_click|quick_move|close.",
           },
           slot: {
             type: ["string", "integer"],
             description:
-              "Equip in hand, off-hand, head, torso, legs or feet. Use both to clear both hands. An integer 9..45 selects a carried item for the main hand. For interact/use/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For window: integer container slot index.",
+              "Equip in hand, off-hand, head, torso, legs or feet. Use both to clear both hands. An integer 9..45 selects a carried item for the main hand. For interact/use/give/drop: optional integer inventory slot (9..45) targeting an exact custom/duplicate item stack (e.g. a specific filled_map or music disc). For chest store or take, slot selects the item variant from a carried slot (9..44) or container slot, respectively. For window, use the container slot index.",
           },
           fuel: {
             type: "string",
@@ -323,7 +330,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
             type: "object",
             additionalProperties: { type: "integer", minimum: 1 },
             description:
-              "Multi-item batch map (`{ item_name: quantity }`). For chest(mode='store'|'take'), transfers all listed items/stacks in ONE container open/close cycle; for chest(mode='restock'), withdraws across warehouse chests; for craft, recursively crafts all listed additional output item quantities in ONE topological batch.",
+              "Multi-item batch map (`{ item_name: quantity }`). For chest(mode='store'|'take'), attempts the batch in one window. Check actual totals and capacity; for chest(mode='restock'), withdraws across warehouse chests; for craft, recursively crafts all listed additional output item quantities in ONE topological batch.",
           },
           sign_text: {
             type: "array",

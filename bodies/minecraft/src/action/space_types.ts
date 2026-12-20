@@ -17,6 +17,10 @@ export interface AtomicActionContext {
   store?: ObservationStore;
   isCancelled: () => boolean;
   arrivalRange?: number;
+  autonomous?: boolean;
+  protectedPartner?: string;
+  inventoryTargets?: Record<string, number>;
+  attemptId?: string;
   markProgress?: () => void;
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;

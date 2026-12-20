@@ -6,9 +6,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { recoverCorpse } from "../src/action/skills/combat/survival.js";
+import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
 import { interactWithWorldTarget } from "../src/action/skills/logistics/interaction.js";
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
+import { summarizeOpenWindow } from "../src/observation/read/scans.js";
 import { readInventory } from "../src/observation/read/inventory.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { WorldRecord } from "../src/observation/record/world_record.js";
@@ -19,6 +20,82 @@ const require = createRequire(import.meta.url);
 const registry1214 = require("prismarine-registry")("1.21.4");
 
 describe("Post-chest-close inventory sync, window arbiter preservation, explicit grave recovery & sneak-interact", () => {
+  it.each(["1.21.4", "26.1"])(
+    "shows the sent click in both grids but yields to corrections on %s",
+    (version) => {
+      const registry = require("prismarine-registry")(version);
+      const serializer = require("minecraft-protocol").createSerializer({
+        state: "play",
+        version,
+        isServer: false,
+      });
+      const client = Object.assign(new EventEmitter(), { state: "play", serializer });
+      const window = { id: 11, inventoryStart: 18, inventoryEnd: 54, slots: Array(54).fill(null) };
+      const bot = Object.assign(new EventEmitter(), {
+        registry,
+        version,
+        _client: client,
+        currentWindow: window,
+        inventory: { id: 0, inventoryStart: 9, slots: Array(46).fill(null) },
+      }) as unknown as Bot;
+      const store = new ObservationStore();
+      const detach = attachPacketIngest(bot, store, new SecretRedactor());
+      const receive = (name: string, packet: object) =>
+        client.emit("packet", { windowId: 11, ...packet }, { name, state: "play" });
+      const ore = {
+        itemId: registry.itemsByName.raw_iron.id,
+        itemCount: 6,
+        components: [],
+        removeComponents: [],
+      };
+      const empty = { itemCount: 0 };
+      const items = Array(54).fill(empty);
+      items[2] = ore;
+      receive("open_window", { inventoryType: 1, windowTitle: "Items" });
+      receive("window_items", { items, stateId: 1 });
+      window.slots[53] = { name: "raw_iron", count: 6, slot: 53, type: ore.itemId };
+      window.slots[19] = { name: "raw_iron", count: 34, slot: 19, type: ore.itemId }; // never sent
+      const send = (windowId: number) => {
+        const clear = version === "26.1" ? null : empty;
+        serializer.emit(
+          "data",
+          serializer.createPacketBuffer({
+            name: "window_click",
+            params: {
+              windowId,
+              stateId: 1,
+              slot: 2,
+              mouseButton: 0,
+              mode: 1,
+              changedSlots: [
+                { location: 2, item: clear },
+                { location: 53, item: ore },
+              ],
+              cursorItem: clear,
+            },
+          }),
+        );
+      };
+      const read = () => readInventory(bot, store.inventory, undefined, "preview");
+      send(10);
+      expect(read().totals).toEqual({});
+      send(11);
+      expect(read()).toMatchObject({ totals: { raw_iron: 6 }, predictedSlots: [44] });
+      expect(summarizeOpenWindow(bot, { store })).toMatchObject({ slots: [], predicted_slots: [2] });
+      expect(readInventory(bot, store.inventory).totals).toEqual({});
+      receive("set_slot", { slot: 53, item: empty, stateId: 2 });
+      receive("set_slot", { slot: 2, item: ore, stateId: 2 });
+      expect(read().totals).toEqual({});
+      expect(summarizeOpenWindow(bot, { store })?.slots[0]?.item.name).toBe("raw_iron");
+      send(11);
+      receive("set_player_inventory", { slotId: 8, contents: empty });
+      expect(read().totals).toEqual({});
+      receive("open_window", { inventoryType: 1, windowTitle: "Next" });
+      receive("window_items", { items, stateId: 0 });
+      expect(read().totals).toEqual({});
+      detach();
+    },
+  );
   it.each(["1.21.4", "26.1"])(
     "retains a newer window-zero change and the cursor on server close in %s",
     (version) => {
@@ -277,6 +354,7 @@ describe("Post-chest-close inventory sync, window arbiter preservation, explicit
         pitch: 0,
       },
       entities: { 263974: graveEntity },
+      blockAt: (position: Vec3) => ({ name: "air", position, shapes: [], boundingBox: "empty" }),
       currentWindow: null as unknown,
       controlState: {},
       setControlState: vi.fn(),

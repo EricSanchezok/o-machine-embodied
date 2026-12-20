@@ -35,6 +35,7 @@ import { COMPASS_DIRECTIONS } from "../../shared/coords.js";
 import { getBlockProperties } from "../../shared/mineflayer_ext.js";
 import { extractEntityDisplayName } from "../decode/entities.js";
 import { extractItemRichInfo, type ItemRichInfo } from "../decode/items.js";
+import { isOutgoing } from "../record/outgoing.js";
 import type { ObservationStore } from "../record/store.js";
 import {
   extractNearbyPortalsFromHits,
@@ -84,6 +85,7 @@ export interface HarvestableBlockFact {
 }
 
 export interface CachedNeighborhoodScan {
+  lightPositions?: Vec3[];
   blockInteractables: NearbyInteractable[];
   matureCrops: Array<{ pos: Vec3; ref: string | null; name: string }>;
   harvestableBlocks: HarvestableBlockFact[];
@@ -228,7 +230,14 @@ export function findNearbyDrops(
   const drops: NearbyDropInfo[] = [];
 
   for (const entity of Object.values(bot.entities)) {
-    if (!entity || entity === bot.entity || entity.isValid === false || entity.name !== "item") continue;
+    if (
+      !entity ||
+      entity === bot.entity ||
+      entity.isValid === false ||
+      entity.name !== "item" ||
+      isOutgoing(entity)
+    )
+      continue;
     const distance = entity.position.distanceTo(origin);
     if (distance > maxDistance) continue;
     let itemName: string | null = null;
@@ -614,7 +623,9 @@ export function scanNeighborhoodCached(
     (prev.localBlockVersion === store.localBlockVersion ||
       nowMs - prev.atMs < NEIGHBORHOOD_DIRTY_COALESCE_MS)
   ) {
-    return refreshCachedNeighborhood(bot, store, prev.data as CachedNeighborhoodScan);
+    const live = refreshCachedNeighborhood(bot, store, prev.data as CachedNeighborhoodScan);
+    if (prev.localBlockVersion !== store.localBlockVersion) live.lightPositions = undefined;
+    return live;
   }
 
   const fastHits = scanNeighborhoodSectionsFast(bot, toolSig, carriedItems);
@@ -627,6 +638,7 @@ export function scanNeighborhoodCached(
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
     data = {
+      lightPositions: fastHits.lightPositions,
       blockInteractables: decodeInteractablePositions(bot, store, fastHits.interactablePositions),
       matureCrops: decodeMatureCropPositions(bot, store, fastHits.cropPositions),
       harvestableBlocks: decodeHarvestablePositions(

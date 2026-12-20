@@ -332,7 +332,7 @@ export async function executeBlueprintAdvance(
   }
 
   getPathfinderEx(bot)?.setMovements?.(
-    buildDoorAwareMovements(bot, "cautious", { allowOpenClosedDoors: true, allowDig: false }),
+    buildDoorAwareMovements(bot, "cautious", { allowOpenClosedDoors: true }),
   );
 
   const startMs = Date.now();

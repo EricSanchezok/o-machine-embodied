@@ -15,7 +15,7 @@ import { readServerOverview } from "../observation/read/server.js";
 import { getEntityMaxHealth } from "../shared/mineflayer_ext.js";
 import type { AttentionController } from "../action/attention.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
-import { readInventory } from "../observation/read/inventory.js";
+import { loadoutDeficit, loadoutTotals, readInventory } from "../observation/read/inventory.js";
 import { detectBiomeName } from "../observation/read/sensors.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import {
@@ -59,12 +59,15 @@ export async function captureSenseMedia(options: {
   const generation = store.views.generation;
   const cameras: Record<string, unknown> = {};
   const { connection, world, revision: startRevision } = store;
+  const location = store.mobility.transit.revision;
   const started = unixNowMs();
 
   if (requestedStreams.length > 0 && enableVision && viewer && visionCapturer.isAvailable()) {
     const biome = detectBiomeName(bot, bot.entity.position, store);
     const capturedFrames = await visionCapturer
-      .captureStreams(bot, viewer, requestedStreams, biome)
+      .captureStreams(bot, viewer, requestedStreams, biome, 7500, {
+        observation: [connection, world, location, startRevision].join("/"),
+      })
       .catch(() => []);
     for (const frame of capturedFrames) {
       cameras[frame.streamId] = frame.eye ?? { auxiliary: true };
@@ -97,7 +100,12 @@ export async function captureSenseMedia(options: {
     }
   }
 
-  const changed = generation !== store.views.generation || bot !== getLiveBot() || connection !== store.connection || world !== store.world;
+  const changed =
+    location !== store.mobility.transit.revision ||
+    generation !== store.views.generation ||
+    bot !== getLiveBot() ||
+    connection !== store.connection ||
+    world !== store.world;
   if (changed) attachments.length = 0;
 
   return {
@@ -116,33 +124,13 @@ export async function captureSenseMedia(options: {
   };
 }
 
-/**
- * Reconciles `keepInventory` after respawn inventory packets settle so we never chase an empty
- * corpse site when all gear was preserved on death.
- */
-export function reconcileKeepInventoryAfterRespawn(
-  bot: Bot,
-  store: ObservationStore,
-  project: WorldProject,
-): void {
+/** Reconcile the same observed loadout after respawn or manual window recovery. */
+function reconcileDeathLoadout(bot: Bot, store: ObservationStore, project: WorldProject): void {
   const death = store.lastDeath;
   if (!death || death.recovered || !bot.entity) return;
-  const expectedEntries = Object.entries(death.inventory);
-  // Never mark an empty death snapshot as `keepInventory` (otherwise we would erase `last_death`!).
-  if (expectedEntries.length === 0) return;
-  const inv = readInventory(bot, store.inventory);
-  const totalNow: Record<string, number> = { ...inv.totals };
-  for (const piece of inv.armor) totalNow[piece.name] = (totalNow[piece.name] ?? 0) + 1;
-  if (inv.offhand) {
-    totalNow[inv.offhand.name] = (totalNow[inv.offhand.name] ?? 0) + inv.offhand.count;
-  }
-  let missing = 0;
-  for (const [name, expectedCount] of expectedEntries) {
-    if ((totalNow[name] ?? 0) < expectedCount) {
-      missing += expectedCount - (totalNow[name] ?? 0);
-    }
-  }
-  if (missing === 0) {
+  if (bot.currentWindow || !Object.values(death.inventory).some((n) => n > 0)) return;
+  const current = loadoutTotals(readInventory(bot, store.inventory));
+  if (loadoutDeficit(death.inventory, current).total === 0) {
     death.recovered = true;
     store.worldRecord.removeLandmark("last_death");
     project.remember(store);
@@ -179,27 +167,6 @@ export async function startViewerIfEnabled(options: {
     );
     return null;
   }
-}
-
-const STATIONARY_HOLD_VERBS = new Set(["hold", "away", "shoot", "reposition", "retreat"]);
-
-/** True when the active directive pins posture/work so ambient idle drift should stay paused. */
-export function isPinnedHoldAssignment(
-  assignmentParams: Record<string, unknown> | null | undefined,
-): boolean {
-  if (!assignmentParams) return false;
-  const allowedList = Array.isArray(assignmentParams["allowed"])
-    ? (assignmentParams["allowed"] as string[])
-    : null;
-  return (
-    Boolean(assignmentParams["once"]) ||
-    assignmentParams["build_revision"] !== undefined ||
-    assignmentParams["destination"] !== undefined ||
-    (allowedList !== null &&
-      allowedList.length > 0 &&
-      allowedList.includes("hold") &&
-      allowedList.every((k) => STATIONARY_HOLD_VERBS.has(k)))
-  );
 }
 
 /**
@@ -300,6 +267,22 @@ export function attachRespawnHandler(options: {
   scheduleReflex: () => void;
 }): () => void {
   const { bot } = options;
+  const onWindowClose = () => {
+    const death = options.store.lastDeath;
+    if (
+      !death ||
+      death.recovered ||
+      !bot.entity ||
+      death.pos.distanceTo(bot.entity.position) > 4.5 ||
+      (death.dimension && death.dimension !== bot.game?.dimension)
+    )
+      return;
+    queueMicrotask(() => {
+      if (options.getLiveBot() === bot && options.store.lastDeath === death && bot.health > 0)
+        reconcileDeathLoadout(bot, options.store, options.project);
+    });
+  };
+  let settle: ReturnType<typeof setTimeout> | undefined;
   const onRespawn = () => {
     options.invalidateControl();
     const activeId = options.getActiveOptionId() ?? "";
@@ -313,15 +296,20 @@ export function attachRespawnHandler(options: {
     queueMicrotask(() => {
       if (options.getLiveBot() === bot) options.onWorldTransition();
     });
-    setTimeout(() => {
-      if (options.getLiveBot() === bot) {
-        reconcileKeepInventoryAfterRespawn(bot, options.store, options.project);
+    clearTimeout(settle);
+    const death = options.store.lastDeath;
+    settle = setTimeout(() => {
+      if (death && options.store.lastDeath === death && options.getLiveBot() === bot && bot.health > 0) {
+        reconcileDeathLoadout(bot, options.store, options.project);
       }
     }, 650);
     options.scheduleReflex();
   };
+  bot.on("windowClose", onWindowClose);
   bot._client.on("respawn", onRespawn);
   return () => {
+    clearTimeout(settle);
+    bot.off("windowClose", onWindowClose);
     bot._client.off("respawn", onRespawn);
   };
 }

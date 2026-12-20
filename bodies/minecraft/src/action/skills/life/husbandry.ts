@@ -143,7 +143,6 @@ export async function breedAnimals(
   let skippedBabiesTotal = 0;
   const bredBySpecies: Record<string, number> = {};
   const missingFeedNotes: string[] = [];
-  let lastPenCenter = origin.clone();
 
   try {
     for (const [species, group] of bySpecies.entries()) {
@@ -168,7 +167,6 @@ export async function breedAnimals(
         const a = group.adults[p * 2]!;
         const b = group.adults[p * 2 + 1]!;
         if (!a.isValid || !b.isValid) continue;
-        lastPenCenter = a.position.clone();
 
         let fedCount = 0;
         for (const animal of [a, b]) {
@@ -207,13 +205,13 @@ export async function breedAnimals(
     }
   } finally {
     // Unequip breeding food FIRST so cows/sheep do not chase us out through any gate!
-    await selectEmptyHandSafe(bot);
+    if (!isCancelled()) await selectEmptyHandSafe(bot);
     await delay(150);
     if (bot.entity && isSeparatedByClosedPen(bot, bot.entity.position, origin)) {
       // Rapid cross-and-slam exit if we actually entered inside the pen!
-      await custodian.crossGateToward(bot, origin, () => false, false);
+      await custodian.crossGateToward(bot, origin, isCancelled, false);
     }
-    await custodian.closeAllGates(bot, lastPenCenter, () => false, true);
+    await custodian.closeAllGates(bot, isCancelled);
   }
 
   await syncInventoryWithServer(bot, 200);
@@ -317,7 +315,7 @@ export async function tameAnimal(
         }
 
         // Mount with empty hand (zero-hang quickbar slot switch).
-        await selectEmptyHandSafe(bot);
+        if (!isCancelled()) await selectEmptyHandSafe(bot);
         await aimImmediate(bot, targetEntity.position.offset(0, (targetEntity.height ?? 1.4) * 0.7, 0));
         await waitOnePhysicsTick(bot);
         options.onSubmitted?.();
@@ -468,7 +466,7 @@ export async function togglePetSit(
   const near = await approachAnimal(bot, pet, "normal", isCancelled);
   if (!near || isCancelled()) return { ok: false, summary: `Could not reach ${pet.name}.` };
 
-  await selectEmptyHandSafe(bot);
+  if (!isCancelled()) await selectEmptyHandSafe(bot);
   await aimImmediate(bot, pet.position.offset(0, (pet.height ?? 0.8) * 0.65, 0));
   await waitOnePhysicsTick(bot);
   options.onSubmitted?.();
@@ -614,11 +612,11 @@ export async function tendLivestock(
       }
     }
   } finally {
-    await selectEmptyHandSafe(bot);
+    if (!isCancelled()) await selectEmptyHandSafe(bot);
     if (bot.entity && isSeparatedByClosedPen(bot, bot.entity.position, origin)) {
-      await custodian.crossGateToward(bot, origin, () => false, false);
+      await custodian.crossGateToward(bot, origin, isCancelled, false);
     }
-    await custodian.closeAllGates(bot, lastCenter, () => false, true);
+    await custodian.closeAllGates(bot, isCancelled);
   }
 
   await delay(250);
@@ -730,14 +728,14 @@ export async function lureAnimalsToPos(
     }
   } finally {
     // Unequip lure item so animal stays inside pen, step back outside pen gate, then close gate!
-    await selectEmptyHandSafe(bot);
+    if (!isCancelled()) await selectEmptyHandSafe(bot);
     if (bot.entity && bot.entity.position.distanceTo(origin) > 1.8) {
       await navigateToGoal(bot, new goals.GoalNear(origin.x, origin.y, origin.z, 1.5), {
         timeoutMs: 5_000,
-        isCancelled: () => false,
+        isCancelled,
       });
     }
-    await custodian.closeAllGates(bot, dest, () => false, true);
+    await custodian.closeAllGates(bot, isCancelled);
   }
 
   const finalDist = leadAnimal.isValid ? leadAnimal.position.distanceTo(dest) : 99;

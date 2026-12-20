@@ -18,6 +18,7 @@ export interface OpenWindowSummary {
   type: string;
   title: string;
   total_slots: number;
+  predicted_slots?: number[];
   slots: Array<{ slot: number; item: ItemRichInfo }>;
 }
 
@@ -190,11 +191,16 @@ export function summarizeOpenWindow(
     String(openWindow.type ?? "window");
   const title = redactor ? redactor.scrub(rawTitle) : rawTitle;
   const accepted = (options.store?.inventory ?? options.inventory)?.window;
+  const predictions = accepted?.id === openWindow.id ? accepted.predictedSlots : undefined;
   const containerSlotCount = openWindow.inventoryStart ?? openWindow.slots.length;
+  const predicted = predictions ? [...predictions].filter((n) => n < containerSlotCount) : [];
   const slots: Array<{ slot: number; item: ItemRichInfo }> = [];
 
   for (let slotIndex = 0; slotIndex < containerSlotCount; slotIndex++) {
-    const item = accepted?.id === openWindow.id ? accepted.slots[slotIndex] : undefined;
+    const item =
+      accepted?.id === openWindow.id && !predictions?.has(slotIndex)
+        ? accepted.slots[slotIndex]
+        : undefined;
     const rawInfo =
       item === undefined
         ? extractItemRichInfo(openWindow.slots[slotIndex], registry, maxLoreLines, serverRegistries)
@@ -216,6 +222,7 @@ export function summarizeOpenWindow(
     type: String(openWindow.type),
     title,
     total_slots: containerSlotCount,
+    ...(predicted.length ? { predicted_slots: predicted } : {}),
     slots: slots.slice(0, limit),
   };
 }

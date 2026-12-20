@@ -1,7 +1,7 @@
 /**
  * Strict Tier-0 Action Skill (`action/skills/primitives/traversal_primitives.ts`) —
  * General low-level vertical/horizontal mobility primitives (`isSafeTemporaryPlacementCell`,
- * `pillarUp`, zero-damage `safeDescend`, `bridgeGap`, `reclaimTemporaryTraversalBlocks`).
+ * `pillarUp`, zero-damage `safeDescend`, `extendPassage`, `reclaimTemporaryTraversalBlocks`).
  *
  * Boundary: STRICT Tier-0 — may ONLY import sibling `primitives/*`, `action/kinematics`,
  * `observation/*`, `knowledge/*`, and `shared/*`. NEVER imports Tier-1/Tier-2 skill directories.
@@ -12,74 +12,19 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import {
-  canHarvestBlockDynamic,
-  HAZARD_BLOCK_NAMES,
-  isAirBlock,
-  isBedBlock,
-  isContainerBlock,
-  isDoorLikeBlock,
-  isFurnaceBlock,
-} from "../../../knowledge/blocks.js";
+import { canHarvestBlockDynamic, HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
-import { formatBlockKey } from "../../../shared/coords.js";
+import { readPassage, isSafeTemporaryPlacementCell } from "../../../observation/read/passage.js";
 import { getEntityPhysicsFlags } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
-import { equipBestToolForBlock, placeBlockAtPosition } from "./blocks.js";
-import { equipFallCushionItem } from "./loadout.js";
+import { mayReclaim, passageMaterial, mayConstructPassage, withTerrainRole } from "../../terrain.js";
+import { readInventory } from "../../../observation/read/inventory.js";
+import { placeBlockAtPosition } from "./blocks.js";
+import { equipBestToolForBlock, equipFallCushionItem } from "./loadout.js";
 import { navigateToGoal } from "./navigation.js";
 
 const { goals } = pathfinderPkg;
-
-/**
- * Verifies the 4 exact zero-heuristic invariants before placing any temporary traversal block:
- * 1. Never overwrite/obstruct doorways, gates, or trapdoors.
- * 2. Never block adjacent containers, furnaces, or beds.
- * 3. Never trample farmland/crops directly below.
- * 4. Never place inside an active blueprint footprint or explicit `forbiddenCells`.
- */
-export function isSafeTemporaryPlacementCell(
-  bot: Bot,
-  pos: Vec3,
-  forbiddenCells?: ReadonlySet<string>,
-): boolean {
-  const cell = pos.floored();
-  if (forbiddenCells?.has(formatBlockKey(cell))) return false;
-
-  const existing = bot.blockAt(cell);
-  if (
-    existing &&
-    (isDoorLikeBlock(existing.name) ||
-      isContainerBlock(existing.name) ||
-      isBedBlock(existing.name))
-  ) {
-    return false;
-  }
-  const below = bot.blockAt(cell.offset(0, -1, 0));
-  if (below?.name === "farmland") return false;
-
-  // Never seal the direct front/top face of a doorway, chest, furnace, or bed.
-  for (const [dx, dy, dz] of [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-    [0, -1, 0],
-  ] as const) {
-    const adj = bot.blockAt(cell.offset(dx, dy, dz));
-    if (!adj) continue;
-    if (
-      isDoorLikeBlock(adj.name) ||
-      isContainerBlock(adj.name) ||
-      isFurnaceBlock(adj.name) ||
-      isBedBlock(adj.name)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 
 export interface PillarUpOptions {
   material: string;
@@ -322,66 +267,6 @@ export async function safeDescend(
 }
 
 /**
- * Bridges up to `maxBlocks` air cells horizontally toward `targetPos` (Tier-0 seam for
- * chasm crossing and elevated construction walkways).
- */
-export async function bridgeGap(
-  bot: Bot,
-  options: {
-    targetPos: Vec3;
-    material: string;
-    maxBlocks?: number;
-    forbiddenCells?: ReadonlySet<string>;
-    isCancelled: () => boolean;
-    markProgress?: () => void;
-    onBlockPlaced?: (pos: Vec3) => void;
-  },
-): Promise<number> {
-  if (!bot.entity || options.isCancelled()) return 0;
-  const maxBlocks = Math.min(8, Math.max(1, options.maxBlocks ?? 6));
-  let placed = 0;
-  const startHealth = bot.health ?? 20;
-
-  for (let step = 0; step < maxBlocks; step++) {
-    if (options.isCancelled() || !bot.entity) break;
-    if ((bot.health ?? 20) < startHealth - 0.5) break;
-    const feet = bot.entity.position.floored();
-    const dx = options.targetPos.x - feet.x;
-    const dz = options.targetPos.z - feet.z;
-    if (Math.hypot(dx, dz) < 1.2) break;
-    const stepX = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) : 0;
-    const stepZ = Math.abs(dz) > Math.abs(dx) ? Math.sign(dz) : 0;
-    const nextFloor = feet.offset(stepX, -1, stepZ);
-    const nextFeet = feet.offset(stepX, 0, stepZ);
-    const floorBlk = bot.blockAt(nextFloor);
-    const feetBlk = bot.blockAt(nextFeet);
-    if (!floorBlk || !feetBlk || feetBlk.boundingBox !== "empty") break;
-    if (isAirBlock(floorBlk.name) || floorBlk.name === "water" || floorBlk.name === "lava") {
-      if (!isSafeTemporaryPlacementCell(bot, nextFloor, options.forbiddenCells)) break;
-      const ok = await placeBlockAtPosition(
-        bot,
-        nextFloor,
-        options.material,
-        options.isCancelled,
-        undefined,
-        {},
-        options.markProgress,
-      );
-      if (!ok) break;
-      options.onBlockPlaced?.(nextFloor.clone());
-      placed++;
-    }
-    const stepped = await navigateToGoal(
-      bot,
-      new goals.GoalBlock(nextFeet.x, nextFeet.y, nextFeet.z),
-      { timeoutMs: 2_500, isCancelled: options.isCancelled },
-    );
-    if (!stepped) break;
-  }
-  return placed;
-}
-
-/**
  * Reclaims disposable temporary blocks placed by `pillarUp` (top-down within reach, never mining
  * the block directly under the avatar's own feet) so wilderness/cave traversal leaves zero mess.
  */
@@ -391,9 +276,7 @@ export async function reclaimTemporaryTraversalBlocks(
   options: {
     isCancelled: () => boolean;
     markProgress?: () => void;
-    store?: ObservationStore;
     material: string;
-    placedRefs: ReadonlyMap<string, string | null>;
   },
 ): Promise<number> {
   if (!bot.entity || options.isCancelled() || cells.length === 0) return 0;
@@ -407,15 +290,15 @@ export async function reclaimTemporaryTraversalBlocks(
     if (pos.distanceTo(bot.entity.position) > 4.4) continue;
     const blk = bot.blockAt(pos);
     if (!blk || isAirBlock(blk.name) || blk.name === "water" || blk.name === "lava") continue;
-    const original = options.placedRefs.get(formatBlockKey(pos));
-    const owns = () => !!original && original === options.store?.blockRef(pos);
-    if (blk.name !== options.material || !owns() || !canHarvestBlockDynamic(bot, blk.name))
-      continue;
+    const owns = () => mayReclaim(bot, pos, options.material);
+    if (blk.name !== options.material || !owns() || !canHarvestBlockDynamic(bot, blk.name)) continue;
     try {
-      await equipBestToolForBlock(bot, blk);
+      await equipBestToolForBlock(bot, blk, options.isCancelled);
       await aimImmediate(bot, pos.offset(0.5, 0.5, 0.5));
-      await guardedDig(bot, blk, () => options.isCancelled() || !owns(), true);
-      options.store?.mobility.temporaryTraversalCells.delete(formatBlockKey(pos));
+      await withTerrainRole("cleanup", () =>
+        guardedDig(bot, blk, () => options.isCancelled() || !owns(), true),
+      );
+      if (!isAirBlock(bot.blockAt(pos)?.name)) continue;
       reclaimed++;
       options.markProgress?.();
     } catch {
@@ -423,4 +306,85 @@ export async function reclaimTemporaryTraversalBlocks(
     }
   }
   return reclaimed;
+}
+
+function planPassage(bot: Bot, from: Vec3, target: Vec3, forbiddenCells?: ReadonlySet<string>) {
+  const counts = readInventory(bot).totals;
+  const material = passageMaterial(bot, counts);
+  if (!material) return;
+  const passage = readPassage(bot, from, target);
+  if (
+    !passage ||
+    !mayConstructPassage(bot, material, counts[material] ?? 0, passage.cells) ||
+    !passage.cells.every((p) => isSafeTemporaryPlacementCell(bot, p, forbiddenCells))
+  )
+    return;
+  return { ...passage, material };
+}
+
+export function canExtendPassage(bot: Bot, from: Vec3, target: Vec3) {
+  return !!planPassage(bot, from, target);
+}
+
+/** Advance one support only. Re-read the rest of the span after every change. */
+export async function extendPassage(
+  bot: Bot,
+  target: Vec3,
+  options: {
+    frontier?: Vec3;
+    isCancelled: () => boolean;
+    markProgress?: () => void;
+    forbiddenCells?: ReadonlySet<string>;
+  },
+) {
+  if (!bot.entity?.onGround || options.isCancelled()) return false;
+  const from = options.frontier?.floored();
+  if (
+    from &&
+    !from.equals(bot.entity.position.floored()) &&
+    planPassage(bot, from, target, options.forbiddenCells)
+  ) {
+    const reached = await navigateToGoal(bot, new goals.GoalBlock(from.x, from.y, from.z), {
+      pace: "cautious",
+      timeoutMs: 4_000,
+      isCancelled: options.isCancelled,
+    });
+    if (
+      !reached ||
+      !bot.entity?.onGround ||
+      options.isCancelled() ||
+      !from.equals(bot.entity.position.floored())
+    )
+      return false;
+  }
+  const span = planPassage(bot, bot.entity.position, target, options.forbiddenCells);
+  if (!span) return false;
+  const { material, start, cells, landing } = span;
+  const pos = cells[0]!;
+  const step = { ...options, material, maxSteps: 1 };
+  return withTerrainRole("passage", async () => {
+    if (span.kind === "bridge") {
+      return placeBlockAtPosition(
+        bot,
+        pos,
+        material,
+        options.isCancelled,
+        undefined,
+        {},
+        options.markProgress,
+      );
+    }
+    const raised = await pillarUp(bot, { ...step, targetStandY: start.y + 1 });
+    if (!raised.placed || options.isCancelled()) return false;
+    if (cells.length === 1) {
+      const goal = landing.floored();
+      const reached = await navigateToGoal(bot, new goals.GoalBlock(goal.x, goal.y, goal.z), {
+        pace: "cautious",
+        timeoutMs: 1_800,
+        isCancelled: options.isCancelled,
+      });
+      if (reached) await reclaimTemporaryTraversalBlocks(bot, raised.placedCells, step);
+    }
+    return true;
+  });
 }

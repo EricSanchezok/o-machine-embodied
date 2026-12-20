@@ -1,3 +1,4 @@
+import { completion } from "./fixtures/activity.js";
 import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
@@ -12,8 +13,24 @@ import {
   approachUpperTread,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
-import { hasClearance, resolveStride } from "../src/action/skills/primitives/clearance.js";
-import { buildDoorAwareMovements } from "../src/action/skills/primitives/navigation.js";
+import { observeFootstep } from "../src/observation/ingest/footsteps.js";
+import { nextFootstep } from "../src/observation/read/footsteps.js";
+import {
+  assessCurrentFooting,
+  evaluateLocalCombatStep,
+} from "../src/observation/read/tactical_terrain.js";
+import { readDoor, sameDoor, toggleDoor } from "../src/action/skills/primitives/doorway.js";
+import { bindRemovalRules } from "../src/action/removal.js";
+import {
+  climbStride,
+  hasClearance,
+  resolveStride,
+  stepObstacle,
+} from "../src/observation/read/clearance.js";
+import {
+  buildDoorAwareMovements,
+  normalizeRouteWaypoints,
+} from "../src/action/skills/primitives/navigation.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
@@ -191,7 +208,6 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
 
     const movements = buildDoorAwareMovements(bot, "cautious", {
       allowOpenClosedDoors: true,
-      allowDig: false,
     });
     const planner = new Incremental3DPathPlanner();
     const goal = new Vec3(51, 64, 0);
@@ -346,7 +362,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     const elapsedMs = Date.now() - t0;
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toBe("route_blocked");
-    expect(outcome.detail).toContain("no walkable 3D path");
+    expect(outcome.detail).toContain("search budget exhausted");
     expect(elapsedMs).toBeLessThan(2_000);
   });
 
@@ -398,8 +414,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(snap.resolvedDestination?.pos.y).toBe(74);
     expect(snap.resolvedDestination?.snappedFromY).toBe(78);
 
-    const history = new OptionHistory();
-    const evidence = history.finishIfObserved(assignmentParams, snap, null);
+    const evidence = completion(assignmentParams, snap, null);
     expect(evidence).toContain("ground-snapped from y=78");
 
     const view = buildProjectedWorldView(snap, null);
@@ -435,8 +450,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     });
     if (!towerSnap.connected) throw new Error("expected connected snapshot");
     expect(towerSnap.resolvedDestination).toBeUndefined();
-    const towerHistory = new OptionHistory();
-    expect(towerHistory.finishIfObserved(towerParams, towerSnap, null)).toBeUndefined();
+    expect(completion(towerParams, towerSnap, null)).toBeUndefined();
   });
 
   it("5. snaps 1-block floating targets above flowers cleanly and fast-fails high mid-air targets (>2m) in <100ms with suggested_pos", async () => {
@@ -635,9 +649,9 @@ describe("explicit destination progress", () => {
     const choice = menu.actions.get("visit:0,64,0");
     if (arrived) {
       const jumping = { ...snap, controls: { ...snap.controls, grounded: false } };
-      expect(new OptionHistory().finishIfObserved(params, jumping, null)).toBeUndefined();
+      expect(completion(params, jumping, null)).toBeUndefined();
     }
-    expect(Boolean(new OptionHistory().finishIfObserved(params, snap, null))).toBe(arrived);
+    expect(Boolean(completion(params, snap, null))).toBe(arrived);
     expect(Boolean(choice)).toBe(!arrived);
     if (!arrived) expect(choice?.target?.arrivalRange).toBe(distance);
   });
@@ -668,8 +682,8 @@ it("reports one prolonged unmet hold, but excludes rest, completion, pauses and 
   const observe = (nowMs: number, position = new Vec3(0, 63, 0), world = 1, active = true) =>
     history.observeDestinationHold(active ? params : null, { position, nowMs, connection: 4, world }, 3);
   observe(0);
-  observe(19_000);
-  expect(history.takeStallAlert(3, 19_000)).toBe(false);
+  observe(14_999);
+  expect(history.takeStallAlert(3, 14_999)).toBe(false);
   observe(20_000, undefined, 2);
   observe(34_000, undefined, 2);
   expect(history.takeStallAlert(3, 34_000)).toBe(false);
@@ -691,26 +705,52 @@ it("reports one prolonged unmet hold, but excludes rest, completion, pauses and 
   expect(history.getActiveStallNotice(3, 400_000)).toBeUndefined();
 });
 
-it.each(["north", "south", "east", "west"])("uses the upper tread before turning on a %s stair", async facing => {
-  const factory = (await import("prismarine-block")).default("1.21.4");
-  const facingAxis = ({ north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] })[facing]!;
-  const [dx, dz] = facingAxis;
-  const center = new Vec3(0.5, 64.5, 0.5);
-  const here = center.offset(-dx * 0.32, 0, -dz * 0.32);
-  const bot = makeVoxelBot({ pos: here, blockAtName: (_, y) => y < 64 ? "stone" : "air" });
-  const get = bot.blockAt.bind(bot);
-  const stair = factory.fromProperties("stone_stairs", {
-    facing, half: "bottom", shape: "straight", waterlogged: false,
-  }, 0);
-  stair.position = center.floored();
-  bot.blockAt = p => p.floored().equals(stair.position) ? stair : get(p);
-  const next = center.offset(dx + dz, 1.5, dz - dx);
-  const tread = approachUpperTread(bot, here, next)!;
-  expect(tread.y).toBe(65);
-  expect(tread.minus(center).dot(new Vec3(dx, 0, dz))).toBeGreaterThan(0);
-  expect(hasClearance(bot, here, tread)).toBe(true);
-  expect(approachUpperTread(bot, tread, next)).toBeUndefined();
+it("keeps a reachable lower tread while the avatar still overlaps the previous ledge", () => {
+  const here = new Vec3(1.12, 64, 0.5);
+  const landing = new Vec3(1.5, 63, 0.5);
+  const bot = makeVoxelBot({
+    pos: here,
+    attachRealPathfinder: true,
+    blockAtName: (x, y) => (y < (x < 1 ? 64 : 63) ? "stone" : "air"),
+  });
+  const planner = new Incremental3DPathPlanner();
+  const result = planner.step(bot, buildDoorAwareMovements(bot, "cautious"), here, landing.floored());
+  expect(result.state).toBe("ready");
+  if (result.state !== "ready") throw Error("missing step");
+  expect(advancePathCarrot(bot, here, result.path, 0).carrot).toEqual(landing);
+  expect(advancePathCarrot(bot, landing, result.path, 0).carrot).toBeNull();
 });
+
+it.each(["north", "south", "east", "west"])(
+  "uses the upper tread before turning on a %s stair",
+  async (facing) => {
+    const factory = (await import("prismarine-block")).default("1.21.4");
+    const facingAxis = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] }[facing]!;
+    const [dx, dz] = facingAxis;
+    const center = new Vec3(0.5, 64.5, 0.5);
+    const here = center.offset(-dx * 0.32, 0, -dz * 0.32);
+    const bot = makeVoxelBot({ pos: here, blockAtName: (_, y) => (y < 64 ? "stone" : "air") });
+    const get = bot.blockAt.bind(bot);
+    const stair = factory.fromProperties(
+      "stone_stairs",
+      {
+        facing,
+        half: "bottom",
+        shape: "straight",
+        waterlogged: false,
+      },
+      0,
+    );
+    stair.position = center.floored();
+    bot.blockAt = (p) => (p.floored().equals(stair.position) ? stair : get(p));
+    const next = center.offset(dx + dz, 1.5, dz - dx);
+    const tread = approachUpperTread(bot, here, next)!;
+    expect(tread.y).toBe(65);
+    expect(tread.minus(center).dot(new Vec3(dx, 0, dz))).toBeGreaterThan(0);
+    expect(hasClearance(bot, here, tread)).toBe(true);
+    expect(approachUpperTread(bot, tread, next)).toBeUndefined();
+  },
+);
 
 it("keeps the last half-step when cutting across the landing would clip a corner", async () => {
   const factory = (await import("prismarine-block")).default("26.1");
@@ -734,6 +774,34 @@ it("keeps the last half-step when cutting across the landing would clip a corner
   expect(hasClearance(bot, tread, landing)).toBe(true);
   expect(advancePathCarrot(bot, here, [tread, landing], 0).carrot).toEqual(tread);
   expect(approachUpperTread(bot, here, here.offset(0, 0.5, -1))).toBeUndefined();
+});
+
+it.each([
+  [1, 0],
+  [-1, 0],
+  [1, 1],
+  [-1, 1],
+])("aligns within the starting cell before turning from side %i onto rise %i", (direction, rise) => {
+  const here = new Vec3(0.5 + 0.455 * direction, 64, 0.5);
+  const turn = new Vec3(0.5, 64, 0.5);
+  const exit = new Vec3(0.5, 64 + rise, 1.5);
+  let wall = false;
+  const bot = makeVoxelBot({
+    pos: here,
+    blockAtName: (x, y, z) => {
+      if (y < 64 || (z > 0 && (x !== 0 || y < 64 + rise || wall))) return "stone";
+      return "air";
+    },
+  });
+  expect(hasClearance(bot, here, exit)).toBe(false);
+  const path = [exit];
+  normalizeRouteWaypoints(bot, path);
+  expect(path).toEqual([turn, exit]);
+  expect(advancePathCarrot(bot, here, path, 0).carrot).toEqual(turn);
+  wall = true;
+  const sealed = [exit];
+  normalizeRouteWaypoints(bot, sealed);
+  expect(sealed).toEqual([exit]);
 });
 
 it("retains a turn until a direct stride can clear the inside wall", () => {
@@ -787,4 +855,158 @@ it("walks out from under a low beam before ascending, without walking through ba
   expect(resolveStride(bot, from, step, false)).toBeNull();
   obstacle = true;
   expect(resolveStride(bot, from, step, true)).toBeNull();
+});
+
+describe("evidence for departing a cell", () => {
+  it("keeps adjacent space distinct from a physical exit at body height", () => {
+    const pos = new Vec3(0.5, 20, 0.5);
+    const bot = makeVoxelBot({
+      pos,
+      blockAtName: (x, y, z) => (y < 20 ? "stone" : !x && !z && y === 20 ? "oak_fence" : "air"),
+    });
+    const footing = assessCurrentFooting(bot, pos, []);
+    expect(footing.adjacentStandingCells).toBe(8);
+    expect(footing.walkableExits8Dir).toBe(0);
+    expect(
+      evaluateLocalCombatStep(bot, pos, {
+        mode: "retreat",
+        allThreats: [],
+        primaryTargetPos: pos.offset(-1, 0, 0),
+      }).stayInPlace,
+    ).toBe(true);
+    expect(stepObstacle(bot, pos, pos.offset(1, 0, 0))).toBe("collision");
+    expect(resolveStride(bot, pos, new Vec3(1, 0, 0), true)).toBeNull();
+  });
+
+  it("follows a vertical climb one clear foothold at a time, without skipping a rung or crossing a beam", () => {
+    const pos = new Vec3(0.5, 64.2, 0.5);
+    let beam = false;
+    const bot = makeVoxelBot({
+      pos,
+      blockAtName: (x, y) =>
+        x !== 0 || y < 64 || (beam && y === 67) ? "stone" : y <= 68 ? "ladder" : "air",
+    });
+    const read = bot.blockAt.bind(bot);
+    bot.blockAt = (cell) => {
+      const block = read(cell);
+      if (block?.name === "ladder") block.shapes = [[0.875, 0, 0, 1, 1, 1]];
+      return block;
+    };
+    const path = [65, 66, 67, 68, 69].map((y) => new Vec3(0.93, y, 0.5));
+    path.push(new Vec3(1.5, 69, 0.5));
+    normalizeRouteWaypoints(bot, path);
+    expect(path.slice(0, 5).map((p) => p.x)).toEqual([0.5, 0.5, 0.5, 0.5, 0.5]);
+    expect(path.map((p) => p.y)).toEqual([64, 65, 66, 67, 68, 69]);
+    const climb = new Vec3(0.1, 3, 0);
+    expect(climbStride(bot, pos, climb)).toEqual(new Vec3(0, 1, 0));
+    expect(climbStride(bot, pos, climb.offset(1, 0, 0))).toBeNull();
+    beam = true;
+    expect(climbStride(bot, pos.offset(0, 0.1, 0), climb)).toBeNull();
+  });
+
+  it("never turns around to join a footstep already passed", () => {
+    const pos = new Vec3(0.5, 64, 0.5);
+    const player = { id: 4, uuid: "friend", position: pos.offset(1, 0, 0), onGround: true };
+    const bot = makeVoxelBot({
+      pos,
+      players: { Friend: { entity: player } },
+      blockAtName: (_, y) => (y < 64 ? "stone" : "air"),
+    });
+    const store = new ObservationStore();
+    const trail = store.mobility.companion;
+    observeFootstep(bot, store, "Friend", 1000);
+    const owner = trail.owner!;
+    expect(nextFootstep(bot, store, owner, 1010)).toEqual(player.position);
+    bot.entity.position = player.position.clone();
+    player.position = player.position.offset(2, 0, 0);
+    observeFootstep(bot, store, "Friend", 1150);
+    bot.entity.position = bot.entity.position.offset(0, 0, 1);
+    expect(nextFootstep(bot, store, owner, 1200)).toBeUndefined();
+    expect(trail.steps.map((p) => p.pos)).toEqual([player.position]);
+  });
+
+  it("records gaps and replacement, and never replays a different player's path", () => {
+    const pos = new Vec3(0.5, 64, 0.5);
+    const alice = { id: 2, uuid: "one", position: pos.offset(1, 0, 0), onGround: true };
+    const bob = { id: 3, uuid: "two", position: pos.offset(0, 0, 1), onGround: true };
+    let wall = false;
+    const bot = makeVoxelBot({
+      pos,
+      players: { Alice: { entity: alice }, Bob: { entity: bob } },
+      blockAtName: (x, y) => (y < 64 || (wall && x === 1 && y === 65) ? "stone" : "air"),
+    });
+    const store = new ObservationStore();
+    const trail = store.mobility.companion;
+    const owner = store.entityRef(alice.id, alice.uuid)!;
+    observeFootstep(bot, store, "Alice", 1000);
+    expect(nextFootstep(bot, store, owner, 1100)).toEqual(alice.position);
+    wall = true;
+    alice.position = pos.offset(2, 0, 0);
+    observeFootstep(bot, store, "Alice", 1200);
+    expect(trail.steps.length).toBe(1);
+    wall = false;
+    observeFootstep(bot, store, "Alice", 1300);
+    expect(trail.steps.map((step) => step.segment)).toEqual([0, 1]);
+    store.markBlockReplacement(new Vec3(1, 63, 0), 123);
+    expect(nextFootstep(bot, store, owner, 1400)).toBeUndefined();
+    expect(trail.steps).toHaveLength(1);
+    observeFootstep(bot, store, "Bob", 1500);
+    expect(nextFootstep(bot, store, owner, 1600)).toBeUndefined();
+    expect(trail.steps).toHaveLength(1);
+    bob.position = pos.offset(9, 0, 0);
+    observeFootstep(bot, store, "Bob", 1650);
+    expect(trail.steps).toHaveLength(1);
+    expect(trail.steps[0]?.pos).toEqual(bob.position);
+    expect(nextFootstep(bot, store, trail.owner!, 15000)).toBeUndefined();
+    store.mobility.resetForWorld();
+    expect(trail.steps).toHaveLength(0);
+  });
+
+  it("retains a bad edge when the goal moves but releases it when the edge changes", () => {
+    const from = new Vec3(0.6, -11, 2.4);
+    const to = from.offset(1, 0, 0);
+    const store = new ObservationStore();
+    const obstacles = store.mobility.obstacles;
+    obstacles.record(from, to, 1000);
+    store.markBlockReplacement(to.offset(20, 0, 0).floored(), 1);
+    expect(obstacles.penalty(from, to, 2000)).toBeGreaterThan(0);
+    expect(obstacles.penalty(to, from, 2000)).toBe(0);
+    store.markBlockReplacement(to.floored(), 2);
+    expect(obstacles.penalty(from, to, 2000)).toBe(0);
+    const guard = new GoalProgressGuard();
+    for (let i = 0; i < 2; i++) {
+      guard.observePosition(from, to.offset(i * 5, 0, 0), 0, 0, i * 1000);
+      guard.recordPlanResult(
+        { state: "blocked", reason: "no_path", visitedNodes: 1, bestDistM: 9 },
+        from,
+        i * 1000,
+      );
+    }
+    expect(guard.checkBlocked(2500).blocked).toBe(true);
+  });
+
+  it("protects a gate that was replaced after a verified opening", async () => {
+    let open = false;
+    const pos = new Vec3(1, 64, 0);
+    const store = new ObservationStore();
+    const bot = makeVoxelBot({
+      pos: pos.offset(-1, 0, 0),
+      blockAtName: () => "oak_fence_gate",
+      blockProps: () => ({ open }),
+    });
+    bindRemovalRules(bot, {
+      scope: () => ({ task: "test", protectedCells: new Set() }),
+      ref: (p) => store.blockRef(p),
+      notify: () => {},
+    });
+    const after = await toggleDoor(bot, readDoor(bot, bot.blockAt(pos))!, async () => {
+      open = true;
+    });
+    expect(after?.open).toBe(true);
+    store.markBlockReplacement(pos, 44);
+    expect(sameDoor(bot, after!)).toBe(false);
+    const click = vi.fn();
+    expect(await toggleDoor(bot, after!, click)).toBeUndefined();
+    expect(click).not.toHaveBeenCalled();
+  });
 });

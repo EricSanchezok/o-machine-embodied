@@ -473,14 +473,30 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
     expect(ids).not.toContain("explore:N");
     expect(ids).not.toContain("explore:W");
     expect(ids).not.toContain("explore:S");
-    // Open drop gets `collect:901`; sealed trapped raw_iron drop gets `excavate_drops:0,34,0` instead of doomed `collect:902`!
+    // An inventory goal alone doesn't authorize cutting the wall or mining unrelated blocks.
     expect(ids).toContain("collect:901");
     expect(ids).not.toContain("collect:902");
-    expect(ids).toContain("excavate_drops:0,34,0");
-    // Deep vein + return_surface present, compact menu <= 20 options!
-    expect(ids).toContain("mine_vein:iron_ore:10,36,0");
-    expect(ids).toContain("return_surface");
-    expect(ids.length).toBeLessThanOrEqual(20);
+    expect(ids.some((id) => /^(mine:stone|excavate_drops:|mine_vein:|return_surface)/.test(id))).toBe(
+      false,
+    );
+    expect(menu.topics.access).toBeDefined();
+    const authorized = buildDecisionMenu(view, {
+      directive_revision: 2,
+      intent: "Mine nearby iron using an access cut",
+      params: {
+        until: { inventory: { raw_iron: 16 } },
+        excavation: {
+          center: { x: 1, y: 38, z: 2 },
+          radius: 14,
+          max_removals: 20,
+          materials: ["stone"],
+        },
+      },
+    }).options.map((o) => o.id);
+    expect(authorized).toContain("excavate_drops:0,34,0");
+    expect(authorized).toContain("mine_vein:iron_ore:10,36,0");
+    expect(authorized).toContain("return_surface");
+    expect(authorized.length).toBeLessThanOrEqual(20);
   });
 
   it("persists recovered lastDeath and never resurrects ghost recover_corpse across WorldProject restarts", () => {
@@ -622,8 +638,8 @@ describe("Underground Zero-Ambiguity Menu Projection & Ghost recover_corpse Pers
     expect(ids.some((id) => id.startsWith("excavate_drops:"))).toBe(false);
     expect(ids).not.toContain("craft:iron_pickaxe");
     expect(ids).not.toContain("craft:stone_pickaxe");
-    // Return to surface & missing_tool consultation topic are cleanly surfaced!
-    expect(ids).toContain("return_surface");
+    // Missing tools and missing authority are independent concerns.
+    expect(ids).not.toContain("return_surface");
     expect(menu.topics.missing_tool).toBeDefined();
     expect(ids.length).toBeLessThanOrEqual(14);
   });

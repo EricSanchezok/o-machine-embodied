@@ -18,6 +18,23 @@ import { buildMinecraftDomainTools, coordinateSchema } from "./handshake_tools.j
 
 export { buildMinecraftDomainTools } from "./handshake_tools.js";
 
+const placementGrant = {
+  type: "object",
+  additionalProperties: false,
+  required: ["materials", "max_placements"],
+  properties: {
+    materials: {
+      type: "array",
+      minItems: 1,
+      maxItems: 32,
+      uniqueItems: true,
+      items: { type: "string", minLength: 1 },
+    },
+    max_placements: { type: "integer", minimum: 1, maximum: 256 },
+    reference: { type: "string", minLength: 1 },
+  },
+};
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IGNORED_SKILL_ENTRIES = new Set([".git", ".DS_Store", "Thumbs.db", "__pycache__"]);
 
@@ -103,6 +120,26 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
       type: "object",
       allOf: [
         {
+          if: { required: ["transfer"] },
+          then: { required: ["target", "material", "count"] },
+        },
+        {
+          if: { required: ["activity"], properties: { activity: { const: "travel" } } },
+          then: { required: ["destination"] },
+        },
+        {
+          if: { required: ["activity"], properties: { activity: { const: "follow" } } },
+          then: { required: ["partner"] },
+        },
+        {
+          if: { required: ["protection"], properties: { protection: { const: "assist" } } },
+          then: { required: ["partner"] },
+        },
+        {
+          if: { required: ["radius"] },
+          then: { required: ["activity"], properties: { activity: { const: "guard" } } },
+        },
+        {
           if: { required: ["until"], properties: { until: { required: ["distance"] } } },
           then: { required: ["destination"] },
         },
@@ -113,6 +150,54 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
       ],
       additionalProperties: false,
       properties: {
+        activity: {
+          type: "string",
+          enum: ["travel", "follow", "guard"],
+          description:
+            "Travel once to destination, keep following partner, or guard destination (defaults to current safe footing). Guard can assist and return.",
+        },
+        protection: {
+          type: "string",
+          enum: ["assist", "self"],
+          description:
+            "Follow and guard assist the named partner by default. Self limits intervention to personal safety. Explicit allowed limits still apply.",
+        },
+        radius: {
+          type: "number",
+          minimum: 0.5,
+          maximum: 64,
+          description: "Guard radius in blocks around the original post. Defaults to 2.",
+        },
+        temporary_passage: {
+          ...placementGrant,
+          description:
+            "Permit temporary steps and bridges for this task using these blocks only. Cumulative even after cleanup. Reuse the reference in server_status to resume or explicitly increase a previous ceiling.",
+        },
+        mining_supplies: {
+          ...placementGrant,
+          description:
+            "Allow these supplies for lighting and sealing fluid hazards while mining. Separate from bridges, cutting and free placement.",
+        },
+        excavation: {
+          type: "object",
+          additionalProperties: false,
+          required: ["center", "radius", "materials", "max_removals"],
+          description:
+            "Permit access cuts in the listed blocks within this sphere, subject to a cumulative removal limit. Required to tunnel to buried resources. Separate from support placement.",
+          properties: {
+            center: coordinateSchema,
+            radius: { type: "number", minimum: 1, maximum: 64 },
+            materials: {
+              type: "array",
+              minItems: 1,
+              maxItems: 64,
+              uniqueItems: true,
+              items: { type: "string", minLength: 1 },
+            },
+            max_removals: { type: "integer", minimum: 1, maximum: 512 },
+            reference: { type: "string", minLength: 1 },
+          },
+        },
         allowed: {
           type: "array",
           uniqueItems: true,
@@ -121,7 +206,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
             enum: [...DIRECTIVE_ALLOWED_VERBS],
           },
           description:
-            "Optional allowlist to restrict actions (e.g. ['hold'] to stand still, or ['follow','approach','away','nod'] for a pure walk). Free placement needs allowed containing place and a named material. Omit allowed for blueprints, gathering or exploration. Survival actions always remain active.",
+            "Limit actions only for explicit restrictions. For example, ['follow','shoot'] permits ranged cover only. Use activity for ordinary following or guarding. Free placement needs place and material. Self-preservation remains available.",
         },
         quiet: {
           type: "boolean",
@@ -129,13 +214,25 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
         },
         once: {
           type: "boolean",
-          description: "Do a single operation, then wait for another agreement.",
+          description:
+            "Stop after a confirmed primary action. Supporting actions do not count. Explicit completion conditions take precedence.",
         },
         partner: {
           type: "string",
-          description: "Companion or intended recipient by exact player name.",
+          minLength: 1,
+          description: "Exact companion or recipient name. A delivery alone grants no protection role.",
         },
-        material: { type: "string", description: "Requested item name." },
+        transfer: {
+          type: "string",
+          enum: ["store", "take"],
+          description:
+            "Move count of material to (store) or from (take) the container at target. Progress counts verified transfers. For general restock use until.inventory.",
+        },
+        material: {
+          type: "string",
+          minLength: 1,
+          description: "Item identity only. A name alone does not authorize a transfer.",
+        },
         count: {
           type: "integer",
           minimum: 1,
@@ -146,7 +243,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
         destination: {
           ...coordinateSchema,
           description:
-            "Travel destination { x, y, z }. Pair with until: { distance } so arrival reports automatically.",
+            "Destination { x, y, z }. Arrival reports progress. Use activity=travel for one trip or until.distance for an explicit stopping radius.",
         },
         until: {
           type: "object",
@@ -178,7 +275,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
           type: "integer",
           minimum: 1,
           description:
-            "Execute this saved blueprint revision (build or demolish). Temporary scaffolding, multi-sector travel, nearby chest restock, and on-site crafting work automatically when allowed is omitted.",
+            "Execute this saved blueprint revision (build or demolish). Covers its own scaffolds and site travel. Can use available workstations and restock shortages unless restricted.",
         },
         allow_chest_restock: {
           type: "boolean",

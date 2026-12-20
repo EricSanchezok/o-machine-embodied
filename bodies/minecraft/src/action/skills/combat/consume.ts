@@ -21,7 +21,7 @@ import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate } from "../../kinematics.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
-import { repositionTactically, tryPlaceTacticalObstacle } from "./tactical_reposition.js";
+import { repositionTactically } from "./tactical_reposition.js";
 
 const RIGHT_CLICK_INTERACTABLE_ENTITIES = new Set([
   "villager",
@@ -126,9 +126,7 @@ export async function consumeSurvivalItem(
     };
   }
 
-  // Combat safety pre-step: if an active hostile is pressing close (<= 4.5m) OR an archer has
-  // clear ranged LOS within 14m, quickly peel to cover/separation (or drop 1 safe temporary
-  // obstacle if cornered with <=2 exits) before starting the 1.6s eat animation!
+  // Use available cover without modifying the terrain.
   const nearbyThreats = findNearestHostiles(bot, 14, options.store).filter(
     (h) =>
       (!h.is_neutral || h.is_provoked) &&
@@ -142,14 +140,6 @@ export async function consumeSurvivalItem(
     !options.isCancelled() &&
     bot.entity
   ) {
-    const footing = assessCurrentFooting(bot, bot.entity.position, nearbyThreats);
-    if (closeThreat && closeThreat.distance <= 4.5 && footing.walkableExits8Dir <= 2) {
-      await tryPlaceTacticalObstacle(bot, closeThreat.pos, {
-        store: options.store,
-        isCancelled: options.isCancelled,
-        markProgress: options.markProgress,
-      });
-    }
     if (!options.isCancelled() && bot.entity) {
       await repositionTactically(bot, {
         store: options.store,
@@ -157,7 +147,6 @@ export async function consumeSurvivalItem(
         goalMode: "cover",
         desiredDistance: 8,
         timeoutMs: 950,
-        allowTerrainEscape: footing.isPitOrPocket,
         isCancelled: options.isCancelled,
         markProgress: options.markProgress,
       });
@@ -255,15 +244,16 @@ export async function consumeSurvivalItem(
         await delay(50);
       }
     } finally {
-      try {
-        bot.deactivateItem();
-        bot.setControlState("forward", false);
-        bot.setControlState("back", false);
-        bot.setControlState("left", false);
-        bot.setControlState("right", false);
-      } catch {
-        // Ignore release errors.
-      }
+      if (!options.isCancelled() && bot.entity)
+        try {
+          bot.deactivateItem();
+          bot.setControlState("forward", false);
+          bot.setControlState("back", false);
+          bot.setControlState("left", false);
+          bot.setControlState("right", false);
+        } catch {
+          // Ignore release errors.
+        }
     }
   };
 
@@ -286,7 +276,7 @@ export async function consumeSurvivalItem(
     ) {
       await delay(40);
     }
-    if (!consumed() && bot.entity) bot.deactivateItem();
+    if (!options.isCancelled() && !consumed() && bot.entity) bot.deactivateItem();
   }
   const countAfter = countNow();
   if (countAfter < countBefore || foodRose()) {

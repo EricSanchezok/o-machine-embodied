@@ -3,7 +3,7 @@
  * 1. Exact 3D standable-cell resolver (`isStandableCell`, `resolveStandableTarget`): preserves valid
  *    multi-story floors, snaps loaded floating/buried coordinates to real standable surfaces, and
  *    projects loaded chunk-boundary frontiers ONLY when the destination chunk is genuinely unloaded.
- * 2. Direct forward open-water corridor detector (`detectForwardWaterCrossing`) for auto-boat
+ * 2. Direct forward open-water corridor detector (`detectForwardWaterCrossing`) for planned boat
  *    deployment across wide water spans (>= 20m) without any 2.5D macro routing grid.
  * 3. Exact topological 3D sealed-cavity detector (`detectSealedCavity`) distinguishing genuine
  *    0-exit caves (natural terrain vs structural rooms) with zero house-guessing heuristics.
@@ -553,7 +553,7 @@ function probeColumnSurfaceKind(
 }
 
 /**
- * Lightweight (<0.2ms) forward corridor probe for auto-boat deployment in `travelToTarget`.
+ * Lightweight (<0.2ms) forward corridor probe for a carried boat along a proposed route.
  * Detects a contiguous open-water/ice crossing (`>= minSpanBlocks`, default 20m) along the
  * loaded path toward `destination` and returns entry shore, exit shore, and span length.
  */

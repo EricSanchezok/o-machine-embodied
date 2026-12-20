@@ -54,6 +54,16 @@ const HIGH_FREQ_ENTITY_MOTION = new Set([
   "entity_velocity",
 ]);
 
+// Metadata, head turns and velocity say nothing about the position after relocation.
+const ENTITY_POSITION_PACKETS = new Set([
+  "rel_entity_move",
+  "entity_move_look",
+  "entity_teleport",
+  "entity_position_sync",
+  "sync_entity_position",
+  "spawn_entity",
+]);
+
 const INVENTORY_PACKETS = new Set([
   "open_window",
   "open_horse_window",
@@ -98,6 +108,7 @@ export function attachPacketIngest(
   redactor: SecretRedactor,
   onSelfUpdate?: () => void,
   onSalientStimulus?: (stimulus: SalientStimulus) => void,
+  relocated?: () => void,
 ): () => void {
   const client = bot._client;
   if (!client?.on) return () => {};
@@ -161,7 +172,18 @@ export function attachPacketIngest(
     }
   };
 
+  // The raw packet precedes Mineflayer's listeners, regardless of plugin load order.
+  // Consume only the matching position update, never a look or local prediction.
+  let pendingMotion: number | undefined;
+  const onVehicleMotion = (vehicle: Bot["entity"]) => {
+    if (vehicle.id !== pendingMotion || store.connection !== connection || !bot.entity) return;
+    pendingMotion = undefined;
+    const passenger = store.mobility.transit.moved(vehicle);
+    if (passenger) bot.entity.position.set(passenger.x, passenger.y, passenger.z);
+  };
+
   const onPacket = (packet: Record<string, unknown>, meta: { name: string; state: string }) => {
+    pendingMotion = undefined;
     const kind = meta.name;
     if (
       store.connection !== connection ||
@@ -171,6 +193,10 @@ export function attachPacketIngest(
       kind === "action_bar"
     ) {
       return;
+    }
+    if (typeof packet.entityId === "number" && ENTITY_POSITION_PACKETS.has(kind)) {
+      store.mobility.transit.refresh(packet.entityId);
+      if (kind !== "spawn_entity") pendingMotion = packet.entityId;
     }
     if (HIGH_FREQ_ENTITY_MOTION.has(kind)) {
       store.touchChannel(kind);
@@ -228,12 +254,12 @@ export function attachPacketIngest(
         applyInventoryPacket(bot, store, kind, packet);
         return;
       }
-      if (kind === "position") handlePositionPacket(store, packet, onSelfUpdate);
+      if (kind === "position") handlePositionPacket(store, packet, onSelfUpdate, bot, relocated);
       if (kind === "entity_metadata") handleEntityMetadataPacket(bot, store, packet, callbacks);
       if (kind === "set_cooldown" || kind === "entity_status" || kind === "death_combat_event") {
         handleCooldownAndStatusPacket(bot, store, kind, packet, callbacks);
       }
-      if (kind === "set_passengers") handleSetPassengersPacket(bot, packet, onSelfUpdate);
+      if (kind === "set_passengers") handleSetPassengersPacket(bot, packet, onSelfUpdate, store);
       if (kind === "entity_destroy") {
         handleEntityDestroyPacket(bot, store, packet, onSelfUpdate);
         return;
@@ -417,7 +443,9 @@ export function attachPacketIngest(
     attachedInventory = inv;
   };
 
+  bot.on("entityMoved", onVehicleMotion);
   const detach = () => {
+    bot.off("entityMoved", onVehicleMotion);
     detachRequests();
     client.off("packet", onPacket);
     client.off("declare_commands", onCommands);

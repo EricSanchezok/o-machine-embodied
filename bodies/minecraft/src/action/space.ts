@@ -8,13 +8,12 @@
  * on behalf of the decision policy.
  */
 
+import { withTerrainAction } from "./terrain.js";
 import { rejectAction } from "./evidence.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
 import { isDoorLikeBlock, isWalkableStandingFootBlock } from "../knowledge/blocks.js";
-import { isBoatItemName } from "../knowledge/mobility.js";
-import { readCarriedItems } from "../observation/read/inventory.js";
 import {
   attachServerFeedback,
   collectRecentServerFeedback,
@@ -25,7 +24,7 @@ import {
   resolveStandableTarget,
 } from "../observation/read/terrain_graph.js";
 import type { AtomicActionParams } from "../shared/actions.js";
-import { getBlockProperties } from "../shared/mineflayer_ext.js";
+import { getBlockProperties, getMountedVehicle } from "../shared/mineflayer_ext.js";
 import { dispatchLifeAndStationAction } from "./dispatch_life.js";
 import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
 import { relativeOrientation } from "../observation/read/visual_geometry.js";
@@ -33,13 +32,8 @@ import { clampPitch, normalizeAngle, smoothLookAngles, smoothLookAt } from "./ki
 import { meleeHostileBurst } from "./skills/combat/combat.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
 import { consumeSurvivalItem } from "./skills/combat/consume.js";
-import {
-  aidTeammate,
-  executeTacticalReposition,
-  executeTacticalRetreat,
-  extinguishSelf,
-  recoverCorpse,
-} from "./skills/combat/survival.js";
+import { aidTeammate, changeCombatPosition, extinguishSelf } from "./skills/combat/survival.js";
+import { recoverCorpse } from "./skills/logistics/recovery.js";
 import { escapeSuffocation } from "./skills/mobility/entrapment.js";
 import {
   elytraTravelToTarget,
@@ -129,11 +123,21 @@ export async function executeAtomicAction(
   const includeActionBar = ACTION_BAR_INTERACTIVE_ACTIONS.has(params.action);
 
   try {
-    const outcome =
-      (await dispatchMobilityAction(bot, params, context)) ??
-      (await dispatchCombatAndSurvivalAction(bot, params, context)) ??
-      (await dispatchLifeAndStationAction(bot, params, context)) ??
-      (await dispatchWorldAndInventoryAction(bot, params, context));
+    const outcome = await withTerrainAction(
+      bot,
+      {
+        operation: params,
+        autonomous: context.autonomous,
+        attempt: context.attemptId,
+        cancelled: isCancelled,
+        submit: context.onSubmitted,
+      },
+      async () =>
+        (await dispatchMobilityAction(bot, params, context)) ??
+        (await dispatchCombatAndSurvivalAction(bot, params, context)) ??
+        (await dispatchLifeAndStationAction(bot, params, context)) ??
+        (await dispatchWorldAndInventoryAction(bot, params, context)),
+    );
     return attachServerFeedback(outcome, context.store, startedAtMs, prevActionBar, {
       includeActionBar: includeActionBar || !outcome.ok,
     });
@@ -159,6 +163,7 @@ async function dispatchMobilityAction(
   switch (params.action) {
     case "dismount":
       return dismountVehicle(bot, {
+        onSubmitted: context.onSubmitted,
         reclaimBoat: params.reclaim_boat ?? params.mode === "reclaim_boat",
         store,
         isCancelled,
@@ -166,14 +171,10 @@ async function dispatchMobilityAction(
       });
 
     case "mount": {
-      const wantDeployBoat =
-        params.mode === "deploy_boat" ||
-        (params.target &&
-          isBoatItemName(params.target) &&
-          readCarriedItems(bot).some((i) => i.name === params.target) &&
-          params.entity_id === undefined);
-      if (wantDeployBoat) {
+      if (params.mode === "deploy_boat") {
         return deployBoatOnWater(bot, {
+          store,
+          onSubmitted: context.onSubmitted,
           waterPos: params.pos ? floorPos(params.pos) : undefined,
           boatItem: params.target,
           isCancelled,
@@ -181,6 +182,7 @@ async function dispatchMobilityAction(
         });
       }
       return mountVehicle(bot, {
+        store,
         entityId: params.entity_id,
         target: params.target,
         isCancelled,
@@ -331,6 +333,16 @@ async function executeMoveToAction(
   }
 
   const arrivalRange = context.arrivalRange ?? (params.player ? 2.4 : 1.5);
+
+  if (getMountedVehicle(bot)) {
+    return travelToTarget(bot, destination, {
+      store,
+      arrivalRange,
+      isCancelled,
+      shouldYieldForDialogue,
+      markProgress,
+    });
+  }
 
   // Server-authorized flight (e.g. elevated minigame board seats, creative flight): use direct 3D
   // free-flight instead of ground-floor checks and ground 3D A* which push hovering bots sideways.
@@ -489,8 +501,6 @@ async function executeMoveToAction(
   const res = await travelToTarget(bot, destination, {
     arrivalRange,
     standExactCell: standHere && context.arrivalRange === undefined,
-    allowTerrainBlocks: params.mode !== "no_blocks",
-    allowAutoBoat: true,
     allowAutoElytra: !params.player,
     store,
     timeoutMs: travelTimeoutMs,
@@ -620,9 +630,10 @@ function resolveHostileTarget(
   bot: Bot,
   params: AtomicActionParams,
   maxRadius: number,
+  store: AtomicActionContext["store"],
 ): NonNullable<Bot["entities"][number]> | undefined {
   let targetEntity = params.entity_id !== undefined ? bot.entities[params.entity_id] : undefined;
-  if (!targetEntity && params.target) {
+  if (params.entity_id === undefined && params.target) {
     const origin = bot.entity.position;
     targetEntity = Object.values(bot.entities ?? {})
       .filter(
@@ -635,7 +646,17 @@ function resolveHostileTarget(
       )
       .sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin))[0];
   }
-  return targetEntity && targetEntity.isValid ? targetEntity : undefined;
+  if (
+    !targetEntity?.isValid ||
+    (store && !store.mobility.transit.fresh(targetEntity)) ||
+    targetEntity === bot.entity ||
+    targetEntity.username ||
+    targetEntity.type === "player" ||
+    (params.target && targetEntity.name !== params.target) ||
+    targetEntity.position.distanceTo(bot.entity.position) > maxRadius
+  )
+    return;
+  return targetEntity;
 }
 
 async function dispatchCombatAndSurvivalAction(
@@ -646,7 +667,7 @@ async function dispatchCombatAndSurvivalAction(
   const { isCancelled, store, markProgress } = context;
   switch (params.action) {
     case "shoot": {
-      const targetEntity = resolveHostileTarget(bot, params, 30);
+      const targetEntity = resolveHostileTarget(bot, params, 30, store);
       if (!targetEntity) {
         return {
           ok: false,
@@ -672,6 +693,8 @@ async function dispatchCombatAndSurvivalAction(
         data: {
           entity_id: targetEntity.id,
           target: mobName,
+          released: shot.ok,
+          damage_observed: false,
           ...(shot.weapon ? { weapon: shot.weapon } : {}),
           ...(shot.distance_m !== undefined ? { distance_m: shot.distance_m } : {}),
         },
@@ -680,7 +703,7 @@ async function dispatchCombatAndSurvivalAction(
     }
 
     case "melee": {
-      const targetEntity = resolveHostileTarget(bot, params, 20);
+      const targetEntity = resolveHostileTarget(bot, params, 20, store);
       if (!targetEntity) {
         return {
           ok: false,
@@ -689,8 +712,9 @@ async function dispatchCombatAndSurvivalAction(
         };
       }
       const mobName = targetEntity.name ?? params.target ?? "hostile";
-      const engaged = await meleeHostileBurst(bot, {
+      const contact = await meleeHostileBurst(bot, {
         entityId: targetEntity.id,
+        protectedPartner: context.protectedPartner,
         mobName,
         store,
         isCancelled,
@@ -700,21 +724,39 @@ async function dispatchCombatAndSurvivalAction(
           onArrowShot: context.onArrowShot,
         },
       });
+      const summary = [
+        contact.damage_observed ? "Damage confirmed" : "No damage confirmed",
+        `${contact.swings} swings at ${mobName}`,
+        `closed ${contact.closed_m}m`,
+        contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
+        !contact.target_present && "lost target",
+        contact.flank_exposed && "new threat in reach",
+        contact.interrupted_for_aid && "companion hurt by another threat",
+        contact.unsafe_drop && "target below a drop",
+      ]
+        .filter(Boolean)
+        .join(", ");
       return {
-        ok: engaged,
-        summary: engaged
-          ? `Engaged ${mobName} in melee (id=${targetEntity.id}). Recheck nearby threats.`
-          : `Could not engage ${mobName} in melee (id=${targetEntity.id}).`,
-        data: { entity_id: targetEntity.id, target: mobName },
-        ...(engaged ? {} : { disposition: "transient" as const }),
+        ok: contact.damage_observed,
+        summary,
+        data: { entity_id: targetEntity.id, target: mobName, ...contact },
+        effect: contact.damage_observed ? "confirmed" : contact.swings ? "unknown" : "not_submitted",
+        disposition: contact.damage_observed
+          ? "ok"
+          : !contact.target_present || contact.flank_exposed || contact.interrupted_for_aid
+            ? "benign"
+            : "transient",
       };
     }
 
     case "reposition":
-      return executeTacticalReposition(bot, { store, isCancelled, markProgress });
-
     case "retreat":
-      return executeTacticalRetreat(bot, { store, isCancelled, markProgress });
+      return changeCombatPosition(bot, params.action, {
+        store,
+        partner: params.player,
+        isCancelled,
+        markProgress,
+      });
 
     case "extinguish":
       return extinguishSelf(bot, { isCancelled, markProgress });
@@ -766,6 +808,8 @@ async function dispatchCombatAndSurvivalAction(
         isCancelled,
         markProgress,
         onGiftTossed: context.onGiftTossed,
+        onSubmitted: context.onSubmitted,
+        reserve: context.reserve,
       });
 
     default:

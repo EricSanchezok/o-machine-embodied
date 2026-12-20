@@ -88,7 +88,9 @@ export async function friendlyWave(
       if (isCancelled()) return;
     }
     if (hasAdvertisedEmoteCommand(store)) {
-      sendChatMessage(bot, '/emotes play "Waving"');
+      await sendChatMessage(bot, '/emotes play "Waving"', () => {
+        if (isCancelled()) throw new Error("Wave cancelled.");
+      });
       await delay(180);
       return;
     }

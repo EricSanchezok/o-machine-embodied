@@ -126,12 +126,12 @@ it("distinguishes toss, partial receipt, actual receipt and missing evidence", a
   const recipient = { id: 2, username: "Recipient" } as Bot["entity"];
   const item = { name: "filled_map", components: [{ type: "map_id", data: 13 }], count: 4 };
   const match = sameStackAs(item);
-  const observe = observeDelivery(bot, recipient, match, 4);
-  const collect = (id: number, map: number, player = recipient, count = 4) => {
+  let observe = observeDelivery(bot, recipient, match, 4);
+  const collect = (id: number, map: number, player = recipient, count = 4, stack = 4) => {
     const drop = {
       id,
       position: source,
-      getDroppedItem: () => ({ ...item, components: [{ type: "map_id", data: map }] }),
+      getDroppedItem: () => ({ ...item, count: stack, components: [{ type: "map_id", data: map }] }),
     } as unknown as Bot["entity"];
     bot.emit("itemDrop", drop);
     bot._client.emit("collect", {
@@ -149,6 +149,13 @@ it("distinguishes toss, partial receipt, actual receipt and missing evidence", a
   collect(3, 13, { id: 17 } as Bot["entity"]);
   expect(await observe.wait(() => true)).toBe(0);
   collect(4, 13, recipient, 2);
+  expect(await observe.wait(() => true)).toBe(0);
+  observe.dispose();
+
+  observe = observeDelivery(bot, recipient, match, 4);
+  observe.arm();
+  collect(5, 13, { id: 17 } as Bot["entity"], 2, 2);
+  collect(6, 13, recipient, 2, 2);
   expect(await observe.wait(() => true)).toBe(2);
   observe.dispose();
   expect(bot.listenerCount("playerCollect")).toBe(0);

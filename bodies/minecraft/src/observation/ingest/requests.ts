@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { getMinecraftRegistry } from "../../knowledge/registry.js";
 import type { SecretRedactor } from "../../shared/redaction.js";
 import type { ObservationStore } from "../record/store.js";
 
@@ -15,58 +16,46 @@ function readVarInt(buf: Buffer): number | null {
   return null;
 }
 
-/** Dynamically resolve serverbound packet numeric IDs from `serializer.proto` (version-agnostic). */
-function resolveOutboundPacketIds(proto: unknown): {
-  tabCompleteId: number | null;
-  resourcePackReceiveId: number | null;
-} {
-  let tabCompleteId: number | null = null;
-  let resourcePackReceiveId: number | null = null;
-  try {
-    const types = (proto as { types?: Record<string, unknown> } | undefined)?.types;
-    const packetDef = types?.["packet"];
-    const fields = Array.isArray(packetDef) ? packetDef[1] : undefined;
-    const nameField = Array.isArray(fields)
-      ? (fields as Array<{ name?: string; type?: unknown }>).find((f) => f?.name === "name")
-      : undefined;
-    const mapper = Array.isArray(nameField?.type) ? nameField.type[1] : undefined;
-    const mappings = (mapper as { mappings?: Record<string, string> } | undefined)?.mappings;
-    if (mappings && typeof mappings === "object") {
-      for (const [rawKey, packetName] of Object.entries(mappings)) {
-        const numericId = Number(rawKey);
-        if (!Number.isInteger(numericId)) continue;
-        if (packetName === "tab_complete") tabCompleteId = numericId;
-        if (packetName === "resource_pack_receive") resourcePackReceiveId = numericId;
-      }
-    }
-  } catch {
-    // Ignore unsupported serializer schema shape.
+/** Compiled serializers need not expose their schema. Use the negotiated protocol
+ * mapping in that case. Unknown opcodes are ignored rather than decoded by guesswork. */
+function outboundNames(bot: Bot, serializer: unknown, state: string) {
+  type Schema = { types?: { packet?: unknown } };
+  const protocol = getMinecraftRegistry(bot).protocol as Record<string, { toServer?: Schema }>;
+  const packet = (serializer as Schema)?.types?.packet ?? protocol?.[state]?.toServer?.types?.packet;
+  const names = new Map<number, string>();
+  const fields = Array.isArray(packet) ? packet[1] : null;
+  if (!Array.isArray(fields)) return names;
+  const mapping = fields.find((f) => f?.name === "name")?.type?.[1]?.mappings;
+  for (const [id, name] of Object.entries(mapping ?? {})) {
+    if (typeof name === "string" && Number.isInteger(Number(id))) names.set(Number(id), name);
   }
-  return { tabCompleteId, resourcePackReceiveId };
+  return names;
 }
 
-/**
- * Listen to the active serializer across `configuration` and `play` states.
- * Resolves `tab_complete` and `resource_pack_receive` packet IDs dynamically from `serializer.proto`
- * without hardcoding version numbers or raw byte IDs.
- */
 export function observeClientRequests(bot: Bot, store: ObservationStore, redactor: SecretRedactor) {
   const client = bot._client;
   const connection = store.connection;
   let stream: typeof client.serializer | undefined;
-  let tabCompleteId: number | null = null;
-  let resourcePackReceiveId: number | null = null;
+  let names = new Map<number, string>();
 
   const capture = (frame: Buffer) => {
     if (!stream || store.connection !== connection || frame.length === 0) return;
     const packetId = readVarInt(frame);
     if (packetId === null) return;
-    const isCompletion = tabCompleteId !== null && packetId === tabCompleteId;
-    const isResourcePack = resourcePackReceiveId !== null && packetId === resourcePackReceiveId;
-    if (!isCompletion && !isResourcePack) return;
+    const kind = names.get(packetId);
+    if (kind !== "tab_complete" && kind !== "resource_pack_receive" && kind !== "window_click") return;
     try {
       const { name, params } = stream.proto.parsePacketBuffer("packet", frame).data;
-      if (isCompletion && name === "tab_complete") {
+      if (kind !== name) return;
+      if (name === "window_click") {
+        const active = bot.currentWindow;
+        if (!active || active.id !== params.windowId || !Array.isArray(params.changedSlots)) return;
+        const locations = params.changedSlots.map((slot: { location: number }) => slot.location);
+        store.inventory.predictClick(active.id, locations);
+        store.record("window_prediction", { windowId: active.id, slots: locations }, "client", true);
+        return;
+      }
+      if (name === "tab_complete") {
         const input = redactor.scrub(String(params.text));
         const id = Number(params.transactionId);
         if (
@@ -89,7 +78,7 @@ export function observeClientRequests(bot: Bot, store: ObservationStore, redacto
         }
         store.completions.set(id, { input, tree_revision, request, expires: Date.now() + 60_000 });
       }
-      if (isResourcePack && name === "resource_pack_receive") {
+      if (name === "resource_pack_receive") {
         const key = "pack:" + params.uuid;
         const pack = store.server.get(key) as Record<string, unknown> | undefined;
         const result = Number(params.result);
@@ -105,16 +94,11 @@ export function observeClientRequests(bot: Bot, store: ObservationStore, redacto
   const bind = () => {
     stream?.off("data", capture);
     stream = undefined;
-    tabCompleteId = null;
-    resourcePackReceiveId = null;
+    names.clear();
     if (!["play", "configuration"].includes(client.state)) return;
     stream = client.serializer;
     if (!stream) return;
-    const ids = resolveOutboundPacketIds(stream.proto);
-    // Fallback to 1.21.4 defaults only if a unit-test mock serializer omits `proto.types`.
-    const inPlay = client.state === "play";
-    tabCompleteId = ids.tabCompleteId ?? (inPlay ? 0x0d : null);
-    resourcePackReceiveId = ids.resourcePackReceiveId ?? (inPlay ? 0x2f : 0x06);
+    names = outboundNames(bot, stream.proto, client.state);
     stream.on("data", capture);
   };
 

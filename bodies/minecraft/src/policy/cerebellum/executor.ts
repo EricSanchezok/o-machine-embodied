@@ -7,21 +7,21 @@ import type { UnreachableBlocks } from "../../action/reachability.js";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import { executeBlueprintAdvance } from "../../action/skills/building/builder_runner.js";
 import { escapeLava } from "../../action/skills/combat/survival.js";
-import { moveContinuously, type MotionControls } from "../../action/skills/mobility/locomotion.js";
+import type { MotionControls } from "../../action/skills/mobility/movement_controls.js";
+import { moveContinuously } from "../../action/skills/mobility/locomotion.js";
 import { buildDoorAwareMovements } from "../../action/skills/primitives/navigation.js";
 import { friendlyCrouchNod, friendlyWave } from "../../action/skills/social/social.js";
-import { actionEffect, rejectAction, type SettleAttempt } from "../../action/evidence.js";
+import { ActionAttempt, rejectAction, type SettleAttempt } from "../../action/evidence.js";
+import { withTerrainAction } from "../../action/terrain.js";
 import { executeAtomicAction } from "../../action/space.js";
+import { nextFootstep } from "../../observation/read/footsteps.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
-import {
-  NON_LOCKING_ACTION_SET,
-  type ActionOutcomeDisposition,
-} from "../../shared/actions.js";
+import { type ActionOutcomeDisposition } from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
 import { delay } from "../../shared/timing.js";
-import { OptionHistory } from "./option_history.js";
+import { OptionHistory, type RetryScope } from "./option_history.js";
 
 export interface CerebellumRuntime {
   worldRecord: WorldRecord;
@@ -29,6 +29,8 @@ export interface CerebellumRuntime {
   store?: ObservationStore;
   blueprints?: BlueprintBuilder;
   reserve?: Record<string, number>;
+  inventoryTargets?: Record<string, number>;
+  protectedPartner?: string;
   allowContainerDemolition?: boolean;
   saveDesign?: () => void;
   duplicateReason?: (
@@ -37,6 +39,7 @@ export interface CerebellumRuntime {
   submit?: (
     params: import("../../shared/actions.js").AtomicActionParams,
     id: string,
+    attempt: string,
   ) => SettleAttempt;
   matches: (target: Target) => boolean;
   canContinue?: (choice: ActionChoice) => boolean;
@@ -77,7 +80,6 @@ export class CerebellumExecutor {
     spacing: string;
   }> = [];
   private axisChoices: Record<string, string> = {};
-  private directiveRevision = 0;
 
   constructor(
     arbiter = new BodyArbiter(),
@@ -98,39 +100,6 @@ export class CerebellumExecutor {
       this.ambient.clearActive();
       if (context.hasDanger) this.attention.clearAmbientTarget();
     }
-  }
-
-  getDirectiveRevision(): number {
-    return this.directiveRevision;
-  }
-
-  advanceDirectiveRevision(
-    revision: number,
-    unreachable?: UnreachableBlocks,
-  ): "stale" | "advanced" | "same" {
-    if (revision < this.directiveRevision) {
-      return "stale";
-    }
-    if (revision > this.directiveRevision) {
-      this.history.beginAssignment();
-      this.ambient.clearActive();
-      this.attention.clearAmbientTarget();
-      unreachable?.clear();
-      this.directiveRevision = revision;
-      return "advanced";
-    }
-    return "same";
-  }
-
-  updateDirectiveRevisionOnStop(revision: number): void {
-    if (revision > this.directiveRevision) {
-      this.directiveRevision = revision;
-    }
-  }
-
-  /** Resets directive revision epoch when the O-Machine transport disconnects (server restart/reload). */
-  resetDirectiveRevision(): void {
-    this.directiveRevision = 0;
   }
 
   isActing(): boolean {
@@ -214,14 +183,6 @@ export class CerebellumExecutor {
       return "deferred";
     const execution = this.arbiter.getActiveExecution();
     const { id, operation } = choice;
-    if (operation.kind === "act") {
-      const rejection =
-        rejectAction(bot, operation.params) ?? runtime.duplicateReason?.(operation.params);
-      if (rejection) {
-        runtime.onActionFinished(id, false, rejection, directiveRevision, "blocked");
-        return "deferred";
-      }
-    }
     const same =
       execution?.action_id === id &&
       !execution.stalled &&
@@ -229,6 +190,7 @@ export class CerebellumExecutor {
       (choice.target?.arrivalRange === undefined ||
         (this.active?.target?.arrivalRange === choice.target.arrivalRange &&
           this.active.target.pos.equals(choice.target.pos)));
+    if (!same && execution && !execution.stalled && !execution.interruptible) return "deferred";
     if (
       !same &&
       execution &&
@@ -270,52 +232,80 @@ export class CerebellumExecutor {
       this.axisChoices = {};
     }
     if (same) return "executed";
+    if (operation.kind === "act") {
+      const rejection =
+        rejectAction(bot, operation.params) ?? runtime.duplicateReason?.(operation.params);
+      if (rejection) {
+        if (
+          this.history.recordRejection(
+            id,
+            rejection,
+            directiveRevision,
+            now,
+            choice.target?.ref ?? undefined,
+          )
+        )
+          runtime.onActionFinished(id, false, rejection, directiveRevision, "blocked");
+        return "deferred";
+      }
+    }
+    this.history.admit(id);
     this.active = choice;
+    let retryScope: RetryScope | undefined = operation.kind === "act" &&
+      (operation.params.action === "shoot" || operation.params.action === "melee")
+        ? "encounter" : undefined;
     return this.arbiter.startCerebellumTask(
       bot,
       id,
-      async ({ isCancelled, markProgress, finish }) => {
+      async ({ signal, isCancelled, markProgress, finish }) => {
         const target = choice.target;
-        let submitted = false;
-        const stale = () => isCancelled() || (!submitted && !!target && !runtime.matches(target));
+        const stale = () => isCancelled() || (!!target && !runtime.matches(target));
         if (stale()) return finish(false, "The selected instance changed.", "benign");
         switch (operation.kind) {
           case "move":
           case "hold":
           case "surface": {
             const mode = operation.kind === "move" ? operation.mode : operation.kind;
-            const result = await moveContinuously(
-              bot,
-              mode,
-              () => {
-                if (stale()) return null;
-                const entity = target?.player
-                  ? bot.players[target.player]?.entity
-                  : target?.entity !== undefined
-                    ? bot.entities[target.entity]
-                    : null;
-                return entity
-                  ? {
-                      pos: entity.position,
-                      yaw: entity.yaw,
-                      pitch: entity.pitch,
-                      name: target?.player,
-                      isSneaking: Boolean(
-                        (entity as { crouching?: boolean }).crouching ||
-                          ((Number((entity as { metadata?: unknown[] }).metadata?.[0] ?? 0) & 0x02) !== 0),
-                      ),
-                      heldItem:
-                        (entity as { heldItem?: { name?: string } }).heldItem?.name ?? null,
-                    }
-                  : { pos: target?.pos ?? bot.entity.position, name: target?.player };
-              },
-              () => this.motion(),
-              isCancelled,
-              {
-                continuousExplore: id.startsWith("explore:"),
-                arrivalRange: target?.arrivalRange,
-                clearOnCancel: false,
-              },
+            const result = await withTerrainAction(bot, { autonomous: true, cancelled: stale }, () =>
+              moveContinuously(
+                bot,
+                mode,
+                () => {
+                  if (stale()) return null;
+                  const entity = target?.player
+                    ? bot.players[target.player]?.entity
+                    : target?.entity !== undefined
+                      ? bot.entities[target.entity]
+                      : null;
+                  if ((target?.player || target?.entity !== undefined) && !entity) return null;
+                  return entity
+                    ? {
+                        pos: entity.position,
+                        yaw: entity.yaw,
+                        pitch: entity.pitch,
+                        name: target?.player,
+                        isSneaking: Boolean(
+                          (entity as { crouching?: boolean }).crouching ||
+                            (Number((entity as { metadata?: unknown[] }).metadata?.[0] ?? 0) & 0x02) !==
+                              0,
+                        ),
+                        heldItem: (entity as { heldItem?: { name?: string } }).heldItem?.name ?? null,
+                      }
+                    : { pos: target?.pos ?? bot.entity.position, name: target?.player };
+                },
+                () => this.motion(),
+                isCancelled,
+                {
+                  obstacles: runtime.store?.mobility.obstacles,
+                  followStep:
+                    mode === "follow" && target?.ref && runtime.store
+                      ? () => nextFootstep(bot, runtime.store!, target.ref!)
+                      : undefined,
+                  continuousExplore: id.startsWith("explore:"),
+                  arrivalRange: target?.arrivalRange,
+                  clearOnCancel: false,
+                },
+              ),
             );
             if (result.reason === "interrupted" || isCancelled()) {
               return finish(false, result.detail, "benign");
@@ -351,6 +341,8 @@ export class CerebellumExecutor {
               return finish(true, "Collected the drop.", "ok");
             }
             if (result.reason === "route_blocked") {
+              retryScope =
+                mode === "follow" || target?.arrivalRange !== undefined ? "assigned" : "incidental";
               if (mode === "collect") {
                 if (target?.pos) runtime.unreachable?.mark(target.pos.floored(), 30_000);
                 const liveDrop = target?.entity !== undefined ? bot.entities[target.entity] : undefined;
@@ -403,21 +395,26 @@ export class CerebellumExecutor {
               if (!bp || !store) {
                 return finish(false, "No active blueprint manager or observation store.");
               }
-              const outcome = await executeBlueprintAdvance(bot, {
-                blueprints: bp,
-                store,
-                unreachable: runtime.unreachable,
-                reserve: runtime.reserve,
-                allowContainerDemolition: runtime.allowContainerDemolition,
-                protectedCells: operation.protectedCells,
-                ...(operation.maxOps !== undefined ? { maxOps: operation.maxOps } : {}),
-                isCancelled,
-                markProgress,
-                onScaffoldChanged: () => {
-                  bp.invalidateSurveyCache();
-                  runtime.saveDesign?.();
-                },
-              });
+              const outcome = await withTerrainAction(
+                bot,
+                { role: "blueprint", autonomous: true, cancelled: isCancelled },
+                () =>
+                  executeBlueprintAdvance(bot, {
+                    blueprints: bp,
+                    store,
+                    unreachable: runtime.unreachable,
+                    reserve: runtime.reserve,
+                    allowContainerDemolition: runtime.allowContainerDemolition,
+                    protectedCells: operation.protectedCells,
+                    ...(operation.maxOps !== undefined ? { maxOps: operation.maxOps } : {}),
+                    isCancelled,
+                    markProgress,
+                    onScaffoldChanged: () => {
+                      bp.invalidateSurveyCache();
+                      runtime.saveDesign?.();
+                    },
+                  }),
+              );
               return finish(outcome.ok, outcome.summary);
             } finally {
               releaseHeadLock();
@@ -429,7 +426,6 @@ export class CerebellumExecutor {
               getPathfinderEx(bot)?.setMovements?.(
                 buildDoorAwareMovements(bot, "cautious", {
                   allowOpenClosedDoors: true,
-                  allowDig: false,
                 }),
               );
               const steps = [choice, ...(choice.continuation ?? [])];
@@ -437,12 +433,16 @@ export class CerebellumExecutor {
               for (const step of steps) {
                 if (step.operation.kind !== "act") break;
                 const params = step.operation.params;
-                submitted = false;
+                const attempt = new ActionAttempt(params, (operation, id) =>
+                  runtime.submit?.(operation, step.id, id),
+                );
+                const revoked = () =>
+                  isCancelled() || (!attempt.submitted && runtime.canContinue?.(step) === false);
                 const changed = () =>
-                  isCancelled() ||
-                  (!submitted &&
-                    ((!!step.target && !runtime.matches(step.target)) ||
-                      runtime.canContinue?.(step) === false));
+                  revoked() || (!attempt.submitted && !!step.target && !runtime.matches(step.target));
+                // Container access checks both halves and the active window after opening.
+                // The original menu reference is intentionally stricter than that check.
+                const interrupted = params.action === "chest" ? revoked : changed;
                 if (changed() || this.history.blocks(step.id))
                   return finish(
                     false,
@@ -451,66 +451,33 @@ export class CerebellumExecutor {
                       : completed + " confirmed. Recheck the next target.",
                     "benign",
                   );
-                let receipt: SettleAttempt | undefined;
-                let receiptSettled = false;
-                let result: Awaited<ReturnType<typeof executeAtomicAction>>;
-                try {
-                  result = await executeAtomicAction(bot, params, {
-                    ...runtime,
-                    arrivalRange: step.target?.arrivalRange,
-                    markProgress,
-                    isCancelled: params.action === "chest" ? isCancelled : changed,
-                    targetChanged: changed,
-                    allowContainerDemolition: runtime.allowContainerDemolition,
-                    onSubmitted: () => {
-                      markProgress();
-                      receipt ??= runtime.submit?.(params, step.id);
-                      submitted = true;
-                      if (!NON_LOCKING_ACTION_SET.has(params.action)) {
-                        this.history.markPending(
-                          step.id,
-                          step.id + " submitted. Inspect before repeating.",
-                        );
-                      }
-                    },
-                  });
-                } catch (error) {
-                  if (receipt && !receiptSettled) {
-                    receiptSettled = true;
-                    receipt(
-                      false,
-                      error instanceof Error ? error.message : String(error),
-                      "unknown",
-                    );
-                  }
-                  this.history.clearPending(step.id);
-                  throw error;
-                }
-                if (isCancelled()) {
-                  if (receipt && !receiptSettled) {
-                    receiptSettled = true;
-                    receipt(false, "interrupted", "unknown");
-                  }
-                  this.history.clearPending(step.id);
-                  return;
-                }
-                const effect = actionEffect(params, result, submitted);
+                const { outcome: result, effect } = await attempt.run(
+                  () =>
+                    executeAtomicAction(bot, params, {
+                      ...runtime,
+                      attemptId: attempt.id,
+                      autonomous: true,
+                      arrivalRange: step.target?.arrivalRange,
+                      markProgress,
+                      isCancelled: interrupted,
+                      targetChanged: changed,
+                      onSubmitted: () => {
+                        attempt.submit(interrupted);
+                        markProgress();
+                      },
+                    }),
+                  signal,
+                );
+                if (isCancelled()) return;
                 const confirmed = effect === "confirmed";
-                if (receipt && !receiptSettled) {
-                  receiptSettled = true;
-                  receipt(confirmed, result.summary, effect);
-                }
                 if (confirmed) {
-                  this.history.resolve(step.id, !!step.once, step.finishAssignment);
+                  this.history.resolve(step.id, !!step.once);
                   if (step.id === "reposition") {
                     this.history.recordReposition(
                       typeof bot.health === "number" ? bot.health : null,
                       Date.now(),
                     );
                   }
-                } else {
-                  // Never permanently lock out a future retry once execution completes.
-                  this.history.clearPending(step.id);
                 }
                 markProgress();
                 if (!confirmed || steps.length === 1) {
@@ -539,6 +506,7 @@ export class CerebellumExecutor {
             Date.now(),
             choice.target?.ref ?? undefined,
             disposition,
+            retryScope,
           );
           runtime.onActionFinished(id, ok, detail, directiveRevision, disposition);
         },

@@ -77,6 +77,7 @@ export interface SubterraneanPlan {
 export interface SubterraneanPlanOptions {
   /** Number of solid non-flammable bridge blocks available in inventory (0 disables bridging). */
   bridgeBlocksAvailable?: number;
+  mayExcavate?: (pos: Vec3, block: string) => boolean;
   /** Maximum solid bridge blocks allowed in one plan (default 6). */
   maxBridges?: number;
   /** Explicit protected block keys (`x,y,z`) that must never be excavated. */
@@ -414,9 +415,8 @@ function searchPath(
       return res;
     }
     const isExactGoalBlock = Boolean(allowTargetPos && pos.equals(allowTargetPos));
-    const isDiggable =
-      blk.diggable !== false && registry.blocksByName[blk.name]?.diggable !== false;
-    if (!isDiggable) {
+    const isDiggable = blk.diggable !== false && registry.blocksByName[blk.name]?.diggable !== false;
+    if (!isDiggable || (options.mayExcavate && !options.mayExcavate(pos, blk.name))) {
       const res: CellEval = { ok: false, reason: "undiggable", blockName: blk.name };
       cellCache.set(key, res);
       return res;

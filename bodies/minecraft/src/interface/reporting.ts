@@ -35,8 +35,9 @@ export interface BodyReporterHost {
 export class BodyReporter {
   private pendingPlayerLines: Utterance[] = [];
   private playerFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  private flushingChat = false;
-  private batchId = randomUUID();
+  private lastQueuedSequence = 0;
+  private activeBatch: Extract<BodyEvent, { event_kind: "dialogue" }> | null = null;
+  private chatDelivery: Promise<void> | null = null;
 
   private pendingSystemNotices: Array<{ kind: SystemMessageKind; text: string }> = [];
   private systemNoticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -67,8 +68,9 @@ export class BodyReporter {
       this.playerFlushTimer = null;
     }
     this.pendingPlayerLines = [];
-    this.flushingChat = false;
-    this.batchId = randomUUID();
+    this.activeBatch = null;
+    this.chatDelivery = null;
+    this.lastQueuedSequence = 0;
   }
 
   clearSystemNoticeTimer(): void {
@@ -85,15 +87,22 @@ export class BodyReporter {
   }
 
   queuePlayerChat(line: Utterance): void {
+    if (line.sequence <= this.lastQueuedSequence) return;
+    this.lastQueuedSequence = line.sequence;
     this.pendingPlayerLines.push(line);
     if (this.pendingPlayerLines.length > MAX_PENDING_PLAYER_LINES) {
-      this.pendingPlayerLines.splice(0, this.pendingPlayerLines.length - MAX_PENDING_PLAYER_LINES);
+      const ambient = this.pendingPlayerLines.findIndex((entry) => entry.relevant === false);
+      this.pendingPlayerLines.splice(Math.max(0, ambient), 1);
+      this.host.log("Dialogue buffer full. Dropped one buffered line.");
     }
-    this.scheduleSpeech(300);
+    if (!this.chatDelivery) this.scheduleSpeech(line.relevant === false ? 300 : 0);
   }
 
   private scheduleSpeech(delayMs: number): void {
-    if (this.playerFlushTimer) return;
+    if (this.playerFlushTimer) {
+      if (delayMs !== 0 || this.activeBatch) return;
+      clearTimeout(this.playerFlushTimer);
+    }
     this.playerFlushTimer = setTimeout(() => {
       this.playerFlushTimer = null;
       void this.flushPendingPlayerChat();
@@ -159,22 +168,23 @@ export class BodyReporter {
     this.emitEventSafely({
       event_kind: "alert",
       code: "activity_stalled",
+      cooldown_secs: 0,
       urgency: "normal",
       halt_cerebellum: false,
       summary: body,
     });
   }
 
-  reportMilestone(evidence: string): void {
+  reportMilestone(evidence: string, terminal = true): void {
     this.emitEventSafely({
       event_kind: "alert",
       code: "activity_threshold",
+      cooldown_secs: 0,
       urgency: "normal",
       halt_cerebellum: false,
-      summary:
-        "Paused at the requested stopping point. Observed " +
-        evidence +
-        ". Check the remaining agreement before continuing.",
+      summary: terminal
+        ? `Reached the agreed stopping point. ${evidence}. The task is complete.`
+        : `Reached the work area. ${evidence}. The task is still active.`,
     });
   }
 
@@ -185,6 +195,16 @@ export class BodyReporter {
       urgency: "high",
       halt_cerebellum: false,
       summary: `Low health warning (${formatHealthValue(health)}/${formatHealthValue(maxHealth)} HP, ${threatNote}).`,
+    });
+  }
+
+  reportRelocation(): void {
+    this.emitEventSafely({
+      event_kind: "alert",
+      code: "avatar_relocated",
+      urgency: "high",
+      halt_cerebellum: true,
+      summary: "The server moved the avatar to a new location. The previous activity stopped. Check the landing and surroundings before resuming.",
     });
   }
 
@@ -212,49 +232,58 @@ export class BodyReporter {
     });
   }
 
-  private async flushPendingPlayerChat(): Promise<void> {
-    if (this.flushingChat || this.pendingPlayerLines.length === 0) return;
-    const session = this.host.getActiveSession();
-    if (!session) {
-      this.scheduleSpeech(500);
-      return;
-    }
-
-    this.flushingChat = true;
-    const batch_id = this.batchId;
-    const firstChannel = this.pendingPlayerLines[0]?.channel ?? "public";
-    let sliceLen = 0;
-    while (
-      sliceLen < this.pendingPlayerLines.length &&
-      sliceLen < 12 &&
-      (this.pendingPlayerLines[sliceLen]?.channel ?? "public") === firstChannel
-    ) {
-      sliceLen++;
-    }
-    const lines = this.pendingPlayerLines.slice(0, sliceLen);
-    try {
-      await session.emitEvent({
-        event_kind: "dialogue",
-        batch_id,
-        lines,
-        pending: this.pendingPlayerLines.length > lines.length,
+  private flushPendingPlayerChat(): Promise<void> {
+    if (this.chatDelivery) return this.chatDelivery;
+    if (!this.activeBatch && !this.pendingPlayerLines.length) return Promise.resolve();
+    const delivery = Promise.resolve()
+      .then(async () => {
+        while (delivery === this.chatDelivery && (this.activeBatch || this.pendingPlayerLines.length)) {
+          const session = this.host.getActiveSession();
+          if (!session) {
+            this.scheduleSpeech(500);
+            return;
+          }
+          const batch = (this.activeBatch ??= this.takeDialogueBatch());
+          try {
+            await session.emitEvent(batch);
+          } catch (error) {
+            if (batch !== this.activeBatch) return;
+            this.host.log(
+              `Dialogue flush failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            this.scheduleSpeech(500);
+            return;
+          }
+          if (batch !== this.activeBatch) return;
+          this.activeBatch = null;
+        }
+      })
+      .finally(() => {
+        if (delivery !== this.chatDelivery) return;
+        this.chatDelivery = null;
+        if (!this.activeBatch && this.pendingPlayerLines.length) this.scheduleSpeech(0);
       });
-      if (this.batchId !== batch_id) return;
-      this.batchId = randomUUID();
-      this.pendingPlayerLines.splice(0, lines.length);
-    } catch (error) {
-      this.host.log(
-        `dialogue flush failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      if (this.batchId === batch_id) this.scheduleSpeech(500);
-      return;
-    } finally {
-      this.flushingChat = false;
-    }
+    this.chatDelivery = delivery;
+    return delivery;
+  }
 
-    if (this.pendingPlayerLines.length > 0) {
-      this.scheduleSpeech(0);
+  // Freeze the retry unit before sending. Later lines cannot change a batch already in flight.
+  private takeDialogueBatch(): Extract<BodyEvent, { event_kind: "dialogue" }> {
+    const first = this.pendingPlayerLines[0]!;
+    const channel = first.channel ?? "public";
+    let count = 1;
+    for (; count < this.pendingPlayerLines.length && count < 12; count++) {
+      const next = this.pendingPlayerLines[count]!;
+      if ((next.channel ?? "public") !== channel) break;
+      if (channel === "whisper" && (next.peer ?? next.speaker) !== (first.peer ?? first.speaker)) break;
     }
+    const lines = this.pendingPlayerLines.splice(0, count);
+    return {
+      event_kind: "dialogue",
+      batch_id: randomUUID(),
+      lines,
+      pending: this.pendingPlayerLines.length > 0,
+    };
   }
 
   private flushTurnNotices(): void {

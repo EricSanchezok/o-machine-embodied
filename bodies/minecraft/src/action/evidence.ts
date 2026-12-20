@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
 import {
   invalidActionInput,
@@ -12,6 +13,7 @@ export type SettleAttempt = ((
   confirmed: boolean,
   summary: string,
   effect?: ActionEffect,
+  data?: AtomicActionOutcome["data"],
 ) => void) & { attemptId?: string };
 
 /** Only evidence for the requested result allows a dependent operation to run. */
@@ -22,6 +24,12 @@ export function actionEffect(
 ): ActionEffect {
   const data = outcome.data;
   if (outcome.effect) return outcome.effect;
+  if (params.action === "chest" && data) {
+    if (data.unconfirmed) return "unknown";
+    const short = data.shortages ?? data.still_short;
+    const moved = data.transferred ?? data.withdrawn;
+    if (short && Object.keys(short).length && moved && Object.keys(moved).length) return "partial";
+  }
   if (!outcome.ok && !submitted) return "not_submitted";
   if (typeof data?.batches === "number" && data.batches < Number(data.requested_batches)) {
     return data.batches > 0 ? "partial" : "unknown";
@@ -48,9 +56,11 @@ export function actionEffect(
       (data?.required_levels !== undefined && data.preview))
   )
     return "no_effect";
-  if (params.action === "give" && outcome.deliveryStatus !== "confirmed_received") {
-    if (Number(data?.tossed) > 0 || outcome.deliveryStatus === "tossed_uncollected")
-      return "partial";
+  if (
+    (params.action === "give" || params.action === "aid_heal") &&
+    outcome.deliveryStatus !== "confirmed_received"
+  ) {
+    if (Number(data?.tossed) > 0 || outcome.deliveryStatus === "tossed_uncollected") return "partial";
     return submitted ? "unknown" : "not_submitted";
   }
   if (
@@ -69,6 +79,83 @@ export function actionEffect(
   }
   if (outcome.ok) return "confirmed";
   return submitted ? "unknown" : "not_submitted";
+}
+
+/** One lease on one physical attempt, even when a multi-step skill calls submit repeatedly. */
+export class ActionAttempt {
+  readonly id = randomUUID().slice(0, 12);
+  private receipt?: SettleAttempt;
+  private closed = false;
+  private observed?: { outcome: AtomicActionOutcome; effect: ActionEffect };
+  private started = false;
+
+  constructor(
+    private readonly params: AtomicActionParams,
+    private readonly record: (operation: AtomicActionParams, id: string) => SettleAttempt | undefined,
+    private readonly scrub: (summary: string) => string = (summary) => summary,
+  ) {}
+
+  /** A safe yield may revoke control after the last confirmed sub-operation. */
+  get observation() {
+    return this.observed;
+  }
+
+  interrupt() {
+    this.close(
+      this.started ? "unknown" : "not_submitted",
+      "Interrupted. Verify the effect before retrying.",
+    );
+  }
+
+  get submitted() {
+    return this.started;
+  }
+  get attemptId() {
+    return this.receipt?.attemptId;
+  }
+
+  submit(isCancelled: () => boolean, resolved = this.params): void {
+    if (this.closed || isCancelled()) throw new Error("Action cancelled before submission.");
+    if (this.started) return;
+    this.receipt = this.record(resolved, this.id);
+    this.started = true;
+  }
+
+  private close(
+    effect: ActionEffect,
+    summary: string,
+    data?: AtomicActionOutcome["data"],
+  ): ActionEffect {
+    if (!this.closed) {
+      this.closed = true;
+      this.receipt?.(effect === "confirmed", this.scrub(summary), effect, data);
+    }
+    return effect;
+  }
+
+  async run(execute: () => Promise<AtomicActionOutcome>, signal?: AbortSignal) {
+    const cancel = () => this.interrupt();
+    try {
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort", cancel, { once: true });
+      const outcome = await execute();
+      const effect = this.close(
+        actionEffect(this.params, outcome, this.started),
+        outcome.summary,
+        outcome.data,
+      );
+      this.observed = { outcome, effect };
+      return this.observed;
+    } catch (error) {
+      this.close(
+        this.started ? "unknown" : "not_submitted",
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
 }
 
 // Dynamic actions add their target-specific packets after the common requirements.

@@ -123,6 +123,7 @@ export async function dispatchWorldAndInventoryAction(
       }
       return transferContainerItems(bot, {
         mode: params.mode,
+        slot: typeof params.slot === "number" ? params.slot : undefined,
         targetChanged: context.targetChanged,
         onSubmitted: context.onSubmitted,
         markProgress,
@@ -198,6 +199,7 @@ export async function dispatchWorldAndInventoryAction(
           target: params.target,
           pos: params.pos,
           maxBlocks: params.count,
+          inventoryTargets: context.inventoryTargets,
           store,
           unreachable,
           isCancelled,

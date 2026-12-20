@@ -1,11 +1,12 @@
 /**
- * Action Skill (`action/skills/blocks.ts`) — Terrain, block placement, bed/door/directional block
+ * Action Skill (`action/skills/primitives/blocks.ts`) — Terrain, block placement, bed/door/directional block
  * placement, safe mining (with `isDigSafe`, underfoot guard, and dig timeout), and crop replanting.
  *
  * Responsibility: Find reachable blocks (skipping `UnreachableBlocks`), safely dig/place blocks,
  * and replant mature crops when requested.
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or manage landmarks.
  */
+import { writeTerrain } from "../../terrain.js";
 import { guardedDig, protectedCellsFor } from "../../removal.js";
 
 import type { Bot } from "mineflayer";
@@ -63,8 +64,7 @@ export {
 import {
   ensureJava1214DigTimeCompat,
   estimateAccurateDigTimeMs,
-  selectSmartToolForBlock,
-  type SmartToolSelection,
+  equipBestToolForBlock,
 } from "./loadout.js";
 import {
   approachBlockWithinReach,
@@ -519,25 +519,38 @@ export async function placeBlockAtPositionDetailed(
     });
   }
 
-  // Fire `onSubmitted` outside the swallowed catch so callback bugs are never silently masked.
-  onSubmitted?.();
   try {
-    if (!underfoot && !lookAngles && !clickHalf) {
-      await bot.placeBlock(referenceBlock, placementFace);
-    } else {
-      const oriented = bot as Bot & {
-        _placeBlockWithOptions: (
-          ...args: [...Parameters<Bot["placeBlock"]>, { half?: string; forceLook?: string }]
-        ) => Promise<void>;
-      };
-      await oriented._placeBlockWithOptions(referenceBlock, placementFace, {
-        half: clickHalf,
-        forceLook: underfoot || Boolean(lookAngles) ? "ignore" : undefined,
-      });
-    }
-    markProgress?.();
-  } catch {
-    await delay(140);
+    await writeTerrain(
+      bot,
+      {
+        pos: floored,
+        item: itemName,
+        expected: targetBlockName,
+        cancelled: isCancelled,
+        dependents: second ? [second] : [],
+        beforeWrite: onSubmitted,
+      },
+      async () => {
+        try {
+          if (!underfoot && !lookAngles && !clickHalf) {
+            await bot.placeBlock(referenceBlock, placementFace);
+          } else {
+            const oriented = bot as Bot & {
+              _placeBlockWithOptions: (
+                ...args: [...Parameters<Bot["placeBlock"]>, { half?: string; forceLook?: string }]
+              ) => Promise<void>;
+            };
+            await oriented._placeBlockWithOptions(referenceBlock, placementFace, {
+              half: clickHalf,
+              forceLook: underfoot || Boolean(lookAngles) ? "ignore" : undefined,
+            });
+          }
+          markProgress?.();
+        } catch {
+          await delay(140);
+        }
+      },
+    );
   } finally {
     if (requiresSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
@@ -607,7 +620,7 @@ export async function digBlockWithTimeout(
     };
     const abortDig = () => {
       try {
-        bot.stopDigging();
+        if (!isCancelled() && bot.targetDigBlock === block) bot.stopDigging();
       } catch {
         // Ignore stopDigging error.
       }
@@ -637,85 +650,6 @@ export async function digBlockWithTimeout(
       },
     );
   });
-}
-
-/**
- * Equips the smartest 1.21.4 component-enchantment-aware harvest tool for `block` while enforcing
- * the valuable-tool durability shatter-guard (`VALUABLE_TOOL_DURABILITY_FLOOR = 12`).
- */
-export async function equipBestToolForBlock(
-  bot: Bot,
-  block: NonNullable<ReturnType<Bot["blockAt"]>>,
-  options: {
-    serverRegistries?: ServerItemRegistries;
-    preferSilkTouch?: boolean;
-    preferFortune?: boolean;
-    allowFragileValuable?: boolean;
-  } = {},
-): Promise<SmartToolSelection> {
-  if (typeof (block as unknown as { digTime?: unknown }).digTime === "function") {
-    ensureJava1214DigTimeCompat(bot, options.serverRegistries);
-  }
-  let selection = selectSmartToolForBlock(bot, block, options);
-  if (selection.ok && selection.item) {
-    const isAlreadyEquipped = () =>
-      Boolean(
-        bot.heldItem &&
-          bot.heldItem.name === selection.item!.name &&
-          (bot.heldItem.slot === selection.item!.slot ||
-            selection.item!.slot < 36 ||
-            selection.item!.slot > 44),
-      );
-    if (!isAlreadyEquipped()) {
-      let equipThrew = false;
-      try {
-        await bot.equip(selection.item, "hand");
-      } catch {
-        equipThrew = true;
-      }
-      const blockDef = getMinecraftRegistry(bot).blocksByName[block.name] as
-        | { harvestTools?: Record<string, boolean> }
-        | undefined;
-      const harvestTools = block.harvestTools ?? blockDef?.harvestTools;
-      const requiresHarvestTool = Boolean(harvestTools && Object.keys(harvestTools).length > 0);
-      const hasRealHotbar = typeof bot.setQuickBarSlot === "function";
-      const holdingValidHarvestTool = () =>
-        Boolean(bot.heldItem && harvestTools?.[String(bot.heldItem.type)]);
-
-      if (equipThrew || (requiresHarvestTool && hasRealHotbar && !holdingValidHarvestTool())) {
-        await syncInventoryWithServer(bot, 220);
-        const refreshed = selectSmartToolForBlock(bot, block, options);
-        if (refreshed.ok && refreshed.item) {
-          selection = refreshed;
-          if (selection.item.slot >= 36 && selection.item.slot <= 44 && hasRealHotbar) {
-            bot.setQuickBarSlot(selection.item.slot - 36);
-            await delay(60);
-          } else {
-            await bot.equip(selection.item, "hand").catch(() => {});
-            await delay(80);
-          }
-        }
-        // Final hotbar fallback so a main-inventory swap glitch never mines ore with a torch/sword.
-        if (requiresHarvestTool && hasRealHotbar && !holdingValidHarvestTool()) {
-          const hotbarValid = bot.inventory
-            .items()
-            .find((it) => it.slot >= 36 && it.slot <= 44 && Boolean(harvestTools?.[String(it.type)]));
-          if (hotbarValid) {
-            bot.setQuickBarSlot(hotbarValid.slot - 36);
-            await delay(60);
-          }
-        }
-        if (requiresHarvestTool && hasRealHotbar && !holdingValidHarvestTool()) {
-          return {
-            ...selection,
-            ok: false,
-            reason: `Failed to equip harvest tool '${selection.itemName}' for ${block.name} (held='${bot.heldItem?.name ?? "empty"}').`,
-          };
-        }
-      }
-    }
-  }
-  return selection;
 }
 
 export async function mineTargetBlock(
@@ -852,7 +786,7 @@ export async function mineTargetBlock(
   if (!freshBlock || freshBlock.name !== initialBlock.name) return missing;
   const lastBlockName = freshBlock.name;
 
-  const toolPick = await equipBestToolForBlock(bot, freshBlock, {
+  const toolPick = await equipBestToolForBlock(bot, freshBlock, isCancelled, {
     serverRegistries: options.serverRegistries,
   });
   if (!toolPick.ok && options.mode !== "clear") {
@@ -905,7 +839,16 @@ export async function mineTargetBlock(
     ) {
       await bot.equip(seedItem, "hand").catch(() => {});
       if (isCancelled()) return missing;
-      await bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {});
+      await writeTerrain(
+        bot,
+        {
+          pos: targetPosition,
+          item: seedName,
+          expected: lastBlockName,
+          cancelled: isCancelled,
+        },
+        () => bot.placeBlock(soilBlock, new Vec3(0, 1, 0)).catch(() => {}),
+      );
     }
   }
 

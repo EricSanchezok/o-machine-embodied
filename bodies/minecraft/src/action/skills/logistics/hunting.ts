@@ -188,13 +188,14 @@ export async function huntForResource(
         engaged = ranged.ok;
       }
       if (!engaged && entity.isValid && !isCancelled()) {
-        engaged = await meleeHostileBurst(bot, {
+        const contact = await meleeHostileBurst(bot, {
           entityId: entity.id,
           mobName,
           store,
           isCancelled,
           callbacks: options.callbacks,
         });
+        engaged = contact.damage_observed || contact.swings > 0;
       }
       if (engaged) engagedBursts++;
       if (!entity.isValid) {

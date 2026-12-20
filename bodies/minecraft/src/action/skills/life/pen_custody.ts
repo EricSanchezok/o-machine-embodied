@@ -12,7 +12,7 @@ import { Vec3 } from "vec3";
 
 import { isAirBlock } from "../../../knowledge/blocks.js";
 import { formatBlockKey } from "../../../shared/coords.js";
-import { getBlockProperties } from "../../../shared/mineflayer_ext.js";
+import { readDoor, sameDoor, toggleDoor, type DoorState } from "../primitives/doorway.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
@@ -187,7 +187,21 @@ export async function reachAnimalOverFence(
  * unequipping tempting food beforehand so livestock never stampede through the doorway!
  */
 export class PenGateCustodian {
-  private readonly openedGates = new Map<string, Vec3>();
+  private readonly openedGates = new Map<string, DoorState>();
+
+  private async toggle(bot: Bot, door: DoorState, isCancelled: () => boolean) {
+    if (isCancelled() || !bot.entity || !sameDoor(bot, door)) return;
+    await aimImmediate(bot, door.cell.offset(0.5, 0.5, 0.5));
+    await waitOnePhysicsTick(bot);
+    const after = await toggleDoor(bot, door, (live) => bot.activateBlock(live), isCancelled).catch(
+      () => undefined,
+    );
+    if (after) {
+      if (after.open) this.openedGates.set(formatBlockKey(door.cell), after);
+      else this.openedGates.delete(formatBlockKey(door.cell));
+    }
+    return after;
+  }
 
   hasOpenedGates(): boolean {
     return this.openedGates.size > 0;
@@ -256,65 +270,33 @@ export class PenGateCustodian {
     }
     if (isCancelled() || !bot.entity) return false;
 
-    // Open gate
-    const live = bot.blockAt(gatePos);
-    if (live && getBlockProperties(live)["open"] !== true) {
-      await aimImmediate(bot, gatePos.offset(0.5, 0.5, 0.5));
-      await waitOnePhysicsTick(bot);
-      await bot.activateBlock(live).catch(() => {});
-      this.openedGates.set(formatBlockKey(gatePos), gatePos.clone());
-      await delay(100);
-    }
-
+    const before = readDoor(bot, bot.blockAt(gatePos));
+    if (!before || before.name !== gateBlk.name) return false;
+    const opened = before.open ? before : await this.toggle(bot, before, isCancelled);
+    if (!opened?.open) return false;
     if (leaveOpen) return true;
-
-    // Rapidly cross straight to the far side of the doorway, then SLAM the gate shut immediately!
-    if (farSide) {
-      await navigateToGoal(
-        bot,
-        new goals.GoalNear(farSide.x + 0.5, farSide.y, farSide.z + 0.5, 0.35),
-        { timeoutMs: 2_200, isCancelled },
-      );
-      const afterCross = bot.blockAt(gatePos);
-      if (afterCross && getBlockProperties(afterCross)["open"] === true) {
-        await aimImmediate(bot, gatePos.offset(0.5, 0.5, 0.5));
-        await waitOnePhysicsTick(bot);
-        await bot.activateBlock(afterCross).catch(() => {});
-        await delay(100);
-      }
-    }
-    return true;
+    if (!farSide || isCancelled()) return false;
+    const crossed = await navigateToGoal(
+      bot,
+      new goals.GoalNear(farSide.x + 0.5, farSide.y, farSide.z + 0.5, 0.35),
+      { timeoutMs: 2_200, isCancelled },
+    );
+    if (!crossed || !bot.entity?.position.floored().equals(farSide)) return false;
+    const ours = this.openedGates.get(formatBlockKey(gatePos));
+    return !ours || (await this.toggle(bot, ours, isCancelled))?.open === false;
   }
 
   async ensureOpenNear(bot: Bot, targetPos: Vec3, isCancelled: () => boolean): Promise<void> {
     await this.crossGateToward(bot, targetPos, isCancelled, true);
   }
 
-  /** Closes tracked gates (and optionally any open fence gate near the pen perimeter). */
-  async closeAllGates(
-    bot: Bot,
-    penCenter: Vec3,
-    isCancelled: () => boolean,
-    closeNearbyOpenGates = true,
-  ): Promise<number> {
-    if (!bot.entity) return 0;
-    if (closeNearbyOpenGates) {
-      const nearbyGates = bot.findBlocks({
-        point: penCenter.floored(),
-        matching: (b) => b.name.endsWith("_fence_gate") && getBlockProperties(b)["open"] === true,
-        maxDistance: 10,
-        count: 8,
-      });
-      for (const p of nearbyGates) {
-        this.openedGates.set(formatBlockKey(p), p.clone());
-      }
-    }
+  /** Close only gates we opened which have not changed since our receipt. */
+  async closeAllGates(bot: Bot, isCancelled: () => boolean): Promise<number> {
     let closed = 0;
-    for (const gatePos of this.openedGates.values()) {
+    for (const door of this.openedGates.values()) {
       if (isCancelled() || !bot.entity) break;
-      const live = bot.blockAt(gatePos);
-      if (!live || !live.name.endsWith("_fence_gate")) continue;
-      if (getBlockProperties(live)["open"] !== true) continue;
+      if (!sameDoor(bot, door)) continue;
+      const gatePos = door.cell;
       if (bot.entity.position.distanceTo(gatePos.offset(0.5, 0, 0.5)) < 1.05) {
         const stepOut = bot.entity.position.minus(gatePos.offset(0.5, 0, 0.5));
         const norm = Math.hypot(stepOut.x, stepOut.z) || 1;
@@ -336,19 +318,9 @@ export class PenGateCustodian {
         isCancelled,
       });
       if (!reached) continue;
-      const fresh = bot.blockAt(gatePos);
-      if (fresh && getBlockProperties(fresh)["open"] === true) {
-        await aimImmediate(bot, gatePos.offset(0.5, 0.5, 0.5));
-        await waitOnePhysicsTick(bot);
-        await bot.activateBlock(fresh).catch(() => {});
-        await delay(140);
-        const after = bot.blockAt(gatePos);
-        if (after && getBlockProperties(after)["open"] !== true) {
-          closed++;
-        }
-      }
+      if (bot.entity.position.distanceTo(gatePos.offset(0.5, 0, 0.5)) < 1.05) continue;
+      if ((await this.toggle(bot, door, isCancelled))?.open === false) closed++;
     }
-    this.openedGates.clear();
     return closed;
   }
 }

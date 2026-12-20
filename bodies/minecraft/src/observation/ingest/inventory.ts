@@ -44,7 +44,7 @@ export function applyInventoryPacket(
       const index = Number(packet.slotId);
       const slot = index < 9 ? index + 36 : index === 40 ? 45 : index >= 36 ? 44 - index : index;
       if (index < 0 || index > 40) reason = "invalid_slot";
-      else inventory.player.set(slot, decode(packet.contents, slot));
+      else inventory.confirmPlayerSlot(slot, decode(packet.contents, slot));
       break;
     }
     case "set_cursor_item":
@@ -82,7 +82,7 @@ export function applyInventoryPacket(
                 ? 44 - rawSlot
                 : rawSlot;
         if (mappedSlot >= 0 && mappedSlot <= 45) {
-          inventory.player.set(mappedSlot, decode(packet.item, mappedSlot));
+          inventory.confirmPlayerSlot(mappedSlot, decode(packet.item, mappedSlot));
         } else {
           reason = "invalid_slot";
         }

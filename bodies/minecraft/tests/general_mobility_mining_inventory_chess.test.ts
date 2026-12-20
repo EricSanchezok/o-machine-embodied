@@ -223,7 +223,7 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
     expect(gateProps.open).toBe(false);
   });
 
-  it("P4: attaches inventory updateSlot after login, reconciles store after give, gives full stackable count when omitted, and accepts hopper-drained chest deposits", async () => {
+  it("P4: attaches inventory updateSlot after login, reconciles store after give, gives full stackable count when omitted, and separates apparent hopper drain from confirmed storage", async () => {
     const client = new EventEmitter();
     const botEmitter = new EventEmitter();
     const invEmitter = new EventEmitter();
@@ -324,8 +324,13 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
       unreachable: new UnreachableBlocks(),
       isCancelled: () => false,
     });
-    expect(chestRes.ok).toBe(true);
-    expect(chestRes.summary).toContain("drained by hopper below");
+    expect(chestRes.ok).toBe(false);
+    expect(chestRes.data).toMatchObject({
+      unconfirmed: true,
+      possible_drain: true,
+      inventory_change: -42,
+      container_change: 0,
+    });
   });
 
   it("P5: ignores non-player [MineChess] chat, suspends thought bubble on command rejection, honors abilities.flying, and suppresses ground combat retreat while flying", () => {
@@ -564,7 +569,18 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
     expect(hist.isRepositionCoolingDown(20, 2_500)).toBe(true);
     expect(hist.isRepositionCoolingDown(16, 2_500)).toBe(false); // Took damage -> instant override!
     expect(hist.isRepositionCoolingDown(20, 5_000)).toBe(false); // Cooldown expired
-    hist.recordOutcome("collect:123", false, "route blocked", 1, 1_000);
+    hist.recordOutcome(
+      "collect:123",
+      false,
+      "Cannot cross",
+      1,
+      1_000,
+      undefined,
+      "transient",
+      "incidental",
+    );
+    hist.recordOutcome("collect:456", false, "route blocked", 1, 1_000);
+    expect(hist.isTabu("collect:456", 2_000)).toBe(false);
     expect(hist.isTabu("collect:123", 2_000)).toBe(true);
 
     // 6. `mine(mode="tunnel_to")` validates missing pos cleanly.

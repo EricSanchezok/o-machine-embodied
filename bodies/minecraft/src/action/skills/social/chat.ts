@@ -74,20 +74,20 @@ export function getChatRateLimitTokens(bot: Bot, nowMs = Date.now()): number {
   return limiter.tokens;
 }
 
-async function enqueueRateLimitedSend(
+export async function sendChatMessage(
   bot: Bot,
   payload: string,
-  onDispatched?: () => void,
+  beforeSend?: () => void,
 ): Promise<void> {
   const limiter = getLimiter(bot);
-  limiter.highPriorityPending++;
+  const queued = limiter.highPriorityPending++ > 0;
   const previous = limiter.queue;
   let release!: () => void;
   const next = new Promise<void>((resolve) => {
     release = resolve;
   });
   limiter.queue = next;
-  await previous;
+  if (queued) await previous;
   try {
     const now0 = Date.now();
     refillLimiter(limiter, now0);
@@ -100,11 +100,11 @@ async function enqueueRateLimitedSend(
       await delay(waitMs);
       refillLimiter(limiter, Date.now());
     }
+    beforeSend?.();
     const sendNow = Date.now();
     limiter.tokens = Math.max(0, limiter.tokens - 1);
     limiter.lastSendMs = sendNow;
     limiter.lastRefillMs = sendNow;
-    onDispatched?.();
     bot.chat(payload);
   } finally {
     limiter.highPriorityPending = Math.max(0, limiter.highPriorityPending - 1);
@@ -139,24 +139,6 @@ export function trySendSidebandCommand(
   return true;
 }
 
-export function sendChatMessage(bot: Bot, message: string): void {
-  const limiter = getLimiter(bot);
-  const now = Date.now();
-  refillLimiter(limiter, now);
-  if (
-    limiter.highPriorityPending === 0 &&
-    limiter.tokens >= 1 &&
-    (limiter.lastSendMs === 0 || now - limiter.lastSendMs >= CHAT_MIN_BURST_GAP_MS)
-  ) {
-    limiter.tokens = Math.max(0, limiter.tokens - 1);
-    limiter.lastSendMs = now;
-    limiter.lastRefillMs = now;
-    bot.chat(message);
-    return;
-  }
-  void enqueueRateLimitedSend(bot, message);
-}
-
 const WHISPER_COMMAND_PREFERENCE = [
   "msg",
   "tell",
@@ -188,15 +170,16 @@ export function resolveWhisperCommand(advertisedCommands: readonly string[]): st
  * Transmits a single-line private whisper to `target` using the server's advertised whisper
  * command (rate-limited through the shared per-bot anti-spam bucket).
  */
-export function sendWhisperMessage(
+export async function sendWhisperMessage(
   bot: Bot,
   target: string,
   message: string,
-  advertisedCommands: readonly string[] = [],
-): string {
+  advertisedCommands: readonly string[],
+  beforeSend: () => void,
+): Promise<string> {
   const cmd = resolveWhisperCommand(advertisedCommands);
   const payload = `/${cmd} ${target} ${message}`;
-  sendChatMessage(bot, payload);
+  await sendChatMessage(bot, payload, beforeSend);
   return cmd;
 }
 
@@ -210,6 +193,7 @@ export async function sendCommandAndCapture(
   chatIngest: ChatIngest,
   redactor: SecretRedactor,
   maxWaitMs = 650,
+  beforeSend?: () => void,
 ): Promise<string[]> {
   if (!bot || !bot.entity) {
     throw new Error("You are in the lobby. A server connection is required to play.");
@@ -217,21 +201,22 @@ export async function sendCommandAndCapture(
 
   const capturedLines: string[] = [];
   const waitBudgetMs = Math.max(150, maxWaitMs);
-  return new Promise<string[]>((resolve) => {
+  return new Promise<string[]>((resolve, reject) => {
     let settled = false;
     let dispatched = false;
     let quietTimer: ReturnType<typeof setTimeout> | null = null;
     let responseTimer: ReturnType<typeof setTimeout> | null = null;
     let releaseCapture = () => {};
 
-    const finish = () => {
+    const finish = (error?: unknown) => {
       if (settled) return;
       settled = true;
       clearTimeout(outerGuardTimer);
       if (responseTimer) clearTimeout(responseTimer);
       if (quietTimer) clearTimeout(quietTimer);
       releaseCapture();
-      resolve(capturedLines);
+      if (error) reject(error);
+      else resolve(capturedLines);
     };
 
     const onCapturedLine = (line: string) => {
@@ -247,11 +232,16 @@ export async function sendCommandAndCapture(
 
     // Upper safety guard covering queue pacing + response capture, while starting the actual
     // response window once the shared token bucket dispatches the command on the wire.
-    const outerGuardTimer = setTimeout(finish, Math.max(30_000, waitBudgetMs + 15_000));
+    const outerGuardTimer = setTimeout(
+      () => finish(dispatched ? undefined : new Error("Command expired before dispatch.")),
+      Math.max(30_000, waitBudgetMs + 15_000),
+    );
     releaseCapture = chatIngest.captureCommandResponse(onCapturedLine);
-    enqueueRateLimitedSend(bot, command, () => {
+    sendChatMessage(bot, command, () => {
+      if (settled) throw new Error("Command expired before dispatch.");
+      beforeSend?.();
       dispatched = true;
       responseTimer = setTimeout(finish, waitBudgetMs);
-    }).catch(() => finish());
+    }).catch(finish);
   });
 }

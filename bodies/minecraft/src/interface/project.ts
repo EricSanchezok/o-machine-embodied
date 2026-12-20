@@ -1,14 +1,18 @@
 /**
  * Interface (`interface/project.ts`) — World-scoped work record with unique `attempt_id`,
- * bounded reconciliation history, corrupt-JSON recovery, and debounced atomic persistence.
+ * bounded settled history and atomic persistence.
  *
- * Responsibility: Persist waypoints, death markers, active design snapshots, and short-lived
+ * Responsibility: Persist waypoints, death markers, active design snapshots, and unresolved
  * reconciliation records per `(bodyId, server, username, uuid, dimension, worldIdentity)`.
  * Non-responsibility: Does NOT store secrets, leases, chat logs, or executable instructions.
  */
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+  closeSync,
+  copyFileSync,
+  fsyncSync,
+  openSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -16,7 +20,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { TerrainJournal, terrainSchema, type TerrainData } from "../action/terrain_journal.js";
+import { bindTerrain } from "../action/terrain.js";
+import type { ActivityParams } from "../shared/activity.js";
+import { affectedResources, writesResources } from "../action/resources.js";
+import { floorPos } from "../action/space_types.js";
 import path from "node:path";
 import type { ActionEffect, SettleAttempt } from "../action/evidence.js";
 import type { Bot } from "mineflayer";
@@ -24,7 +32,7 @@ import { Vec3 } from "vec3";
 import { getRawClient } from "../shared/mineflayer_ext.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import { NON_LOCKING_ACTION_SET, type AtomicActionParams } from "../shared/actions.js";
+import type { AtomicActionParams } from "../shared/actions.js";
 
 const RECONCILE_WINDOW_MS = 15_000;
 const MAX_PENDING_ENTRIES = 32;
@@ -34,18 +42,29 @@ const COMMIT_DEBOUNCE_MS = 150;
 interface Effect {
   attempt_id: string;
   key: string;
+  resources?: string[];
+  beforeBlock?: { name: string; stateId: number };
+  reported?: boolean;
   optionId?: string;
   at: number;
   inFlight?: boolean;
-  status?: "in_flight" | "reconciled" | "unconfirmed" | "uncertain_expired";
+  status?:
+    | "in_flight"
+    | "reconciled"
+    | "unconfirmed"
+    | "uncertain_expired"
+    | "needs_review"
+    | "reviewed";
   operation: AtomicActionParams;
   before: Record<string, number>;
   after?: Record<string, number>;
   outcome?: string;
   effect?: ActionEffect;
+  transferred?: Record<string, number>;
 }
 
 interface RecordData {
+  terrain?: TerrainData;
   note?: string;
   updated?: number;
   pending: Effect[];
@@ -65,15 +84,23 @@ function inventory(bot: Bot): Record<string, number> {
 function saveSync(file: string, data: unknown): void {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const next = `${file}.next.${process.pid}`;
-  writeFileSync(next, JSON.stringify(data), { mode: 0o600 });
+  const descriptor = openSync(next, "w", 0o600);
+  try {
+    writeFileSync(descriptor, JSON.stringify(data));
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
   renameSync(next, file);
-}
-
-async function saveAsync(file: string, data: unknown): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const next = `${file}.next.${process.pid}.${Date.now()}`;
-  await writeFile(next, JSON.stringify(data), { mode: 0o600 });
-  await rename(next, file);
+  // Persist the directory entry as well as the bytes on POSIX filesystems.
+  if (process.platform !== "win32") {
+    const directory = openSync(path.dirname(file), "r");
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
+  }
 }
 
 function backupCorruptFile(file: string): void {
@@ -86,20 +113,52 @@ function backupCorruptFile(file: string): void {
   }
 }
 
+/** A cooldown expiring in an old record never proves an effect did not occur. */
+function restorePending(entry: Effect): Effect {
+  return {
+    ...entry,
+    attempt_id: entry.attempt_id || randomUUID().slice(0, 8),
+    status: entry.status === "uncertain_expired" ? "needs_review" : "unconfirmed",
+    effect: entry.inFlight ? "unknown" : (entry.effect ?? "unknown"),
+    inFlight: false,
+  };
+}
+
+function unresolved(entry: Effect) {
+  return (
+    entry.status !== "reconciled" &&
+    entry.status !== "reviewed" &&
+    writesResources(entry.operation) &&
+    (entry.status === "uncertain_expired" ||
+      entry.status === "unconfirmed" ||
+      entry.effect === "unknown" ||
+      entry.effect === "partial")
+  );
+}
+
 export class WorldProject {
   private static readonly dirtyByFile = new Map<string, WorldProject>();
   private file?: string;
   get viewDirectory() { return this.file && this.file + ".views"; }
   private data: RecordData = { pending: [], recent: [] };
   private commitTimer: ReturnType<typeof setTimeout> | null = null;
-  private writeChain: Promise<void> = Promise.resolve();
+  private bot?: Bot;
   private pendingDesign: unknown | null = null;
   private deleteDesignPending = false;
   private dirtyData = false;
+  private reservationRevision = 0;
+  terrain?: TerrainJournal;
 
   constructor(
     private readonly directory: string,
     private readonly bodyId: string,
+    private readonly currentTask: () => ActivityParams | undefined = () => undefined,
+    private readonly onTransfer?: (
+      params: ActivityParams,
+      operation: AtomicActionParams,
+      quantities: Record<string, number>,
+      resources: string[],
+    ) => void,
   ) {}
 
   open(bot: Bot, server: string, store: ObservationStore, plans: BlueprintBuilder): void {
@@ -121,6 +180,8 @@ export class WorldProject {
     if (previousDirty && previousDirty !== this) {
       previousDirty.flushSync();
     }
+    this.terrain?.revoke();
+    this.bot = bot;
     this.file = undefined;
     this.data = { pending: [], recent: [] };
     plans.clear();
@@ -128,6 +189,14 @@ export class WorldProject {
     if (existsSync(file)) {
       try {
         const record = JSON.parse(readFileSync(file, "utf8")) as Partial<RecordData>;
+        if (record.terrain !== undefined) record.terrain = terrainSchema.parse(record.terrain);
+        else if (!existsSync(file + ".before-terrain")) {
+          try {
+            copyFileSync(file, file + ".before-terrain");
+          } catch {
+            record.terrain = { cells: {}, grants: [], unavailable: true };
+          }
+        }
         for (const saved of record.waypoints ?? []) {
           if (saved?.name && saved.pos) {
             store.worldRecord.setLandmark(
@@ -145,25 +214,21 @@ export class WorldProject {
         }
         // Any in-flight marker from a previous process crash is no longer in flight.
         const restoredPending = Array.isArray(record.pending)
-          ? record.pending.map((entry) => ({
-              ...entry,
-              attempt_id: entry.attempt_id || randomUUID().slice(0, 8),
-              effect: entry.inFlight ? ("unknown" as const) : entry.effect,
-              inFlight: false,
-            }))
+          ? record.pending.filter((entry) => writesResources(entry.operation)).map(restorePending)
           : [];
         const restoredRecent = Array.isArray(record.recent) ? record.recent : [];
         this.data = {
+          terrain: record.terrain,
           note: record.note,
           updated: record.updated,
-          pending: restoredPending,
-          recent: restoredRecent,
+          pending: [...restoredPending, ...restoredRecent.filter(unresolved).map(restorePending)],
+          recent: restoredRecent.filter((entry) => !unresolved(entry)),
           death: record.death,
           waypoints: record.waypoints,
         };
       } catch {
         backupCorruptFile(file);
-        this.data = { pending: [], recent: [] };
+        this.data = { pending: [], recent: [], terrain: { cells: {}, grants: [], unavailable: true } };
       }
     }
 
@@ -179,7 +244,42 @@ export class WorldProject {
     }
 
     this.file = file;
-    this.reconcileAndExpire();
+    const record = this.data;
+    const terrain = (record.terrain ??= { grants: [], cells: {} });
+    this.terrain = new TerrainJournal(
+      bot,
+      store,
+      terrain,
+      (submit) => {
+        if (this.data !== record || !this.file) throw new Error("World changed before writing.");
+        // The staged cells and the first submission share a single commit.
+        // Further cells of that attempt still need their own durable reservation.
+        const revision = this.reservationRevision;
+        submit();
+        if (revision === this.reservationRevision) this.saveReservation(record);
+      },
+      () => {
+        if (this.data === record) this.scheduleCommit();
+      },
+    );
+    bindTerrain(bot, {
+      journal: this.terrain,
+      current: this.currentTask,
+      planned: (pos) => {
+        const plan = plans.getActive();
+        return (
+          !!plan &&
+          plan.voxels.some(
+            (v) =>
+              pos.x === plan.origin.x + v.dx &&
+              pos.y === plan.origin.y + v.dy &&
+              pos.z === plan.origin.z + v.dz,
+          )
+        );
+      },
+    });
+    if (terrain.unavailable) this.scheduleCommit();
+    this.reconcilePending();
   }
 
   saveDesign(plans: BlueprintBuilder): void {
@@ -249,176 +349,196 @@ export class WorldProject {
     this.dirtyData = true;
     WorldProject.dirtyByFile.set(this.file, this);
     if (this.commitTimer) return;
-    const targetFile = this.file;
-    this.commitTimer = setTimeout(() => {
-      this.commitTimer = null;
-      if (this.file !== targetFile) return;
-      const shouldWriteData = this.dirtyData;
-      const snapshot = shouldWriteData ? (JSON.parse(JSON.stringify(this.data)) as RecordData) : null;
-      const designSnapshot = this.pendingDesign;
-      const shouldDeleteDesign = this.deleteDesignPending;
-      this.dirtyData = false;
-      this.pendingDesign = null;
-      this.deleteDesignPending = false;
-      if (WorldProject.dirtyByFile.get(targetFile) === this) {
-        WorldProject.dirtyByFile.delete(targetFile);
-      }
-      this.writeChain = this.writeChain
-        .then(async () => {
-          if (snapshot) await saveAsync(targetFile, snapshot);
-          if (designSnapshot !== null) await saveAsync(targetFile + ".design", designSnapshot);
-          else if (shouldDeleteDesign) await rm(targetFile + ".design", { force: true });
-        })
-        .catch(() => {});
-    }, COMMIT_DEBOUNCE_MS);
+    // One writer. A queued snapshot must never overtake a newer reservation.
+    this.commitTimer = setTimeout(() => this.flushSync(), COMMIT_DEBOUNCE_MS);
     this.commitTimer.unref?.();
   }
 
-  /**
-   * Move expired entries to bounded history. An explicit partial or unknown effect
-   * remains reviewable there until resolved or evicted.
-   */
-  reconcileAndExpire(nowMs = Date.now()): void {
-    if (this.data.pending.length === 0) return;
-    let changed = false;
-    const stillPending: Effect[] = [];
-    for (const effect of this.data.pending) {
-      if (!effect.inFlight && nowMs - effect.at >= RECONCILE_WINDOW_MS) {
-        effect.status = "uncertain_expired";
-        this.data.recent = [...this.data.recent.slice(-(MAX_RECENT_ENTRIES - 1)), effect];
-        changed = true;
-      } else {
-        stillPending.push(effect);
-      }
+  private archive(effect: Effect): void {
+    this.data.pending = this.data.pending.filter((entry) => entry !== effect);
+    this.data.recent.push(effect);
+    if (this.data.recent.length > MAX_RECENT_ENTRIES) this.data.recent.shift();
+    this.scheduleCommit();
+  }
+
+  /** Late evidence may satisfy a goal. It cannot prove authorship. */
+  private goalObserved(effect: Effect): boolean {
+    const { action, mode, target, expected_block, pos, count, properties, sign_text } = effect.operation;
+    if (action === "recover_corpse") {
+      const death = this.data.death;
+      return !!death?.recovered && !!effect.resources?.includes("death:" + death.at);
     }
-    if (stillPending.length > MAX_PENDING_ENTRIES) {
-      const overflow = stillPending.length - MAX_PENDING_ENTRIES;
-      const evicted = stillPending.splice(0, overflow);
-      for (const entry of evicted) {
-        entry.inFlight = false;
-        entry.status = "uncertain_expired";
-        this.data.recent = [...this.data.recent.slice(-(MAX_RECENT_ENTRIES - 1)), entry];
+    if (!this.bot || !effect.beforeBlock || !pos || (count ?? 1) !== 1 || properties || sign_text)
+      return false;
+    if (this.terrain?.conflicts(floorPos(pos))) return false;
+    const current = this.bot.blockAt(floorPos(pos));
+    if (
+      !current ||
+      (current.name === effect.beforeBlock.name && current.stateId === effect.beforeBlock.stateId)
+    )
+      return false;
+    if (action === "place") return current.name === (expected_block ?? target);
+    return (
+      action === "mine" &&
+      (!mode || mode === "clear" || mode === "harvest") &&
+      !effect.operation.replant &&
+      current.boundingBox === "empty" &&
+      ["air", "cave_air", "void_air"].includes(current.name)
+    );
+  }
+
+  reconcilePending(nowMs = Date.now()): void {
+    for (const entry of this.data.pending) {
+      if (entry.inFlight) continue;
+      if (this.goalObserved(entry)) {
+        entry.status = "reconciled";
+        entry.outcome =
+          entry.operation.action === "recover_corpse"
+            ? "Loadout now accounted for. Source unknown."
+            : "Goal now visible. Source of change and drops unknown.";
+        this.archive(entry);
+      } else if (entry.status !== "needs_review" && nowMs - entry.at >= RECONCILE_WINDOW_MS) {
+        entry.status = "needs_review";
+        this.scheduleCommit();
       }
-      changed = true;
-    }
-    if (changed) {
-      this.data.pending = stillPending;
-      this.scheduleCommit();
     }
   }
 
-  summary() {
-    this.reconcileAndExpire();
+  pendingEffects() {
+    return this.data.pending.map((entry) => ({
+      optionId: entry.optionId ?? entry.key,
+      detail: entry.outcome || `${entry.operation.action} in progress (${entry.attempt_id}).`,
+      submittedAtMs: entry.at,
+      attemptId: entry.attempt_id,
+    }));
+  }
+
+  takeReviewNotice(blockedAttempts: ReadonlySet<string>, nowMs = Date.now()) {
+    const due = this.data.pending.filter(
+      (entry) =>
+        !entry.inFlight &&
+        !entry.reported &&
+        (blockedAttempts.has(entry.attempt_id) || nowMs - entry.at >= RECONCILE_WINDOW_MS),
+    );
+    if (!due.length) return;
+    for (const entry of due) entry.reported = true;
+    this.scheduleCommit();
+    const first = due[0]!;
+    return `${due.length} unresolved. ${first.operation.action} (${first.attempt_id}) ${(first.outcome ?? "awaiting evidence").replace(/[.]+$/, "")}. Check server_status and the affected target before repeating.`;
+  }
+
+  summary(terrainOffset = 0) {
+    this.reconcilePending();
     return {
       ...this.data,
+      terrain: this.terrain?.summary(this.currentTask(), terrainOffset),
       pending: this.data.pending.map(({ inFlight: _omit, ...rest }) => rest),
-      recent: this.data.recent
-        .filter(
-          (entry, index) =>
-            index >= this.data.recent.length - 4 ||
-            (entry.status !== "reconciled" &&
-              (entry.effect === "unknown" || entry.effect === "partial")),
-        )
-        .map(({ inFlight: _omit, ...rest }) => rest),
+      recent: this.data.recent.slice(-4).map(({ inFlight: _omit, ...rest }) => rest),
     };
   }
 
-  pendingOption(keyOrAttemptId: string): string | undefined {
-    this.reconcileAndExpire();
-    return [...this.data.pending, ...this.data.recent].find(
-      (effect) => effect.key === keyOrAttemptId || effect.attempt_id === keyOrAttemptId,
-    )?.optionId;
-  }
-
   update(note: string, reviewed?: string): void {
-    this.reconcileAndExpire();
+    this.reconcilePending();
     if (!note.trim() || note.length > 4096) {
       throw new Error("Give a short record of the agreement, evidence and remaining work.");
     }
     if (reviewed) {
-      const match = [
-        ...this.data.pending,
-        ...this.data.recent.filter(
-          (e) => e.status === "uncertain_expired" || e.status === "unconfirmed",
-        ),
-      ].find((effect) => effect.key === reviewed || effect.attempt_id === reviewed);
+      const match = this.data.pending.find(
+        (effect) => effect.key === reviewed || effect.attempt_id === reviewed,
+      );
+      if (!match && this.terrain?.review(reviewed)) {
+        this.data.note = note;
+        this.scheduleCommit();
+        return;
+      }
       if (!match || match.inFlight) {
         throw new Error("That operation is no longer pending.");
       }
       this.data.pending = this.data.pending.filter((effect) => effect !== match);
       this.data.recent = this.data.recent.filter((effect) => effect !== match);
+      this.terrain?.review(match.attempt_id);
       match.inFlight = false;
-      match.status = "reconciled";
+      match.status = "reviewed";
       this.data.recent = [...this.data.recent.slice(-(MAX_RECENT_ENTRIES - 1)), match];
     }
     this.data.note = note;
     this.scheduleCommit();
   }
 
-  private operationKey(operation: AtomicActionParams) {
-    const p = operation.pos;
-    const itemsKey = operation.items
-      ? Object.entries(operation.items)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([k, v]) => `${k}=${v}`)
-          .join(",")
-      : "";
-    return [
-      operation.action,
-      operation.target || itemsKey,
-      operation.player,
-      operation.entity_id,
-      operation.mode,
-      operation.slot,
-      p ? Math.floor(p.x) : "",
-      p ? Math.floor(p.y) : "",
-      p ? Math.floor(p.z) : "",
-    ]
-      .map((v) => v ?? "")
-      .join(":");
-
+  conflict(
+    operation: AtomicActionParams,
+    bot = this.bot,
+    ownAttempt?: string,
+  ): { reason: string; attemptId?: string } | undefined {
+    if (!writesResources(operation)) return;
+    const terrainAttempt = operation.pos && this.terrain?.conflicts(floorPos(operation.pos));
+    if (terrainAttempt && terrainAttempt !== ownAttempt)
+      return {
+        attemptId: terrainAttempt,
+        reason: "Terrain change " + terrainAttempt + " is unresolved. Inspect server_status.",
+      };
+    const pending = this.data.pending;
+    if (!pending.length) return;
+    const resources = affectedResources(operation, bot, this.data.death?.at);
+    const entry = pending.find((candidate) =>
+      (candidate.resources ?? affectedResources(candidate.operation, bot)).some((key) =>
+        resources.includes(key),
+      ),
+    );
+    if (entry) {
+      const id = entry.attempt_id;
+      return {
+        attemptId: id,
+        reason:
+          `Action '${entry.key}' (attempt ${id}) remains uncertain or in progress. Check the affected target and server_status.` +
+          (entry.inFlight
+            ? ""
+            : ` After verifying the effect, record it with update_project(note=..., reviewed="${id}").`),
+      };
+    }
+    if (pending.length >= MAX_PENDING_ENTRIES)
+      return {
+        reason:
+          "Unresolved action records are full. Inspect server_status and review an earlier result first.",
+      };
   }
 
   duplicateReason(operation: AtomicActionParams) {
-    const now = Date.now();
-    this.reconcileAndExpire(now);
-    const key = this.operationKey(operation);
-    const isNonLocking = NON_LOCKING_ACTION_SET.has(operation.action);
-    const unresolved = (entry: Effect) =>
-      entry.status !== "reconciled" && (entry.effect === "unknown" || entry.effect === "partial");
-    const blockingEntry =
-      this.data.pending.find((entry) => {
-        if (entry.key !== key) return false;
-        if (entry.inFlight || unresolved(entry)) return true;
-        if (isNonLocking) return false;
-        return now - entry.at < RECONCILE_WINDOW_MS;
-      }) ?? this.data.recent.find((entry) => entry.key === key && unresolved(entry));
+    this.reconcilePending();
+    return this.conflict(operation)?.reason;
+  }
 
-    if (blockingEntry) {
-      return `Action '${key}' (attempt ${blockingEntry.attempt_id}) remains uncertain or in progress. Check current evidence and server_status before repeating.` +
-        (blockingEntry.inFlight ? "" : ` Only after verifying the effect, use update_project(note=..., reviewed="${blockingEntry.attempt_id}").`);
+  private saveReservation(record: RecordData) {
+    if (this.data !== record || !this.file) throw new Error("World changed before writing.");
+    try {
+      saveSync(this.file, record);
+      this.reservationRevision++;
+    } catch {
+      throw new Error("Cannot save the action record. Check project storage before making changes.");
     }
   }
 
   /** Recheck at the first side effect, since an earlier attempt can settle while queued. */
-  submit(bot: Bot, operation: AtomicActionParams, optionId?: string) {
-    const rejection = this.duplicateReason(operation);
-    if (rejection) throw new Error(rejection);
-    const now = Date.now();
-    const key = this.operationKey(operation);
-    const p = operation.pos;
-    const isNonLocking = NON_LOCKING_ACTION_SET.has(operation.action);
-    const beforeBlockPos =
-      (operation.action === "place" || operation.action === "mine") && p
-        ? new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))
-        : null;
-    const beforeBlockStateId = beforeBlockPos ? bot.blockAt(beforeBlockPos)?.stateId : undefined;
-
+  submit(
+    bot: Bot,
+    operation: AtomicActionParams,
+    optionId?: string,
+    attemptId = randomUUID().slice(0, 12),
+  ) {
+    this.reconcilePending();
+    const conflict = this.conflict(operation, bot, attemptId);
+    if (conflict) throw new Error(conflict.reason);
+    const resources = affectedResources(operation, bot, this.data.death?.at);
+    const { action, pos } = operation;
+    const beforeBlock =
+      pos && (action === "mine" || action === "place") ? bot.blockAt(floorPos(pos)) : null;
     const effect: Effect = {
-      attempt_id: randomUUID().slice(0, 8),
-      key,
+      resources,
+      beforeBlock: beforeBlock ? { name: beforeBlock.name, stateId: beforeBlock.stateId } : undefined,
+      attempt_id: attemptId,
+      key: resources.join("|"),
       optionId,
-      at: now,
+      at: Date.now(),
       inFlight: true,
       status: "in_flight",
       operation: { ...operation, pages: undefined, sign_text: undefined },
@@ -426,32 +546,50 @@ export class WorldProject {
     };
     const record = this.data;
     record.pending.push(effect);
+    if (this.file && writesResources(operation)) {
+      try {
+        this.saveReservation(record);
+      } catch (error) {
+        record.pending.pop();
+        throw error;
+      }
+    }
     this.scheduleCommit();
 
-    const settle: SettleAttempt = (confirmed, summary, result) => {
+    const agreement = this.currentTask();
+    const settle: SettleAttempt = (confirmed, summary, result, data) => {
       if (record !== this.data || !effect.inFlight) return;
+      result ??= confirmed ? "confirmed" : "unknown";
       effect.effect = result;
       effect.inFlight = false;
       effect.after = inventory(bot);
       effect.outcome = summary.slice(0, 340);
-      // If an interrupted place/mine left the live world block 100% unchanged, release the
-      // pending lock immediately (0ms) instead of trapping subsequent retries for 15s!
-      const verifiedUnchangedAfterInterrupt =
-        !confirmed &&
-        summary.toLowerCase().includes("interrupted") &&
-        beforeBlockPos !== null &&
-        beforeBlockStateId !== undefined &&
-        bot.blockAt(beforeBlockPos)?.stateId === beforeBlockStateId;
-      const needsReview = result === "unknown" || result === "partial";
+      const moved = data?.transferred ?? data?.withdrawn;
+      if (operation.action === "chest" && moved && typeof moved === "object")
+        effect.transferred = Object.fromEntries(
+          Object.entries(moved).filter(([, n]) => Number.isSafeInteger(n) && n > 0),
+        );
+      if (
+        agreement &&
+        agreement === this.currentTask() &&
+        result !== "no_effect" &&
+        result !== "not_submitted"
+      )
+        this.onTransfer?.(agreement, operation, effect.transferred ?? {}, resources);
+      const settledTransfer =
+        result === "partial" &&
+        effect.transferred &&
+        !data?.unconfirmed &&
+        Object.keys(effect.transferred).length > 0;
       if (
         confirmed ||
+        settledTransfer ||
         result === "no_effect" ||
         result === "not_submitted" ||
-        (!needsReview && (isNonLocking || verifiedUnchangedAfterInterrupt))
+        !writesResources(operation)
       ) {
-        effect.status = confirmed ? "reconciled" : "unconfirmed";
-        record.pending = record.pending.filter((current) => current !== effect);
-        record.recent = [...record.recent.slice(-(MAX_RECENT_ENTRIES - 1)), effect];
+        effect.status = "reconciled";
+        this.archive(effect);
       } else {
         effect.status = "unconfirmed";
         effect.at = Date.now();

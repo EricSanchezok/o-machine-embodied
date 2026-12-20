@@ -18,6 +18,7 @@ import {
   canHarvestBlockDynamic,
   classifyInteractableBlock,
   FLOWER_BLOCK_NAMES,
+  LIGHT_FIXTURE_NAMES,
   isAirBlock,
   isLogBlock,
   isProtectedClearBlock,
@@ -26,6 +27,7 @@ import { PORTAL_BLOCK_NAMES } from "../../knowledge/mobility.js";
 import { getMinecraftRegistry, type MinecraftRegistry } from "../../knowledge/registry.js";
 
 export const BIT_INTERACTABLE = 1 << 0;
+const BIT_LIGHT = 1 << 1;
 export const BIT_CROP = 1 << 2;
 export const BIT_SPECIAL_HARVEST = 1 << 3;
 export const BIT_GENERAL_HARVEST = 1 << 4;
@@ -118,6 +120,7 @@ function getBaseStateMaskCache(registry: MinecraftRegistry): BaseStateMaskCache 
     let bits = 0;
     if (classifyInteractableBlock(name) !== null) bits |= BIT_INTERACTABLE;
     if (Object.prototype.hasOwnProperty.call(CROP_SPECS, name)) bits |= BIT_CROP;
+    if (LIGHT_FIXTURE_NAMES.has(name)) bits |= BIT_LIGHT;
     if (name === "water") bits |= BIT_WATER;
     if (FLOWER_BLOCK_NAMES.has(name)) bits |= BIT_FLOWER;
     if (name === "lava") bits |= BIT_LAVA;
@@ -204,6 +207,7 @@ function getFullStateMaskForTools(
 
 export interface FastNeighborhoodHits {
   interactablePositions: Vec3[];
+  lightPositions?: Vec3[];
   cropPositions: Vec3[];
   specialHarvestPositions: Vec3[];
   generalHarvestPositions: Vec3[];
@@ -324,12 +328,14 @@ export function scanNeighborhoodSectionsFast(
   const portalBucket: RawHitBucket = { coords: [], cap: 24, r2: 22 * 22, bit: BIT_PORTAL };
   const obsidianBucket: RawHitBucket = { coords: [], cap: 80, r2: 20 * 20, bit: BIT_OBSIDIAN };
 
+  const lightPositions: Vec3[] = [];
   let waterNearby = false;
   let flowersNearby = false;
   let lavaNearby = false;
 
   let needed =
     BIT_INTERACTABLE |
+    BIT_LIGHT |
     BIT_CROP |
     BIT_SPECIAL_HARVEST |
     BIT_GENERAL_HARVEST |
@@ -420,6 +426,11 @@ export function scanNeighborhoodSectionsFast(
           if ((m & BIT_GENERAL_HARVEST) !== 0 && d2 <= generalBucket.r2) {
             if (pushBucketHit(generalBucket, wx, wy, wz, d2)) needed &= ~BIT_GENERAL_HARVEST;
           }
+          // Includes the cache's movement allowance and vertical extent.
+          if ((m & BIT_LIGHT) !== 0 && d2 <= 12 * 12) {
+            lightPositions.push(new Vec3(wx, wy, wz));
+            if (lightPositions.length >= 128) needed &= ~BIT_LIGHT;
+          }
           if ((m & BIT_WATER) !== 0 && d2 <= waterR2) {
             waterNearby = true;
             needed &= ~BIT_WATER;
@@ -444,6 +455,7 @@ export function scanNeighborhoodSectionsFast(
   }
 
   return {
+    lightPositions: lightPositions.length < 128 ? lightPositions : undefined,
     interactablePositions: finalizeBucket(interactBucket),
     cropPositions: finalizeBucket(cropBucket),
     specialHarvestPositions: finalizeBucket(specialBucket),
@@ -656,4 +668,3 @@ export function extractNearbyPortalsFromHits(
 
   return results.sort((a, b) => a.distance_m - b.distance_m).slice(0, 6);
 }
-

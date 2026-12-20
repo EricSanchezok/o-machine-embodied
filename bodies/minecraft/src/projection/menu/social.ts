@@ -4,64 +4,11 @@
  * and nearby item drops.
  */
 
+import { assistsPartner } from "../../shared/activity.js";
+import { distanceBetween } from "../../shared/coords.js";
+import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
 import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
-
-/** Raw bulk mining/terrain rubble suppressed from unrequested `give:<player>:<item>` menu noise. */
-const UNREQUESTED_GIFT_RUBBLE = new Set([
-  "cobblestone",
-  "cobbled_deepslate",
-  "dirt",
-  "coarse_dirt",
-  "rooted_dirt",
-  "mud",
-  "gravel",
-  "sand",
-  "red_sand",
-  "stone",
-  "deepslate",
-  "granite",
-  "diorite",
-  "andesite",
-  "tuff",
-  "calcite",
-  "dripstone_block",
-  "netherrack",
-  "basalt",
-  "blackstone",
-  "soul_sand",
-  "soul_soil",
-  "end_stone",
-  "rotten_flesh",
-  "spider_eye",
-  "poisonous_potato",
-  "wheat_seeds",
-  "beetroot_seeds",
-  "melon_seeds",
-  "pumpkin_seeds",
-  "flint",
-  "clay_ball",
-  "snowball",
-]);
-
-function isGiftWorthyOption(
-  material: string,
-  explicitItem: string | null,
-  heldItem: string | null,
-  distinctInventoryCount: number,
-): boolean {
-  if (explicitItem === material || heldItem === material || distinctInventoryCount <= 4) {
-    return true;
-  }
-  if (
-    UNREQUESTED_GIFT_RUBBLE.has(material) ||
-    material.endsWith("_leaves") ||
-    material.endsWith("_sapling")
-  ) {
-    return false;
-  }
-  return true;
-}
 
 function isValuableOrNeededDrop(
   itemName: string | null,
@@ -111,7 +58,18 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         ? `Focus directly on ${name}, already ahead of you`
         : `Turn to glance at ${name} (${player.relative_dir})`;
     gazeChoices["with_" + name] = `Look where ${name} looks (${player.looking_at})`;
-    if (!params.partner || params.partner === name) {
+    const assisting = Boolean(ctx.companionRisk && params.partner === name);
+    if (assisting && player.distance_m > 2.6) {
+      move(
+        "approach",
+        "cover:" + name,
+        `Move within cover distance of ${name} (${player.distance_m}m). Keep a retreat open`,
+        target,
+        true,
+        "aid",
+      );
+    }
+    if ((!params.partner || params.partner === name) && params.activity !== "guard") {
       move(
         "follow",
         "follow:" + name,
@@ -119,37 +77,27 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         target,
       );
     }
-    const horizDist = Math.hypot(
-      player.pos.x - view.position.x,
-      player.pos.z - view.position.z,
-    );
-    if (horizDist > 2.6 || Math.abs(player.height_diff) > 1.7) {
+    const horizDist = Math.hypot(player.pos.x - view.position.x, player.pos.z - view.position.z);
+    if (!assisting && (horizDist > 2.6 || Math.abs(player.height_diff) > 1.7)) {
       move("approach", "approach:" + name, "Get within talking distance of " + name, target);
     }
     if (player.distance_m < 10.5) {
       move("away", "away:" + name, "Give " + name + " more space", target);
     }
-    const suppressOffTaskGive =
-      (ctx.isActiveBuild || ctx.isActiveGather) &&
-      !params.partner &&
-      !ctx.allowed?.has("give") &&
-      !item;
     if (
-      !suppressOffTaskGive &&
-      (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 2_000) &&
-      (!params.partner || params.partner === name)
+      item &&
+      params.partner === name &&
+      ctx.allowed?.has("give") &&
+      !params.transfer &&
+      available(item) >= count &&
+      (!view.lastGiftTossAtMs || view.nowMs - view.lastGiftTossAtMs > 2_000)
     ) {
-      const inventoryKeys = Object.keys(view.inventoryCounts);
-      for (const material of inventoryKeys) {
-        if ((item && material !== item) || available(material) < count) continue;
-        if (!isGiftWorthyOption(material, item, view.heldItem, inventoryKeys.length)) continue;
-        act(
-          `give:${name}:${material}`,
-          `Offer ${count} ${material} to ${name} by tossing`,
-          { action: "give", player: name, target: material, count },
-          target,
-        );
-      }
+      act(
+        `give:${name}:${item}`,
+        `Offer ${count} ${item} to ${name} by tossing`,
+        { action: "give", player: name, target: item, count },
+        target,
+      );
     }
   }
 }
@@ -187,7 +135,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       act(
         "reposition",
         repositionLabel,
-        { action: "reposition" },
+        { action: "reposition", player: ctx.params.partner },
         undefined,
         urgentReposition,
         "survival",
@@ -205,7 +153,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     act(
       "retreat",
       `Retreat / disengage (12-24m; ${danger.immediateThreats.length} exposed threat(s))${retreatContext}`,
-      { action: "retreat" },
+      { action: "retreat", player: ctx.params.partner },
       undefined,
       urgentRetreat,
       "survival",
@@ -217,7 +165,36 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const canUseRanged = view.hasRangedBow || available("trident") > 0;
   let shootOffered = 0;
   let meleeOffered = 0;
-  for (const threat of danger.immediateThreats.slice(0, 6)) {
+  const weapon = view.bestWeapon;
+  const remaining = weapon ? view.stacks.find((item) => item.name === weapon)?.durability : undefined;
+  const armed = weapon
+    ? weapon + (remaining !== undefined && remaining < 15 ? " (" + remaining + "% left)" : "")
+    : "unarmed";
+  const readiness =
+    armed + (view.meleeCooldownMs > 0 ? ", ready in " + view.meleeCooldownMs + "ms" : "");
+  const injured = ctx.companionRisk?.hurt;
+  const partner = view.players.find((player) => player.username === ctx.params.partner);
+  const exposed = new Map(
+    ctx.companionRisk?.threats.map((threat) => [
+      threat.id,
+      partner ? distanceBetween(threat.pos, partner.pos) : undefined,
+    ]),
+  );
+  const candidates = view.hostiles.filter(
+    (threat) =>
+      !threat.is_neutral &&
+      (exposed.has(threat.id) ||
+        (danger.immediateThreats.includes(threat) &&
+          ((!ctx.params.activity && ctx.params.protection !== "self") || threatensSelf(threat)))),
+  );
+  const currentAttacker = (id: number) => injured?.attackerId === id && exposed.has(id);
+  const contactDistance = (threat: (typeof candidates)[number]) =>
+    Math.min(threat.distance, exposed.get(threat.id) ?? Infinity);
+  const urgency = (threat: (typeof candidates)[number]) =>
+    threat.threat_score +
+    (currentAttacker(threat.id) ? 25 : 0) +
+    (contactDistance(threat) <= 3 ? 25 : 0);
+  for (const threat of candidates.sort((a, b) => urgency(b) - urgency(a))) {
     if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
     const elevNote =
@@ -227,7 +204,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
           ? `, ${threat.height_diff}m below`
           : "";
     const tags: string[] = [];
-    if (threat.targeting_player) tags.push(`engaged near ${threat.targeting_player}`);
+    if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
+    const distanceToPartner = exposed.get(threat.id);
+    if (distanceToPartner !== undefined)
+      tags.push(`${distanceToPartner.toFixed(1)}m from ${ctx.params.partner}`);
+    if (view.shieldCooldownMs > 0)
+      tags.push(`shield ready in ${Math.ceil(view.shieldCooldownMs / 1000)}s`);
     if (threat.is_swelling) tags.push("swelling");
     if (threat.is_charging_ranged) tags.push("drawing ranged");
     if (threat.magic_splash) tags.push("magic potions bypass shield");
@@ -235,8 +217,8 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     if (threat.is_provoked) tags.push("provoked");
     tags.push(threat.access === "open_path" ? "open path" : threat.has_los ? "direct LOS" : "occluded");
     const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
-    const sameFloorTeammatePeel =
-      Boolean(threat.targeting_player) && Math.abs(threat.height_diff) <= 2;
+    const protect = exposed.has(threat.id);
+    const imminent = threat.is_swelling || contactDistance(threat) <= 3.6 || currentAttacker(threat.id);
 
     const profile = getMobCombatProfile(threat.name, threat.has_axe);
     const canShootThreat =
@@ -251,20 +233,24 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         `Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}`,
         { action: "shoot", entity_id: threat.id, target: threat.name },
         target,
-        threat.is_swelling || (sameFloorTeammatePeel && threat.distance <= 14),
-        sameFloorTeammatePeel ? "aid" : "assignment_primary",
+        imminent,
+        protect ? "aid" : "survival",
       );
       shootOffered++;
     }
 
-    if (meleeOffered < 4) {
+    if (
+      meleeOffered < 4 &&
+      (threat.distance <= 12 || protect) &&
+      (Math.abs(threat.height_diff) <= 3 || threat.access === "open_path")
+    ) {
       act(
         "melee:" + threat.id,
-        `Melee ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}`,
+        `Melee ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness})${detail}`,
         { action: "melee", entity_id: threat.id, target: threat.name },
         target,
-        threat.is_swelling || (sameFloorTeammatePeel && threat.distance <= 8),
-        sameFloorTeammatePeel ? "aid" : "assignment_primary",
+        imminent,
+        protect ? "aid" : "survival",
       );
       meleeOffered++;
     }
@@ -280,13 +266,13 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
 
   // Companion healing / supply aid when a nearby player just took damage and bot has surplus supplies.
   const hurtCompanionName =
-    view.companionUnderAttack?.player ??
-    view.recentStimuli.find((s) => s.kind === "player_hurt" && s.age_ms <= 8_000)?.speaker ??
-    null;
+    assistsPartner(ctx.params) && view.companionUnderAttack?.player === ctx.params.partner
+      ? ctx.params.partner
+      : undefined;
   if (hurtCompanionName) {
     const mate = view.players.find((p) => p.username === hurtCompanionName);
     const hasAidSupply =
-      available("splash_potion") > 0 ||
+      (view.hasBeneficialSplash && available("splash_potion") > 0) ||
       available("golden_apple") > 0 ||
       (view.bestSafeFood !== null && available(view.bestSafeFood) >= 2);
     if (mate && mate.distance_m <= 16 && hasAidSupply) {
@@ -301,8 +287,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     }
   }
 
-  // Suppress redundant 20-36 single-drop `collect:<id>` spam right next to an active death site
-  // because `recover_corpse` sweeps all corpse drops in one clean batch.
+  // A recovery covers missing gear only. Other drops may still serve the active task.
   const corpseSweepActive = Boolean(
     view.lastDeath &&
       !view.lastDeath.recovered &&
@@ -312,7 +297,14 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   );
   const trappedValuableDrops: typeof view.drops = [];
   for (const drop of view.drops) {
-    if (corpseSweepActive && view.lastDeath && drop.pos.distanceTo(view.lastDeath.pos) <= 10) {
+    if (
+      corpseSweepActive &&
+      view.lastDeath &&
+      drop.item_name &&
+      view.lastDeath.missing_items?.[drop.item_name] &&
+      !drop.behind_solid_wall &&
+      drop.pos.distanceTo(view.lastDeath.pos) <= 9.5
+    ) {
       continue;
     }
     if (
@@ -327,6 +319,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     }
     if (drop.behind_solid_wall) {
       if (
+        ctx.params.excavation &&
         view.bestPickaxe !== null &&
         drop.distance_m <= 14 &&
         isValuableOrNeededDrop(drop.item_name, ctx.neededMaterials, ctx.item)

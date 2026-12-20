@@ -2,7 +2,7 @@
 
 ## Escorting & Playing Alongside Players
 
-- When walking or adventuring with a teammate, pass `params: { partner: "<exact_username>" }` on `set_directive` and keep `ttl_secs: 45`–`60` during active exploration so you periodically check progress and terrain without interrupting smooth walking.
+- Set `activity: "follow"` with the exact `partner` to accompany a player, or `activity: "guard"` with a partner to help from a post and return. Leave attack restrictions out unless the player or situation calls for one. Distinguish recent injury, possible exposure and a confirmed source. Check whether both of you can reach cover or regroup.
 - If the player asks you to watch for landmarks while walking together (for example, *"let me know as soon as we see a village, ocean, or spruce forest"*), keep your main `set_directive` following/escorting the player and launch a zero-turn background watcher via `exec(background=true)` (see `references/cli-and-watchers.md`) instead of stopping every few steps to scan.
 - Before handing items with `act(action="give", player, target, count)`, confirm the player is nearby and verify `deliveryStatus` in the result before assuming they picked it up.
 
@@ -14,32 +14,29 @@
   - `act(action="shoot", target?, entity_id?)` — pure ranged bow/crossbow shot with lateral movement while drawing and at most a short same-floor peek; **never** switches to melee or chases targets into rooms or upstairs.
   - `act(action="melee", target?, entity_id?)` — deliberate close-quarters melee burst (sprint-crit, knockback, shield timing on blockable attacks, and lateral dodging around splash potions).
   - `act(action="reposition")` — short in-fight movement (3–8 m) to sidestep splash potions, claim high ground, break ranged crossfire, escape a pit, or open a firing angle.
-  - `act(action="retreat")` — full tactical disengagement (12–24 m) out of enclosed buildings, surrounds, or low-health/no-armor traps into open ground.
+  - `act(action="retreat")` — seek separation and check if the threat can still follow.
 - **Magic & witch physics**: witch splash potions pass straight through shields and bypass most unenchanted armor. Counter witches with ranged `shoot` from outside throw range, lateral `reposition` / `retreat` instead of holding shield, and `act(action="consume", target="milk_bucket" | "honey_bottle")` to clear poison.
 - **Immediate rescue & self-care actions**:
   - `act(action="aid_heal", player="<name>")` — rush to support or toss/splash healing to a wounded teammate.
   - `act(action="consume", target="golden_apple" | "cooked_beef" | "potion" | "milk_bucket" | "honey_bottle")` — works even at full hunger for golden apples, potions, milk, and honey bottles; automatically aims away from doors, chests, and villagers.
   - `act(action="extinguish")` — put out fire with water bucket or splash bottle.
-- **Never freeze yourself with `stop()` under fire**: if you are taking damage, poisoned, or cornered, call `act(action="retreat")` or issue a retreat `set_directive` immediately — never call `stop()` and then spend several read-only query turns standing motionless in a hostile room.
-- **Terrain & role directives**: during multi-mob fights or blood moons, express clear short 30–45s intents and narrow `params.allowed` only when restricting engagement style:
-  - Ranged cover alongside a teammate without melee rushing: `params: { partner: "Eric", allowed: ["follow", "shoot"] }`.
-  - Clean fallback / regroup to a safe point without corpse-run detours: `params: { destination: { x, y, z }, allowed: ["travel", "hold"], until: { distance: 8 } }`.
-  - Full skirmish / peel on a ridge or doorway: omit `allowed` and state `"Hold the stone ridge and peel zombies off Eric"` or `"Fall back to the lit courtyard to eat and regroup"`.
+- Check the consequence of each exchange. Compare actual hits, incoming damage, reach, blocked lines and the distance to your partner. A swing, retreat or lost view alone leaves the outcome uncertain. Give aid only when the item and everyone in range are understood. Verify pickup and recovery separately.
+- Prefer an active defensive goal under pressure. Respect a player's stop immediately. See [directive examples](cerebellum-and-directives.md) for strict engagement limits.
 
 ## Death & Grave / Corpse Recovery
 
 - After respawning, check `om-call -o json minecraft server_status` for `last_death` (`pos`, `dimension`, `cause`, `age_s`) and `respawn_point`.
 - Equip spare armor, food, and weapons from base chests first if the death site is hostile.
-- Travel near the death site (`set_directive` with `destination` + `until: { distance: 6 }`, adding `"recover_corpse"` to `allowed` if you narrow `allowed`), then recover items with:
-  - `act(action="recover_corpse", pos?, entity_id?)` for dropped loot or grave entities, OR
-  - `act(action="interact", pos, sneak=true)` if the server uses shift-right-click grave blocks (sneak is automatically released afterward).
+- Recheck `mobility.landing`, current threats, support and the target after a respawn or teleport. A new position alone says little about safety. Travel to a safe approach, then verify the grave or drops in the current world before trying either recovery method.
+  - Use `act(action="recover_corpse")` for your current missing gear. A position guides the approach. Verify an ambiguous marker before selecting its `entity_id`. Nearby storage and other players' graves stay untouched.
+  - For a verified grave block use `act(action="interact", pos, sneak=true)`. Compare `missing_items` with your inventory after closing any window. Make space and check the remaining contents before reviewing a partial attempt.
 
 ## 3D Mobility, Vehicles & Cross-Dimension Travel
 
-- `act(action="move_to", pos | player)` handles climbing, cautious cliff descents, automatic boat crossings, automatic Elytra glides outdoors beyond 60 blocks, and cave escapes. It returns `ok: true` only when reaching the target cell or within 1.5m arrival tolerance; if `ok: false`, inspect `distance_m`, `within_pickup_reach`, and `blocked_reason` before retrying.
+- Use `act(action="move_to", pos | player)` for short moves and `activity: "travel"` for a trip. Check the measured gap and blocked reason. When mounted, inspect `mobility.journey`. Boarding, passing a waypoint, stopping and dismounting are different events. If seat tracking breaks, check current transport and footing before choosing a new move.
 - **Boats & mounts**:
   - `act(action="mount", target?, entity_id?)` to board a boat, raft, minecart, horse, camel, or strider.
-  - `act(action="dismount", reclaim_boat=true)` immediately steps ashore and breaks/collects your boat back into inventory so boats are never abandoned.
+  - `act(action="dismount")` leaves the seat. Only request `reclaim_boat=true` for your own boat when it is safe. Check the actual result and inventory.
 - **Vertical & long-range traversal**:
   - `act(action="pearl", pos)` — throws an Ender Pearl along a calculated trajectory to cross chasms or scale ledges.
   - `act(action="glide", pos)` — launches and steers an Elytra flight (with firework rockets when carried).

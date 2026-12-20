@@ -16,7 +16,8 @@ import path from "node:path";
 import type { Bot } from "mineflayer";
 import WebSocket from "ws";
 
-import {equipment} from "./appearance.js";
+import { CaptureQueue } from "./capture_queue.js";
+import { equipment } from "./appearance.js";
 import { delay } from "../../shared/timing.js";
 import type { EyeView } from "../record/visual_memory.js";
 import { eyeHeight } from "../read/self.js";
@@ -36,6 +37,9 @@ export const VALID_VISION_STREAMS: readonly MinecraftVisionStreamId[] = [
 ];
 
 export interface ViewOptions {
+  /** Supplied by the observation store. Never merge different world observations. */
+  observation?: string;
+  requireHorizon?: boolean;
   perspective?: "eyes"|"self";
   resolution?: "glance" | "normal" | "detail";
   /** Normalized screen rectangle, origin at upper left. */
@@ -44,6 +48,7 @@ export interface ViewOptions {
 
 export interface CapturedVisionFrame {
   eye?: EyeView;
+  timing?: { queue_ms: number; browser_ms: number; ready_ms: number; horizon_ms: number; jpeg_ms: number };
   streamId: MinecraftVisionStreamId;
   jpeg: Buffer;
   width: number;
@@ -227,11 +232,11 @@ export class MinecraftVisionCapturer {
   private userDataDir: string | null = null;
   private activeViewerUrl: string | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private captureQueue: Promise<unknown> = Promise.resolve();
+  private readonly captures = new CaptureQueue<CapturedVisionFrame>();
+  private warming?: ViewerHandle;
   private warnedNoChrome = false;
   private captureId = 0;
   private epoch = 0;
-  private queued = 0;
   private viewportWidth = 0;
   private viewportHeight = 0;
   private recentStderr: string[] = [];
@@ -253,26 +258,25 @@ export class MinecraftVisionCapturer {
    * renders well inside the 10 s `body.sense` timeout even on software-WebGL Linux hosts.
    */
   warmUp(viewer: ViewerHandle): void {
-    if (!this.chromeBin) return;
+    if (!this.chromeBin || this.warming === viewer ||
+        (this.activeViewerUrl === viewer.url && viewer.hasClient(this.clientId))) return;
+    this.warming = viewer;
     const epoch = this.epoch;
-    const task = async () => {
-      if (epoch !== this.epoch) return;
+    void this.captures.schedule("warm:" + viewer.url, 16000, async () => {
+      if (epoch !== this.epoch) return [];
       try {
         await this.ensureBrowserReady(viewer);
-        this.bumpIdleTimer();
-      } catch (err) {
-        const tail = this.recentStderr.slice(-3).join(" | ");
-        this.log(
-          `vision warmUp skipped: ${err instanceof Error ? err.message : String(err)}${tail ? ` (${tail})` : ""}`,
-        );
-        this.stopBrowser();
+        if (epoch === this.epoch) this.bumpIdleTimer();
+      } catch (error) {
+        if (epoch === this.epoch) {
+          this.log("Camera warm-up failed: " + String(error));
+          this.stopBrowser();
+        }
       }
-    };
-    const next = this.captureQueue.then(task, task);
-    this.captureQueue = next.then(
-      () => undefined,
-      () => undefined,
-    );
+      return [];
+    }, active => this.timeOut(active, "Camera warm-up timed out.")).finally(() => {
+      if (epoch === this.epoch && this.warming === viewer) this.warming = undefined;
+    });
   }
 
   /**
@@ -300,17 +304,25 @@ export class MinecraftVisionCapturer {
       return [];
     }
 
-    if (this.queued >= 3) return [];
-    this.queued++;
+    const requestAt = performance.now();
     const epoch = this.epoch;
-    let abortedByBudget = false;
-    const run = async (): Promise<CapturedVisionFrame[]> => {
-      if (abortedByBudget || epoch !== this.epoch) return [];
+    const entity = bot.entity;
+    if (!entity) return [];
+    const key = JSON.stringify([epoch,viewer.url,streams,maxCaptureMs,options,biomeLabel,
+      entity.id,entity.position.x,entity.position.y,entity.position.z,entity.yaw,entity.pitch]);
+    return this.captures.schedule(key, maxCaptureMs, async (deadline, started) => {
+      const expired = () => epoch !== this.epoch || performance.now() >= deadline || entity !== bot.entity;
+      if (expired()) return [];
+      const browserStart = performance.now();
       try {
         await this.ensureBrowserReady(viewer);
+        if (epoch !== this.epoch) return [];
         this.bumpIdleTimer();
-        if (abortedByBudget) return [];
-
+        if (expired()) return [];
+        started();
+        const ready = performance.now();
+        const queue_ms = Math.round(browserStart - requestAt);
+        const browser_ms = Math.round(ready - browserStart);
         const atm = viewer.getAtmosphere();
         await this.cdp?.send(
           "Runtime.evaluate",
@@ -322,13 +334,15 @@ export class MinecraftVisionCapturer {
 
         const frames: CapturedVisionFrame[] = [];
         for (const streamId of streams) {
-          if (abortedByBudget || epoch !== this.epoch || !bot.entity) break;
+          if (expired()) return [];
           if (streamId === "pov_first_person") {
-            const frame = await this.captureEye(bot, viewer, options);
+            const frame = await this.captureEye(bot, viewer, options, deadline);
+            if (frame?.timing) Object.assign(frame.timing,{queue_ms,browser_ms});
             if (frame) frames.push(frame);
             continue;
           }
           await this.resize(this.width, this.height);
+          if (expired()) return [];
           const jpeg = await this.captureSingleStream(
             bot,
             viewer,
@@ -346,54 +360,28 @@ export class MinecraftVisionCapturer {
             });
           }
         }
-        viewer.setClientCamera(this.clientId, null);
-        return frames;
-      } catch (err) {
-        if (!abortedByBudget) {
-          const tail = this.recentStderr.slice(-3).join(" | ");
-          this.log(
-            `vision capture error: ${err instanceof Error ? err.message : String(err)}${tail ? ` (${tail})` : ""}`,
-          );
+        return expired() ? [] : frames;
+      } catch (error) {
+        if (epoch === this.epoch) {
+          this.log("Vision capture failed: " + String(error));
+          this.stopBrowser();
         }
-        this.stopBrowser();
         return [];
+      } finally {
+        if (epoch === this.epoch) viewer.setClientCamera(this.clientId,null);
       }
-    };
+    }, active => this.timeOut(active, "No frame within " + maxCaptureMs + "ms."));
+  }
 
-    const next = this.captureQueue.then(run, run).finally(() => {
-      this.queued--;
-    });
-    this.captureQueue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-
-    return new Promise<CapturedVisionFrame[]>((resolve) => {
-      const budget = setTimeout(
-        () => {
-          abortedByBudget = true;
-          // A cold renderer may still be healthy. Let it finish warming up,
-          // discard its late result and rely on the independent CDP timeout for a hang.
-          this.log(`No frame within ${maxCaptureMs}ms. Discarding the late result.`);
-          resolve([]);
-        },
-        Math.max(1_000, maxCaptureMs),
-      );
-      next.then(
-        (frames) => {
-          clearTimeout(budget);
-          if (!abortedByBudget) resolve(epoch === this.epoch ? frames : []);
-        },
-        () => {
-          clearTimeout(budget);
-          if (!abortedByBudget) resolve([]);
-        },
-      );
-    });
+  private timeOut(active: boolean, message: string) {
+    if (active) this.close();
+    this.log(message);
   }
 
   close(): void {
     this.epoch++;
+    this.captures.close();
+    this.warming = undefined;
     this.stopBrowser();
   }
 
@@ -511,6 +499,7 @@ export class MinecraftVisionCapturer {
 
     const jsonListUrl = `http://127.0.0.1:${cdpPort}/json/list`;
     const cdpReady = await waitForHttpJson(jsonListUrl, 12_000, () => this.epoch === epoch);
+    if (epoch !== this.epoch) throw Error("Camera session ended");
     if (!cdpReady) {
       throw new Error("headless Chrome CDP endpoint did not become reachable");
     }
@@ -526,6 +515,7 @@ export class MinecraftVisionCapturer {
       throw new Error("no headless Chrome page target found");
     }
 
+    if (epoch !== this.epoch) throw Error("Camera session ended");
     const cdp = new MinimalCdpClient();
     await cdp.connect(pageTarget.webSocketDebuggerUrl);
     await cdp.send("Page.enable");
@@ -546,6 +536,7 @@ export class MinecraftVisionCapturer {
     while (epoch === this.epoch && Date.now() < deadline && !viewer.hasClient(this.clientId)) {
       await delay(100);
     }
+    if (epoch !== this.epoch) throw Error("Camera session ended");
     this.viewportWidth = this.width;
     this.viewportHeight = this.height;
     if (!viewer.hasClient(this.clientId)) throw Error("Camera not connected yet");
@@ -553,29 +544,36 @@ export class MinecraftVisionCapturer {
 
   private async resize(width: number, height: number) {
     if (width === this.viewportWidth && height === this.viewportHeight) return;
-    await this.cdp!.send("Emulation.setDeviceMetricsOverride", {
+    const browser = this.cdp;
+    if (!browser) throw Error("Camera session ended");
+    await browser.send("Emulation.setDeviceMetricsOverride", {
       width,
       height,
       deviceScaleFactor: 1,
       mobile: false,
     });
+    if (this.cdp !== browser) throw Error("Camera session ended");
     this.viewportWidth = width;
     this.viewportHeight = height;
   }
 
-  private async aim(viewer: ViewerHandle, pose: VirtualCameraPose) {
+  private async aim(
+    viewer: ViewerHandle,
+    pose: VirtualCameraPose,
+    deadline = performance.now() + 8500,
+    verifyRegion?: ViewOptions["region"],
+  ) {
     const captureId = ++this.captureId;
-    const deadline = Date.now() + 8500;
     const browser = this.cdp;
     if (!browser) return;
     let submitted = false;
-    while (this.cdp === browser && Date.now() < deadline) {
+    while (this.cdp === browser && performance.now() < deadline) {
       const result = await browser.send<{
-        result?: { value?: boolean | { aspect: number; verticalFov: number; terrain?: EyeView["terrain"] } };
+        result?: { value?: boolean | { aspect: number; verticalFov: number; terrain?: EyeView["terrain"]; horizonMs?: number; columns?: number } };
       }>(
         "Runtime.evaluate",
         {
-          expression: submitted ? `window.__omReady?.(${captureId})` : "window.__omStreamReady",
+          expression: submitted ? `window.__omReady?.(${captureId},${JSON.stringify(verifyRegion)})` : "window.__omStreamReady",
           returnByValue: true,
         },
         4500,
@@ -586,7 +584,7 @@ export class MinecraftVisionCapturer {
         submitted = viewer.setClientCamera(this.clientId, { ...pose, captureId });
         if (!submitted) return;
       }
-      await delay(65);
+      await delay(submitted ? 25 : 50);
     }
   }
 
@@ -594,10 +592,13 @@ export class MinecraftVisionCapturer {
     bot: Bot,
     viewer: ViewerHandle,
     options: ViewOptions,
+    deadline: number,
   ): Promise<CapturedVisionFrame | undefined> {
+    const browser = this.cdp;
+    if (!browser) return;
     if (options.perspective === "self") {
       const skin = await viewer.ownSkin?.().catch(() => null);
-      if (!this.cdp || !bot.entity) return;
+      if (browser !== this.cdp || !bot.entity || performance.now() >= deadline) return;
       const gear = equipment(bot);
       const capturedAtMs = Date.now();
       const { position, yaw, pitch } = bot.entity;
@@ -638,11 +639,15 @@ export class MinecraftVisionCapturer {
           ? [512, 288]
           : [this.width, this.height];
     await this.resize(w, h);
+    if (browser !== this.cdp || performance.now() >= deadline) return;
     const { position: p, yaw, pitch } = bot.entity;
     const eyePos = { x: p.x, y: p.y + eyeHeight(bot), z: p.z };
     const capturedAtMs = Date.now();
-    const camera = await this.aim(viewer, { eyePos, yaw, pitch, showSelf: false });
-    if (!camera || !this.cdp) return;
+    const renderStart = performance.now();
+    const camera = await this.aim(viewer, { eyePos, yaw, pitch, showSelf: false }, deadline,
+      options.requireHorizon ? region : undefined);
+    if (!camera || browser !== this.cdp || performance.now() >= deadline) return;
+    const jpegStart = performance.now();
     const [x, y, right, bottom] = region;
     const left = Math.floor(w * x),
       top = Math.floor(h * y);
@@ -657,6 +662,8 @@ export class MinecraftVisionCapturer {
     return {
       streamId: "pov_first_person",
       jpeg: Buffer.from(data, "base64"),
+      timing: {queue_ms:0,browser_ms:0, ready_ms:Math.round(jpegStart-renderStart),
+        horizon_ms: camera.horizonMs ?? 0, jpeg_ms: Math.round(performance.now() - jpegStart)},
       width,
       height,
       eye: {
@@ -664,6 +671,8 @@ export class MinecraftVisionCapturer {
         yaw,
         pitch,
         capturedAtMs,
+        coverage: { near_columns: camera.columns, distant: camera.terrain?.visible ? "approximate" :
+            camera.terrain?.sections && camera.terrain.visible === undefined ? "unverified" : "missing" },
         ...(camera.terrain ? { terrain: camera.terrain } : {}),
         aspect: camera.aspect,
         verticalFov: camera.verticalFov,
@@ -681,10 +690,12 @@ export class MinecraftVisionCapturer {
     timeoutMs = 7_500,
   ): Promise<Buffer | null> {
     const currentEyeHeight = eyeHeight(bot);
+    const browser = this.cdp;
+    if (!browser) return null;
 
     if (streamId === "pov_overview") {
       const pose = computeThirdPersonPose(bot, "overview");
-      if (!(await this.aim(viewer, pose))) return null;
+      if (!(await this.aim(viewer, pose)) || this.cdp !== browser) return null;
       return this.snapJpeg(84, timeoutMs);
     }
 
@@ -706,13 +717,13 @@ export class MinecraftVisionCapturer {
         pitch: -0.08,
         showSelf: false,
       };
-      if (!(await this.aim(viewer, pose))) return null;
+      if (this.cdp !== browser || !(await this.aim(viewer, pose)) || this.cdp !== browser) return null;
       const b64 = await this.snapBase64(76, timeoutMs);
       if (b64) {
         panelsB64.push({ label: q.label, b64 });
       }
     }
-    if (panelsB64.length === 0) return null;
+    if (this.cdp !== browser || panelsB64.length !== quadrants.length) return null;
 
     const banner = biomeLabel
       ? `360° Surround · ${atmosphereLabel} · ${biomeLabel}`

@@ -44,6 +44,8 @@ function describeResult(data: Fields): QueryResult {
   if (data.lower_bound != null)
     parts.push("At least " + data.lower_bound + " matches. Only part of the area was observed.");
   if (data.layout === "fields") parts.push("Read named fields in order.");
+  if (Array.isArray(data.predicted_slots) && data.predicted_slots.length)
+    parts.push("Predicted slots can change. Recheck after closing the window.");
   if (data.next_cursor) parts.push("Continue with the same kind and next_cursor as cursor.");
   return { summary: parts.join(" "), data };
 }
@@ -456,14 +458,16 @@ export function executeWorldQuery(input: unknown, { bot, store }: QueryContext):
       );
     }
     case "inventory": {
-      const { carried, totals, held, armor, offhand, slots } = readInventory(
+      const { carried, totals, held, armor, offhand, slots, predictedSlots } = readInventory(
         bot,
         store.inventory,
         store.getServerItemRegistries(),
+        "preview",
       );
       const cursor = store.inventory.cursor;
       const facts = {
         totals,
+        ...(predictedSlots.length ? { predicted_slots: predictedSlots } : {}),
         held_item: held,
         armor,
         offhand_item: offhand,

@@ -352,7 +352,7 @@ describe("Tier-0 collectNearbyDrops precision and anti-starvation", () => {
 });
 
 describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
-  it("suppresses <1.8m visit, dry-land extinguish_self, duplicate block approach, unreachable veins, and bulk rubble gifts while keeping all social options", () => {
+  it("suppresses <1.8m visit, dry-land extinguish_self, duplicate block approach, unreachable veins, and unsolicited transfers while keeping social options", () => {
     const unreachablePos = new Vec3(14, 58, 10);
     const reachablePos = new Vec3(12, 64, 10);
     const view = makeMinimalView({
@@ -421,11 +421,11 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
     // Unreachable vein filtered; reachable iron_ore offered.
     expect(ids.has("mine_vein:iron_ore:14,58,10")).toBe(false);
     expect(ids.has("mine_vein:iron_ore:12,64,10")).toBe(true);
-    // Junk rubble gifts filtered; useful gifts & ALL social options preserved!
+    // An inventory item is not a request to give it away.
     expect(ids.has("give:Eric:cobblestone")).toBe(false);
     expect(ids.has("give:Eric:granite")).toBe(false);
-    expect(ids.has("give:Eric:cooked_beef")).toBe(true);
-    expect(ids.has("give:Eric:iron_ingot")).toBe(true);
+    expect(ids.has("give:Eric:cooked_beef")).toBe(false);
+    expect(ids.has("give:Eric:iron_ingot")).toBe(false);
     expect(ids.has("follow:Eric")).toBe(true);
     expect(ids.has("approach:Eric")).toBe(true);
     expect(ids.has("away:Eric")).toBe(true);
@@ -445,12 +445,13 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
         harvestableResources: manyOres,
       }),
       {
-      directive_revision: 2,
-      intent: "Mine iron",
-      rules: [],
-      params: { material: "raw_iron" },
-      created_at_ms: 9_100,
-    });
+        directive_revision: 2,
+        intent: "Mine iron",
+        rules: [],
+        params: { material: "raw_iron", until: { inventory: { raw_iron: 8 } } },
+        created_at_ms: 9_100,
+      },
+    );
     expect(rawIronMenu.options.some((o) => o.id.startsWith("mine_vein:iron_ore:"))).toBe(true);
     const mineIronOpts = rawIronMenu.options.filter((o) => o.id.startsWith("mine:iron_ore:"));
     expect(mineIronOpts.length).toBe(0);
@@ -556,7 +557,16 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
 
   it("suppresses blocked explore headings on 1st failure while keeping 2-failure threshold for other options", () => {
     const history = new OptionHistory();
-    history.recordOutcome("explore:SE", false, "Route blocked. Try another approach.", 1, 10_000);
+    history.recordOutcome(
+      "explore:SE",
+      false,
+      "Route blocked. Try another approach.",
+      1,
+      10_000,
+      undefined,
+      "transient",
+      "incidental",
+    );
     expect(history.isTabu("explore:SE", 15_000)).toBe(true);
     expect(history.isTabu("explore:SE", 36_000)).toBe(false);
 

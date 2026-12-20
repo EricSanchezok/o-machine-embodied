@@ -8,10 +8,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BodyArbiter } from "../src/action/arbiter.js";
 import { consumeSurvivalItem } from "../src/action/skills/combat/consume.js";
-import { extinguishSelf, recoverCorpse } from "../src/action/skills/combat/survival.js";
+import { extinguishSelf } from "../src/action/skills/combat/survival.js";
+import { recoverCorpse } from "../src/action/skills/logistics/recovery.js";
 import { syncCombatEquipment } from "../src/action/skills/primitives/loadout.js";
 import { WorldProject } from "../src/interface/project.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
+import { handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
 import { attachWorldEventIngest } from "../src/observation/ingest/world_events.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { dispatchMinecraftTool, type MinecraftToolHost } from "../src/policy/brain/tools.js";
@@ -96,7 +98,13 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     slots[45] = { name: "totem_of_undying", count: 1, slot: 45 };
 
     const store = new ObservationStore();
-    store.lastDeathCause = "Emily was blown up by Creeper";
+    handleCooldownAndStatusPacket(
+      bot,
+      store,
+      "death_combat_event",
+      { playerId: 1, message: "Emily was blown up by Creeper" },
+      {},
+    );
     const detach = attachWorldEventIngest(bot, store);
     bot.emit("death");
 
@@ -109,6 +117,16 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(store.lastDeath!.offhand?.name).toBe("totem_of_undying");
     expect(store.lastDeath!.cause).toBe("Emily was blown up by Creeper");
     expect(store.worldRecord.getLandmark("last_death")?.kind).toBe("death");
+    bot.emit("health");
+    handleCooldownAndStatusPacket(
+      bot,
+      store,
+      "death_combat_event",
+      { playerId: 3, message: "Another death" },
+      {},
+    );
+    bot.emit("death");
+    expect(store.lastDeath?.cause).toBeUndefined();
     detach();
   });
 
@@ -137,7 +155,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(bot.deactivateItem).toHaveBeenCalled();
   });
 
-  it("releases WorldProject lock in 0ms on combat-interrupted unchanged place, and OptionHistory avoids 20s tabu", () => {
+  it("releases WorldProject lock on an explicit no-effect receipt, and OptionHistory avoids 20s tabu", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "om-proj-test-"));
     const project = new WorldProject(dir);
     const bot = makeMinimalBot({
@@ -152,16 +170,32 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
 
     const pos = { x: 2, y: 65, z: 2 };
     const settle = project.submit(bot, { action: "place", target: "stone_bricks", pos }, "build:2,65,2");
-    settle(false, "interrupted");
-    // Immediate retry must NOT throw 15s lock because live block stateId is verified unchanged!
+    settle(false, "Rejected by the server", "no_effect");
+    // Immediate retry must NOT throw 15s lock on explicit rejection.
     expect(() =>
       project.submit(bot, { action: "place", target: "stone_bricks", pos }, "build:2,65,2"),
     ).not.toThrow();
 
     // OptionHistory must NOT apply 20s tabu when a build row is interrupted by combat damage!
     const history = new OptionHistory();
-    history.recordOutcome("row:x:build:2,65,2", false, "interrupted (1 confirmed).", 1, 100, "ref1");
-    history.recordOutcome("row:x:build:2,65,2", false, "interrupted (0 confirmed).", 1, 200, "ref1");
+    history.recordOutcome(
+      "row:x:build:2,65,2",
+      false,
+      "interrupted (1 confirmed).",
+      1,
+      100,
+      "ref1",
+      "benign",
+    );
+    history.recordOutcome(
+      "row:x:build:2,65,2",
+      false,
+      "interrupted (0 confirmed).",
+      1,
+      200,
+      "ref1",
+      "benign",
+    );
     expect(history.isTabu("row:x:build:2,65,2", 250, "ref1")).toBe(false);
   });
 
@@ -333,7 +367,73 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(buildIdx).toBeGreaterThan(-1);
   });
 
-  it("restores full armor + offhand death snapshot from 2.5s peak alive loadout when Paper/AxGraves strips slots pre-death", () => {
+  it.each(["death_combat_event", "entity_status", "health_only"])(
+    "retains a full loadout through a burst of clears and never restores it on a second death (%s)",
+    (signal) => {
+      const inv = new EventEmitter();
+      const bot = makeMinimalBot();
+      const events = bot as unknown as EventEmitter;
+      const store = new ObservationStore();
+      Object.assign(bot.inventory, { on: inv.on.bind(inv), off: inv.off.bind(inv) });
+      attachWorldEventIngest(bot, store);
+      const slots = bot.inventory.slots;
+      slots[5] = { name: "iron_helmet", count: 1, slot: 5 } as any;
+      slots[45] = { name: "shield", count: 1, slot: 45 } as any;
+      for (let slot = 9; slot < 45; slot++) slots[slot] = { name: "stone", count: slot, slot } as any;
+      events.emit("health");
+      if (signal !== "health_only") {
+        // A real deposit just before the fatal hit must stay out of the death record.
+        const deposited = slots[9];
+        slots[9] = null;
+        inv.emit("updateSlot", 9, deposited, null);
+        handleCooldownAndStatusPacket(
+          bot,
+          store,
+          signal,
+          { playerId: 1, entityId: 1, entityStatus: 3 },
+          {},
+        );
+      }
+      for (let slot = 5; slot <= 45; slot++) {
+        const old = slots[slot];
+        if (!old) continue;
+        slots[slot] = null;
+        inv.emit("updateSlot", slot, old, null);
+      }
+      Object.assign(bot, { health: 0 });
+      events.emit("death");
+      expect(store.lastDeath?.inventory).toEqual({
+        iron_helmet: 1,
+        shield: 1,
+        stone: signal === "health_only" ? 954 : 945,
+      });
+      expect(store.lastDeath?.offhand?.name).toBe("shield");
+      expect(store.lastDeath?.armor?.head?.name).toBe("iron_helmet");
+      Object.assign(bot, { health: 20 });
+      events.emit("health");
+      Object.assign(bot, { health: 0 });
+      events.emit("death");
+      expect(store.lastDeath?.inventory).toEqual({});
+    },
+  );
+
+  it("excludes a previous inventory removal after a living health sample", () => {
+    const bot = makeMinimalBot();
+    const inv = new EventEmitter();
+    const store = new ObservationStore();
+    Object.assign(bot.inventory, { on: inv.on.bind(inv), off: inv.off.bind(inv) });
+    attachWorldEventIngest(bot, store);
+    bot.inventory.slots[10] = { name: "dirt", count: 64, slot: 10 } as any;
+    bot.emit("health");
+    bot.inventory.slots[10] = null;
+    inv.emit("updateSlot", 10);
+    bot.emit("health");
+    Object.assign(bot, { health: 0 });
+    bot.emit("death");
+    expect(store.lastDeath?.inventory).toEqual({});
+  });
+
+  it("retains equipped items when a slot burst comes before zero health", () => {
     const bot = makeMinimalBot();
     const invEmitter = new EventEmitter();
     Object.assign(bot.inventory, {
@@ -346,10 +446,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     const store = new ObservationStore();
     attachWorldEventIngest(bot, store);
 
-    // Emit alive health tick so peak alive loadout ring caches the full equipped gear.
     (bot as unknown as EventEmitter).emit("health");
-    expect(store.combat.getPeakRecentAliveLoadout()?.armor.head?.name).toBe("diamond_helmet");
-    expect(store.combat.getPeakRecentAliveLoadout()?.offhand?.name).toBe("shield");
 
     // Simulate Paper 1.21.4 + AxGraves sending `set_slot` clearing slots 5..44 WHILE `health` is still 20!
     for (let i = 0; i < 45; i++) bot.inventory.slots[i] = null;
@@ -362,6 +459,82 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     expect(store.lastDeath?.inventory.diamond_sword).toBe(1);
     expect(store.worldRecord.getLandmark("last_death")?.kind).toBe("death");
   });
+
+  it.each([0, 3])(
+    "does not search nearby storage for a death loadout missing %i items",
+    async (missing) => {
+      const bot = makeMinimalBot();
+      const store = new ObservationStore();
+      store.lastDeath = {
+        dimension: "overworld",
+        pos: new Vec3(0, 64, 0),
+        at: Date.now(),
+        inventory: { bread: 3 },
+        recovered: missing === 0,
+      };
+      if (!missing) bot.inventory.slots[9] = { name: "bread", slot: 9, count: 3 } as any;
+      const stand = { id: 72, name: "armor_stand", position: new Vec3(1, 64, 0), isValid: true };
+      bot.entities[stand.id] = stand as any;
+      const chest = { name: "chest", position: new Vec3(1, 64, 1) };
+      bot.findBlock = vi.fn(() => chest) as any;
+      bot.activateBlock = vi.fn();
+      bot.activateEntity = vi.fn();
+      const result = await recoverCorpse(bot, { store, isCancelled: () => false });
+      expect(bot.activateBlock).not.toHaveBeenCalled();
+      expect(bot.activateEntity).not.toHaveBeenCalled();
+      expect(result.data).toMatchObject({
+        items_gained: 0,
+        recovered: !missing,
+        missing_items: missing,
+      });
+    },
+  );
+
+  it.each(["foreign", "ambiguous", "replaced", "cancelled"] as const)(
+    "leaves an %s marker untouched",
+    async (reason) => {
+      const bot = makeMinimalBot();
+      const pos = new Vec3(1, 64, 0);
+      const store = new ObservationStore();
+      store.lastDeath = {
+        pos,
+        dimension: "overworld",
+        at: Date.now(),
+        inventory: { bread: 3 },
+        recovered: false,
+      };
+      const stand = { id: 200, name: "armor_stand", position: pos, isValid: true };
+      bot.entities[200] = stand as any;
+      bot.entities[201] = {
+        id: 201,
+        name: "text_display",
+        customName: reason === "foreign" ? "EmilyTwo" : "Emily",
+        position: pos.offset(0, 1, 0),
+      } as any;
+      if (reason === "ambiguous") bot.entities[202] = { ...stand, id: 202 } as any;
+      let cancelled = false;
+      const write = vi.fn();
+      Object.assign(bot, {
+        _client: { write },
+        setControlState(name: string, value: boolean) {
+          if (name === "sneak" && value) {
+            if (reason === "cancelled") cancelled = true;
+            if (reason === "replaced") bot.entities[200] = { ...stand } as any;
+          }
+        },
+      });
+      const submit = vi.fn();
+      const outcome = await recoverCorpse(bot, {
+        store,
+        isCancelled: () => cancelled,
+        onSubmitted: submit,
+      });
+      expect(outcome.ok).toBe(false);
+      expect(submit).not.toHaveBeenCalled();
+      expect(write.mock.calls.some(([name]) => name === "use_entity")).toBe(false);
+      expect(store.lastDeath.recovered).toBe(false);
+    },
+  );
 
   it("recovers gear from plugin grave entities (AxGraves / Graves armor_stand) with sneak INTERACT_AT and re-equips", async () => {
     const bot = makeMinimalBot();
@@ -379,6 +552,7 @@ describe("Substrate A survival, loadout hierarchy, S0 1A coordinator & building 
     bot.entities[900] = {
       id: 900,
       name: "armor_stand",
+      customName: "Emily",
       isValid: true,
       position: new Vec3(1, 63, 0),
     } as any;

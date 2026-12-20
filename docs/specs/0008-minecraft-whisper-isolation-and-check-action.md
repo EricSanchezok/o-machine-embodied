@@ -10,7 +10,7 @@ Deliver private Minecraft whispers to System-2 Brain without leaking private tex
 ## Contract
 
 1. **Private whisper ingestion & zero leakage**:
-   - Parse vanilla `whisper` events and Paper / EssentialsX / CMI / localized whisper lines in `observation/decode/chat.ts`, strictly rejecting outgoing whisper echoes (`[me -> ...]`, `You whisper to ...`), neutralizing Mineflayer's `LEGACY_VANILLA_CHAT_REGEX` double-emission of EssentialsX whispers onto the public `chat` event, and deduplicating hybrid events within `250ms`.
+   - Parse vanilla `whisper` events and Paper / EssentialsX / CMI / localized whisper lines in `observation/decode/chat.ts`, strictly rejecting outgoing whisper echoes (`[me -> ...]`, `You whisper to ...`), neutralizing Mineflayer's `LEGACY_VANILLA_CHAT_REGEX` double-emission of EssentialsX whispers onto the public `chat` event, and deduplicating multiple deliveries of the same raw message by identity. Preserve independent messages with identical text.
    - Never write whisper text to `eventLog`, `commandCaptures`, or S1 perception cues; emit only a text-free nearby glance stimulus (`"<speaker> whispered"`) when visible.
    - Flush channel-pure `BodyEvent::Dialogue` batches (`channel: "public"` vs `channel: "whisper"`, `peer`, `relevant`).
 2. **Structured outgoing whisper & anti-leakage guardrail**:
@@ -18,8 +18,8 @@ Deliver private Minecraft whispers to System-2 Brain without leaking private tex
    - Deterministically block accidental public `chat` (`[whisper_privacy_guard]`) whenever the latest unread conversation is a private whisper unless `whisper_to` is provided or `confirm_public: true` is explicitly set.
 3. **Pre-commit `checkAction` dialogue watermark gate**:
    - Compute `Utterance.relevant` once in `observation/ingest/chat.ts` (whisper, active `partner`, bot name mention, intimate 2-player session, or speaker within `<= 24m`).
-   - Gate mutating `act` sub-actions (`mine`, `place`, `craft`, `smelt`, `chest`, `give`, `drop`, `interact`, `use`, `window`) and `command` when `store.dialogue.latestRelevantSeq > command.dialogue_watermark`, immediately flushing `BodyReporter` and returning `is_error: true` + `dialogue_watermark` + new lines.
-   - Explicitly exempt `shoot`, `melee`, `reposition`, `retreat`, `move_to`, `look`, `equip`, `dismount`, `chat`, read-only tools, and all S0/S1 control loops.
+   - Check `command.dialogue_watermark` before `command` and every gated `act` in the [action table](../../bodies/minecraft/src/shared/actions.ts). A newer relevant utterance flushes the reporter and returns the updated watermark with a channel-aware interruption.
+   - A long `farm` or `move_to` call also yields at a safe point to relevant speech arriving during the call. Reconcile changes already submitted. Read-only tools, speech, immediate combat and reflex inputs remain available. See the [activity contract](0019-minecraft-shared-activity-and-evidence.md).
 4. **Single-track cleanup**:
    - Remove obsolete `private_notice` alerts and dead `chatRevision` fields.
 

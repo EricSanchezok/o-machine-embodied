@@ -7,7 +7,8 @@ export interface EyeView {
     skin: "slim" | "classic" | "unavailable";
     equipment: ReturnType<typeof import("../view/appearance.js").equipment>;
   };
-  terrain?: { sections: number; outer_section_blocks: number; detail: string };
+  coverage?: { near_columns?: number; distant: "approximate" | "unverified" | "missing" };
+  terrain?: { visible?: boolean; sections: number; outer_section_blocks: number; detail: string };
   eyePos: { x: number; y: number; z: number };
   yaw: number;
   pitch: number;

@@ -13,12 +13,10 @@ export type ActionOutcomeDisposition = "ok" | "benign" | "transient" | "blocked"
 /**
  * Declarative policy specification for one atomic Brain/Cerebellum physical action.
  * Every downstream list (`handshake.ts` enum, `tools.ts` validation/gating/damage-cancel,
- * `project.ts` non-locking set, `adapter.ts` respawn survival, `projection/menu/` survival verbs)
+ * `adapter.ts` respawn survival, `projection/menu/` survival verbs)
  * derives mechanically from `ATOMIC_ACTION_SPEC` — eliminating multi-file shotgun surgery.
  */
 export interface AtomicActionSpec {
-  /** Safe to retry immediately without a duplicate-submission reconciliation lock in `WorldProject`. */
-  readonly nonLocking: boolean;
   /** Whether taking 1 tick of scratch damage cancels an in-flight Brain `act()` call. */
   readonly cancelOnDamage: boolean;
   /** Whether pre-commit `checkAction` dialogue watermark gating applies before executing. */
@@ -40,139 +38,119 @@ export interface AtomicActionSpec {
  */
 export const ATOMIC_ACTION_SPEC = {
   interact: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 20,
   },
   mount: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 30,
   },
   dismount: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 40,
   },
   mine: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 80,
   },
   hunt: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 85,
   },
   place: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 90,
   },
   craft: {
-    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 100,
   },
   smelt: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 110,
   },
   farm: {
-    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 115,
   },
   trade: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 117,
   },
   station: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 118,
   },
   chest: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 120,
   },
   give: {
-    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 130,
   },
   drop: {
-    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 140,
   },
   equip: {
-    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 150,
   },
   use: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 160,
   },
   move_to: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
   },
   pearl: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 50,
   },
   glide: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 60,
   },
   portal: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
@@ -180,72 +158,61 @@ export const ATOMIC_ACTION_SPEC = {
     directiveAllowedRank: 70,
   },
   window: {
-    nonLocking: false,
     cancelOnDamage: true,
     dialogueGated: true,
     survivalAlways: false,
     directiveAllowedRank: 170,
   },
   look: {
-    nonLocking: true,
     cancelOnDamage: true,
     dialogueGated: false,
     survivalAlways: false,
   },
   shoot: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 10,
   },
   melee: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 12,
   },
   aid_heal: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 14,
   },
   recover_corpse: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: false,
     directiveAllowedRank: 16,
   },
   reposition: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: true,
   },
   retreat: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: true,
   },
   extinguish: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: true,
   },
   consume: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: true,
   },
   equip_gear: {
-    nonLocking: true,
     cancelOnDamage: false,
     dialogueGated: false,
     survivalAlways: true,
@@ -259,10 +226,6 @@ const ACTION_SPEC_TABLE: Readonly<Record<AtomicActionName, AtomicActionSpec>> = 
 export const ATOMIC_ACTION_NAMES = Object.keys(ATOMIC_ACTION_SPEC) as AtomicActionName[];
 
 export const VALID_ATOMIC_ACTION_SET: ReadonlySet<AtomicActionName> = new Set(ATOMIC_ACTION_NAMES);
-
-export const NON_LOCKING_ACTION_SET: ReadonlySet<string> = new Set(
-  ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].nonLocking),
-);
 
 export const CANCEL_ON_DAMAGE_ACTION_SET: ReadonlySet<AtomicActionName> = new Set(
   ATOMIC_ACTION_NAMES.filter((name) => ACTION_SPEC_TABLE[name].cancelOnDamage),

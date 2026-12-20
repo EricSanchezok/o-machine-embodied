@@ -25,6 +25,7 @@ import {
   isMinecartEntityName,
 } from "../../../knowledge/mobility.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { canSteer, passengerStatus, seatMatches } from "../../../observation/read/passenger.js";
 import { readCarriedItems } from "../../../observation/read/inventory.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
@@ -37,16 +38,51 @@ import {
   writeRawPacket,
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
-import {
-  aimAnglesImmediate,
-  aimImmediate,
-  normalizeAngle,
-  waitOnePhysicsTick,
-} from "../../kinematics.js";
-import type { BlockActionOutcome } from "../primitives/blocks.js";
+import { aimImmediate, normalizeAngle, waitOnePhysicsTick } from "../../kinematics.js";
+import type { AtomicActionOutcome } from "../../space_types.js";
 import { navigateToGoal } from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
+
+function observedRide(
+  bot: Bot,
+  destination: Vec3,
+  options: {
+    store?: ObservationStore;
+    arrivalRange?: number;
+    isCancelled: () => boolean;
+  },
+): AtomicActionOutcome {
+  const journey =
+    options.store && passengerStatus(bot, options.store, destination, options.arrivalRange);
+  const arrived =
+    !options.isCancelled() && !!journey && "arrived" in journey && journey.arrived === true;
+  return {
+    ok: arrived,
+    summary: arrived
+      ? "The passenger reached the destination."
+      : "Arrival unconfirmed. Seat: " +
+        (journey?.phase ?? "unknown") +
+        ". Check passenger position and motion.",
+    data: { arrived, journey },
+  };
+}
+
+/** Do not drive through the destination while waiting for the server echo. */
+async function confirmStop(bot: Bot, destination: Vec3, options: Parameters<typeof observedRide>[2]) {
+  const vehicle = getMountedVehicle(bot);
+  const until = Date.now() + Math.min(1400, 550 + (bot.player?.ping ?? 0) * 2);
+  while (
+    vehicle &&
+    seatMatches(bot, options.store, vehicle) &&
+    !options.isCancelled() &&
+    Date.now() < until
+  ) {
+    if (passengerStatus(bot, options.store!, destination, options.arrivalRange)?.settled) break;
+    await delay(40);
+  }
+  return observedRide(bot, destination, options);
+}
 
 export interface PlayerInput1214 {
   forward?: boolean;
@@ -101,11 +137,12 @@ export async function dismountVehicle(
   bot: Bot,
   options: {
     reclaimBoat?: boolean;
+    onSubmitted?: () => void;
     store?: ObservationStore;
     isCancelled?: () => boolean;
     markProgress?: () => void;
   } = {},
-): Promise<BlockActionOutcome> {
+): Promise<AtomicActionOutcome> {
   const mounted = getMountedVehicle(bot);
   if (!mounted) {
     return { ok: true, summary: "Not currently mounted on any vehicle or animal." };
@@ -115,24 +152,16 @@ export async function dismountVehicle(
   const mountedName = mounted.name ?? "vehicle";
   const wasBoat = isBoatEntityName(mountedName);
 
-  // Send version-accurate Java 1.21.4 sneak-dismount pulse via the shared sneak protocol helper.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (options.isCancelled?.()) return { ok: false, summary: "Dismount cancelled." };
-    try {
-      bot.setControlState("sneak", true);
-    } catch {
-      // Ignore control errors in unit mocks.
-    }
-    emitSneakProtocolPackets(bot, true);
-    await delay(180);
-    forceReleaseSneak(bot);
-    const deadline = Date.now() + 700;
-    while (!options.isCancelled?.() && Boolean(getMountedVehicle(bot)) && Date.now() < deadline) {
-      await delay(40);
-    }
-    if (!getMountedVehicle(bot)) break;
-  }
-
+  if (options.isCancelled?.() || (options.store && !seatMatches(bot, options.store, mounted)))
+    return { ok: false, summary: "Dismount cancelled or seat changed." };
+  options.onSubmitted?.();
+  bot.setControlState("sneak", true);
+  emitSneakProtocolPackets(bot, true);
+  const deadline = Date.now() + 900;
+  while (!options.isCancelled?.() && getMountedVehicle(bot) === mounted && Date.now() < deadline)
+    await delay(40);
+  if (options.isCancelled?.()) return { ok: false, summary: "Dismount interrupted." };
+  forceReleaseSneak(bot);
   if (getMountedVehicle(bot)) {
     return {
       ok: false,
@@ -142,6 +171,8 @@ export async function dismountVehicle(
   }
   options.markProgress?.();
 
+  if (options.store?.mobility.transit.journey?.phase === "unknown")
+    return { ok: false, summary: "Lost sight of the seat. Detachment is unconfirmed." };
   let reclaimed = false;
   if (wasBoat && options.reclaimBoat === true && !options.isCancelled?.() && bot.entity) {
     const boatsBefore = readCarriedItems(bot)
@@ -153,7 +184,7 @@ export async function dismountVehicle(
     for (let swing = 0; swing < 12; swing++) {
       if (options.isCancelled?.() || !bot.entity) break;
       const liveBoat = bot.entities[mountedId];
-      if (!liveBoat || !liveBoat.isValid) break;
+      if (liveBoat !== mounted || !liveBoat.isValid || getMountedVehicle(bot)) break;
       if (liveBoat.position.distanceTo(bot.entity.position) > 4.2) {
         await navigateToGoal(
           bot,
@@ -162,8 +193,23 @@ export async function dismountVehicle(
         );
       }
       const targetBoat = bot.entities[mountedId];
-      if (!targetBoat || !targetBoat.isValid) break;
+      if (
+        options.isCancelled?.() ||
+        targetBoat !== mounted ||
+        !targetBoat.isValid ||
+        targetBoat.passengers?.length ||
+        getMountedVehicle(bot)
+      )
+        break;
       await aimImmediate(bot, targetBoat.position.offset(0, 0.35, 0));
+      if (
+        options.isCancelled?.() ||
+        getMountedVehicle(bot) ||
+        bot.entities[mountedId] !== targetBoat ||
+        targetBoat.passengers?.length ||
+        targetBoat.position.distanceTo(bot.entity.position) > 4.2
+      )
+        break;
       bot.attack(targetBoat);
       await delay(240);
     }
@@ -182,14 +228,17 @@ export async function dismountVehicle(
         );
         if (drops.length === 0) break;
         await aimImmediate(bot, drops[0]!.pos.offset(0, 0.2, 0));
+        if (options.isCancelled?.() || !bot.entity || getMountedVehicle(bot)) break;
         bot.setControlState("forward", true);
         bot.setControlState("jump", getEntityPhysicsFlags(bot.entity).isInWater);
         await delay(120);
       }
     } finally {
       try {
-        bot.setControlState("forward", false);
-        bot.setControlState("jump", false);
+        if (!options.isCancelled?.() && !getMountedVehicle(bot)) {
+          bot.setControlState("forward", false);
+          bot.setControlState("jump", false);
+        }
       } catch {
         // Ignore disconnect errors.
       }
@@ -200,6 +249,14 @@ export async function dismountVehicle(
     reclaimed = boatsAfter > boatsBefore;
   }
 
+  if (wasBoat && options.reclaimBoat && !reclaimed) {
+    return {
+      ok: false,
+      effect: "partial",
+      summary: "Dismounted. Boat recovery has not been confirmed in inventory.",
+      data: { dismounted: mountedName, boat_reclaimed: false },
+    };
+  }
   return {
     ok: true,
     summary: reclaimed
@@ -217,17 +274,24 @@ export async function mountVehicle(
   bot: Bot,
   options: {
     entityId?: number;
+    store?: ObservationStore;
     target?: string;
     isCancelled: () => boolean;
     onSubmitted?: () => void;
     markProgress?: () => void;
   },
-): Promise<BlockActionOutcome> {
+): Promise<AtomicActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
     return { ok: false, summary: "Mount cancelled." };
   }
   const currentVehicle = getMountedVehicle(bot);
   if (currentVehicle) {
+    if (
+      (options.entityId !== undefined && options.entityId !== currentVehicle.id) ||
+      (options.store && !seatMatches(bot, options.store, currentVehicle))
+    ) {
+      return { ok: false, summary: "Already seated elsewhere or the seat is no longer confirmed." };
+    }
     return {
       ok: true,
       summary: `Already mounted on ${currentVehicle.name ?? "vehicle"} (id=${currentVehicle.id}).`,
@@ -237,7 +301,7 @@ export async function mountVehicle(
 
   const origin = bot.entity.position;
   let entity = options.entityId !== undefined ? bot.entities[options.entityId] : undefined;
-  if (!entity) {
+  if (!entity && options.entityId === undefined) {
     const targetName = options.target?.trim();
     entity = Object.values(bot.entities ?? {})
       .filter((e) => {
@@ -289,18 +353,29 @@ export async function mountVehicle(
   if (options.isCancelled() || !bot.entity) return { ok: false, summary: "Mount cancelled." };
 
   const liveEntity = bot.entities[entity.id];
-  if (!liveEntity || !liveEntity.isValid) {
+  if (liveEntity !== entity || !liveEntity.isValid) {
     return { ok: false, summary: `The ${name} moved away or despawned before mounting.` };
   }
 
   await aimImmediate(bot, liveEntity.position.offset(0, 0.7, 0));
+  if (
+    options.isCancelled() ||
+    bot.entities[entity.id] !== liveEntity ||
+    !liveEntity.isValid ||
+    (options.store && !options.store.mobility.transit.fresh(liveEntity)) ||
+    getMountedVehicle(bot)
+  )
+    return { ok: false, summary: "The selected seat changed before boarding." };
   options.onSubmitted?.();
   bot.mount(liveEntity);
   const mountDeadline = Date.now() + 700;
   while (!options.isCancelled() && !getMountedVehicle(bot) && Date.now() < mountDeadline) {
     await delay(40);
   }
-  const attached = Boolean(getMountedVehicle(bot));
+  const attached =
+    getMountedVehicle(bot) === liveEntity &&
+    bot.entities[entity.id] === liveEntity &&
+    (!options.store || seatMatches(bot, options.store, liveEntity));
   options.markProgress?.();
   return attached
     ? {
@@ -323,10 +398,12 @@ export async function deployBoatOnWater(
   options: {
     waterPos?: Vec3;
     boatItem?: string;
+    onSubmitted?: () => void;
+    store?: ObservationStore;
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
-): Promise<BlockActionOutcome> {
+): Promise<AtomicActionOutcome> {
   if (!bot.entity || options.isCancelled()) {
     return { ok: false, summary: "Boat deployment cancelled." };
   }
@@ -396,18 +473,12 @@ export async function deployBoatOnWater(
   );
 
   let spawnedBoat: NonNullable<Bot["entities"][number]> | undefined;
-  for (let attempt = 0; attempt < 2 && !spawnedBoat && !options.isCancelled() && bot.entity; attempt++) {
-    // On retry, step slightly closer into the shoreline water so the boat has unobstructed raycast!
-    if (attempt === 1) {
-      await aimImmediate(bot, surfacePos.offset(0.5, 0.9, 0.5));
-      bot.setControlState("forward", true);
-      await delay(280);
-      bot.setControlState("forward", false);
-    }
+  {
     const freshBoat = readCarriedItems(bot).find((i) => i.name === boatStack.name);
-    if (freshBoat) {
-      await bot.equip(freshBoat, "hand").catch(() => {});
-    }
+    if (!freshBoat || options.isCancelled()) return { ok: false, summary: "Boat no longer available." };
+    await bot.equip(freshBoat, "hand");
+    if (options.isCancelled() || bot.heldItem?.name !== boatStack.name)
+      return { ok: false, summary: "Boat not equipped." };
     // Aim 1 block deeper into open water if available so the ray never hits the shoreline ledge!
     const dirX = Math.sign(surfacePos.x + 0.5 - bot.entity.position.x);
     const dirZ = Math.sign(surfacePos.z + 0.5 - bot.entity.position.z);
@@ -422,9 +493,12 @@ export async function deployBoatOnWater(
 
     await aimImmediate(bot, aimCell.offset(0.5, 0.9, 0.5));
     await waitOnePhysicsTick(bot);
+    if (options.isCancelled() || bot.heldItem?.name !== boatStack.name || getMountedVehicle(bot))
+      return { ok: false, summary: "Boat deployment interrupted." };
+    options.onSubmitted?.();
     bot.activateItem();
     await waitOnePhysicsTick(bot);
-    bot.deactivateItem();
+    if (!options.isCancelled()) bot.deactivateItem();
 
     const spawnDeadline = Date.now() + 850;
     while (!options.isCancelled() && Date.now() < spawnDeadline) {
@@ -448,6 +522,7 @@ export async function deployBoatOnWater(
   }
 
   return mountVehicle(bot, {
+    store: options.store,
     entityId: spawnedBoat.id,
     isCancelled: options.isCancelled,
     markProgress: options.markProgress,
@@ -492,25 +567,26 @@ function isBoatWaterOrIceNavigable(bot: Bot, x: number, y: number, z: number): {
 /**
  * 20Hz client-authoritative Java 1.21.4 boat/ice-boat driver emitting `vehicle_move`,
  * `steer_boat`, and `player_input` strictly within vanilla Paper anti-cheat speed envelopes.
- * Automatically avoids islands/magma bubble columns and dismounts + reclaims boat on landing shore.
+ * Avoids obstacles, keeps dismount and reclamation explicit, and verifies passenger displacement.
  */
 export async function driveBoatToTarget(
   bot: Bot,
   destination: Vec3,
   options: {
-    reclaimBoatOnArrival?: boolean;
+    arrivalRange?: number;
     timeoutMs?: number;
     store?: ObservationStore;
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
-): Promise<BlockActionOutcome> {
+): Promise<AtomicActionOutcome> {
   const client = getRawClient(bot);
   const startVehicle = getMountedVehicle(bot);
   if (!startVehicle || !isBoatEntityName(startVehicle.name)) {
     return { ok: false, summary: "Not mounted in a boat or raft." };
   }
 
+  if (!canSteer(bot, options.store, startVehicle)) return observedRide(bot, destination, options);
   const profile = getVehicleControlProfile(startVehicle.name);
   const timeoutMs = options.timeoutMs ?? 40_000;
   const deadline = Date.now() + timeoutMs;
@@ -526,9 +602,8 @@ export async function driveBoatToTarget(
   try {
     while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
       const vehicle = getMountedVehicle(bot);
-      if (!vehicle) {
-        return { ok: false, summary: "Exited boat unexpectedly while crossing." };
-      }
+      if (vehicle !== startVehicle || !canSteer(bot, options.store, startVehicle))
+        return observedRide(bot, destination, options);
 
       // Accept server rubberband/corrections immediately if server moved the boat >2.5m.
       if (vehicle.position.distanceTo(lastServerCheck) > 2.5) {
@@ -538,10 +613,10 @@ export async function driveBoatToTarget(
       }
       lastServerCheck = vehicle.position.clone();
 
-      const dx = destination.x + 0.5 - curX;
-      const dz = destination.z + 0.5 - curZ;
+      const dx = destination.x - curX;
+      const dz = destination.z - curZ;
       const horizDist = Math.hypot(dx, dz);
-      if (horizDist <= 1.8) break;
+      if (horizDist <= Math.min(1, (options.arrivalRange ?? 1.5) * 0.65)) break;
 
       const directYaw = Math.atan2(-dx, -dz);
       // 5-ray obstacle avoidance steering for islands, lily pads, shore snags, and magma columns.
@@ -592,8 +667,7 @@ export async function driveBoatToTarget(
       }
 
       // Update local state + transmit 1.21.4 boat packets (`steer_boat` + `vehicle_move` + `player_input`).
-      vehicle.position.set(curX, curY, curZ);
-      bot.entity.position.set(curX, curY, curZ);
+      // A steering estimate never overwrites server-observed passenger or seat positions.
       bot.entity.yaw = curYaw;
 
       const turningLeft = yawDiff > 0.08;
@@ -602,6 +676,7 @@ export async function driveBoatToTarget(
         leftPaddle: !turningLeft,
         rightPaddle: !turningRight,
       });
+      options.store?.mobility.transit.requestMotion(startVehicle, new Vec3(curX, curY, curZ));
       client?.write?.("vehicle_move", {
         x: curX,
         y: curY,
@@ -616,9 +691,9 @@ export async function driveBoatToTarget(
         right: turningRight,
       });
 
-      const curVec = new Vec3(curX, curY, curZ);
-      if (curVec.distanceTo(lastProgressPos) > 0.8) {
-        lastProgressPos = curVec;
+      const observed = options.store?.mobility.transit.journey?.passenger_position;
+      if (observed && observed.distanceTo(lastProgressPos) > 0.8) {
+        lastProgressPos = observed;
         lastProgressMs = Date.now();
         options.markProgress?.();
       }
@@ -628,32 +703,16 @@ export async function driveBoatToTarget(
     }
   } finally {
     try {
-      client?.write?.("steer_boat", { leftPaddle: false, rightPaddle: false });
-      writePlayerInput1214(bot, {});
+      if (!options.isCancelled() && canSteer(bot, options.store, startVehicle)) {
+        client?.write?.("steer_boat", { leftPaddle: false, rightPaddle: false });
+        writePlayerInput1214(bot, {});
+      }
     } catch {
       // Ignore disconnect errors.
     }
   }
 
-  const remaining = Math.hypot(destination.x + 0.5 - curX, destination.z + 0.5 - curZ);
-  if (options.reclaimBoatOnArrival !== false && !options.isCancelled()) {
-    const exit = await dismountVehicle(bot, {
-      reclaimBoat: true,
-      store: options.store,
-      isCancelled: options.isCancelled,
-      markProgress: options.markProgress,
-    });
-    return {
-      ok: true,
-      summary: `Crossed water by boat (remaining=${remaining.toFixed(1)}m). ${exit.summary}`,
-      data: { remaining_m: Number(remaining.toFixed(1)), ...(exit.data ?? {}) },
-    };
-  }
-  return {
-    ok: remaining <= 6,
-    summary: `Piloted boat to (${Math.floor(curX)}, ${Math.floor(curY)}, ${Math.floor(curZ)}) (${remaining.toFixed(1)}m from target).`,
-    data: { remaining_m: Number(remaining.toFixed(1)) },
-  };
+  return confirmStop(bot, destination, options);
 }
 
 function probeMountStep(
@@ -700,13 +759,13 @@ export async function rideMountToTarget(
   bot: Bot,
   destination: Vec3,
   options: {
-    dismountOnArrival?: boolean;
+    arrivalRange?: number;
     timeoutMs?: number;
     store?: ObservationStore;
     isCancelled: () => boolean;
     markProgress?: () => void;
   },
-): Promise<BlockActionOutcome> {
+): Promise<AtomicActionOutcome> {
   const client = getRawClient(bot);
   const startVehicle = getMountedVehicle(bot);
   if (!startVehicle) {
@@ -718,7 +777,7 @@ export async function rideMountToTarget(
 
   if (profile.kind === "boat") {
     return driveBoatToTarget(bot, destination, {
-      reclaimBoatOnArrival: options.dismountOnArrival,
+      arrivalRange: options.arrivalRange,
       timeoutMs: options.timeoutMs,
       store: options.store,
       isCancelled: options.isCancelled,
@@ -726,47 +785,7 @@ export async function rideMountToTarget(
     });
   }
 
-  // Minecart on rails: server drives along track; hold forward input until arrival or end-of-rail stop.
-  if (profile.kind === "minecart") {
-    const deadline = Date.now() + (options.timeoutMs ?? 25_000);
-    let lastPos = startVehicle.position.clone();
-    let stalledSinceMs = Date.now();
-    try {
-      while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
-        const vehicle = getMountedVehicle(bot);
-        if (!vehicle) return { ok: true, summary: "Exited minecart." };
-        const dist = vehicle.position.distanceTo(destination);
-        if (dist <= 3.0) break;
-        const yawToDest = Math.atan2(
-          -(destination.x + 0.5 - vehicle.position.x),
-          -(destination.z + 0.5 - vehicle.position.z),
-        );
-        await aimAnglesImmediate(bot, yawToDest, 0);
-        bot.setControlState("forward", true);
-        writePlayerInput1214(bot, { forward: true });
-        if (vehicle.position.distanceTo(lastPos) > 0.25) {
-          lastPos = vehicle.position.clone();
-          stalledSinceMs = Date.now();
-          options.markProgress?.();
-        } else if (Date.now() - stalledSinceMs > 2_500) {
-          break; // Reached end of rail!
-        }
-        await delay(100);
-      }
-    } finally {
-      try {
-        bot.setControlState("forward", false);
-        writePlayerInput1214(bot, {});
-      } catch {
-        // Ignore disconnect errors.
-      }
-    }
-    if (options.dismountOnArrival !== false && !options.isCancelled()) {
-      const exit = await dismountVehicle(bot, { isCancelled: options.isCancelled });
-      return { ok: true, summary: `Rode minecart to destination. ${exit.summary}`, data: exit.data };
-    }
-    return { ok: true, summary: "Minecart ride complete." };
-  }
+  if (!canSteer(bot, options.store, startVehicle)) return observedRide(bot, destination, options);
 
   // Strider / Pig: equip boost stick if carried.
   if (profile.boostItem) {
@@ -796,12 +815,13 @@ export async function rideMountToTarget(
   try {
     while (!options.isCancelled() && Date.now() < deadline && bot.entity) {
       const vehicle = getMountedVehicle(bot);
-      if (!vehicle) return { ok: false, summary: `Dismounted ${name} unexpectedly.` };
+      if (vehicle !== startVehicle || !canSteer(bot, options.store, startVehicle))
+        return observedRide(bot, destination, options);
 
-      const dx = destination.x + 0.5 - curX;
-      const dz = destination.z + 0.5 - curZ;
+      const dx = destination.x - curX;
+      const dz = destination.z - curZ;
       const horizDist = Math.hypot(dx, dz);
-      if (horizDist <= 2.8 && !airborne) break;
+      if (horizDist <= Math.min(1, (options.arrivalRange ?? 1.5) * 0.65) && !airborne) break;
 
       const directYaw = Math.atan2(-dx, -dz);
       let chosenYaw = directYaw;
@@ -869,9 +889,9 @@ export async function rideMountToTarget(
         curY = stepInfo.nextY;
       }
 
-      vehicle.position.set(curX, curY, curZ);
-      bot.entity.position.set(curX, curY, curZ);
+      // A steering estimate never overwrites server-observed passenger or seat positions.
       bot.entity.yaw = curYaw;
+      options.store?.mobility.transit.requestMotion(startVehicle, new Vec3(curX, curY, curZ));
       client?.write?.("vehicle_move", {
         x: curX,
         y: curY,
@@ -882,9 +902,9 @@ export async function rideMountToTarget(
       });
       writePlayerInput1214(bot, { forward: true, jump: airborne });
 
-      const curVec = new Vec3(curX, curY, curZ);
-      if (curVec.distanceTo(lastProgressPos) > 0.7) {
-        lastProgressPos = curVec;
+      const observed = options.store?.mobility.transit.journey?.passenger_position;
+      if (observed && observed.distanceTo(lastProgressPos) > 0.7) {
+        lastProgressPos = observed;
         lastProgressMs = Date.now();
         options.markProgress?.();
       }
@@ -894,24 +914,12 @@ export async function rideMountToTarget(
     }
   } finally {
     try {
-      writePlayerInput1214(bot, {});
+      if (!options.isCancelled() && canSteer(bot, options.store, startVehicle))
+        writePlayerInput1214(bot, {});
     } catch {
       // Ignore disconnect errors.
     }
   }
 
-  const remaining = Math.hypot(destination.x + 0.5 - curX, destination.z + 0.5 - curZ);
-  if (options.dismountOnArrival === true && !options.isCancelled()) {
-    const exit = await dismountVehicle(bot, { isCancelled: options.isCancelled });
-    return {
-      ok: remaining <= 5.5,
-      summary: `Rode ${name} to (${Math.floor(curX)}, ${Math.floor(curY)}, ${Math.floor(curZ)}) (remaining=${remaining.toFixed(1)}m). ${exit.summary}`,
-      data: { remaining_m: Number(remaining.toFixed(1)), ...(exit.data ?? {}) },
-    };
-  }
-  return {
-    ok: remaining <= 5.5,
-    summary: `Rode ${name} to (${Math.floor(curX)}, ${Math.floor(curY)}, ${Math.floor(curZ)}) (${remaining.toFixed(1)}m from target).`,
-    data: { remaining_m: Number(remaining.toFixed(1)) },
-  };
+  return confirmStop(bot, destination, options);
 }

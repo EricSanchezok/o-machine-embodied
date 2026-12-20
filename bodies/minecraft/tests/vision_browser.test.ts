@@ -76,7 +76,12 @@ it.runIf(chrome).each([
     const streams = ["pov_first_person"];
     try {
       const started = performance.now();
-      const [a] = await camera.captureStreams(bot, viewer, streams, undefined, 18000);
+      const [[a], [same]] = await Promise.all([
+        camera.captureStreams(bot, viewer, streams, undefined, 18000),
+        camera.captureStreams(bot, viewer, streams, undefined, 18000),
+      ]);
+      expect(same).toBe(a);
+      expect(a?.eye?.coverage).toMatchObject({ near_columns: 1, distant: "missing" });
       const cold = performance.now() - started;
       // Instrument the real scene so the test catches a busy animation loop,
       // including one that keeps drawing an identical picture.
@@ -122,6 +127,34 @@ it.runIf(chrome).each([
       const [near] = await camera.captureStreams(bot, viewer, streams, undefined, 4000);
       expect(colors(near!.jpeg)).toEqual(["blue", "red"]);
       await evaluate("window.clearTestTerrain()");
+      // Feed the real renderer identical retained tiles in two directions. A loaded
+      // tile hidden by a wool wall must not satisfy a distant-view request.
+      await evaluate(`(() => {
+        const ready=window.__omReady;
+        window.__omReady=(id,region)=>{
+          const frame=window.__omRequested;
+          if(frame && !frame.prepared) {
+            const north=${JSON.stringify(land)};
+            const west={...north,x:-1,z:0};
+            frame.horizon={add:[north,west],remove:[],floor:${y - 13},farthest:64};
+          }
+          return ready(id,region);
+        };
+        window.removeHorizonFixture=()=>window.__omReady=ready;
+      })()`);
+      const distant = () =>
+        camera.captureStreams(bot, viewer, streams, undefined, 4000, {
+          requireHorizon: true,
+          region: [0.35, 0.25, 0.65, 0.85],
+        });
+      const [hidden] = await distant();
+      expect(hidden?.eye?.terrain).toMatchObject({ sections: 2, visible: false });
+      bot.entity.yaw = Math.PI / 2;
+      const [visible] = await distant();
+      expect(visible?.eye?.terrain).toMatchObject({ sections: 2, visible: true });
+      expect(visible?.eye?.coverage?.distant).toBe("approximate");
+      bot.entity.yaw = 0;
+      await evaluate("window.removeHorizonFixture()");
       const [crop] = await camera.captureStreams(bot, viewer, streams, undefined, 4000, {
         resolution: "detail",
         region: [0.55, 0.25, 0.8, 0.75],
@@ -242,6 +275,11 @@ it.runIf(chrome).each([
       expect(heads[0]! - heads[2]!).toBeGreaterThan(50);
       expect(heads[5]! - heads[3]!).toBeGreaterThan(50);
       expect(bot.entity.yaw).toBe(Math.PI);
+      const original = bot.entity.position;
+      bot.entity.position = original.offset(128, 0, 0);
+      expect(await camera.captureStreams(bot, viewer, streams, undefined, 250)).toEqual([]);
+      bot.entity.position = original;
+      expect((await camera.captureStreams(bot, viewer, streams, undefined, 8500))[0]?.eye).toBeDefined();
       console.log(JSON.stringify({ version, y, cold_ms: Math.round(cold), s1: times }));
     } finally {
       camera.close();

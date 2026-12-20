@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import type { Bot } from "mineflayer";
+import { describe, expect, it, vi } from "vitest";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 
@@ -8,6 +9,7 @@ import {
   estimateAccurateDigTimeMs,
 } from "../src/action/skills/primitives/blocks.js";
 import {
+  equipBestToolForBlock,
   selectSmartToolForBlock,
   VALUABLE_TOOL_DURABILITY_FLOOR,
 } from "../src/action/skills/primitives/loadout.js";
@@ -66,6 +68,32 @@ describe("Substrate C1 Java 1.21.4 tool stewardship & 6-face dig safety", () => 
       blockAt: () => ({ name: "air" }),
       digTime: () => 2000,
     }) as never;
+
+  it.each(["cancelled", "moved", "fragile"])(
+    "re-checks authority and choice after a failed swap (%s)",
+    async (mode) => {
+      const items = [makeItem1214("torch", 36), makeItem1214("iron_pickaxe", 37)];
+      const bot: Bot = makeToolBot(items);
+      const block = { name: "iron_ore" } as NonNullable<ReturnType<Bot["blockAt"]>>;
+      let cancelled = false;
+      const equip = vi.fn(async () => {
+        cancelled = mode === "cancelled";
+        items[1] =
+          mode === "fragile"
+            ? makeItem1214("diamond_pickaxe", 38, { damage: 1560 })
+            : makeItem1214("iron_pickaxe", 38);
+        throw new Error("Interrupted swap");
+      });
+      const select = vi.fn(() => Object.assign(bot, { heldItem: items[1] }));
+      Object.assign(bot, { equip, setQuickBarSlot: select });
+      const result = equipBestToolForBlock(bot, block, () => cancelled);
+      if (cancelled) await expect(result).rejects.toThrow("interrupted");
+      else await expect(result).resolves.toMatchObject({ ok: mode === "moved" });
+      expect(equip).toHaveBeenCalledOnce();
+      if (mode === "moved") expect(select).toHaveBeenCalledWith(2);
+      else expect(select).not.toHaveBeenCalled();
+    },
+  );
 
   it("decodes 1.21.4 component enchantments to pick Silk Touch, Shears, cheap Stone Pick, and guards fragile Fortune Diamond Pick", () => {
     const fragileFortuneDiamond = makeItem1214("diamond_pickaxe", 36, {

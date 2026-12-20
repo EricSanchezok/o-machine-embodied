@@ -108,7 +108,7 @@ it("retains unresolved outcomes through cooldown, reload and facing changes unti
   };
   const finish = work.submit(bot, place);
   finish(false, "Unverified frame placement", "unknown");
-  work.reconcileAndExpire(Date.now() + 60_000);
+  work.reconcilePending(Date.now() + 60_000);
   work.flushSync();
   const next = open().work;
   expect(() => next.submit(bot, { ...place, properties: { facing: "north" } })).toThrow(
@@ -117,4 +117,84 @@ it("retains unresolved outcomes through cooldown, reload and facing changes unti
   next.update("Inventory and frame site inspected.", finish.attemptId);
   next.submit(bot, place)(true, "Observed new entity", "confirmed");
   expect(next.summary().pending).toHaveLength(0);
+});
+
+it("never evicts unresolved effects to make room for a new packet", () => {
+  const { open, bot } = setup();
+  const { work } = open();
+  const op = (x: number) => ({ action: "mine" as const, mode: "clear", pos: new Vec3(x, 63, 1) });
+  for (let i = 0; i < 32; i++) work.submit(bot, op(i))(false, "No confirmation", "unknown");
+  work.reconcilePending(Date.now() + 90_000);
+  expect(() => work.submit(bot, op(50))).toThrow(/full/);
+  expect(work.conflict(op(0))?.attemptId).toBeDefined();
+  expect(work.conflict({ action: "look", pos: op(0).pos })).toBeUndefined();
+  const next = open().work;
+  expect(next.summary().pending).toHaveLength(32);
+  bot.__setBlock(0, 63, 1, "air");
+  next.reconcilePending();
+  expect(next.summary().pending).toHaveLength(31);
+  expect(next.summary().recent[0]?.outcome).toMatch(/Source of change and drops unknown/);
+  next.submit(bot, op(50))(true, "Verified", "confirmed");
+  expect(next.conflict(op(1))).toBeDefined();
+});
+
+it("locks both halves of a double chest even when the request and direction change", () => {
+  const { open, bot } = setup();
+  const { work } = open();
+  bot.__setBlock(6, 64, 5, "chest", 15, 0, { facing: "north", type: "left" });
+  bot.__setBlock(7, 64, 5, "chest", 15, 0, { facing: "north", type: "right" });
+  const finish = work.submit(bot, {
+    action: "chest",
+    mode: "store",
+    pos: new Vec3(6, 64, 5),
+    target: "coal",
+    count: 4,
+  });
+  finish(false, "Cursor changed", "partial");
+  expect(
+    work.conflict({ action: "chest", mode: "take", pos: new Vec3(7, 64, 5), target: "wood" })?.attemptId,
+  ).toBe(finish.attemptId);
+  expect(work.conflict({ action: "chest", mode: "inspect", pos: new Vec3(7, 64, 5) })).toBeUndefined();
+  expect(
+    work.conflict({ action: "chest", mode: "take", pos: new Vec3(12, 64, 5), target: "wood" }),
+  ).toBeUndefined();
+});
+
+it("reconciles late single-cell removal without inventing provenance, loot or a finished vein", () => {
+  const { open, bot } = setup();
+  const { work } = open();
+  for (const [i, mode] of [undefined, "harvest", "vein"].entries()) {
+    const pos = new Vec3(i, 63, 1);
+    bot.__setBlock(i, 63, 1, "coal_ore");
+    const finish = work.submit(bot, { action: "mine", target: "coal_ore", pos, mode });
+    finish(false, "dig timed out", "unknown");
+    bot.__setBlock(i, 63, 1, "air");
+  }
+  const summary = work.summary();
+  expect(summary.pending.map((entry) => entry.operation.mode)).toEqual(["vein"]);
+  expect(summary.recent).toHaveLength(2);
+  for (const entry of summary.recent) expect(entry.outcome).toMatch(/drops unknown/);
+});
+
+it("shares one recovery across manual and delegated targeting but not distinct death records", () => {
+  const { open, bot } = setup();
+  const { work, store } = open();
+  const pos = new Vec3(2, 64, 3);
+  store.lastDeath = { at: 1000, dimension: "overworld", inventory: { apple: 7 }, pos };
+  work.remember(store);
+  const first = work.submit(bot, { action: "recover_corpse" });
+  first(false, "Only one stack came back.", "partial");
+  expect(work.conflict({ action: "recover_corpse", pos })?.attemptId).toBe(first.attemptId);
+  expect(work.conflict({ action: "recover_corpse", entity_id: 42 })?.attemptId).toBe(first.attemptId);
+  const reloaded = open();
+  expect(reloaded.work.conflict({ action: "recover_corpse", pos })?.attemptId).toBe(first.attemptId);
+  reloaded.store.lastDeath = { at: 2000, dimension: "overworld", inventory: { apple: 1 }, pos };
+  reloaded.work.remember(reloaded.store);
+  expect(reloaded.work.conflict({ action: "recover_corpse" })).toBeUndefined();
+  const second = reloaded.work.submit(bot, { action: "recover_corpse", pos });
+  second(false, "Waiting for contents.", "unknown");
+  reloaded.store.lastDeath.recovered = true;
+  reloaded.work.remember(reloaded.store);
+  expect(reloaded.work.summary().pending.map((entry) => entry.attempt_id)).toEqual([first.attemptId]);
+  expect(reloaded.work.summary().recent.at(-1)?.effect).toBe("unknown");
 });

@@ -1,8 +1,8 @@
 /**
  * Observation Record (`observation/record/combat_telemetry.ts`) — Cohesive sub-record owning
  * real-time Java 1.21.4 combat telemetry: damage attribution, companion peel tracking, provoked
- * neutral mobs, item cooldowns (shield / ender pearl), entity combat metadata, and recent alive
- * loadout snapshots for pre-death inventory stripping resilience.
+ * neutral mobs, item cooldowns (shield / ender pearl), entity combat metadata, and the loadout
+ * at the boundary of a life.
  */
 
 import type { Vec3 } from "vec3";
@@ -29,6 +29,9 @@ export interface SelfDamageRecord {
 }
 
 export interface CompanionAttackRecord {
+  victimRef?: string | null;
+  attackerRef?: string | null;
+  sourcePos?: Vec3 | null;
   playerUsername: string;
   attackerEntityId: number | null;
   attackerName: string | null;
@@ -52,48 +55,88 @@ export interface EntityCombatMeta {
   updatedAtMs: number;
 }
 
-export interface AliveLoadoutSnapshot {
-  atMs: number;
+export interface LoadoutSnapshot {
   total: number;
   inventory: Record<string, number>;
   armor: Record<string, ArmorSlotSnapshot>;
   offhand: OffhandSlotSnapshot | null | undefined;
 }
 
+interface DamageDealt {
+  targetRef: string;
+  target: string;
+  via: "direct" | "indirect" | "unknown";
+  atMs: number;
+}
+
+const SLOT_CLEAR_BURST_MS = 250;
+
 export class CombatTelemetryRecord {
-  /** Short 3.5s ring of alive loadout snapshots so pre-death slot stripping never wipes death records. */
-  readonly recentAliveLoadouts: AliveLoadoutSnapshot[] = [];
+  private alive?: LoadoutSnapshot;
+  private clearing?: { before: LoadoutSnapshot; atMs: number };
+  private fatal?: LoadoutSnapshot;
+  pendingDeathCause?: string;
   readonly recentSelfDamages: SelfDamageRecord[] = [];
+  private readonly damageDealt: DamageDealt[] = [];
+  lastSwingAt = 0;
+  lastShieldBlockAt = 0;
+
+  recordDamageDealt(event: DamageDealt) {
+    this.damageDealt.push(event);
+    if (this.damageDealt.length > 12) this.damageDealt.shift();
+  }
+
+  observedContact(targetRef: string | null | undefined, since: number) {
+    return this.damageDealt.some(
+      (event) => event.targetRef === targetRef && event.via === "direct" && event.atMs >= since,
+    );
+  }
+
+  recentDamageDealt(nowMs: number) {
+    return this.damageDealt
+      .slice(-4)
+      .filter((event) => nowMs - event.atMs < 5_000)
+      .map(({ targetRef, target, via, atMs }) => ({ target_ref: targetRef, target, via, at_ms: atMs }));
+  }
+
   readonly companionAttacks = new Map<string, CompanionAttackRecord>();
   readonly provokedNeutrals = new Map<number, number>();
   readonly itemCooldowns = new Map<string, number>();
   readonly entityCombatMeta = new Map<number, EntityCombatMeta>();
 
-  recordAliveLoadout(snapshot: AliveLoadoutSnapshot): void {
-    const nowMs = snapshot.atMs;
-    while (
-      this.recentAliveLoadouts.length > 0 &&
-      nowMs - this.recentAliveLoadouts[0]!.atMs > 3_500
-    ) {
-      this.recentAliveLoadouts.shift();
-    }
-    this.recentAliveLoadouts.push(snapshot);
-    while (this.recentAliveLoadouts.length > 16) this.recentAliveLoadouts.shift();
+  // A self death notification precedes equipment removal on servers that
+  // clear the player one slot at a time. Duplicate signals share one boundary.
+  recordFatalLoadout(read: () => LoadoutSnapshot) {
+    this.fatal ??= read();
   }
 
-  getPeakRecentAliveLoadout(nowMs = Date.now(), windowMs = 2_500): AliveLoadoutSnapshot | null {
-    let best: AliveLoadoutSnapshot | null = null;
-    for (const snap of this.recentAliveLoadouts) {
-      if (nowMs - snap.atMs > windowMs) continue;
-      if (
-        !best ||
-        snap.total > best.total ||
-        (snap.total === best.total && snap.atMs > best.atMs)
-      ) {
-        best = snap;
-      }
+  recordAliveLoadout(read: () => LoadoutSnapshot, source: "health" | "slot", nowMs = Date.now()) {
+    if (source === "health") {
+      this.fatal = undefined;
+      this.pendingDeathCause = undefined;
     }
-    return best;
+    if (this.fatal) return;
+    const current = read();
+    // Health-only protocols sometimes clear every slot before reporting zero.
+    // Retain the start of that burst, never a historical maximum across transfers.
+    if (source === "health" || !this.alive || current.total >= this.alive.total) {
+      this.clearing = undefined;
+    } else if (!this.clearing || nowMs - this.clearing.atMs > SLOT_CLEAR_BURST_MS) {
+      this.clearing = { before: this.alive, atMs: nowMs };
+    }
+    this.alive = current;
+  }
+
+  deathLoadout(read: () => LoadoutSnapshot, nowMs = Date.now()) {
+    if (this.fatal) return this.fatal;
+    const live = read();
+    if (
+      this.clearing &&
+      nowMs - this.clearing.atMs <= SLOT_CLEAR_BURST_MS &&
+      live.total < this.clearing.before.total
+    )
+      return this.clearing.before;
+    return live;
   }
 
   recordSelfDamage(entry: SelfDamageRecord): void {
@@ -174,12 +217,19 @@ export class CombatTelemetryRecord {
   }
 
   resetForBody(): void {
+    this.alive = undefined;
+    this.clearing = undefined;
+    this.fatal = undefined;
+    this.pendingDeathCause = undefined;
     this.itemCooldowns.clear();
+    this.damageDealt.length = 0;
+    this.lastSwingAt = 0;
+    this.lastShieldBlockAt = 0;
+    this.recentSelfDamages.length = 0;
+    this.companionAttacks.clear();
   }
 
   resetForWorld(): void {
-    this.recentSelfDamages.length = 0;
-    this.companionAttacks.clear();
     this.provokedNeutrals.clear();
     this.entityCombatMeta.clear();
   }
@@ -187,6 +237,5 @@ export class CombatTelemetryRecord {
   clearConnection(): void {
     this.resetForBody();
     this.resetForWorld();
-    this.recentAliveLoadouts.length = 0;
   }
 }

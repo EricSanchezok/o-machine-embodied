@@ -8,6 +8,8 @@
  */
 
 import { guardedDig } from "../../removal.js";
+import { readDoor, toggleDoor } from "../primitives/doorway.js";
+import { withTerrainRole } from "../../terrain.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -32,13 +34,10 @@ import { formatBlockKey } from "../../../shared/coords.js";
 import { getBlockProperties } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
-import {
-  equipBestToolForBlock,
-  placeBlockAtPosition,
-  type BlockActionOutcome,
-} from "../primitives/blocks.js";
+import { placeBlockAtPosition, type BlockActionOutcome } from "../primitives/blocks.js";
+import { equipBestToolForBlock } from "../primitives/loadout.js";
 import { navigateToGoal } from "../primitives/navigation.js";
-import { isSafeTemporaryPlacementCell } from "../primitives/traversal_primitives.js";
+import { isSafeTemporaryPlacementCell } from "../../../observation/read/passage.js";
 
 const { goals } = pathfinderPkg;
 
@@ -105,9 +104,9 @@ export async function escapeSuffocation(
   for (const blk of softTargets) {
     if (options.isCancelled() || !bot.entity) break;
     try {
-      await equipBestToolForBlock(bot, blk);
+      await equipBestToolForBlock(bot, blk, options.isCancelled);
       await aimImmediate(bot, blk.position.offset(0.5, 0.5, 0.5));
-      await guardedDig(bot, blk, options.isCancelled, true);
+      await withTerrainRole("emergency", () => guardedDig(bot, blk, options.isCancelled, true));
       cleared.push(blk.name);
       options.markProgress?.();
     } catch {
@@ -162,11 +161,11 @@ export async function climbVerticalShaft(
       // Open any closed wooden trapdoor capping the top or current cell of the shaft (check 3 blocks ahead)!
       for (const checkBlk of [headBlk, aboveBlk, farAboveBlk, feetBlk]) {
         if (!checkBlk || !isHandOpenableTrapdoor(checkBlk.name)) continue;
-        const props = getBlockProperties(checkBlk);
-        if (!props["open"]) {
+        const door = readDoor(bot, checkBlk);
+        if (door && !door.open) {
           await aimImmediate(bot, checkBlk.position.offset(0.5, 0.5, 0.5));
-          await bot.activateBlock(checkBlk).catch(() => {});
-          await delay(110);
+          if (!(await toggleDoor(bot, door, (live) => bot.activateBlock(live), options.isCancelled)))
+            return false;
         }
       }
 
@@ -382,17 +381,19 @@ export async function digStaircaseEscape(
         break;
       }
       try {
-        await equipBestToolForBlock(bot, blk);
+        await equipBestToolForBlock(bot, blk, options.isCancelled);
         await aimImmediate(bot, targetPos.offset(0.5, 0.5, 0.5));
-        await guardedDig(bot, blk, options.isCancelled, true);
+        await withTerrainRole("emergency", () => guardedDig(bot, blk, options.isCancelled, true));
         options.markProgress?.();
         const above = bot.blockAt(targetPos.offset(0, 1, 0));
         if (above && FALLING_GRAVITY_BLOCKS.has(above.name)) {
           await delay(200);
           const fallen = bot.blockAt(targetPos);
           if (fallen && isRawNaturalTerrainBlock(fallen.name) && fallen.boundingBox === "block") {
-            await equipBestToolForBlock(bot, fallen);
-            await guardedDig(bot, fallen, options.isCancelled, true).catch(() => {});
+            await equipBestToolForBlock(bot, fallen, options.isCancelled);
+            await withTerrainRole("emergency", () =>
+              guardedDig(bot, fallen, options.isCancelled, true),
+            ).catch(() => {});
           }
         }
       } catch {

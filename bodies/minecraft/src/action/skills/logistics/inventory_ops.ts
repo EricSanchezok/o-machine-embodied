@@ -320,18 +320,26 @@ export async function dropInventoryItem(
   checkInventoryOpActive(options.isCancelled);
   const selection = selectDeliveryStack(bot, resolvedName, explicitSlot);
   if (!selection.ok) return selection;
-  const { dropped, remaining: slotRemaining } = await tossItemStacksSafe(
-    bot,
-    resolvedName,
-    amountToDrop,
-    options.isCancelled,
-    options.store,
-    explicitSlot,
-    selection.matches,
-    options.onSubmitted,
-  );
-  const remaining =
-    explicitSlot !== undefined ? countDroppableItem(bot, resolvedName) : slotRemaining;
+  const receipt = observeDelivery(bot, undefined, selection.matches, amountToDrop);
+  let dropped: number, slotRemaining: number;
+  try {
+    ({ dropped, remaining: slotRemaining } = await tossItemStacksSafe(
+      bot,
+      resolvedName,
+      amountToDrop,
+      options.isCancelled,
+      options.store,
+      explicitSlot,
+      selection.matches,
+      () => {
+        options.onSubmitted?.();
+        receipt.arm();
+      },
+    ));
+  } finally {
+    receipt.dispose();
+  }
+  const remaining = explicitSlot !== undefined ? countDroppableItem(bot, resolvedName) : slotRemaining;
   if (dropped > 0) {
     options.markProgress?.();
   }

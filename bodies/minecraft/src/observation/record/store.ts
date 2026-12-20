@@ -83,6 +83,7 @@ export interface AirReading {
 }
 
 export interface CollectFact {
+  outgoing?: boolean;
   collector_id: number;
   collector_name: string | null;
   item_entity_id: number;
@@ -106,14 +107,13 @@ export interface LastDeathRecord {
 
 export class ObservationStore {
   lastDeath: LastDeathRecord | null = null;
-  lastDeathCause: string | null = null;
   serverFlying = false;
   serverAllowFlying = false;
 
   /** Cohesive real-time combat telemetry sub-record. */
   readonly combat = new CombatTelemetryRecord();
   /** Cohesive cross-dimension portal, temporary traversal block, and MLG state sub-record. */
-  readonly mobility = new MobilityRecord();
+  readonly mobility = new MobilityRecord((pos) => this.blockRef(pos));
 
   air: AirReading | null = null;
   previousAir: AirReading | null = null;
@@ -181,7 +181,7 @@ export class ObservationStore {
     }
   >();
   /** Flat view + O(1) chunk-bucketed map of block replacement revisions. */
-  readonly replacements = new Map<string, number>();
+  private readonly replacements = new Map<string, { revision: number; structure: number }>();
   private readonly replacementsByChunk = new Map<string, Set<string>>();
   readonly recentCollects: CollectFact[] = [];
   readonly recentStimuli: SalientStimulus[] = [];
@@ -361,10 +361,14 @@ export class ObservationStore {
     return this.recentStimuli.filter((entry) => entry.atMs >= cutoff);
   }
 
-  markBlockReplacement(pos: Vec3, revision: number) {
+  markBlockReplacement(pos: Vec3, revision: number, stateOnly = false) {
     const key = [pos.x, pos.y, pos.z].join(",");
     const chunkKey = `${Math.floor(pos.x / 16)},${Math.floor(pos.z / 16)}`;
-    this.replacements.set(key, revision);
+    const structure = stateOnly
+      ? (this.replacements.get(key)?.structure ?? this.columns.get(chunkKey)?.revision ?? 0)
+      : revision;
+    this.replacements.set(key, { revision, structure });
+    this.mobility.companion.invalidate(pos);
     let bucket = this.replacementsByChunk.get(chunkKey);
     if (!bucket) {
       bucket = new Set();
@@ -382,7 +386,9 @@ export class ObservationStore {
       : [this.connection, this.world, id, generation].join(":");
   }
 
-  blockRef({ x, y, z }: Vec3): string | null {
+  /** The strict revision also changes on a same-state echo. A container
+   * interaction can keep its structure through a lid state update. */
+  blockRef({ x, y, z }: Vec3, field: "revision" | "structure" = "revision"): string | null {
     const fx = Math.floor(x);
     const fy = Math.floor(y);
     const fz = Math.floor(z);
@@ -393,7 +399,7 @@ export class ObservationStore {
     if (this.columns.size > 0 && !column && replacement === undefined) {
       return null;
     }
-    const generation = replacement ?? column?.revision ?? 0;
+    const generation = replacement?.[field] ?? column?.revision ?? 0;
     return [this.connection, this.world, key, generation].join(":");
   }
 
@@ -572,7 +578,6 @@ export class ObservationStore {
     if (!keepHistory) {
       this.history.reset();
       this.lastDeath = null;
-      this.lastDeathCause = null;
     }
     this.lastDimension = null;
     this.serverFlying = false;

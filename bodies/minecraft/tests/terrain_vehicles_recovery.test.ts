@@ -7,7 +7,8 @@ import { executeAtomicAction } from "../src/action/space.js";
 import { digStaircaseEscape, escapeSuffocation } from "../src/action/skills/mobility/entrapment.js";
 import { elytraTravelToTarget } from "../src/action/skills/mobility/flight.js";
 import { dismountVehicle, driveBoatToTarget } from "../src/action/skills/mobility/vehicles.js";
-import { isSafeTemporaryPlacementCell } from "../src/action/skills/primitives/traversal_primitives.js";
+import { createFakeBot } from "./fixtures/world.js";
+import { readPassage, isSafeTemporaryPlacementCell } from "../src/observation/read/passage.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { attachPacketIngest } from "../src/observation/ingest/packets.js";
 import {
@@ -17,6 +18,43 @@ import {
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildHandshake } from "../src/interface/handshake.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
+
+describe("observed passage costs", () => {
+  const from = new Vec3(0.5, 64, 0.5);
+
+  it.each([1, 2, 5, 8])("counts %i needed supports only through to a loaded landing", (length) => {
+    const bot = createFakeBot();
+    const target = from.offset(length + 3, 0, 0);
+    for (let x = 2; x < length + 2; x++) bot.__setBlock(x, 63, 0, "air");
+    expect(readPassage(bot, from, target)).toBeUndefined();
+    const span = readPassage(bot, from, target, 1);
+    expect(span).toMatchObject({ kind: "bridge", start: new Vec3(1, 64, 0) });
+    expect(span?.cells).toHaveLength(length);
+    expect(span?.landing).toEqual(from.offset(length + 2, 0, 0));
+    bot.__setBlock(2, 65, 0, "obsidian");
+    expect(readPassage(bot, from, target, 1)).toBeUndefined();
+    bot.__setBlock(2, 65, 0, "air");
+    const at = bot.blockAt;
+    bot.blockAt = (point) => (point.x >= length + 2 ? null : at(point));
+    expect(readPassage(bot, from, target, 1)).toBeUndefined();
+  });
+
+  it("requires headroom and reach at the elevated landing, including on the negative axis", () => {
+    const bot = createFakeBot();
+    const target = from.offset(0, 3, -3);
+    for (let y = 64; y < 67; y++) bot.__setBlock(0, y, -1, "stone");
+    expect(readPassage(bot, from, target)).toMatchObject({
+      kind: "pillar",
+      cells: [from.floored(), from.floored().offset(0, 1, 0)],
+      landing: from.offset(0, 3, -1),
+    });
+    bot.__setBlock(0, 67, 0, "stone");
+    expect(readPassage(bot, from, target)).toBeUndefined();
+    bot.__setBlock(0, 67, 0, "air");
+    bot.__setBlock(0, 68, -1, "stone");
+    expect(readPassage(bot, from, target)).toBeUndefined();
+  });
+});
 
 function createGridBot(options: {
   pos: Vec3;
@@ -277,9 +315,19 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
       defaultBlock: (_x, y) => (y === 62 ? "water" : y < 62 ? "sand" : "air"),
       vehicle: { id: 100, name: "spruce_boat", position: new Vec3(0, 63, 0), yaw: 0 },
     });
+    const driveStore = new ObservationStore();
+    driveStore.mobility.transit.board(driveBot.vehicle!, 0, driveBot.entity.position);
+    const send = driveBot._client.write.bind(driveBot._client);
+    driveBot._client.write = (name, data) => {
+      send(name, data);
+      if (name === "vehicle_move") driveStore.mobility.transit.position(driveBot.entity.position);
+      if (name === "steer_boat" && !data.leftPaddle && !data.rightPaddle)
+        driveStore.mobility.transit.position(driveBot.entity.position, undefined, Date.now() + 100);
+    };
     const driveRes = await driveBoatToTarget(driveBot, new Vec3(6, 63, 0), {
       timeoutMs: 3_000,
-      reclaimBoatOnArrival: false,
+      store: driveStore,
+      arrivalRange: 1.8,
       isCancelled: () => false,
     });
     expect(driveRes.ok).toBe(true);

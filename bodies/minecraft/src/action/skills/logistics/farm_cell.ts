@@ -23,12 +23,8 @@ import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
-import {
-  analyzeDigSafety,
-  digBlockWithTimeout,
-  equipBestToolForBlock,
-  type BlockActionOutcome,
-} from "../primitives/blocks.js";
+import { analyzeDigSafety, digBlockWithTimeout, type BlockActionOutcome } from "../primitives/blocks.js";
+import { equipBestToolForBlock } from "../primitives/loadout.js";
 import { navigateToGoal } from "../primitives/navigation.js";
 import { ensureExpendableTool } from "./crafting.js";
 
@@ -213,7 +209,7 @@ export async function farmRegeneratingCell(
       break;
     }
 
-    let toolChoice = await equipBestToolForBlock(bot, liveBlock, { serverRegistries });
+    let toolChoice = await equipBestToolForBlock(bot, liveBlock, isCancelled, { serverRegistries });
     if (!toolChoice.ok) {
       // Auto-craft an expendable stone pickaxe if current tool broke or hit durability floor.
       const crafted = await ensureExpendableTool(bot, "pickaxe", {
@@ -232,7 +228,7 @@ export async function farmRegeneratingCell(
         const recheck = bot.blockAt(targetPos);
         if (!recheck || isAirBlock(recheck.name) || isFluidBlock(recheck.name)) continue;
         liveBlock = recheck;
-        toolChoice = await equipBestToolForBlock(bot, liveBlock, { serverRegistries });
+        toolChoice = await equipBestToolForBlock(bot, liveBlock, isCancelled, { serverRegistries });
       }
       if (!toolChoice.ok) {
         lastAbortReason = toolChoice.reason ?? "No safe pickaxe available to continue farming.";

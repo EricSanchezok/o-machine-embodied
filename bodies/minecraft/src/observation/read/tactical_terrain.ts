@@ -22,6 +22,7 @@ import {
   isHandOpenableDoorLike,
 } from "../../knowledge/blocks.js";
 import { getMobCombatProfile } from "../../knowledge/combat.js";
+import { stepObstacle } from "./clearance.js";
 import { firstObstruction } from "./sight.js";
 import type { NearbyInteractable } from "./sensors.js";
 
@@ -60,6 +61,7 @@ export interface TacticalLandmarkHint {
 
 export interface TacticalFootingAssessment {
   walkableExits8Dir: number;
+  adjacentStandingCells: number;
   isPitOrPocket: boolean;
   overhead: TacticalOverheadKind;
   elevationVsThreats: TacticalElevationBand;
@@ -248,31 +250,25 @@ export function hasLineOfSightBetween(bot: Bot, from: Vec3, to: Vec3): boolean |
  * Counts how many of the 8 compass directions offer an immediate walkable step (`dy in {-1, 0, +1}`)
  * without corner clipping or stepping into hazards.
  */
-export function countWalkableExits8Dir(bot: Bot, cell: Vec3): number {
+function surveyExits(bot: Bot, cell: Vec3, origin: Vec3) {
   let exits = 0;
+  let adjacent = 0;
   for (const [dx, dz] of COMPASS_8) {
-    // Prevent counting corner-clipped diagonals sandwiched between two solid walls.
-    if (dx !== 0 && dz !== 0) {
-      const sideA = bot.blockAt(cell.offset(dx, 0, 0));
-      const sideB = bot.blockAt(cell.offset(0, 0, dz));
-      const sideAHead = bot.blockAt(cell.offset(dx, 1, 0));
-      const sideBHead = bot.blockAt(cell.offset(0, 1, 0));
-      const aBlocked = sideA?.boundingBox === "block" || sideAHead?.boundingBox === "block";
-      const bBlocked = sideB?.boundingBox === "block" || sideBHead?.boundingBox === "block";
-      if (aBlocked && bBlocked) continue;
-    }
     for (const dy of [0, 1, -1]) {
-      if (dy === 1) {
-        const curAbove = bot.blockAt(cell.offset(0, 2, 0));
-        if (!curAbove || !isCellPassableForStanding(curAbove)) continue;
-      }
-      if (isSafeStandingCell(bot, cell.offset(dx, dy, dz))) {
-        exits++;
-        break;
-      }
+      const candidate = cell.offset(dx, dy, dz);
+      if (!isSafeStandingCell(bot, candidate)) continue;
+      adjacent++;
+      if (!stepObstacle(bot, origin, candidate.offset(0.5, 0, 0.5))) exits++;
+      break;
     }
   }
-  return exits;
+  return { exits, adjacent };
+}
+
+export function countWalkableExits8Dir(bot: Bot, cell: Vec3): number {
+  const feet = bot.entity.position;
+  const origin = feet.floored().equals(cell) ? feet : cell.offset(0.5, 0, 0.5);
+  return surveyExits(bot, cell, origin).exits;
 }
 
 /**
@@ -376,7 +372,9 @@ function findNearestPhysicalDoorway(
   interactables?: readonly NearbyInteractable[],
 ): TacticalLandmarkHint | null {
   const candidates: Vec3[] = [];
-  if (interactables && interactables.length > 0) {
+  // An empty completed neighborhood survey is evidence too. Re-scanning
+  // every voxel with a predicate here would stall precisely during combat.
+  if (interactables !== undefined) {
     for (const entry of interactables) {
       if (entry.category !== "door" || entry.target.endsWith("_trapdoor")) continue;
       if (!isHandOpenableDoorLike(entry.target)) continue;
@@ -423,7 +421,7 @@ function findNearestPhysicalDoorway(
 }
 
 /**
- * Fast (< 0.08 ms) pure-voxel diagnosis of the avatar's current tactical footing.
+ * Resolve current footing using the local survey when one is available.
  */
 export function assessCurrentFooting(
   bot: Bot,
@@ -432,7 +430,7 @@ export function assessCurrentFooting(
   interactables?: readonly NearbyInteractable[],
 ): TacticalFootingAssessment {
   const feet = origin.floored();
-  const walkableExits8Dir = countWalkableExits8Dir(bot, feet);
+  const { exits: walkableExits8Dir, adjacent: adjacentStandingCells } = surveyExits(bot, feet, origin);
   const adjacentDropEdges = countAdjacentDropEdges(bot, feet);
   const overhead = classifyOverheadGeometry(bot, feet, walkableExits8Dir);
   const nearestOpenHighGround = findNearestOpenHighGround(bot, feet, 10);
@@ -499,6 +497,7 @@ export function assessCurrentFooting(
 
   return {
     walkableExits8Dir,
+    adjacentStandingCells,
     isPitOrPocket,
     overhead,
     elevationVsThreats,
@@ -777,7 +776,7 @@ export function evaluateTacticalPositions(
 }
 
 /**
- * Ultra-fast (< 0.05 ms) 20 Hz local combat footwork EQS: selects the highest-value adjacent
+ * 20 Hz local combat footwork EQS: selects the highest-value adjacent
  * standing cell (or hold in place) for anti-pit kiting, multi-mob anti-surround, high-ground
  * holding, and safe retreat while consuming food.
  */
@@ -797,20 +796,11 @@ export function evaluateLocalCombatStep(
   const candidates: Vec3[] = [feet];
 
   for (const [dx, dz] of COMPASS_8) {
-    // Reject corner-clipped diagonals.
-    if (dx !== 0 && dz !== 0) {
-      const sideA = bot.blockAt(feet.offset(dx, 0, 0));
-      const sideB = bot.blockAt(feet.offset(0, 0, dz));
-      if (sideA?.boundingBox === "block" && sideB?.boundingBox === "block") continue;
-    }
-    for (const dy of [1, 0, -1, -2]) {
-      if (dy === 1) {
-        const curAbove = bot.blockAt(feet.offset(0, 2, 0));
-        if (!curAbove || !isCellPassableForStanding(curAbove)) continue;
-      }
+    for (const dy of [0, 1, -1, -2]) {
       const next = feet.offset(dx, dy, dz);
-      if (!isSafeStandingCell(bot, next)) continue;
-      const nextExits = countWalkableExits8Dir(bot, next);
+      if (!isSafeStandingCell(bot, next) || stepObstacle(bot, origin, next.offset(0.5, 0, 0.5)))
+        continue;
+      const nextExits = dy <= -2 ? countWalkableExits8Dir(bot, next) : 0;
       // Anti-pit invariant: NEVER drop >=2 blocks into a pocket/pit with < 5 walkable exits!
       if (dy <= -2 && nextExits < 5) continue;
       candidates.push(next);
@@ -835,7 +825,8 @@ export function evaluateLocalCombatStep(
   };
 
   for (const cell of candidates) {
-    const center = cell.offset(0.5, 0, 0.5);
+    // Holding preserves the real sub-block position, not the cell center.
+    const center = cell.equals(feet) ? origin : cell.offset(0.5, 0, 0.5);
     const exits = countWalkableExits8Dir(bot, cell);
     const drops = countAdjacentDropEdges(bot, cell);
 
@@ -888,10 +879,15 @@ export function evaluateLocalCombatStep(
       if (id < 3.8) score -= (3.8 - id) * 5.0;
     }
 
-    // Keep clear of teammates' immediate body hitbox.
+    // Approaching from a side leaves room for a knockback to separate
+    // the target from another player. It must not override cliffs or hazards.
     for (const allyPos of options.allyPositions ?? []) {
       const ad = Math.hypot(center.x - allyPos.x, center.z - allyPos.z);
       if (ad < 1.2) score -= 2.5;
+      if (options.primaryTargetPos && (options.mode === "press" || options.mode === "kite")) {
+        const target = options.primaryTargetPos;
+        score -= blocksMelee(center, target, allyPos) ? 5 : 5 * knockbackRisk(center, target, allyPos);
+      }
     }
 
     // Slight hysteresis for current cell to avoid micro-jitter when already in optimal band.
@@ -908,4 +904,36 @@ export function evaluateLocalCombatStep(
   }
 
   return best;
+}
+
+/** Test the same swing corridor when choosing a step and before contact.
+ * All positions are at the feet. Allow a margin for movement between packets. */
+export function blocksMelee(origin: Vec3, target: Vec3, player: Vec3): boolean {
+  const dx = target.x - origin.x,
+    dz = target.z - origin.z;
+  const px = player.x - origin.x,
+    pz = player.z - origin.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 0.1) return false;
+  const along = (px * dx + pz * dz) / distance;
+  if (along <= 0 || along > distance + 0.3) return false;
+  const height = origin.y + 1.62 + (target.y - origin.y - 0.62) * Math.min(1, along / distance);
+  return height >= player.y && height <= player.y + 1.8 && Math.abs(px * dz - pz * dx) / distance < 0.55;
+}
+
+/** Project the impact direction beyond the target. Avoid pushing a threat
+ * through another player. The score vanishes for anyone behind the attacker,
+ * beside the impact line or on another level. */
+export function knockbackRisk(origin: Vec3, target: Vec3, bystander: Vec3): number {
+  if (Math.abs(bystander.y - target.y) > 1.8) return 0;
+  const dx = target.x - origin.x,
+    dz = target.z - origin.z;
+  const ax = bystander.x - target.x,
+    az = bystander.z - target.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 0.1 || Math.hypot(ax, az) > 4) return 0;
+  const along = (dx * ax + dz * az) / distance;
+  if (along <= 0) return 0;
+  const lateral = Math.abs(dx * az - dz * ax) / distance;
+  return Math.max(0, 1 - lateral / 1.8) * Math.min(1, along);
 }

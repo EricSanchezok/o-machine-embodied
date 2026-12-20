@@ -9,6 +9,7 @@
  * Non-responsibility: Does NOT import `action/arbiter.ts`, hold policy locks, or rank S1 menus.
  */
 
+import { writeTerrain } from "../../terrain.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -499,12 +500,16 @@ export async function traversePortal(
     if (!obsidianBlk) return { ok: false, summary: "Portal frame obsidian block unloaded." };
     await bot.equip(igniter, "hand").catch(() => {});
     await aimImmediate(bot, floorPos.offset(0.5, 1.0, 0.5));
-    try {
-      await bot.placeBlock(obsidianBlk, new Vec3(0, 1, 0));
-    } catch {
-      // `placeBlock` can reject when `nether_portal` replaces `fire` in the same tick; verify below!
-      await bot.activateBlock(obsidianBlk).catch(() => {});
-    }
+    await writeTerrain(
+      bot,
+      {
+        pos: floorPos.offset(0, 1, 0),
+        item: igniter.name,
+        expected: "nether_portal",
+        cancelled: options.isCancelled,
+      },
+      () => bot.placeBlock(obsidianBlk, new Vec3(0, 1, 0)).catch(() => {}),
+    );
     const igniteDeadline = Date.now() + 900;
     let lit = false;
     while (!options.isCancelled() && Date.now() < igniteDeadline) {

@@ -9,6 +9,7 @@
  *   4. `interact_harvest` (sweet_berry_bush, cave_vines / glow_berries — right-click only, never break)
  */
 
+import { writeTerrain } from "../../terrain.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -32,11 +33,8 @@ import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
-import {
-  digBlockWithTimeout,
-  equipBestToolForBlock,
-  type BlockActionOutcome,
-} from "../primitives/blocks.js";
+import { digBlockWithTimeout, type BlockActionOutcome } from "../primitives/blocks.js";
+import { equipBestToolForBlock } from "../primitives/loadout.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 
 const { goals } = pathfinderPkg;
@@ -87,8 +85,10 @@ async function equipBestCropTool(
   bot: Bot,
   block: NonNullable<ReturnType<Bot["blockAt"]>>,
   spec: CropSpec,
+  isCancelled: () => boolean,
   store?: ObservationStore,
 ): Promise<void> {
+  if (isCancelled()) return;
   const registry = getMinecraftRegistry(bot);
   const serverRegistries = store?.getServerItemRegistries();
 
@@ -109,7 +109,7 @@ async function equipBestCropTool(
     }
   }
   if (spec.family === "stem_gourd" || spec.preferredTool === "axe") {
-    await equipBestToolForBlock(bot, block, { serverRegistries }).catch(() => {});
+    await equipBestToolForBlock(bot, block, isCancelled, { serverRegistries }).catch(() => {});
   }
 }
 
@@ -278,10 +278,19 @@ async function plantSeedAtCell(
       : soilPos.offset(0.5, getBlockTopSurfaceY(soilBlk), 0.5);
     await aimImmediate(bot, aimPoint);
     await waitOnePhysicsTick(bot);
-    options.onSubmitted?.();
-    await bot.placeBlock(soilBlk, faceVec).catch(async () => {
-      await bot.activateBlock(soilBlk, faceVec).catch(() => {});
-    });
+    const crop = Object.values(CROP_SPECS).find((spec) => spec.replantItem === seedName);
+    if (bot.heldItem?.name !== seedName) return false;
+    await writeTerrain(
+      bot,
+      {
+        pos: cropPos,
+        item: seedName,
+        expected: crop?.block ?? seedName,
+        cancelled: isCancelled,
+        beforeWrite: options.onSubmitted,
+      },
+      () => bot.placeBlock(soilBlk, faceVec).catch(() => {}),
+    );
     await delay(130);
     const afterPlant = bot.blockAt(cropPos);
     if (afterPlant && !isAirBlock(afterPlant.name)) {
@@ -539,7 +548,8 @@ export async function harvestFarmArea(
     }
 
     // Families 1, 2, 3: dig safely with Fortune / Axe when helpful.
-    await equipBestCropTool(bot, fresh, entry.spec, store);
+    await equipBestCropTool(bot, fresh, entry.spec, isCancelled, store);
+    if (isCancelled()) break;
     if (isCancelled() || !bot.entity) break;
     await aimImmediate(bot, entry.pos.offset(0.5, 0.5, 0.5));
     await waitOnePhysicsTick(bot);

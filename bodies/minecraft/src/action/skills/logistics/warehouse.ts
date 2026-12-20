@@ -16,7 +16,6 @@ import { prepareStationHand } from "../primitives/loadout.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 
-import { countInventoryItem } from "../../../observation/read/inventory.js";
 import {
   extractCustomContainerTitle,
   scanWarehouseContainers,
@@ -29,7 +28,7 @@ import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_
 import type { UnreachableBlocks } from "../../reachability.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
 import { approachBlockWithinReach } from "../primitives/navigation.js";
-import { transferContainerSlotsSafe } from "./containers.js";
+import { transferStack, watchContainer } from "./transfer.js";
 
 function orderBaysNearestNeighbor<T extends { pos: Vec3 }>(start: Vec3, bays: T[]): T[] {
   const remaining = [...bays];
@@ -81,12 +80,14 @@ async function openWarehouseBay(
   bot: Bot,
   bay: WarehouseContainerEntry,
   options: {
+    store?: ObservationStore;
     unreachable: UnreachableBlocks;
     isCancelled: () => boolean;
   },
 ): Promise<{
   container: Awaited<ReturnType<Bot["openContainer"]>>;
   openedPos: Vec3;
+  targetChanged: () => boolean;
 } | null> {
   // Approach whichever half of a double chest is closer to the bot.
   const openPos =
@@ -96,6 +97,7 @@ async function openWarehouseBay(
       ? bay.otherHalfPos
       : bay.pos;
 
+  const targetChanged = watchContainer(bot, options.store, openPos);
   const reached = await approachBlockWithinReach(bot, openPos, {
     walkThreshold: 3.3,
     standDistance: 2.2,
@@ -116,18 +118,19 @@ async function openWarehouseBay(
     }
     await delay(100);
   }
+  if (options.isCancelled() || targetChanged()) return null;
   prepareStationHand(bot);
   const container = await bot.openContainer(blk);
   await waitForWindowSlotSync(bot, container.id, 220);
-  if (options.isCancelled() || bot.currentWindow !== container) {
+  if (options.isCancelled() || bot.currentWindow !== container || targetChanged()) {
     try {
-      container.close();
+      if (bot.currentWindow === container) container.close();
     } catch {
       // ignore
     }
     return null;
   }
-  return { container, openedPos: openPos };
+  return { container, openedPos: openPos, targetChanged };
 }
 
 function summarizeContainerItems(
@@ -218,7 +221,7 @@ export async function restockGoalsFromWarehouse(
     if (stillNeededItems.length === 0) break;
     if (isCancelled() || !bot.entity) break;
 
-    const opened = await openWarehouseBay(bot, bay, { unreachable, isCancelled });
+    const opened = await openWarehouseBay(bot, bay, { unreachable, isCancelled, store: options.store });
     if (!opened) continue;
     baysVisited++;
     try {
@@ -229,37 +232,36 @@ export async function restockGoalsFromWarehouse(
         if (availableHere <= 0) continue;
 
         const takeQty = Math.min(wantQty, availableHere);
-        const beforeInv = countInventoryItem(bot, itemName);
-        options.onSubmitted?.();
-        try {
-          await transferContainerSlotsSafe(
-            bot,
-            opened.container,
-            "withdraw",
-            itemName,
-            containerStacks[0]!.type,
-            takeQty,
-            isCancelled,
-          );
-          const deadline = Date.now() + 900;
-          while (
-            !isCancelled() &&
-            bot.currentWindow === opened.container &&
-            countInventoryItem(bot, itemName) - beforeInv < takeQty &&
-            Date.now() < deadline
-          ) {
-            await waitForWindowSlotSync(bot, opened.container.id, Math.min(200, deadline - Date.now()));
-          }
-          await delay(60);
-          options.markProgress?.();
-        } catch {
-          // Inventory may be full; continue updating snapshot cleanly.
+        const evidence = await transferStack(bot, {
+          container: opened.container,
+          position: opened.openedPos,
+          direction: "withdraw",
+          name: itemName,
+          amount: takeQty,
+          isCancelled,
+          onSubmitted: options.onSubmitted,
+          targetChanged: opened.targetChanged,
+        });
+        opened.container = evidence.container;
+        options.markProgress?.();
+        if (evidence.reason) {
+          if (!evidence.submitted) continue;
+          worldRecord.forgetContainer(bay.pos);
+          return {
+            ok: false,
+            summary: `Unconfirmed withdrawal of ${itemName}. ${evidence.reason}`,
+            data: {
+              withdrawn,
+              still_short: remaining,
+              unconfirmed: true,
+              pos: bay.pos,
+              inventory_change: evidence.inventoryChange,
+              container_change: evidence.containerChange,
+            },
+          };
         }
-        const got = Math.max(0, countInventoryItem(bot, itemName) - beforeInv);
-        if (got > 0) {
-          withdrawn[itemName] = (withdrawn[itemName] ?? 0) + got;
-          remaining[itemName] = Math.max(0, (remaining[itemName] ?? 0) - got);
-        }
+        withdrawn[itemName] = (withdrawn[itemName] ?? 0) + evidence.quantity;
+        remaining[itemName] = wantQty - evidence.quantity;
       }
       const customName = extractCustomContainerTitle((opened.container as { title?: unknown }).title);
       recordBaySnapshot(worldRecord, bay, summarizeContainerItems(opened.container), customName);
@@ -332,7 +334,7 @@ export async function auditWarehouseContainers(
   let audited = 0;
   for (const bay of ordered) {
     if (isCancelled() || !bot.entity) break;
-    const opened = await openWarehouseBay(bot, bay, { unreachable, isCancelled });
+    const opened = await openWarehouseBay(bot, bay, { unreachable, isCancelled, store: options.store });
     if (!opened) continue;
     try {
       const customName = extractCustomContainerTitle((opened.container as { title?: unknown }).title);

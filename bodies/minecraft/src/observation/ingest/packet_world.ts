@@ -17,20 +17,36 @@ export function handlePositionPacket(
   store: ObservationStore,
   packet: Record<string, unknown>,
   onSelfUpdate?: () => void,
+  bot?: Bot,
+  relocated?: () => void,
 ): void {
+  const previous = bot?.entity?.position;
+  const value = (key: "x" | "y" | "z", bit: number) => {
+    const flags = packet.flags;
+    const relative =
+      typeof flags === "number"
+        ? (flags & bit) !== 0
+        : Boolean((flags as Record<string, boolean> | undefined)?.[key]);
+    return Number(packet[key]) + (relative ? (previous?.[key] ?? NaN) : 0);
+  };
+  const position = new Vec3(value("x", 1), value("y", 2), value("z", 4));
+  const valid = [position.x, position.y, position.z].every(Number.isFinite);
+  if (valid && store.mobility.transit.position(position, previous) === "relocation" && bot?.entity) {
+    store.mobility.transit.invalidate(bot.entities, bot.entity.id);
+    store.mobility.companion.reset();
+    store.mobility.obstacles.clear();
+    store.combat.resetForBody();
+    store.viewAnchor = null;
+    store.neighborhoodCache = null;
+    relocated?.();
+  }
   store.positionCorrection++;
   store.previousAir = null;
   store.lastMotion = null;
   const dep = store.mobility.pendingPortalDeparture;
-  if (
-    dep?.arrivedDimension &&
-    Date.now() - dep.atMs <= 18_000 &&
-    typeof packet.x === "number" &&
-    typeof packet.y === "number" &&
-    typeof packet.z === "number"
-  ) {
+  if (dep?.arrivedDimension && Date.now() - dep.atMs <= 18_000 && valid) {
     store.mobility.pendingPortalDeparture = null;
-    const arrivalPos = new Vec3(Math.floor(packet.x), Math.floor(packet.y), Math.floor(packet.z));
+    const arrivalPos = position.floored();
     const arrivedDim = dep.arrivedDimension;
     const link = store.worldRecord.recordPortalCrossing(
       dep.dimension,
@@ -52,6 +68,7 @@ export function handleSetPassengersPacket(
   bot: Bot,
   packet: Record<string, unknown>,
   onSelfUpdate?: () => void,
+  store?: ObservationStore,
 ): void {
   if (!bot.entity) return;
   // Mineflayer 4.39.0 bug fix: on dismount, Java 1.9-1.21.4 sends
@@ -59,11 +76,15 @@ export function handleSetPassengersPacket(
   // `passengers.includes(bot.entity.id)`, so `bot.vehicle` stays stuck non-null forever!
   const curVehicle = getMountedVehicle(bot);
   const passengers = Array.isArray(packet.passengers) ? (packet.passengers as number[]) : [];
-  if (
-    curVehicle &&
-    Number(packet.entityId) === curVehicle.id &&
-    !passengers.includes(bot.entity.id)
-  ) {
+  const id = Number(packet.entityId);
+  const seat = passengers.indexOf(bot.entity.id);
+  if (seat >= 0 && bot.entities[id]?.position) {
+    store?.mobility.transit.board(bot.entities[id]!, seat, bot.entity.position);
+    onSelfUpdate?.();
+  } else if (id === -1 || seat < 0) {
+    store?.mobility.transit.detach(id === -1 ? (curVehicle?.id ?? -1) : id, true);
+  }
+  if (curVehicle && Number(packet.entityId) === curVehicle.id && !passengers.includes(bot.entity.id)) {
     clearMountedVehicle(bot);
     bot.emit("dismount" as never, curVehicle as never);
     onSelfUpdate?.();
@@ -92,7 +113,11 @@ export function handleEntityDestroyPacket(
     pos: bot.entities[id]?.position,
   }));
   store.record("entity_destroy", { entityIds: ids, removed }, "server", true);
-  for (const id of ids) store.trackedEntities.delete(Number(id));
+  for (const id of ids) {
+    store.trackedEntities.delete(id);
+    store.mobility.transit.detach(id, false);
+    store.mobility.transit.refresh(id);
+  }
 }
 
 export function handleWorldTransitionPacket(
@@ -145,6 +170,7 @@ export function handleWorldTransitionPacket(
     preserveInventory,
     preserveWorldIdentity: sameWorldRespawn && nextIdentity === null,
   });
+  store.mobility.transit.enter(isDimensionChange ? "dimension" : kind);
   if (nextIdentity !== null) store.worldIdentity = nextIdentity;
   if (nextDim !== null) store.lastDimension = nextDim;
   if (kind === "respawn" && bot.entity) {

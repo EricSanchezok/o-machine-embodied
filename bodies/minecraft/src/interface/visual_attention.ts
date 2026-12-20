@@ -118,12 +118,16 @@ export class VisualAttention {
       s.nowMs - this.lastGlance >= 6000
     ) {
       const epoch = this.epoch;
+      const location = store.mobility.transit.revision;
       this.lastGlance = s.nowMs;
       this.pending = true;
       void camera
-        .captureStreams(bot, viewer, ["pov_first_person"], undefined, 1500, { resolution: "glance" })
+        .captureStreams(bot, viewer, ["pov_first_person"], undefined, 1500, {
+          resolution: "glance",
+          observation: [store.connection, store.world, location, store.revision].join("/"),
+        })
         .then(([frame]) => {
-          if (epoch === this.epoch) this.ready = frame;
+          if (epoch === this.epoch && store.mobility.transit.revision === location) this.ready = frame;
         })
         .catch(() => {})
         .finally(() => {

@@ -16,12 +16,9 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
+import { hasMiningSupply, mayExcavate, passageMaterial, withTerrainRole } from "../../terrain.js";
 import { isAirBlock } from "../../../knowledge/blocks.js";
-import {
-  FALLING_GRAVITY_BLOCKS,
-  getBestSolidBridgeMaterial,
-  SOLID_BRIDGE_MATERIALS,
-} from "../../../knowledge/mobility.js";
+import { FALLING_GRAVITY_BLOCKS, SOLID_BRIDGE_MATERIALS } from "../../../knowledge/mobility.js";
 import { countInventoryItem, readInventory } from "../../../observation/read/inventory.js";
 import { readBreathing } from "../../../observation/read/self.js";
 import { findNearbyDrops } from "../../../observation/read/sensors.js";
@@ -39,10 +36,10 @@ import { aimImmediate } from "../../kinematics.js";
 import {
   analyzeDigSafety,
   digBlockWithTimeout,
-  equipBestToolForBlock,
   placeBlockAtPosition,
   type BlockActionOutcome,
 } from "../primitives/blocks.js";
+import { equipBestToolForBlock } from "../primitives/loadout.js";
 import {
   approachBlockWithinReach,
   collectNearbyDrops,
@@ -90,11 +87,8 @@ export interface SubterraneanExcavationOptions {
 
 function countSolidBridgeBlocks(bot: Bot): number {
   const { totals } = readInventory(bot);
-  let sum = 0;
-  for (const name of SOLID_BRIDGE_MATERIALS) {
-    sum += totals[name] ?? 0;
-  }
-  return sum;
+  const material = passageMaterial(bot, totals);
+  return material && SOLID_BRIDGE_MATERIALS.includes(material) ? (totals[material] ?? 0) : 0;
 }
 
 /**
@@ -108,7 +102,7 @@ export async function maybePlaceMineTorch(
   markProgress?: () => void,
 ): Promise<boolean> {
   if (!bot.entity || isCancelled()) return false;
-  if (countInventoryItem(bot, "torch") < 1) return false;
+  if (!hasMiningSupply(bot, "torch")) return false;
   const feet = bot.entity.position.floored();
   const feetBlk = bot.blockAt(feet);
   const floor = bot.blockAt(feet.offset(0, -1, 0));
@@ -134,15 +128,8 @@ export async function maybePlaceMineTorch(
   }
   if (blockLight > 3 && lightingState.blocksSinceLastTorch < 6) return false;
 
-  const placed = await placeBlockAtPosition(
-    bot,
-    feet,
-    "torch",
-    isCancelled,
-    undefined,
-    {},
-    markProgress,
-    "torch",
+  const placed = await withTerrainRole("lighting", () =>
+    placeBlockAtPosition(bot, feet, "torch", isCancelled, undefined, {}, markProgress, "torch"),
   );
   if (placed) {
     lightingState.blocksSinceLastTorch = 0;
@@ -172,7 +159,7 @@ async function clearGravityColumnAtCell(
     const fallen = bot.blockAt(cell);
     if (!fallen || isAirBlock(fallen.name) || fallen.boundingBox !== "block") break;
     if (!FALLING_GRAVITY_BLOCKS.has(fallen.name)) break;
-    const toolPick = await equipBestToolForBlock(bot, fallen, {
+    const toolPick = await equipBestToolForBlock(bot, fallen, options.isCancelled, {
       serverRegistries: options.serverRegistries,
     });
     if (!toolPick.ok) break;
@@ -198,7 +185,7 @@ async function tryPlugAdjacentLavaLeak(
   markProgress?: () => void,
 ): Promise<boolean> {
   if (!bot.entity || isCancelled()) return false;
-  const mat = getBestSolidBridgeMaterial(readInventory(bot).totals);
+  const mat = SOLID_BRIDGE_MATERIALS.find((name) => hasMiningSupply(bot, name));
   if (!mat) return false;
   for (const [dx, dy, dz] of [
     [1, 0, 0],
@@ -210,7 +197,9 @@ async function tryPlugAdjacentLavaLeak(
     const nb = cell.offset(dx, dy, dz);
     const blk = bot.blockAt(nb);
     if (blk?.name === "lava" && bot.entity.position.distanceTo(nb.offset(0.5, 0.5, 0.5)) <= 4.5) {
-      const placed = await placeBlockAtPosition(bot, nb, mat, isCancelled, undefined, {}, markProgress);
+      const placed = await withTerrainRole("seal", () =>
+        placeBlockAtPosition(bot, nb, mat, isCancelled, undefined, {}, markProgress),
+      );
       if (placed) return true;
     }
   }
@@ -221,7 +210,7 @@ async function tryPlugAdjacentLavaLeak(
  * Checks whether an urgent combat threat or incoming damage should preempt tunneling immediately
  * so System-1 combat/evasion handles it cleanly instead of digging blindly under fire.
  */
-function hasImmediateTunnelCombatThreat(
+export function hasImmediateTunnelCombatThreat(
   bot: Bot,
   startHealth: number,
   store?: ObservationStore,
@@ -337,6 +326,14 @@ export async function excavateToTarget(
   goal: SubterraneanGoal,
   options: SubterraneanExcavationOptions,
 ): Promise<SubterraneanExcavationResult> {
+  return withTerrainRole("access", () => excavateRoute(bot, goal, options));
+}
+
+async function excavateRoute(
+  bot: Bot,
+  goal: SubterraneanGoal,
+  options: SubterraneanExcavationOptions,
+): Promise<SubterraneanExcavationResult> {
   if (!bot.entity) {
     return {
       reached: false,
@@ -392,6 +389,7 @@ export async function excavateToTarget(
 
     const plan = planSubterraneanPath(bot, bot.entity.position, goal, {
       bridgeBlocksAvailable: countSolidBridgeBlocks(bot),
+      mayExcavate: (pos, name) => mayExcavate(bot, pos, name),
       maxBridges: 6,
       protectedCells: dynamicProtected,
       bonusOreBlocks: options.bonusOreBlocks,
@@ -516,7 +514,7 @@ export async function excavateToTarget(
 
         // Equip best tool, auto-crafting a backup pickaxe if wood+cobble are carried (or before
         // an expendable stone/wooden pickaxe shatters on low durability!).
-        let toolPick = await equipBestToolForBlock(bot, live, { serverRegistries });
+        let toolPick = await equipBestToolForBlock(bot, live, options.isCancelled, { serverRegistries });
         const lowExpendablePick =
           toolPick.ok &&
           toolPick.durability &&
@@ -528,7 +526,7 @@ export async function excavateToTarget(
             markProgress: options.markProgress,
           });
           if (crafted) {
-            toolPick = await equipBestToolForBlock(bot, live, { serverRegistries });
+            toolPick = await equipBestToolForBlock(bot, live, options.isCancelled, { serverRegistries });
           }
           if (!toolPick.ok) {
             return {
@@ -557,21 +555,9 @@ export async function excavateToTarget(
           options.onSubmitted,
         );
         if (!dug && !options.isCancelled() && bot.entity) {
-          // Wait briefly for ground settle and retry once before burning a full replan.
+          // A late server change is evidence. An unchanged cell is not a retry permit.
           await delay(180);
-          const retryBlk = bot.blockAt(cell);
-          if (retryBlk && isAirBlock(retryBlk.name)) {
-            dug = true;
-          } else if (retryBlk && retryBlk.stateId === live.stateId && retryBlk.name === live.name) {
-            dug = await digBlockWithTimeout(
-              bot,
-              live,
-              options.isCancelled,
-              serverRegistries,
-              true,
-              options.onSubmitted,
-            );
-          }
+          dug = isAirBlock(bot.blockAt(cell)?.name);
         }
         if (!dug) {
           needReplan = true;
@@ -615,19 +601,22 @@ export async function excavateToTarget(
       if (step.placeBridgeAt) {
         const floorBlk = bot.blockAt(step.placeBridgeAt);
         if (!floorBlk || floorBlk.boundingBox !== "block") {
-          const bridgeMat = getBestSolidBridgeMaterial(readInventory(bot).totals);
+          const bridgeMat = passageMaterial(bot, readInventory(bot).totals);
           if (!bridgeMat) {
             needReplan = true;
             break;
           }
-          const bridged = await placeBlockAtPosition(
-            bot,
-            step.placeBridgeAt,
-            bridgeMat,
-            options.isCancelled,
-            undefined,
-            {},
-            options.markProgress,
+          const floor = step.placeBridgeAt;
+          const bridged = await withTerrainRole("passage", () =>
+            placeBlockAtPosition(
+              bot,
+              floor,
+              bridgeMat,
+              options.isCancelled,
+              undefined,
+              {},
+              options.markProgress,
+            ),
           );
           if (!bridged || bot.blockAt(step.placeBridgeAt)?.boundingBox !== "block") {
             dynamicProtected.add(

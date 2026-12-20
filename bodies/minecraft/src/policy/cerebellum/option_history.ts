@@ -1,15 +1,4 @@
-/**
- * Policy — System-1 Cerebellum (`policy/cerebellum/option_history.ts`) — Directive-revision-scoped
- * option outcomes, survival-preserving tabu suppression, and assignment completion checks.
- *
- * Responsibility: Track recent Cerebellum option execution results, suppress repeatedly failing
- * non-survival options for 20 s (`isTabu` / `filterTabuOptions`), NEVER block or tabu survival
- * options (`reposition`, `retreat`, `eat`, `escape_lava`, `surface`, `exit:*`, `hold_position`), and
- * evaluate assignment completion (`finishIfObserved`).
- * Non-responsibility: Does NOT store factual world records (`observation/record/world_record.ts`)
- * or unreachable block coordinates (`action/reachability.ts`), and does NOT generate candidate
- * menus (`projection/cerebellum_menu.ts`).
- */
+/** Short-term S1 progress and failures. World writes and task completion live outside policy. */
 
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
@@ -32,7 +21,11 @@ export interface ActionOutcomeRecord {
   disposition?: ActionOutcomeDisposition;
 }
 
+export type RetryScope = "assigned" | "incidental" | "encounter";
+
 interface FailureTracker {
+  rejection?: string;
+  progress?: string;
   consecutiveFailures: number;
   suppressedUntilMs: number;
   targetRef?: string;
@@ -61,32 +54,53 @@ const SOCIAL_EMOTE_COOLDOWN_MS = 30_000;
 const REPOSITION_COOLDOWN_MS = 3_500;
 const DEFAULT_OUTCOME_TTL_MS = 35_000;
 
-/**
- * Pure compact digest of observable goal-relevant progress (coarse 3x2x3 position bucket,
- * inventory counts, and completed blueprint cells) for universal zero-progress loop detection.
- */
+/** Ignore clock noise and unrelated pickups when judging a route or goal. */
 export function computeProgressDigest(
   snapshot: ConnectedWorldSnapshot,
   blueprintProgress: BlueprintProgress | null,
+  params?: BodyProjectionContext["params"],
 ): string {
-  const bx = Math.floor(snapshot.position.x / 3);
-  const by = Math.floor(snapshot.position.y / 2);
-  const bz = Math.floor(snapshot.position.z / 3);
-  const inv = Object.entries(snapshot.inventoryCounts)
-    .filter(([, count]) => count > 0)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, count]) => `${name}:${count}`)
-    .join(",");
+  const bx = Math.floor(snapshot.position.x);
+  const by = Math.floor(snapshot.position.y);
+  const bz = Math.floor(snapshot.position.z);
+  const relevant = new Set(Object.keys((params?.until as { inventory?: object })?.inventory ?? {}));
+  if (typeof params?.material === "string") relevant.add(params.material);
+  const inv = [...relevant].sort().map((key) => key + "=" + (snapshot.inventoryCounts[key] ?? 0));
+  const companion =
+    typeof params?.partner === "string" &&
+    snapshot.players.find((player) => player.username === params.partner);
+  const contact = companion
+    ? [
+        companion.ref,
+        Math.floor(companion.pos.x / 2),
+        Math.floor(companion.pos.y),
+        Math.floor(companion.pos.z / 2),
+      ]
+    : [];
+  const risk = snapshot.hostiles
+    .slice(0, 4)
+    .map((h) =>
+      [h.ref ?? h.id, h.access, Math.floor(h.distance / 3), h.is_swelling, h.targeting_player].join("/"),
+    );
   const bp = blueprintProgress
     ? `${blueprintProgress.revision}:${blueprintProgress.placed}:${blueprintProgress.scaffoldCount}`
     : "-";
-  return `${bx},${by},${bz}|${bp}|${inv}`;
+  return [
+    bx,
+    by,
+    bz,
+    bp,
+    inv,
+    contact,
+    risk,
+    snapshot.health,
+    snapshot.hazards,
+    snapshot.blockedCompassDirs,
+  ].join("|");
 }
 
 export class OptionHistory {
-  private finished = false;
   private readonly completed = new Set<string>();
-  private readonly pending = new Map<string, { detail: string; submittedAtMs: number }>();
   private readonly recentOutcomes: ActionOutcomeRecord[] = [];
   private readonly optionFailures = new Map<string, FailureTracker>();
   private readonly okProgressLog: OkProgressEntry[] = [];
@@ -113,13 +127,13 @@ export class OptionHistory {
     this.lastSocialEmoteAtMs = 0;
     this.lastRepositionAtMs = 0;
     this.lastRepositionHealth = null;
-    this.finished = false;
     this.completed.clear();
-    this.pending.clear();
   }
 
   observeProgress(digest: string): void {
     if (digest && digest !== this.lastProgressDigest) {
+      for (const [key, failure] of this.optionFailures)
+        if (failure.progress !== undefined) this.optionFailures.delete(key);
       this.lastProgressDigest = digest;
       this.stallNotice = null;
     }
@@ -133,8 +147,11 @@ export class OptionHistory {
   ): void {
     const approach = params && measureDestination(params, snapshot);
     this.heldDestination = undefined;
-    if (!approach || approach.reached || this.finished ||
-        (Array.isArray(params?.allowed) && !params.allowed.includes("travel"))) {
+    if (
+      !approach ||
+      approach.reached ||
+      (Array.isArray(params?.allowed) && !params.allowed.includes("travel"))
+    ) {
       this.waiting = undefined;
       return;
     }
@@ -146,17 +163,21 @@ export class OptionHistory {
       return;
     }
     const elapsed = nowMs - this.waiting.since;
-    if (elapsed < 20_000) return;
+    if (elapsed < 15_000) return;
     const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, still ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). Arrival requires ${radius} or less. Inspect the approach or choose an intermediate waypoint.`;
     this.heldDestination = { summary, directiveRevision: revision, expiresAtMs: nowMs + 5_000 };
   }
 
   /** Signal once per observed state, without interrupting the player's current action. */
   takeStallAlert(directiveRevision: number, nowMs = unixNowMs()): boolean {
-    if (directiveRevision <= 0 || this.finished || !this.lastProgressDigest ||
-        !this.getActiveStallNotice(directiveRevision, nowMs) ||
-        this.reportedDigest === this.lastProgressDigest ||
-        nowMs - this.lastReportAtMs < NO_PROGRESS_LOOP_WINDOW_MS) return false;
+    if (
+      directiveRevision <= 0 ||
+      !this.lastProgressDigest ||
+      !this.getActiveStallNotice(directiveRevision, nowMs) ||
+      this.reportedDigest === this.lastProgressDigest ||
+      nowMs - this.lastReportAtMs < NO_PROGRESS_LOOP_WINDOW_MS
+    )
+      return false;
     this.reportedDigest = this.lastProgressDigest;
     this.lastReportAtMs = nowMs;
     return true;
@@ -220,71 +241,38 @@ export class OptionHistory {
     return true;
   }
 
-  markPending(key: string, detail: string, nowMs = unixNowMs()): void {
-    if (isSurvivalOptionId(key)) return;
-    this.pending.set(key, { detail, submittedAtMs: nowMs });
-  }
-
-  clearPending(key: string): void {
-    this.pending.delete(key);
-  }
-
-  resolve(key: string, once: boolean, finishAssignment = false): void {
-    if (finishAssignment) this.finished = true;
-    this.pending.delete(key);
+  resolve(key: string, once: boolean): void {
     if (once && !isSurvivalOptionId(key)) this.completed.add(key);
   }
 
-  finishIfObserved(
-    params: BodyProjectionContext["params"],
-    snapshot: ConnectedWorldSnapshot,
-    plan: BlueprintProgress | null,
-  ): string | undefined {
-    if (this.finished || !params.until) return;
-    const until = params.until as {
-      inventory?: Record<string, number>;
-      distance?: number;
-      built?: boolean;
-    };
-    const facts: string[] = [];
-    for (const [name, minimum] of Object.entries(until.inventory ?? {})) {
-      const count = snapshot.inventoryCounts[name] ?? 0;
-      if (count < minimum) return;
-      facts.push(name + " ×" + count);
-    }
-    if (until.distance !== undefined) {
-      const approach = measureDestination(params, snapshot);
-      if (!approach?.reached) return;
-      const { goal, distance } = approach;
-      const snapped = snapshot.resolvedDestination;
-      facts.push(
-        snapped
-          ? `${distance.toFixed(1)} blocks from destination (${Math.floor(goal.x)},${Math.floor(goal.y)},${Math.floor(goal.z)}; ground-snapped from y=${snapped.snappedFromY})`
-          : `${distance.toFixed(1)} blocks from the destination`,
-      );
-    }
-    if (until.built) {
-      if (
-        !plan?.complete ||
-        plan.revision !== params.build_revision ||
-        plan.unknown > 0 ||
-        plan.scaffoldCount > 0
-      )
-        return;
-      facts.push("revision " + plan.revision + " matches all " + plan.total + " cells");
-    }
-    if (!facts.length) return;
-    this.finished = true;
-    return facts.join(", ");
-  }
-
-  pendingEffects() {
-    return Array.from(this.pending, ([optionId, effect]) => ({ optionId, ...effect }));
-  }
-
   blocks(key: string): boolean {
-    if (isSurvivalOptionId(key)) return false;
-    return this.finished || this.completed.has(key) || this.pending.has(key);
+    return this.completed.has(key);
+  }
+
+  /** Reject once per unchanged precondition, not once per menu or network retry. */
+  recordRejection(id: string, reason: string, revision: number, nowMs: number, ref?: string): boolean {
+    const last = this.optionFailures.get(id);
+    if (last?.rejection === reason && last.targetRef === ref) return false;
+    this.recordOutcome(id, false, reason, revision, nowMs, ref, "blocked");
+    this.optionFailures.set(id, {
+      targetRef: ref,
+      rejection: reason,
+      consecutiveFailures: 1,
+      suppressedUntilMs: Infinity,
+    });
+    this.stallNotice = {
+      summary: reason,
+      directiveRevision: revision,
+      expiresAtMs: nowMs + FAILURE_TABU_DURATION_MS,
+    };
+    return true;
+  }
+
+  admit(id: string): void {
+    const previous = this.optionFailures.get(id);
+    if (!previous?.rejection) return;
+    this.optionFailures.delete(id);
+    if (this.stallNotice?.summary === previous.rejection) this.stallNotice = null;
   }
 
   recordOutcome(
@@ -295,6 +283,7 @@ export class OptionHistory {
     nowMs = unixNowMs(),
     targetRef?: string,
     disposition?: ActionOutcomeDisposition,
+    scope?: RetryScope,
   ): void {
     const resolvedDisposition: ActionOutcomeDisposition = disposition ?? (ok ? "ok" : "blocked");
     this.recentOutcomes.push({
@@ -309,10 +298,12 @@ export class OptionHistory {
       this.recentOutcomes.splice(0, this.recentOutcomes.length - MAX_RECENT_OUTCOMES);
     }
 
-    if (ok || isSurvivalOptionId(optionId)) {
+    // Changing danger affects retry timing, never the authority to fight.
+    const reactive = scope === "encounter" || isSurvivalOptionId(optionId);
+    if (ok) {
       this.optionFailures.delete(optionId);
       const isSocialGesture = optionId === "wave" || optionId === "nod";
-      if (ok && !isSurvivalOptionId(optionId) && !isSocialGesture && this.lastProgressDigest) {
+      if (!reactive && !isSocialGesture && this.lastProgressDigest) {
         this.okProgressLog.push({
           optionId,
           digest: this.lastProgressDigest,
@@ -349,21 +340,31 @@ export class OptionHistory {
       return;
     }
     // Benign outcomes (already satisfied, target naturally gone, clean interruption) are not failures.
-    if (resolvedDisposition === "benign" || detail.toLowerCase().includes("interrupted")) {
+    if (resolvedDisposition === "benign") {
       return;
     }
 
     const previous = this.optionFailures.get(optionId);
     const consecutiveFailures =
       (previous?.targetRef === targetRef ? (previous?.consecutiveFailures ?? 0) : 0) + 1;
-    const isBlockedTransientMove =
-      (optionId.startsWith("explore:") || optionId.startsWith("collect:")) &&
-      detail.toLowerCase().includes("route blocked");
-    const tabuThreshold = isBlockedTransientMove ? 1 : 2;
-    const tabuDurationMs = isBlockedTransientMove
-      ? EXPLORE_BLOCKED_TABU_DURATION_MS
-      : FAILURE_TABU_DURATION_MS;
-    if (consecutiveFailures >= 2 && directiveRevision > 0) {
+    const assignedRoute = scope === "assigned";
+    const route = assignedRoute || scope === "incidental";
+    const tabuThreshold = route ? 1 : reactive ? 3 : 2;
+    const tabuDurationMs =
+      reactive || assignedRoute
+        ? REPOSITION_COOLDOWN_MS
+        : route
+          ? EXPLORE_BLOCKED_TABU_DURATION_MS
+          : FAILURE_TABU_DURATION_MS;
+    if (assignedRoute && directiveRevision > 0) {
+      // The planner has already exhausted distinct approaches. One report is
+      // sufficient. A moved companion or changed exit can reopen this route.
+      this.stallNotice = {
+        summary: detail,
+        directiveRevision,
+        expiresAtMs: nowMs + FAILURE_TABU_DURATION_MS,
+      };
+    } else if (consecutiveFailures >= Math.max(tabuThreshold, 2) && directiveRevision > 0) {
       const compactReason = detail.trim().slice(0, 140);
       this.stallNotice = {
         summary: compactReason
@@ -375,20 +376,20 @@ export class OptionHistory {
     }
     this.optionFailures.set(optionId, {
       consecutiveFailures,
+      progress: reactive || assignedRoute ? this.lastProgressDigest : undefined,
       targetRef,
       suppressedUntilMs: consecutiveFailures >= tabuThreshold ? nowMs + tabuDurationMs : 0,
     });
   }
 
   isTabu(optionId: string, nowMs = unixNowMs(), targetRef?: string): boolean {
-    if (isSurvivalOptionId(optionId)) return false;
     const tracker = this.optionFailures.get(optionId);
     if (!tracker) return false;
-    if (
-      tracker.targetRef !== undefined &&
-      targetRef !== undefined &&
-      tracker.targetRef !== targetRef
-    ) {
+    if (tracker.progress !== undefined && tracker.progress !== this.lastProgressDigest) {
+      this.optionFailures.delete(optionId);
+      return false;
+    }
+    if (tracker.targetRef !== undefined && targetRef !== undefined && tracker.targetRef !== targetRef) {
       return false;
     }
     if (tracker.suppressedUntilMs <= nowMs) {
@@ -404,7 +405,7 @@ export class OptionHistory {
     this.waiting = undefined;
     this.heldDestination = undefined;
     this.reportedDigest = undefined;
-    this.finished = false;
+    this.lastReportAtMs = -Infinity;
     this.completed.clear();
     this.optionFailures.clear();
     this.okProgressLog.length = 0;
@@ -438,7 +439,7 @@ export class OptionHistory {
 
 /**
  * Applies System-1 failure tabu suppression to candidate discrete options projected by
- * `projection/cerebellum_menu.ts`. Survival options are never suppressed.
+ * `projection/cerebellum_menu.ts`. Survival backoff ends on new danger or after a short retry interval.
  */
 export function filterTabuOptions(
   candidates: readonly DiscreteOption[],

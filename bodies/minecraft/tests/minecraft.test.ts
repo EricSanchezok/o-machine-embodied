@@ -12,8 +12,8 @@ import { BlueprintBuilder } from "../src/action/skills/building/building.js";
 import { findReachableBlocks, isDigSafe } from "../src/action/skills/primitives/blocks.js";
 import {
   buildDoorAwareMovements,
-  computeDoorClearCenter,
-  normalizeDoorWaypoints,
+  clearWaypointCenter,
+  normalizeRouteWaypoints,
 } from "../src/action/skills/primitives/navigation.js";
 import { resolveStandableTarget } from "../src/observation/read/terrain_graph.js";
 import { performAuthMeHandshake } from "../src/connection/authme.js";
@@ -279,9 +279,9 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(cautious.getBlock(new Vec3(0, 64, 0), 3, 0, 0).safe).toBe(false);
 
     // Door waypoint normalizer fixes postProcessPath's +1 Y lift and shifts away from the 0.1875 leaf.
-    expect(computeDoorClearCenter([[0, 0, 0, 0.1875, 1, 1]])).toEqual([0.58, 0.5]);
+    expect(clearWaypointCenter([[0, 0, 0, 0.1875, 1, 1]])).toEqual([0.58, 0.5]);
     const pts = [{ x: 2.5, y: 65, z: 0.5 }];
-    normalizeDoorWaypoints(bot, pts);
+    normalizeRouteWaypoints(bot, pts);
     expect(pts[0]!.y).toBe(64);
     expect(pts[0]!.x).toBeCloseTo(2.58, 2);
   });
@@ -503,18 +503,18 @@ describe("@omachine/body-minecraft v0.5", () => {
     });
 
     const optionIds = frame.options.map((o) => o.id);
-    expect(frame.options.length).toBeGreaterThanOrEqual(39);
+    expect(new Set(optionIds).size).toBe(optionIds.length);
     expect(optionIds).not.toContain("warehouse:deposit_sorted");
     expect(optionIds).toContain("follow:Eric");
-    expect(
-      frame.projection?.decision_axes.find((axis) => axis.name === "gaze")?.choices,
-    ).toHaveProperty("with_Eric");
-    expect(optionIds).toContain("give:Eric:acacia_log");
+    expect(frame.projection?.decision_axes.find((axis) => axis.name === "gaze")?.choices).toHaveProperty(
+      "with_Eric",
+    );
+    expect(optionIds).not.toContain("give:Eric:acacia_log");
     expect(optionIds).toContain("inspect:3,64,3");
     expect(optionIds).toContain("inspect:4,64,3");
     expect(optionIds).toContain("interact:acacia_door:2,64,0");
     expect(optionIds).toContain("mine:wheat:-2,64,2");
-    expect(optionIds).toContain("take:3,64,3:iron_pickaxe");
+    expect(optionIds).not.toContain("take:3,64,3:iron_pickaxe");
     expect(optionIds).not.toContain("take:4,64,3:iron_pickaxe");
     expect(optionIds.some((id) => id.startsWith("craft:"))).toBe(true);
     expect(optionIds).not.toContain("dig_to_stone");

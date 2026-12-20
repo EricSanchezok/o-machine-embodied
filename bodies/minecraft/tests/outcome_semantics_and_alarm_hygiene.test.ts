@@ -18,14 +18,8 @@ import { WorldRecord } from "../src/observation/record/world_record.js";
 import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { buildDecisionMenu, type ActionChoice } from "../src/projection/cerebellum_menu.js";
-import {
-  buildProjectedWorldView,
-  projectPerceptionFrame,
-} from "../src/projection/perception_frame.js";
-import {
-  NON_LOCKING_ACTION_SET,
-  type ActionOutcomeDisposition,
-} from "../src/shared/actions.js";
+import { buildProjectedWorldView, projectPerceptionFrame } from "../src/projection/perception_frame.js";
+import { type ActionOutcomeDisposition } from "../src/shared/actions.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 import { createFakeBot } from "./fixtures/world.js";
 
@@ -45,7 +39,7 @@ function makeProject(bot: ReturnType<typeof createFakeBot>) {
   return { project, store, blueprints };
 }
 
-describe("Area macro continuity & farm non-locking contract", () => {
+describe("Area macro continuity and verified harvests", () => {
   it("omits volatile single-block target_ref on positionless area macros so they never self-interrupt", () => {
     const bot = createFakeBot({
       invItems: [{ name: "cobblestone", count: 32, slot: 9 }],
@@ -130,28 +124,25 @@ describe("Area macro continuity & farm non-locking contract", () => {
     }
   });
 
-  it("classifies farm as non-locking so an interrupted harvest never triggers a 15s reconcile lock", () => {
-    expect(NON_LOCKING_ACTION_SET.has("farm")).toBe(true);
-
+  it("blocks an unconfirmed harvest but permits a verified no-op and a different cell", () => {
     const bot = createFakeBot();
     const { project } = makeProject(bot);
-    const receipt = project.submit(bot, { action: "farm", mode: "harvest" }, "farm:harvest_mature");
-    // Simulate interruption mid-harvest (e.g., combat preemption).
-    receipt(false, "interrupted");
-
-    // Re-submitting immediately must succeed with zero 15s lock error.
-    expect(() =>
-      project.submit(bot, { action: "farm", mode: "harvest" }, "farm:harvest_mature"),
-    ).not.toThrow();
+    const crop = { action: "farm" as const, mode: "harvest", pos: { x: 3, y: 64, z: 0 } };
+    project.submit(bot, crop)(false, "cancelled before use", "not_submitted");
+    project.submit(bot, crop)(false, "interrupted", "unknown");
+    expect(() => project.submit(bot, crop)).toThrow(/uncertain/);
+    expect(project.conflict({ ...crop, pos: { ...crop.pos, x: 4 } })).toBeUndefined();
   });
 
-  it("never places non-locking actions into OptionHistory pendingEffects (zero spurious topics.check)", async () => {
+  it("settles the world receipt after a verified farming operation", async () => {
     const bot = createFakeBot();
     bot.__setBlock(1, 64, 0, "wheat", 15, 7, { age: 7 });
+    bot.dig = async () => {
+      bot.__setBlock(1, 64, 0, "air");
+    };
     const executor = new CerebellumExecutor();
-    const history = executor.history;
-    const finished: Array<{ ok: boolean; detail: string; disposition: ActionOutcomeDisposition }> =
-      [];
+    const { project } = makeProject(bot);
+    const finished: Array<{ ok: boolean; detail: string; disposition: ActionOutcomeDisposition }> = [];
 
     let submitCalled = false;
     let sawPendingDuringSubmit = false;
@@ -166,8 +157,8 @@ describe("Area macro continuity & farm non-locking contract", () => {
       matches: () => true,
       submit: () => {
         submitCalled = true;
-        sawPendingDuringSubmit = history.pendingEffects().length > 0;
-        return () => {};
+        sawPendingDuringSubmit = project.pendingEffects().length > 0;
+        return project.submit(bot, choice.operation.params, choice.id);
       },
       onActionFinished: (_id, ok, detail, _rev, disposition) => {
         finished.push({ ok, detail, disposition });
@@ -178,7 +169,8 @@ describe("Area macro continuity & farm non-locking contract", () => {
     await vi.waitFor(() => expect(finished.length).toBe(1), { timeout: 3_000 });
     expect(submitCalled).toBe(true);
     expect(sawPendingDuringSubmit).toBe(false);
-    expect(history.pendingEffects()).toHaveLength(0);
+    expect(finished, JSON.stringify(finished)).toMatchObject([{ ok: true }]);
+    expect(project.pendingEffects()).toHaveLength(0);
   });
 });
 

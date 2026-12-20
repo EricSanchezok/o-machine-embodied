@@ -191,7 +191,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       overrides,
     });
     const mcData = getMinecraftRegistry(bot);
-    const movements = buildDoorAwareMovements(bot, "normal", { allowDig: false });
+    const movements = buildDoorAwareMovements(bot, "normal");
     const farmlandId = mcData.blocksByName["farmland"]?.id;
     expect(farmlandId).toBeDefined();
     expect(movements.blocksToAvoid.has(farmlandId!)).toBe(false);

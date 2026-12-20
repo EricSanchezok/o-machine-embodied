@@ -25,6 +25,7 @@ import {
 } from "../../../observation/read/tactical_terrain.js";
 import { findIncomingProjectiles, findNearestHostiles } from "../../../observation/read/threats.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
+import { beginDraw } from "../primitives/draw.js";
 import { delay } from "../../../shared/timing.js";
 import { aimAnglesImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import { equipBestRangedWeapon, syncCombatEquipment } from "../primitives/loadout.js";
@@ -96,6 +97,7 @@ export async function shootHostileBurst(
     return { ok: false, summary: `Target ${mobName} (id=${entityId}) is no longer visible.` };
   }
 
+  const selected = () => targetEntity.isValid && bot.entities[entityId] === targetEntity;
   const profile = getMobCombatProfile(mobName);
   if (!profile.allowArrows) {
     return {
@@ -105,12 +107,12 @@ export async function shootHostileBurst(
   }
 
   await syncCombatEquipment(bot, isCancelled);
-  if (isCancelled() || !bot.entity) {
+  if (isCancelled() || !bot.entity || !selected()) {
     return { ok: false, summary: "Ranged shot cancelled." };
   }
 
   const rangedWeapon = await equipBestRangedWeapon(bot, isCancelled);
-  if (!rangedWeapon || isCancelled() || !bot.entity) {
+  if (!rangedWeapon || isCancelled() || !bot.entity || !selected()) {
     return {
       ok: false,
       summary: `No ready ranged weapon or arrows to shoot ${mobName}.`,
@@ -153,7 +155,6 @@ export async function shootHostileBurst(
         desiredDistance: 10,
         primaryTargetPos: targetEntity.position.offset(0, (targetEntity.height ?? 1.8) * 0.55, 0),
         avoidImpactPoints: findUnblockableHazardPoints(bot, store),
-        allowTerrainEscape: false,
         timeoutMs: 850,
         isCancelled,
         markProgress: callbacks?.markProgress,
@@ -167,7 +168,7 @@ export async function shootHostileBurst(
     }
   }
 
-  if (!initialSolution || isCancelled() || !bot.entity) {
+  if (!initialSolution || isCancelled() || !bot.entity || !selected()) {
     return {
       ok: false,
       summary: `No clear ranged line of sight to ${mobName} (id=${entityId}); reposition for a clean angle or hold.`,
@@ -175,8 +176,8 @@ export async function shootHostileBurst(
   }
 
   await aimAnglesImmediate(bot, initialSolution.yaw, initialSolution.pitch);
-  if (isCancelled() || !bot.entity) {
-    return { ok: false, summary: "Ranged shot cancelled." };
+  if (isCancelled() || !bot.entity || !selected() || !solveClearShot(targetEntity)) {
+    return { ok: false, summary: "Ranged shot cancelled before drawing." };
   }
 
   const companionPositions = () =>
@@ -184,11 +185,10 @@ export async function shootHostileBurst(
       .filter((p) => p.username !== bot.username && p.entity && p.entity.position.distanceTo(bot.entity.position) <= 12)
       .map((p) => p.entity!.position);
 
-  let released = false;
   let abortedReason: string | null = null;
   const drawDurationMs = rangedWeapon.name === "crossbow" ? 1_260 : 1_020;
   bot.setControlState("sprint", false);
-  bot.activateItem();
+  const draw = beginDraw(bot);
   try {
     const drawDeadline = Date.now() + drawDurationMs;
     let lastFootworkMs = 0;
@@ -211,8 +211,8 @@ export async function shootHostileBurst(
       }
 
       const tracked = bot.entities[entityId];
-      if (!tracked || !tracked.isValid) {
-        return { ok: true, summary: `Target ${mobName} (id=${entityId}) already defeated.` };
+      if (!tracked || !selected()) {
+        return { ok: false, summary: `Lost sight of the selected ${mobName}. No shot released.` };
       }
 
       // Continuously update moving-target ballistic aim during draw.
@@ -225,6 +225,7 @@ export async function shootHostileBurst(
         leadDamping: profile.isAerial ? 0.55 : 1.0,
       });
       if (stepSol) await aimAnglesImmediate(bot, stepSol.yaw, stepSol.pitch);
+      if (isCancelled() || !bot.entity || !selected()) break;
 
       // 20Hz Move-While-Drawing footwork: sidestep splash potions and maintain standoff spacing.
       const nowMs = Date.now();
@@ -255,32 +256,11 @@ export async function shootHostileBurst(
     }
 
     const liveTarget = bot.entities[entityId];
-    if (!liveTarget || !liveTarget.isValid) {
-      return { ok: true, summary: `Target ${mobName} (id=${entityId}) already defeated.` };
+    if (!liveTarget || !selected()) {
+      return { ok: false, summary: `Lost sight of the selected ${mobName}. No shot released.` };
     }
-    const finalSol =
-      solveBallisticLead({
-        shooterEye: bot.entity.position.offset(0, 1.62, 0),
-        targetPos: liveTarget.position,
-        targetHeight: liveTarget.height ?? 1.8,
-        targetVel: liveTarget.velocity,
-        weapon: rangedWeapon.name,
-        leadDamping: profile.isAerial ? 0.55 : 1.0,
-      }) ?? initialSolution;
-
-    if (isAllyBlockingArc(bot, finalSol.arcSamples)) {
-      return {
-        ok: false,
-        summary: `Held ${rangedWeapon.name} shot on ${mobName} (teammate in line of fire); reposition to clear angle.`,
-      };
-    }
-    if (!isArcTerrainClear(bot, finalSol.arcSamples)) {
-      return {
-        ok: false,
-        summary: `Held ${rangedWeapon.name} shot on ${mobName} (terrain obstructed arc); reposition for clean LOS.`,
-      };
-    }
-
+    const finalSol = solveClearShot(liveTarget);
+    if (!finalSol) return { ok: false, summary: "Held shot. The arc is obstructed or uncertain." };
     await aimAnglesImmediate(bot, finalSol.yaw, finalSol.pitch);
     await waitOnePhysicsTick(bot);
     if (isCancelled() || !bot.entity) {
@@ -288,8 +268,15 @@ export async function shootHostileBurst(
     }
 
     const shotDist = Number(liveTarget.position.distanceTo(bot.entity.position).toFixed(1));
-    bot.deactivateItem();
-    released = true;
+    if (
+      !selected() ||
+      bot.heldItem?.name !== rangedWeapon.name ||
+      isAllyBlockingArc(bot, finalSol.arcSamples) ||
+      !isArcTerrainClear(bot, finalSol.arcSamples) ||
+      !solveClearShot(liveTarget) ||
+      !draw.release()
+    )
+      return { ok: false, summary: "Withheld shot after a change in the line of fire." };
     callbacks?.markProgress?.();
     callbacks?.onArrowShot?.(
       {
@@ -301,22 +288,14 @@ export async function shootHostileBurst(
     );
     return {
       ok: true,
-      summary: `Shot ${mobName} (id=${entityId}) with ${rangedWeapon.name} (${shotDist}m).`,
+      summary: `Released ${rangedWeapon.name} toward ${mobName} (id=${entityId}, ${shotDist}m). Hit unconfirmed.`,
       weapon: rangedWeapon.name,
       distance_m: shotDist,
     };
   } finally {
-    if (!released) {
-      try {
-        bot.deactivateItem();
-      } catch {
-        // Ignore bow cancel errors.
-      }
-    }
-    try {
+    if (!isCancelled() && bot.entity) {
+      draw.cancel();
       applyRelativeFootworkControls(bot, bot.entity.position.floored(), true, false);
-    } catch {
-      // Ignore disconnect cleanup errors.
     }
   }
 }

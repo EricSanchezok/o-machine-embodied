@@ -8,6 +8,7 @@
  * helpers, and sibling `primitives/*`. NEVER imports `mobility|combat|building|logistics|social/*`.
  */
 
+import { writeTerrain } from "../../terrain.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -187,35 +188,46 @@ export async function scoopFluidSource(
   await waitOnePhysicsTick(bot);
   if (isCancelled() || !bot.entity) return { ok: false, summary: "Fluid scoop cancelled." };
 
-  options.onSubmitted?.();
-  if (fluidName === "powder_snow") {
-    // Scoop powder_snow via block interaction on the face turned toward the bot (plus use_item fallback).
-    const diff = eye.minus(sourcePos.offset(0.5, 0.5, 0.5));
-    const faceVec =
-      Math.abs(diff.y) >= Math.abs(diff.x) && Math.abs(diff.y) >= Math.abs(diff.z)
-        ? new Vec3(0, diff.y >= 0 ? 1 : -1, 0)
-        : Math.abs(diff.x) >= Math.abs(diff.z)
-          ? new Vec3(diff.x >= 0 ? 1 : -1, 0, 0)
-          : new Vec3(0, 0, diff.z >= 0 ? 1 : -1);
-    await bot.activateBlock(freshSource, faceVec).catch(() => {});
-    await delay(120);
-    if (countInventoryItem(bot, expectedResult) <= resultBefore) {
+  const scoop = async () => {
+    if (fluidName === "powder_snow") {
+      // Scoop powder_snow via block interaction on the face turned toward the bot (plus use_item fallback).
+      const diff = eye.minus(sourcePos.offset(0.5, 0.5, 0.5));
+      const faceVec =
+        Math.abs(diff.y) >= Math.abs(diff.x) && Math.abs(diff.y) >= Math.abs(diff.z)
+          ? new Vec3(0, diff.y >= 0 ? 1 : -1, 0)
+          : Math.abs(diff.x) >= Math.abs(diff.z)
+            ? new Vec3(diff.x >= 0 ? 1 : -1, 0, 0)
+            : new Vec3(0, 0, diff.z >= 0 ? 1 : -1);
+      await bot.activateBlock(freshSource, faceVec).catch(() => {});
+      await delay(120);
+    } else {
       bot.activateItem();
       await delay(80);
       bot.deactivateItem();
     }
+    await delay(140);
+  };
+  if (containerItem === "glass_bottle") {
+    options.onSubmitted?.();
+    await scoop();
   } else {
-    bot.activateItem();
-    await delay(80);
-    bot.deactivateItem();
+    await writeTerrain(
+      bot,
+      {
+        pos: sourcePos,
+        expected: "air",
+        cancelled: isCancelled,
+        beforeWrite: options.onSubmitted,
+      },
+      scoop,
+    );
   }
-  await delay(140);
   if (!isCancelled()) await syncInventoryWithServer(bot, 220);
   options.markProgress?.();
 
   const containerAfter = countInventoryItem(bot, containerItem);
   const resultAfter = countInventoryItem(bot, expectedResult);
-  const gained = resultAfter > resultBefore || containerAfter < containerBefore;
+  const gained = resultAfter > resultBefore && containerAfter < containerBefore;
 
   if (!gained) {
     return {
@@ -457,27 +469,36 @@ export async function pourFluidAtPosition(
     await waitOnePhysicsTick(bot);
     if (isCancelled() || !bot.entity) return { ok: false, summary: "Fluid pour cancelled." };
 
-    options.onSubmitted?.();
-    if (fluidName === "powder_snow") {
-      await bot.placeBlock(refBlock, refFace).catch(() => {});
-    } else {
-      // Java 1.21.4 uses `use_item` raycasting onto the verified visible backing face.
-      bot.activateItem();
-      await delay(80);
-      bot.deactivateItem();
-    }
-    await delay(180);
+    await writeTerrain(
+      bot,
+      {
+        pos: floored,
+        item: bucketName,
+        expected: fluidName,
+        cancelled: isCancelled,
+        beforeWrite: options.onSubmitted,
+      },
+      async () => {
+        if (fluidName === "powder_snow") {
+          await bot.placeBlock(refBlock, refFace).catch(() => {});
+        } else {
+          // Java 1.21.4 uses `use_item` raycasting onto the verified visible backing face.
+          bot.activateItem();
+          await delay(80);
+          bot.deactivateItem();
+        }
+        await delay(180);
+      },
+    );
     if (!isCancelled()) await syncInventoryWithServer(bot, 220);
     options.markProgress?.();
   } finally {
-    if (needsSneak) bot.setControlState("sneak", false);
+    if (needsSneak && !isCancelled()) bot.setControlState("sneak", false);
   }
 
   const after = bot.blockAt(floored);
   const bucketsAfter = countInventoryItem(bot, bucketName);
-  const placedOk =
-    Boolean(after && after.name === fluidName && isFluidSourceBlock(after)) ||
-    bucketsAfter < bucketsBefore;
+  const placedOk = Boolean(after && after.name === fluidName && isFluidSourceBlock(after));
 
   if (!placedOk) {
     return {

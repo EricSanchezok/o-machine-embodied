@@ -33,10 +33,10 @@ import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { aimImmediate, waitOnePhysicsTick } from "../../kinematics.js";
 import {
   digBlockWithTimeout,
-  equipBestToolForBlock,
   placeBlockAtPosition,
   type BlockActionOutcome,
 } from "../primitives/blocks.js";
+import { equipBestToolForBlock } from "../primitives/loadout.js";
 import { approachBlockWithinReach, navigateToGoal } from "../primitives/navigation.js";
 import {
   ensureWorkstationInventoryHeadroom,
@@ -748,7 +748,8 @@ export async function rollVillagerProfession(
     if (!reachedSite || isCancelled()) break;
     const liveSite = bot.blockAt(jobSitePos);
     if (liveSite && liveSite.name === jobBlockName) {
-      await equipBestToolForBlock(bot, liveSite, { serverRegistries }).catch(() => {});
+      await equipBestToolForBlock(bot, liveSite, isCancelled, { serverRegistries }).catch(() => {});
+      if (isCancelled()) break;
       await aimImmediate(bot, jobSitePos.offset(0.5, 0.5, 0.5));
       await waitOnePhysicsTick(bot);
       const dug = await digBlockWithTimeout(bot, liveSite, isCancelled, serverRegistries);

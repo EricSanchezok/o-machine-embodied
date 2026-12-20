@@ -7,6 +7,8 @@
  */
 
 import type { Bot } from "mineflayer";
+import { delay } from "../../../shared/timing.js";
+import { syncInventoryWithServer } from "../../inventory_resync.js";
 
 import {
   getFallCushionPriority,
@@ -142,6 +144,13 @@ function getPreferredToolFamilyForBlock(material: string | undefined, blockName:
   return null;
 }
 
+interface ToolPreferences {
+  serverRegistries?: ServerItemRegistries;
+  preferSilkTouch?: boolean;
+  preferFortune?: boolean;
+  allowFragileValuable?: boolean;
+}
+
 /**
  * Java 1.21.4 component-enchantment-aware smart tool selector with shatter-guard.
  * Replaces `mineflayer-tool` (which reads legacy `item.nbt.Enchantments` and is blind on 1.21.4).
@@ -149,12 +158,7 @@ function getPreferredToolFamilyForBlock(material: string | undefined, blockName:
 export function selectSmartToolForBlock(
   bot: Bot,
   block: { name: string; material?: string | null; harvestTools?: Record<string, boolean> },
-  options: {
-    serverRegistries?: ServerItemRegistries;
-    preferSilkTouch?: boolean;
-    preferFortune?: boolean;
-    allowFragileValuable?: boolean;
-  } = {},
+  options: ToolPreferences = {},
 ): SmartToolSelection {
   const registry = getMinecraftRegistry(bot);
   const items = readCarriedItems(bot);
@@ -502,6 +506,53 @@ const ARMOR_SLOTS: ReadonlyArray<{ slotIndex: number; kind: ArmorSlotKind }> = [
 
 function checkActive(isCancelled: () => boolean): void {
   if (isCancelled()) throw new Error("Action interrupted. Check equipment before retrying.");
+}
+
+/** Re-select after a failed swap. Only use a tool that still passes harvest
+ * and durability checks, even when a slot moved during resynchronization. */
+export async function equipBestToolForBlock(
+  bot: Bot,
+  block: NonNullable<ReturnType<Bot["blockAt"]>>,
+  isCancelled: () => boolean,
+  options: ToolPreferences = {},
+): Promise<SmartToolSelection> {
+  checkActive(isCancelled);
+  if (typeof block.digTime === "function") ensureJava1214DigTimeCompat(bot, options.serverRegistries);
+
+  async function attempt(retry: boolean): Promise<SmartToolSelection> {
+    const selection = selectSmartToolForBlock(bot, block, options);
+    const { item } = selection;
+    if (!item || !selection.ok) return selection;
+    const inHotbar = item.slot >= 36 && item.slot <= 44;
+    const equipped = () => {
+      const held = bot.heldItem;
+      return held && held.name === item.name && (!inHotbar || held.slot === item.slot);
+    };
+    if (equipped()) return selection;
+    checkActive(isCancelled);
+    try {
+      if (retry && inHotbar && typeof bot.setQuickBarSlot === "function") {
+        bot.setQuickBarSlot(item.slot - 36);
+        await delay(60);
+      } else {
+        await bot.equip(item, "hand");
+      }
+    } catch {
+      // The server may have accepted the swap despite a late acknowledgement.
+    }
+    checkActive(isCancelled);
+    if (equipped()) return selection;
+    if (retry)
+      return {
+        ...selection,
+        ok: false,
+        reason: `Failed to equip ${item.name} for ${block.name}. Holding ${bot.heldItem?.name ?? "nothing"}.`,
+      };
+    await syncInventoryWithServer(bot, 220);
+    checkActive(isCancelled);
+    return attempt(true);
+  }
+  return attempt(false);
 }
 
 export function hasAnyArrows(bot: Bot): boolean {

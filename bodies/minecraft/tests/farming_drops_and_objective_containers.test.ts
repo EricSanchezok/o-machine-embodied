@@ -6,7 +6,7 @@
  * 2. Physics-true drop air-cell resolution (`farmland`, `soul_sand`, open-air terraces never
  *    misclassified as `behind_solid_wall`, while genuinely sealed cave pockets still are).
  * 3. Zero-cursor native `ClickType.THROW` (`mode=4`) drops in `tossItemStacksSafe` / `drop` /
- *    `give` + non-locking `give`/`drop` (eliminating 15s self-lock).
+ *    receipts for `give` and `drop`.
  * 4. Pure objective container perception (multi-sign preservation without overwriting overhead
  *    signs, anvil `custom_name` extraction, single-pass `nearby_signs` for 3-high stacked chest
  *    racks + 4th-row headers + beam signs, and zero unsolicited `warehouse:deposit_sorted` /
@@ -42,7 +42,6 @@ import {
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import type { ProjectedWorldView } from "../src/projection/menu/context.js";
-import { NON_LOCKING_ACTION_SET } from "../src/shared/actions.js";
 
 const registry = minecraftData("1.21.4");
 
@@ -223,6 +222,7 @@ function createInteractiveFarmBot(options: {
     lookAt: async () => {},
     equip: async (item: { name: string }) => {
       heldName = item.name;
+      bot.heldItem = item;
     },
     dig: async (blk: MockBlock) => {
       setBlock(blk.position.x, blk.position.y, blk.position.z, { name: "air" });
@@ -521,10 +521,7 @@ describe("ADR 0034 Pillar 2: Zero-Cursor Native Mode-4 Drops & Non-Locking Give/
     expect(bot.inventory.selectedItem).toBeNull();
   });
 
-  it("marks give and drop as non-locking so interrupted or uncollected gifts never impose a 15s lock", () => {
-    expect(NON_LOCKING_ACTION_SET.has("give")).toBe(true);
-    expect(NON_LOCKING_ACTION_SET.has("drop")).toBe(true);
-
+  it("checks the recipient and thrown items before allowing a second gift", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "om-project-test-"));
     try {
       const { bot } = createInteractiveFarmBot({});
@@ -532,10 +529,11 @@ describe("ADR 0034 Pillar 2: Zero-Cursor Native Mode-4 Drops & Non-Locking Give/
       const receipt = project.submit(bot, { action: "give", player: "Eric", target: "wheat_seeds", count: 64 });
       receipt(false, "Tossed 64x wheat_seeds toward Eric (still on ground / uncollected so far).");
 
-      // Immediate retry must NOT throw `remains uncertain or in progress`.
       expect(() =>
-        project.submit(bot, { action: "give", player: "Eric", target: "wheat_seeds", count: 64 }),
-      ).not.toThrow();
+        project.submit(bot, { action: "give", player: "Eric", target: "wheat_seeds", count: 1 }),
+      ).toThrow(/uncertain/);
+      expect(project.conflict({ action: "drop", target: "wheat_seeds", count: 5 })).toBeTruthy();
+      expect(project.conflict({ action: "drop", target: "cobblestone", count: 5 })).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
