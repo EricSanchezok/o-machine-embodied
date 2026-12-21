@@ -8,7 +8,8 @@ import { selectActionTarget } from "../src/action/target.js";
 import { beginItemUse, hasItemUse } from "../src/action/skills/primitives/item_use.js";
 import { captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
 import { evaluateTacticalPositions } from "../src/observation/read/tactical_terrain.js";
-import { projectThreats } from "../src/projection/perception_frame.js";
+import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
+import { buildProjectedWorldView, projectThreats } from "../src/projection/perception_frame.js";
 import { FOLLOW_DISTANCE } from "../src/shared/activity.js";
 import { assignment } from "./fixtures/activity.js";
 import { encounter } from "./fixtures/encounter.js";
@@ -264,7 +265,7 @@ it("checks for fresh player coordinates after relocation before offering a step"
 });
 
 function escortController() {
-  const { bot, store, menu } = alignedEscort();
+  const { bot, store, menu, sense } = alignedEscort();
   const controller = new CerebellumExecutor();
   const runtime = {
     store,
@@ -278,8 +279,62 @@ function escortController() {
     const choice = menu({ ...peaceful, partner }).actions.get(id)!;
     return controller.executeOption(bot, choice, {}, 5, runtime);
   };
-  return { bot, controller, choose };
+  return { bot, controller, choose, sense, store, runtime };
 }
+
+it("shows who is being hit on the available cover even without attacking", () => {
+  const { bot, menu, injury } = alignedEscort();
+  const label = () => menu(peaceful).options.find(option => option.id === "shield:4")?.label;
+  expect(label()).not.toContain("hit Morgan");
+  injury(3, 4);
+  injury(3, 4);
+  expect(label()).toContain("hit Morgan ×2");
+  expect(label()).toContain("aligned");
+  expect(menu(peaceful).options.find(o => o.id === "reposition")?.label).toContain("open line to Morgan");
+  bot.entities[4] = { ...bot.entities[4], uuid: "changed" };
+  expect(label()).not.toContain("hit Morgan");
+});
+
+it("keeps other protection and imminent evasion available during a step cooldown", () => {
+  const { sense } = alignedEscort();
+  const view = { ...buildProjectedWorldView(sense(peaceful), null), repositionCoolingDown: true };
+  const choices = () => buildDecisionMenu(view, assignment(peaceful).current).actions;
+  expect(choices().has("reposition")).toBe(false);
+  expect(choices().has("shield:4")).toBe(true);
+  expect(choices().has("retreat")).toBe(true);
+  view.incomingProjectiles.push({
+    id: 5, ref: null, name: "arrow", pos: view.position.offset(2, 1, 0),
+    impactPoint: view.position, target: "self", eta_ms: 100, distance_m: 2,
+  });
+  expect(choices().get("reposition")?.urgent).toBe(true);
+  expect(choices().has("melee:4")).toBe(false);
+});
+
+it("paces a settled step even with a shot still open and preserves the unsuccessful outcome", async () => {
+  const { bot, controller, choose, runtime, sense } = escortController();
+  const origin = bot.entity.position;
+  Object.assign(bot, {
+    on: vi.fn(), off: vi.fn(),
+    pathfinder: {
+      setMovements: vi.fn(), setGoal: vi.fn(),
+      goto: async () => { bot.entity.position = origin.offset(0, 0, 2); },
+    },
+  });
+  expect(choose("reposition")).toBe("executed");
+  await vi.waitFor(() => expect(runtime.onActionFinished).toHaveBeenCalled());
+  expect(runtime.onActionFinished).toHaveBeenCalledWith(
+    "reposition", false, expect.stringContaining("open firing line"), 5, "transient",
+  );
+  const current = sense(peaceful);
+  expect(controller.history.isRepositionCoolingDown(current)).toBe(true);
+  expect(controller.history.isRepositionCoolingDown({ ...current, health: 10 })).toBe(false);
+  expect(controller.history.isRepositionCoolingDown({ ...current, health: null })).toBe(false);
+  expect(controller.history.isRepositionCoolingDown({ ...current, nowMs: current.nowMs + 4000 })).toBe(false);
+  const replacement = { ...current.hostiles[0]!, ref: "new" };
+  expect(controller.history.isRepositionCoolingDown({ ...current, hostiles: [replacement] })).toBe(false);
+  controller.history.beginAssignment();
+  expect(controller.history.isRepositionCoolingDown(current)).toBe(false);
+});
 
 it.each(["expire", "switch", "stop", "lost"] as const)(
   "renews one held input on a matching choice and releases on %s", async reason => {

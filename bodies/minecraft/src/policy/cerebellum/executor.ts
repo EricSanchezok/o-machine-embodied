@@ -471,14 +471,11 @@ export class CerebellumExecutor {
                 );
                 if (isCancelled()) return;
                 const confirmed = effect === "confirmed";
-                if (confirmed) {
-                  this.history.resolve(step.id, !!step.once);
-                  if (step.id === "reposition") {
-                    this.history.recordReposition(
-                      typeof bot.health === "number" ? bot.health : null,
-                      Date.now(),
-                    );
-                  }
+                if (confirmed) this.history.resolve(step.id, !!step.once);
+                // Movement can complete without improving cover. Pace the step, never upgrade its outcome.
+                if (params.action === "reposition" && result.data?.changed_position && !result.data.self_damage_observed) {
+                  const prior = result.data.prior_exposure;
+                  if (Array.isArray(prior)) this.history.recordReposition(bot.health, prior);
                 }
                 markProgress();
                 if (!confirmed || steps.length === 1) {

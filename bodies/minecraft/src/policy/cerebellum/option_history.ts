@@ -3,6 +3,7 @@
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
 import { distanceBetween, measureDestination, type DestinationObservation } from "../../shared/coords.js";
+import { exposedToAvatar } from "../../observation/read/threats.js";
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
   isSurvivalOptionId,
@@ -111,8 +112,7 @@ export class OptionHistory {
   private reportedDigest: string | undefined;
   private lastReportAtMs = -Infinity;
   private lastSocialEmoteAtMs = 0;
-  private lastRepositionAtMs = 0;
-  private lastRepositionHealth: number | null = null;
+  private lastReposition?: { at: number; health: number; exposure: Set<string> };
 
   reset(): void {
     this.waiting = undefined;
@@ -125,8 +125,7 @@ export class OptionHistory {
     this.reportedDigest = undefined;
     this.lastReportAtMs = -Infinity;
     this.lastSocialEmoteAtMs = 0;
-    this.lastRepositionAtMs = 0;
-    this.lastRepositionHealth = null;
+    this.lastReposition = undefined;
     this.completed.clear();
   }
 
@@ -239,22 +238,19 @@ export class OptionHistory {
     return this.lastSocialEmoteAtMs > 0 && nowMs - this.lastSocialEmoteAtMs < SOCIAL_EMOTE_COOLDOWN_MS;
   }
 
-  recordReposition(health: number | null, nowMs = unixNowMs()): void {
-    this.lastRepositionAtMs = nowMs;
-    this.lastRepositionHealth = health;
+  recordReposition(health: number, exposure: string[], nowMs = unixNowMs()): void {
+    this.lastReposition = { at: nowMs, health, exposure: new Set(exposure) };
   }
 
-  isRepositionCoolingDown(currentHealth: number | null, nowMs = unixNowMs()): boolean {
-    if (this.lastRepositionAtMs <= 0) return false;
-    if (nowMs - this.lastRepositionAtMs >= REPOSITION_COOLDOWN_MS) return false;
-    if (
-      currentHealth !== null &&
-      this.lastRepositionHealth !== null &&
-      currentHealth < this.lastRepositionHealth - 0.5
-    ) {
-      return false;
-    }
-    return true;
+  /** Pace a completed step only while the avatar faces the same danger. */
+  isRepositionCoolingDown(view: Pick<ConnectedWorldSnapshot, "health" | "nowMs" | "hostiles" | "recentDamageTaken">): boolean {
+    const step = this.lastReposition;
+    if (!step || view.nowMs < step.at || view.nowMs - step.at >= REPOSITION_COOLDOWN_MS) return false;
+    if (view.health === null || view.health < step.health - 0.5) return false;
+    if (view.recentDamageTaken?.some(hit => hit.at_ms >= step.at)) return false;
+    return !view.hostiles.some(h =>
+      (!h.is_neutral || h.is_provoked) && exposedToAvatar(h) && (!h.ref || !step.exposure.has(h.ref)),
+    );
   }
 
   resolve(key: string, once: boolean): void {
@@ -418,6 +414,7 @@ export class OptionHistory {
   }
 
   beginAssignment(): void {
+    this.lastReposition = undefined;
     this.waiting = undefined;
     this.heldDestination = undefined;
     this.reportedDigest = undefined;

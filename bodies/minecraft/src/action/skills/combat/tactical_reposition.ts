@@ -39,6 +39,8 @@ interface TacticalRepositionResult {
   climbedY: number;
   escapedPit: boolean;
   evidence?: {
+    changed_position: boolean;
+    prior_exposure: string[];
     exposed: number;
     self_damage_observed: boolean;
     nearest_m: number | null;
@@ -161,11 +163,13 @@ export async function repositionTactically(
     Number.isFinite(contactAfter) &&
     contactAfter - contactBefore >= 1.5 &&
     rangedLinesAfter <= rangedLinesBefore;
-  const ok =
-    movedM > 0.25 && (escapedPit || reducedExposure || gainedTargetLos || openedGap || disengaged);
+  const moved = movedM > 0.25;
+  const ok = moved && (escapedPit || reducedExposure || gainedTargetLos || openedGap || disengaged);
   if (ok) options.markProgress?.();
   const partnerDistance = companionEntity ? endPos.distanceTo(companionEntity.position) : undefined;
   const evidence = {
+    changed_position: moved,
+    prior_exposure: liveHostiles.filter(exposedToAvatar).flatMap(h => h.ref ? [h.ref] : []),
     exposed: exposed.length,
     self_damage_observed: damageObserved,
     ranged_lines: rangedLinesAfter,

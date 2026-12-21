@@ -99,7 +99,7 @@ export interface ProjectionContext {
   stallNotice?: string;
   /** True while friendly greeting emotes (`wave`/`nod`) are in natural cooldown. */
   socialEmoteCoolingDown?: boolean;
-  /** True right after a combat `reposition` so S1 commits to `shoot`/`melee` instead of hopping endlessly. */
+  /** A step just settled against unchanged threats. Urgent evasion remains available. */
   repositionCoolingDown?: boolean;
 }
 

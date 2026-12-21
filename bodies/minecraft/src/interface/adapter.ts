@@ -807,10 +807,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),
       stallNotice: this.optionHistory.getUnreportedStallNotice(rev, snapshot.nowMs),
       socialEmoteCoolingDown: this.optionHistory.isSocialEmoteCoolingDown(snapshot.nowMs),
-      repositionCoolingDown: this.optionHistory.isRepositionCoolingDown(
-        snapshot.connected ? snapshot.health : null,
-        snapshot.nowMs,
-      ),
+      repositionCoolingDown: snapshot.connected && this.optionHistory.isRepositionCoolingDown(snapshot),
       filterOptions: (candidates, nowMs, actions) =>
         bot
           ? availableChoices(

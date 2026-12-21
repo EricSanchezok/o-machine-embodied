@@ -573,12 +573,8 @@ describe("General 3D mobility, enclosure barrier isolation, inventory truth, hop
     expect(menu.actions.has("retreat")).toBe(false);
     expect(menu.actions.has("reposition")).toBe(false);
 
-    // 5. OptionHistory: `reposition` cooldown suppresses rapid spam unless health dropped; `collect:` fast-tabus on 1st route_blocked.
+    // An incidental pickup with a blocked route can yield after the first attempt.
     const hist = new OptionHistory();
-    hist.recordReposition(20, 1_000);
-    expect(hist.isRepositionCoolingDown(20, 2_500)).toBe(true);
-    expect(hist.isRepositionCoolingDown(16, 2_500)).toBe(false); // Took damage -> instant override!
-    expect(hist.isRepositionCoolingDown(20, 5_000)).toBe(false); // Cooldown expired
     hist.recordOutcome(
       "collect:123",
       false,

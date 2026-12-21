@@ -146,7 +146,10 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       ].filter(Boolean);
       const nearby = assistsPartner(ctx.params) ? partner?.username : undefined;
       const step = nearby
-        ? `Reposition yourself near ${nearby}. They may still be exposed, no strike`
+        ? `Reposition yourself near ${nearby}, no strike. ` +
+          (ctx.companionRisk?.hasRangedLine
+            ? `An open line to ${nearby} can remain`
+            : "They may still be exposed")
         : "Reposition yourself (3–8m, no strike)";
       act(
         "reposition",
@@ -221,14 +224,21 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const tradeoff = otherLines && partner
       ? `${otherLines} other open line${otherLines > 1 ? "s" : ""} to ${partner.username}`
       : "";
+    const hits = partner && threat.ref
+      ? view.recentPartnerDamage?.filter(hit => hit.source_ref === threat.ref)
+      : undefined;
+    const partnerHit = hits?.length && partner
+      ? exchange("hit " + partner.username, hits)
+      : threat.targeting_player && "hit " + threat.targeting_player;
     if (step !== undefined && partner) {
       const name = partner.username;
-      const approach = step ? "Step " + step + "m and shield " : "Hold your shield in front of ";
+      const approach = step ? "Step " + step + "m" : "Already aligned";
+      const source = threat.display_name ?? threat.name;
+      const contact = [partnerHit, threat.is_charging_ranged && "drawing", tradeoff].filter(Boolean).join(", ");
       act(
         "shield:" + threat.id,
-        approach + name + " from " + (threat.display_name ?? threat.name) +
-          ". You risk a hit. Repeat to hold, switching lowers the shield" +
-          (tradeoff ? ". " + tradeoff : ""),
+        approach + ", shield " + name + " from " + source + (contact ? " (" + contact + ")" : "") +
+          ". Can block incoming shots. You risk a hit. Repeat to hold, switching lowers the shield",
         { action: "shield", entity_id: threat.id, player: name },
         { ...target, recipient: { name, ref: partner.ref } },
         true,
@@ -250,11 +260,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       if (dealt?.length) tags.push(exchange("you hit it", dealt));
     }
     if (threat.is_ranged && threat.has_los) tags.push("open line to you");
-    const onPartner = threat.ref
-      ? view.recentPartnerDamage?.filter(hit => hit.source_ref === threat.ref)
-      : undefined;
-    if (onPartner?.length && partner) tags.push(exchange("hit " + partner.username, onPartner));
-    else if (threat.targeting_player) tags.push(`hit ${threat.targeting_player}`);
+    if (partnerHit) tags.push(partnerHit);
     if (tradeoff) tags.push(tradeoff);
     if (exposure) {
       const relation = exposure.rangedLine ? "open line to" : "from";

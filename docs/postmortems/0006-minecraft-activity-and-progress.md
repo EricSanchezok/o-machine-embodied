@@ -97,7 +97,11 @@ An escort trial with a moving recipient exposed three separate mistakes. The aid
 
 A later field review estimated less than half the separation in the independent movement trace. By the time the Brain looked, the pair had regrouped and health had recovered. Its operating guide described outgoing hits but omitted incoming ones. Keep the time and source of recent injuries, the peak observed spacing for the current companion, and actual shield contact available through the same review. Describe reachable shield positions independently of confirmed blocks.
 
+The policy paced successful changes of cover only. A completed step with a firing line still open was correctly reported as ineffective, but could immediately solicit the same movement again. In a no-attack trial the local policy repeatedly selected movement while an ally took six hits. The protection option also lost the attribution carried by the attack labels. Pace settled movement independently from tactical success and show the same confirmed source on defensive choices.
+
 ## Guardrails
+
+- [Defence tests](../../bodies/minecraft/tests/companion_defense.test.ts) complete a real movement command in an open lane, distinguish a still open line from an improved outcome and preserve immediate evasion on a new projectile. A different enemy instance, health loss or an assignment change reopens movement.
 
 - [Follow tests](../../bodies/minecraft/tests/companion.test.ts) switch companions and stop between samples. [Review tests](../../bodies/minecraft/tests/companion_safety.test.ts) check a return to formation, replacement and expiry. [Defence tests](../../bodies/minecraft/tests/companion_defense.test.ts) distinguish exposure, a reachable line and alignment.
 

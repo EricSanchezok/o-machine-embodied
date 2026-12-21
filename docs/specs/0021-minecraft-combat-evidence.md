@@ -22,6 +22,8 @@ Let the local policy judge an open line to a companion independently of its own 
 
 - Use the recorded source and time for each personal damage event within the same bounded review. Preserve unknown sources. Show the largest recently sampled separation for the tracked companion and when it was seen. A missing, replaced or untracked companion cannot inherit a distance history. A pause in a continuing walk is a notification. It cannot describe the next leg as stationary. Compare pursuit with the positions and exposure of both players. When equipped and ready, report the measured step to a reachable shield line, including current alignment. No geometry is proof of contact or authority to act. Evidence about earlier events confers no new authority.
 
+- A settled change of position and protection are separate observations. Pace repeated steps against the same exposure even when movement left an open line. Keep urgent evasion available and release the pacing on new danger, injury, or a change of assignment. Use the same attributed injury evidence for cover and offensive choices, including when attacks are prohibited.
+
 ## Plan
 
 Use one measurement for each hostile and player pair. Derive the public exposure summary and the local options from that measurement. Keep repeated damage, target identity and equipment evidence in the existing combat record. Reuse the inventory decoder for durability.
