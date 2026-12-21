@@ -38,6 +38,32 @@ export const CREEPER_DEFUSE_DISTANCE = 7.4;
 export const CREEPER_BLAST_RADIUS = 6;
 export const CREEPER_FUSE_TICKS = 30;
 export const SHIELD_BRACE_LIMIT_MS = 650;
+export const SHIELD_RAISE_TICKS = 5;
+
+// The first active-hand report already accounts for a tick of the draw.
+// Speed in blocks per tick for a mob-fired arrow.
+const BOW_DRAW_TICKS = 20;
+const ARCHER_ARROW_SPEED = 1.6;
+
+export function bowReleaseInMs(elapsedMs: number, tickMs: number) {
+  const remaining = (BOW_DRAW_TICKS - 1) * tickMs - elapsedMs;
+  return elapsedMs >= 0 && remaining >= 0 ? Math.round(remaining) : undefined;
+}
+
+/** Budget one tick for sampling and one for applying the input. A short hold
+ * covers the expected flight even after the active-hand flag clears. */
+export function bowBraceWindow(
+  releaseAtMs: number,
+  distance: number,
+  tickMs: number,
+  roundTripMs: number,
+) {
+  const lead = (SHIELD_RAISE_TICKS + 2) * tickMs + Math.max(0, roundTripMs);
+  const flight = Math.ceil(distance / ARCHER_ARROW_SPEED) * tickMs;
+  const lowerAtMs = releaseAtMs + flight + tickMs;
+  const raiseAtMs = Math.max(releaseAtMs - lead, lowerAtMs - SHIELD_BRACE_LIMIT_MS);
+  return { raiseAtMs, releaseAtMs, lowerAtMs };
+}
 
 export interface BallisticSolution {
   yaw: number;
@@ -375,13 +401,17 @@ export function predictProjectileImpact(options: {
   };
 }
 
+export function isSword(weapon: string | null | undefined) {
+  return weapon?.endsWith("_sword") === true;
+}
+
 /**
  * Returns realistic Minecraft Java 1.21.4 weapon attack cooldowns (ms) with a 1-tick server margin
  * so every strike deals full 100% charged damage (and full 1.5x crits).
  */
 export function getWeaponAttackCooldownMs(weaponName: string | null | undefined): number {
   if (!weaponName) return 300;
-  if (weaponName.endsWith("_sword")) return 650;
+  if (isSword(weaponName)) return 650;
   if (weaponName === "trident") return 940;
   if (weaponName === "mace") return 1_680;
   if (weaponName.endsWith("_axe")) {

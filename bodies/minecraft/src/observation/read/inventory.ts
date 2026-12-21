@@ -103,8 +103,8 @@ export function selectMeleeEquipment(
     if (score > 0) {
       weapons.push(item);
       const higherRank = score > weaponScore || (score === weaponScore && fresher(item, weapon));
-      const differentLifetime = weapon && lastStrike(weapon) !== lastStrike(item);
-      if (!weapon || (differentLifetime ? lastStrike(weapon) : higherRank)) {
+      const differentLifetime = weapon && mayBreakOnStrike(weapon) !== mayBreakOnStrike(item);
+      if (!weapon || (differentLifetime ? mayBreakOnStrike(weapon) : higherRank)) {
         weapon = item;
         weaponScore = score;
       }
@@ -121,7 +121,7 @@ export function selectMeleeEquipment(
   }
   return {
     weapon,
-    tool: !weapon || lastStrike(weapon) ? tool : undefined,
+    tool,
     // Damage bonuses can change the preferred weapon for each visible target.
     ...(weapons.length > 1 && { alternatives: weapons }),
   };
@@ -129,7 +129,7 @@ export function selectMeleeEquipment(
 
 const TOOL_STRIKE_WEAR = 2;
 
-function lastStrike(item: ItemRichInfo) {
+export function mayBreakOnStrike(item: ItemRichInfo) {
   const wear = item.name.endsWith("_axe") ? TOOL_STRIKE_WEAR : 1;
   return item.durability_remaining !== undefined && item.durability_remaining <= wear;
 }

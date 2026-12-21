@@ -718,7 +718,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     const eatOpt = frame.options.find((o) => o.id === "eat:cooked_mutton");
     expect(eatOpt).toBeDefined();
     expect(eatOpt!.label).not.toContain("URGENT:");
-    expect(eatOpt!.label).toContain("regen stopped <18");
+    expect(eatOpt!.label).toContain("food regen needs 18");
     expect(eatOpt!.preempt_hysteresis).toBe(true);
     // Reposition & retreat accurately reflect pit/overhang terrain context without shouting!
     const repositionOpt = frame.options.find((o) => o.id === "reposition");
@@ -733,7 +733,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     const tf = (frame.state as Record<string, unknown>).tactical_footing as Record<string, unknown>;
     expect(tf).toBeDefined();
     expect(tf.pit_or_pocket).toBe(true);
-    expect(tf.regen_active).toBe(false);
+    expect(frame.state).toHaveProperty("self.food_regen.minimum_food", 18);
   });
 
   it("never triggers S0 shield brace on the bot's own freshly-fired outgoing bow arrows", () => {

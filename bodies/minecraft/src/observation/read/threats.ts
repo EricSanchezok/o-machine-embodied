@@ -11,6 +11,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
 import {
+  bowReleaseInMs,
   CREEPER_BLAST_RADIUS,
   CREEPER_FUSE_TICKS,
   SHIELD_BRACE_LIMIT_MS,
@@ -34,10 +35,12 @@ import type { ObservationStore } from "../record/store.js";
 import {
   eyeToHitboxDistance,
   meleeApproach,
+  meleeBystanders,
   meleeEye,
   meleeLine,
 } from "./combat_geometry.js";
-import { readStrikeStep } from "./combat_footwork.js";
+import { readStrikeStep, readSwordOpening } from "./combat_footwork.js";
+import { readServerTickMs } from "./server.js";
 import { readSight } from "./sight.js";
 import {
   hasLineOfSightBetween,
@@ -94,6 +97,7 @@ export interface HostileInfo {
   is_swelling: boolean;
   swell_elapsed_ms: number | null;
   is_charging_ranged: boolean;
+  bow_release_in_ms?: number;
   has_axe: boolean;
   near_player: string | null;
   targeting_player: string | null;
@@ -104,7 +108,8 @@ export interface HostileInfo {
 
 type MeleeOpening =
   | { opening: "out_of_reach"; minimum_approach_m: number; strike_step_m?: number }
-  | { opening: "clear" | "player_in_way" | "angle_needed" };
+  | { opening: "clear"; sword?: ReturnType<typeof readSwordOpening> }
+  | { opening: "player_in_way" | "angle_needed" };
 
 /** Preview the same geometry checked at the swing. A gap is a straight-line
  * lower bound, never a route or a guarantee that the target will stay put. */
@@ -125,10 +130,13 @@ export function readMeleeOpening(bot: Bot, hostile: HostileInfo): MeleeOpening |
       ...(step === undefined ? {} : { strike_step_m: step }),
     };
   }
-  const { aim, blocked } = meleeLine(bot, eye, melee);
+  const players = meleeBystanders(bot, melee);
+  const { aim, blocked } = meleeLine(bot, eye, melee, players);
   if (blocked === "unknown") return;
   if (blocked === "player") return { opening: "player_in_way" };
-  return { opening: aim ? "clear" : "angle_needed" };
+  if (!aim) return { opening: "angle_needed" };
+  const sword = readSwordOpening(bot, melee, players);
+  return { opening: "clear", ...(sword && { sword }) };
 }
 
 export interface IncomingProjectileInfo {
@@ -151,12 +159,8 @@ export function findExposedFuse(
 ) {
   if (!bot.entity || !store) return null;
   const origin = bot.entity.position;
-  const clock = store.server.get("set_ticking_state") as
-    | { tick_rate?: number; is_frozen?: boolean }
-    | undefined;
-  if (clock?.is_frozen) return null;
-  const rate = clock?.tick_rate;
-  const tickMs = rate && Number.isFinite(rate) && rate > 0 ? 1000 / rate : 50;
+  const tickMs = readServerTickMs(store);
+  if (tickMs === null) return null;
   let threat: { entity: Bot["entity"]; distance: number; etaMs: number; blastRadius: number } | null =
     null;
   for (const entity of Object.values(bot.entities ?? {})) {
@@ -353,6 +357,10 @@ export function findNearestHostiles(
     const isChargingRanged = Boolean(
       meta?.pillagerCharging || meta?.ghastCharging || (meta?.handActive && ranged),
     );
+    const tickMs = store && hasLos && meta?.handActive && entity.heldItem?.name === "bow"
+      ? readServerTickMs(store) : null;
+    const release = tickMs !== null && meta?.handActiveSinceMs != null
+      ? bowReleaseInMs(nowMs - meta.handActiveSinceMs, tickMs) : undefined;
     const hasAxe = entityHoldsAxe(entity);
     const isNeutralUnprovoked =
       isPassivelyNeutralMob(entity.name) && !isProvoked && !meta?.endermanAggro;
@@ -399,6 +407,7 @@ export function findNearestHostiles(
       is_swelling: isSwelling,
       swell_elapsed_ms: swellElapsedMs,
       is_charging_ranged: isChargingRanged,
+      ...(release === undefined ? {} : { bow_release_in_ms: release }),
       has_axe: hasAxe,
       near_player: nearPlayer,
       targeting_player: targetingPlayer,

@@ -208,6 +208,7 @@ function buildServerStatusResult(
     ...(snapshot.connected && snapshot.absorption > 0 ? { absorption: snapshot.absorption } : {}),
     food: bot.food ?? null,
     saturation: snapshot.connected ? snapshot.saturation : null,
+    ...(snapshot.connected && snapshot.foodRegen && { food_regen: snapshot.foodRegen }),
     xp_level: bot.experience?.level ?? 0,
     xp_progress: bot.experience?.progress ?? 0,
     oxygen: snapshot.connected ? snapshot.oxygen : null,
@@ -234,7 +235,7 @@ function buildServerStatusResult(
     ...(snapshot.connected &&
       snapshot.recentDamageTaken?.length && { recent_damage_taken: snapshot.recentDamageTaken }),
     ...(snapshot.connected && snapshot.tacticalFooting
-      ? { tactical_footing: projectTacticalFooting(snapshot.tacticalFooting, snapshot.food) }
+      ? { tactical_footing: projectTacticalFooting(snapshot.tacticalFooting) }
       : {}),
     ...(snapshot.connected && projectNearbyDoors(snapshot.interactables, 6).length > 0
       ? { nearby_doors: projectNearbyDoors(snapshot.interactables, 6) }

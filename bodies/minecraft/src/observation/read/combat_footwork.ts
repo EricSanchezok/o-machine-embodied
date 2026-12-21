@@ -2,7 +2,7 @@
  * The action controller owns actual movement and revalidates the contact. */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
-import { getMountedVehicle } from "../../shared/mineflayer_ext.js";
+import { getEntityPhysicsFlags, getMountedVehicle } from "../../shared/mineflayer_ext.js";
 import { stepObstacle } from "./clearance.js";
 import {
   CONTACT_MARGIN,
@@ -14,6 +14,7 @@ import {
   meleeCenter,
   meleeEye,
   meleeLine,
+  playerInSweep,
   type MeleeApproach,
 } from "./combat_geometry.js";
 import {
@@ -24,6 +25,17 @@ import {
   isSafeStandingCell,
   type TacticalThreatInput,
 } from "./tactical_terrain.js";
+
+/** A clear primary ray can still put a player inside the sword sweep.
+ * Recheck the actual stance and edge at contact, after turning. */
+export function readSwordOpening(bot: Bot, melee: MeleeApproach, players: readonly Vec3[]) {
+  if (!playerInSweep(melee.target, players)) return;
+  const posture = getEntityPhysicsFlags(bot.entity);
+  const canSprint = (bot.food ?? 0) > 6 && !getMountedVehicle(bot) && !bot.controlState?.sneak &&
+    !posture.crouching && !posture.isInWater && !posture.elytraFlying &&
+    countAdjacentDropEdges(bot, bot.entity.position.floored()) === 0;
+  return canSprint ? "sprint_required" : "unsafe";
+}
 
 type LocalCombatStep =
   | { mode: "kite" | "press"; melee: MeleeApproach }

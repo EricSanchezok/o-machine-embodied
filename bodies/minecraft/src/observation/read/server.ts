@@ -3,6 +3,16 @@ import type { ObservationStore } from "../record/store.js";
 import type { DeclareCommandsPacket } from "../decode/commands.js";
 import { publicEvidence } from "../decode/evidence.js";
 
+/** No advancing simulation time while the remote tick clock is frozen. */
+export function readServerTickMs(store: ObservationStore): number | null {
+  const clock = store.server.get("set_ticking_state") as
+    | { tick_rate?: number; is_frozen?: boolean }
+    | undefined;
+  if (clock?.is_frozen) return null;
+  const rate = clock?.tick_rate;
+  return rate && Number.isFinite(rate) && rate > 0 ? 1000 / rate : 50;
+}
+
 /** Short status and join responses leave full rosters and command paths to paged queries. */
 export function readServerOverview(store: ObservationStore, players: string[]) {
   const { commands, totalCount } = store.getAvailableCommands();

@@ -1,16 +1,42 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { bowBraceWindow } from "../../knowledge/combat.js";
 import { PROJECTILE_WEAPONS } from "../../knowledge/items.js";
 import { FOLLOW_DISTANCE } from "../../shared/activity.js";
 import { getMountedVehicle } from "../../shared/mineflayer_ext.js";
 import type { ObservationStore } from "../record/store.js";
 import { stepObstacle } from "./clearance.js";
 import { canStepAcross, nearbyPlayerPositions } from "./combat_geometry.js";
+import { readServerTickMs } from "./server.js";
+import type { HostileInfo } from "./threats.js";
 import { hasLineOfSightBetween } from "./tactical_terrain.js";
 
 export function shieldReady(bot: Bot, store?: ObservationStore, nowMs = Date.now()) {
   return bot.inventory?.slots?.[45]?.name === "shield" &&
     (store?.combat.getItemCooldownRemainingMs("shield", nowMs) ?? 0) === 0;
+}
+
+export type BowBrace = ReturnType<typeof bowBraceWindow>;
+
+/** Follow the observed draw while closing. Once raised, a shield must cover
+ * the flight even when the hand flag clears at release. */
+export function readBowBrace(
+  bot: Bot,
+  store: ObservationStore | undefined,
+  source: HostileInfo | undefined,
+  previous: BowBrace | undefined,
+  nowMs: number,
+): BowBrace | undefined {
+  if (!store || !source?.has_los || bot.entities[source.id]?.heldItem?.name !== "bow") return;
+  const tickMs = readServerTickMs(store);
+  if (!tickMs) return;
+  const remaining = source.bow_release_in_ms;
+  if (previous && nowMs >= previous.raiseAtMs && nowMs < previous.lowerAtMs) {
+    if (remaining === undefined && nowMs + tickMs < previous.releaseAtMs) return;
+    return previous;
+  }
+  if (remaining === undefined) return;
+  return bowBraceWindow(nowMs + remaining, source.distance, tickMs, bot.player?.ping ?? 0);
 }
 
 export interface ShieldLine {

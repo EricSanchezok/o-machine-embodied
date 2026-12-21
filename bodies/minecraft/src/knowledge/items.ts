@@ -10,6 +10,25 @@ import type { Bot } from "mineflayer";
 import { getMinecraftRegistry } from "./registry.js";
 import type { ServerRecipeRecord } from "./recipes.js";
 
+export const FOOD_REGEN_MINIMUM = 18;
+
+/** Default food requirements. Effects and server rules can change actual healing. */
+export function foodRegenConditions(
+  health: number | null,
+  maxHealth: number,
+  food: number | null,
+  saturation: number | null,
+) {
+  if (health == null || health <= 0 || health >= maxHealth) return;
+  const full = food == null ? null : food >= 20;
+  const saturated = saturation == null ? null : saturation > 0;
+  return {
+    minimum_food: FOOD_REGEN_MINIMUM,
+    shortfall: food == null ? null : Math.max(0, FOOD_REGEN_MINIMUM - food),
+    fast_requirements_met: full === false || saturated === false ? false : full && saturated,
+  };
+}
+
 /**
  * Foods that cause poison/hunger/random teleportation and should be skipped by autonomous
  * eating (still usable if Brain explicitly requests `act(action="use", target=...)`).

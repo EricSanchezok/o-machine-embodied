@@ -24,14 +24,14 @@ import {
 import {
   eyeToHitboxDistance,
   meleeApproach,
-  meleeBlocker,
   meleeBystanders,
   meleeCenter,
   meleeEye,
   meleeLine,
 } from "../../../observation/read/combat_geometry.js";
+import { tryMeleeStrike } from "./strike.js";
 import { ShieldHold } from "./shield.js";
-import { shieldReady } from "../../../observation/read/shield.js";
+import { type BowBrace, readBowBrace, shieldReady } from "../../../observation/read/shield.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
   assessCurrentFooting,
@@ -214,10 +214,13 @@ export async function meleeHostileBurst(
 
   const startDist = targetEntity.position.distanceTo(bot.entity.position);
   let lastProgressDistance = startDist;
+  let brace: BowBrace | undefined;
   const burstDeadlineMs = Date.now() + 2_600;
   try {
-    while (!isCancelled() && Date.now() < burstDeadlineMs && bot.entity) {
+    while (!isCancelled() && bot.entity) {
       const nowMs = Date.now();
+      const finishing = nowMs >= burstDeadlineMs;
+      if (finishing && (!brace || !shield.held || nowMs >= brace.lowerAtMs)) break;
       if (!readyToStrike()) break;
       const liveEntity = targetEntity;
       const distance = liveEntity.position.distanceTo(bot.entity.position);
@@ -284,22 +287,21 @@ export async function meleeHostileBurst(
       const remainingCooldownMs = Math.max(0, attackCooldownMs - elapsedSinceAttack);
 
       // Use a shield only against blockable threats with a useful timing window.
-      const meta = store?.combat.getEntityCombatMeta(entityId);
-      const mobDrawingShot = Boolean(
-        profile.shieldAgainstAttacks &&
-          distance > 2.8 &&
-          distance <= 5.5 &&
-          (meta?.pillagerCharging ||
-            meta?.ghastCharging ||
-            (meta?.handActive &&
-              meta.handActiveSinceMs &&
-              nowMs - meta.handActiveSinceMs >= 950)),
-      );
+      const heldWeapon = liveEntity.heldItem?.name;
+      const usesBow = heldWeapon === "bow" || heldWeapon === "crossbow";
+      const source = nearbyHostiles.find(h => h.id === entityId);
+      const canBrace = !nearbyAxeBreaker && canUseShieldNow();
+      brace = canBrace ? readBowBrace(bot, store, source, brace, nowMs) : undefined;
+      const bracing = brace && nowMs >= brace.raiseAtMs;
+      if (finishing && !bracing) break;
+      const charging = profile.shieldAgainstAttacks && distance > 2.8 && distance <= 5.5 && source?.has_los &&
+        store?.combat.getEntityCombatMeta(entityId)?.ghastCharging;
       const incoming = findIncomingProjectiles(bot, store);
       const shieldImpact = findImminentShieldImpact(incoming);
       const divingPhantom = isPhantomDivingClose(bot, liveEntity);
       const meleeCooldownWeave =
         profile.meleeShieldRecommended &&
+        !usesBow &&
         !profile.axeBreaksShield &&
         !nearbyAxeBreaker &&
         hitboxDist <= 2.95 &&
@@ -307,9 +309,8 @@ export async function meleeHostileBurst(
         ((bot.health ?? 20) <= 15 || closeHostilesCount >= 2 || elapsedSinceAttack < 340);
 
       if (
-        canUseShieldNow() &&
-        !nearbyAxeBreaker &&
-        (mobDrawingShot || shieldImpact || divingPhantom || meleeCooldownWeave)
+        canBrace &&
+        (bracing || charging || shieldImpact || divingPhantom || meleeCooldownWeave)
       ) {
         motion.stop();
         bot.setControlState("sprint", false);
@@ -338,44 +339,35 @@ export async function meleeHostileBurst(
           !(bot.entity as { isInWater?: boolean }).isInWater &&
           !players.length;
 
-        if (canJumpCrit) {
-          bot.setControlState("sprint", false);
-          bot.setControlState("jump", true);
-          const apexDeadline = Date.now() + 340;
-          while (!isCancelled() && Date.now() < apexDeadline && bot.entity) {
-            if (!bot.entity.onGround && (bot.entity.velocity?.y ?? 0) < -0.04) break;
-            await delay(25);
-          }
-          if (isCancelled() || !bot.entity) break;
-          bot.setControlState("jump", false);
-        } else {
-          bot.setControlState("sprint", !nearDropEdge);
+        const strike = await tryMeleeStrike(bot, melee, {
+          allowJump: canJumpCrit,
+          allowSprint: !nearDropEdge,
+          preferContact: usesBow,
+          braceAtMs: brace?.raiseAtMs,
+          isCancelled,
+          ready: readyToStrike,
+          onSubmit() {
+            if (!swings) {
+              firstSwingAt = Date.now();
+              priorHit = store?.combat.lastDirectHit(ref, firstSwingAt);
+            }
+            callbacks?.onSubmitted?.(undefined, progress);
+          },
+          onSwing(aim) {
+            swings++;
+            lastAttackAtMs = Date.now();
+            if (store) store.combat.lastSwingAt = lastAttackAtMs;
+            callbacks?.markProgress?.();
+            callbacks?.onCombatSwing?.(aim);
+          },
+        });
+        if (strike === "interrupted" || isCancelled()) break;
+        if (strike === "screened") {
+          screened = true;
+          break;
         }
-
-        if (isCancelled() || !bot.entity || !selected()) break;
-        const { aim: contact } = meleeLine(bot, meleeEye(bot), melee);
-        if (!contact) continue;
-        await aimImmediate(bot, contact);
-        if (!readyToStrike()) break;
-        const origin = meleeEye(bot);
-        if (meleeBlocker(bot, origin, contact, liveEntity, meleeBystanders(bot, melee), reach)) {
-          await delay(50);
-          continue;
-        }
-        if (swings === 0) {
-          firstSwingAt = Date.now();
-          priorHit = store?.combat.lastDirectHit(ref, firstSwingAt);
-        }
-        callbacks?.onSubmitted?.(undefined, progress);
-        bot.attack(liveEntity);
-        swings++;
-        lastAttackAtMs = Date.now();
-        if (store) store.combat.lastSwingAt = lastAttackAtMs;
-        callbacks?.markProgress?.();
-        callbacks?.onCombatSwing?.(contact);
-
-        if (!canJumpCrit) bot.setControlState("sprint", false);
-        if (profile.hitAndRunFuse) motion.withdraw(liveEntity, nearbyHostiles, Date.now());
+        if (strike === "submitted" && profile.hitAndRunFuse)
+          motion.withdraw(liveEntity, nearbyHostiles, Date.now());
       } else if (
         hitboxDist <= 5.2 &&
         !profile.isAerial &&

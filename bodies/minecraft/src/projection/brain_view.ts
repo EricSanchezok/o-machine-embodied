@@ -46,6 +46,7 @@ export function projectBrainView(
         ...(s.absorption > 0 ? { absorption: s.absorption } : {}),
         food: s.food,
         saturation: s.saturation,
+        ...(s.foodRegen && { food_regen: s.foodRegen }),
         oxygen: s.oxygen,
         ...(s.onFire ? { on_fire: true } : {}),
         ...(s.freezing ? { freezing: true } : {}),
@@ -89,7 +90,7 @@ export function projectBrainView(
         ...(s.recentDefense && { recent_defense: s.recentDefense }),
         ...(s.recentSpacing && { recent_spacing: s.recentSpacing }),
         ...(s.tacticalFooting
-          ? { tactical_footing: projectTacticalFooting(s.tacticalFooting, s.food) }
+          ? { tactical_footing: projectTacticalFooting(s.tacticalFooting) }
           : {}),
         ...(nearbyDoors.length > 0 ? { nearby_doors: nearbyDoors } : {}),
         ...(s.incomingProjectiles.length > 0

@@ -10,7 +10,7 @@ import { evaluateLocalCombatStep } from "../src/observation/read/combat_footwork
 import { findNearestHostiles, readMeleeOpening } from "../src/observation/read/threats.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { invalidActionInput } from "../src/shared/actions.js";
-import { replacementEntity } from "./fixtures/encounter.js";
+import { equipment, replacementEntity } from "./fixtures/encounter.js";
 import { createFakeBot } from "./fixtures/world.js";
 
 afterEach(() => vi.useRealTimers());
@@ -54,6 +54,73 @@ function scene() {
   };
   return { bot, target, player, attack, submitted, store, context };
 }
+
+describe("sword strikes near bystanders", () => {
+  function readied() {
+    vi.useFakeTimers();
+    const fixture = scene();
+    const { bot, player, target, context, attack } = fixture;
+    const sword = equipment("iron_sword", 36);
+    bot.inventory.slots[36] = sword;
+    Object.assign(bot.inventory, { items: () => [sword] });
+    Object.assign(bot, { heldItem: sword, controlState: { sprint: false } });
+    Object.assign(target, { name: "stray", heldItem: equipment("bow", 36) });
+    const atContact: boolean[] = [];
+    attack.mockImplementation(() => atContact.push(bot.controlState.sprint));
+    vi.mocked(bot.setControlState).mockImplementation((key, value) => {
+      bot.controlState[key] = value;
+    });
+    player.position.set(2.65, 64, 1.9);
+    const strike = async () => {
+      const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, context);
+      await vi.advanceTimersByTimeAsync(3300);
+      return pending;
+    };
+    return { ...fixture, strike, atContact };
+  }
+
+  it("keeps a directed strike for a player who steps beside the target during aim", async () => {
+    const { bot, player, strike, atContact } = readied();
+    const beside = player.position.clone();
+    player.position.z += 8;
+    vi.mocked(bot.look).mockImplementationOnce(async () => { player.position = beside; });
+    await strike();
+    expect(atContact.length).toBeGreaterThan(0);
+    expect(atContact.every(Boolean)).toBe(true);
+    expect(bot.controlState.sprint).toBe(false);
+  });
+
+  it.each(["hungry", "drop", "no sprint input"])("withholds a sweep when %s", async condition => {
+    const { bot, strike, submitted, attack } = readied();
+    if (condition === "hungry") bot.food = 6;
+    if (condition === "drop") {
+      for (let y = 60; y < 64; y++) bot.__setBlock(0, y, -1, "air");
+    }
+    if (condition === "no sprint input") vi.mocked(bot.setControlState).mockImplementation(() => {});
+    await strike();
+    expect(attack).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it("a stationary left click cannot bypass the player's safety margin", async () => {
+    const { bot, context, target, attack, submitted } = readied();
+    const pending = executeAtomicAction(bot, {
+      action: "interact", mode: "raycast_left", entity_id: target.id,
+    }, context);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await pending).toMatchObject({ ok: false });
+    expect(attack).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it("can stay in contact with a ranged opponent away from other players", async () => {
+    const { player, strike, atContact } = readied();
+    player.position.y = 72;
+    await strike();
+    expect(atContact.length).toBeGreaterThan(0);
+    expect(atContact.some(Boolean)).toBe(false);
+  });
+});
 
 describe("contact around other players", () => {
   it("uses exposed edges and measures the segment only to the first surface", () => {

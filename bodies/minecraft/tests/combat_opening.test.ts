@@ -3,7 +3,7 @@ import { readMeleeOpening } from "../src/observation/read/threats.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView } from "../src/projection/perception_frame.js";
 import { assignment } from "./fixtures/activity.js";
-import { alignedEscort, encounter } from "./fixtures/encounter.js";
+import { alignedEscort, encounter, equipment } from "./fixtures/encounter.js";
 
 const escort = { activity: "follow", partner: "Morgan" };
 
@@ -69,7 +69,7 @@ it("checks footing, other bodies, the swing ray and the current target again", (
   target.position.x += 1;
   expect(read()).not.toHaveProperty("strike_step_m");
   target.position.x -= 2;
-  expect(read()).toEqual({ opening: "clear" });
+  expect(read()).toEqual({ opening: "clear", sword: "sprint_required" });
   target.isValid = false;
   expect(read()).toBeUndefined();
 });
@@ -97,4 +97,37 @@ it("distinguishes a shot across a companion from urgent movement of this body", 
   view.incomingProjectiles.pop();
   arrow.name = "potion";
   expect(menu().actions.get("reposition")?.urgent).toBe(true);
+});
+
+it("offers only a safe hand beside a player and restores the sword when sprinting is possible", () => {
+  const { bot, target, menu, read } = approach();
+  target.position.x -= 1.5;
+  bot.entities[3]!.position = target.position.offset(0, 0, 1.5);
+  const sword = equipment("iron_sword", 36);
+  const pick = equipment("iron_pickaxe", 37);
+  bot.inventory.slots[36] = sword;
+  bot.inventory.slots[37] = pick;
+  Object.assign(bot.inventory, { items: () => [sword, pick] });
+  bot.food = 6;
+  expect(read()).toMatchObject({ opening: "clear", sword: "unsafe" });
+  expect(menu(escort).actions.has("melee:4")).toBe(false);
+  expect(menu(escort).actions.get("melee:4:iron_pickaxe")?.operation).toMatchObject({
+    kind: "act", params: { action: "melee", entity_id: 4, held_item: "iron_pickaxe" },
+  });
+  const axe = equipment("wooden_axe", 38);
+  bot.inventory.slots[38] = axe;
+  Object.assign(bot.inventory, { items: () => [sword, pick, axe] });
+  expect(menu(escort).actions.get("melee:4:wooden_axe")?.operation).toMatchObject({
+    kind: "act", params: { action: "melee", entity_id: 4, held_item: "wooden_axe" },
+  });
+  expect(menu(escort).actions.has("melee:4")).toBe(false);
+  bot.food = 10;
+  expect(read()).toMatchObject({ opening: "clear", sword: "sprint_required" });
+  expect(menu(escort).actions.has("melee:4:iron_pickaxe")).toBe(false);
+  expect(menu(escort).actions.has("melee:4")).toBe(true);
+  for (let y = 60; y < 64; y++) bot.__setBlock(0, y, -1, "air");
+  expect(menu(escort).actions.has("melee:4")).toBe(false);
+  bot.entities[3]!.position.y += 4;
+  expect(read()).not.toHaveProperty("sword");
+  expect(menu(escort).actions.has("melee:4")).toBe(true);
 });

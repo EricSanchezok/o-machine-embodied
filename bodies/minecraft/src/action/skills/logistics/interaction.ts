@@ -35,7 +35,7 @@ import {
   formatServerFeedbackSuffix,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
-import { meleeBlocker, nearbyPlayerPositions } from "../../../observation/read/combat_geometry.js";
+import { meleeBlocker, nearbyPlayerPositions, risksPlayerSweep } from "../../../observation/read/combat_geometry.js";
 import { firstObstruction } from "../../../observation/read/sight.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import type { WorldRecord } from "../../../observation/record/world_record.js";
@@ -185,11 +185,11 @@ async function clickEntity(
     if (isCancelled() || !bot.entity || !target.current()) return false;
     const eye = bot.entity.position.offset(0, eyeHeight(bot), 0);
     if (eye.distanceTo(getEntityAimPoint(entity)) > reach + 0.5) return false;
-    if (
-      attack &&
-      meleeBlocker(bot, eye, aim, entity, nearbyPlayerPositions(bot, eye, reach + 2), reach)
-    )
-      return false;
+    if (attack) {
+      const players = nearbyPlayerPositions(bot, eye, reach + 2);
+      if (risksPlayerSweep(bot, entity, players) || meleeBlocker(bot, eye, aim, entity, players, reach))
+        return false;
+    }
 
     const interactAt = entity.name === "armor_stand" || entity.name === "interaction";
     options.onSubmitted?.();

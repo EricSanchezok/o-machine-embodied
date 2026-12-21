@@ -5,7 +5,7 @@
 
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { getArmorSlotKind, scoreArmorPiece } from "../../knowledge/combat.js";
-import { pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
+import { FOOD_REGEN_MINIMUM, pickBestSafeFoodFromCounts } from "../../knowledge/items.js";
 import { withinEvasionRange } from "../../observation/read/threats.js";
 import type { AtomicActionParams } from "../../shared/actions.js";
 import { formatHealthValue } from "../../shared/mineflayer_ext.js";
@@ -45,10 +45,12 @@ export function offerFood(ctx: MenuBuilderContext) {
 
   const food = view.food ?? 20;
   const hp = view.health ?? 20;
-  if (food >= 20 || (food > 18 && hp >= 18)) return;
-  const needsRecovery = hasDanger && hp < 17 && (food < 18 || (view.saturation ?? 0) <= 0.1);
+  if (food >= 20 || (food > FOOD_REGEN_MINIMUM && hp >= 18)) return;
+  const needsRecovery = hasDanger && hp < 17 && (food < FOOD_REGEN_MINIMUM || (view.saturation ?? 0) <= 0.1);
   const urgent = food < 7 || hp <= 13 || needsRecovery;
-  const recovery = food < 18 ? ", regen stopped <18" : hasDanger && hp <= 13 ? ", fast regen needs full food" : "";
+  const recovery = food < FOOD_REGEN_MINIMUM
+    ? `, food regen needs ${FOOD_REGEN_MINIMUM}`
+    : hasDanger && hp <= 13 ? ", fast regen needs full food and saturation" : "";
   const vitals = urgent ? `HP=${formatHealthValue(hp)}/${formatHealthValue(view.maxHealth ?? 20)}, ` : "";
   offerConsumption(
     ctx,

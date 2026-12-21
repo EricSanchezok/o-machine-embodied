@@ -51,6 +51,8 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - On December 21 all four companion hits in a twenty-encounter escort run followed an initial evasive step. In twenty paired stationary replays that choice increased the distance to the attacker every time and left the companion on the firing line. Median time to first damage went from 161 ms with melee to 1176 ms with a separate move first.
 
+- On December 21 a twenty-encounter follow-up had prompt hits but one shooter hit the avatar seven times through repeated attempts to defend. At 17 food the Brain expected slow recovery. Health stayed flat after the threat cleared. In an isolated reproduction a change that shortened pursuit also produced six sword sweep hits on the companion. That candidate did not ship.
+
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request. Even after startup, applying a pose did not guarantee that the compositor displayed its pixels when the separate screenshot arrived.
@@ -131,7 +133,11 @@ The reservation after a physical tool could end early for imminent danger. The l
 
 An out-of-reach target showed a distance without indicating whether one supported stride could open a strike. Evasive movement could be offered as urgent even for a direct shot across another player. Both hid the cost and recipient of the available response. The observations do not establish that a different choice would always have prevented injury.
 
+Melee timing treated a nearly complete draw as the start of shield preparation. The shield itself needs five server ticks to become effective. A fixed distance band also stopped covering the avatar when a hit pushed a shooter away. In the isolated trial the cost of an ordinary swing was missing from the bystander check. Sword sweep damage reaches beyond the primary ray. After combat the only food threshold was attached to tactical footing or an eat choice, so the disappearance of danger also removed evidence about recovery.
+
 ## Guardrails
+
+- [Draw timing](../../bodies/minecraft/tests/shield_timing.test.ts) exercises preparation, flight, interrupted ownership, clock changes and held items. [Strike checks](../../bodies/minecraft/tests/combat_contact.test.ts) cover movement restrictions, late bystanders and stationary clicks. [Food evidence](../../bodies/minecraft/tests/food_recovery.test.ts) remains available across danger transitions. See [ADR 0051](../decisions/0051-minecraft-strike-and-brace.md).
 
 - [Opening tests](../../bodies/minecraft/tests/combat_opening.test.ts) cover the step and swing together, with missing ground, a player on either segment, a lost target and competing projectiles. Keep self evasion and nonviolent protection available.
 

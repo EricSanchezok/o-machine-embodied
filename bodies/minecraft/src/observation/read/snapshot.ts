@@ -29,6 +29,7 @@ import {
   ALWAYS_CONSUMABLE_ITEMS,
   ARROW_ITEM_NAMES,
   findBestSafeFood,
+  foodRegenConditions,
   isPlaceableItem,
   isValidFuel,
 } from "../../knowledge/items.js";
@@ -155,6 +156,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading, CompanionDam
   absorption: number;
   food: number | null;
   saturation: number | null;
+  foodRegen?: ReturnType<typeof foodRegenConditions>;
   xpLevel: number;
   xpProgress: number;
   oxygen: number | null;
@@ -727,6 +729,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     absorption: combatVitals.absorption,
     food,
     saturation,
+    foodRegen: foodRegenConditions(health, maxHealth, food, saturation),
     xpLevel: bot.experience?.level ?? 0,
     xpProgress: Number((bot.experience?.progress ?? 0).toFixed(2)),
     oxygen,

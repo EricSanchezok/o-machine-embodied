@@ -10,8 +10,8 @@ import { assistsPartner, FOLLOW_DISTANCE } from "../../shared/activity.js";
 import { DIRECT_IMPACT_PROJECTILES } from "../../knowledge/entities.js";
 import type { HostileInfo, IncomingProjectileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
-import { getMobCombatProfile, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
-import { selectMeleeEquipment } from "../../observation/read/inventory.js";
+import { getMobCombatProfile, isSword, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
+import { mayBreakOnStrike, selectMeleeEquipment } from "../../observation/read/inventory.js";
 import type { ItemRichInfo } from "../../observation/decode/items.js";
 import { coordinate, type MenuBuilderContext, type Target } from "./context.js";
 
@@ -136,6 +136,32 @@ function describeMelee(threat: HostileInfo) {
   }
 }
 
+interface MeleeHand {
+  item?: ItemRichInfo;
+  heldItem?: string;
+  cost?: string;
+}
+
+/** Bind a reserve by name so the action cannot reselect an unsafe sword. */
+function meleeHands(gear: ReturnType<typeof selectMeleeEquipment>, threat: HostileInfo) {
+  const { weapon, tool, alternatives } = gear;
+  const preferred = alternatives ? selectMeleeEquipment(alternatives, threat.name).weapon : weapon;
+  const sword = isSword(preferred?.name) && threat.melee?.opening === "clear" && threat.melee.sword;
+  const hands: MeleeHand[] = [];
+  if (sword === "unsafe") {
+    const reserves = alternatives?.filter(item => !isSword(item.name)) ?? [];
+    const reserve = selectMeleeEquipment(reserves, threat.name).weapon;
+    if (reserve) hands.push({ item: reserve, heldItem: reserve.name });
+  } else {
+    hands.push({ item: preferred, cost: sword ? "sprint avoids sweeping a player" : undefined });
+  }
+  const first = hands[0]?.item;
+  if (tool && (!first || mayBreakOnStrike(first))) {
+    hands.push({ item: tool, heldItem: tool.name, cost: "harder hits than unarmed, slower, tool wear" });
+  }
+  return hands;
+}
+
 export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   const { view, danger, gaze, gazeChoices, available, move, act } = ctx;
   const partner = view.players.find(player => player.username === ctx.params.partner);
@@ -195,12 +221,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   let shootOffered = 0;
   let meleeOffered = 0;
   let gazeOffered = 0;
-  const readiness = (item?: ItemRichInfo, spendsTool = false) => {
+  const readiness = ({ item, cost }: MeleeHand) => {
     const remaining = item?.durability_remaining;
     const delay = remainingMeleeCooldownMs(item?.name, view.lastSwingAt, view.nowMs);
     return [
       item?.name ?? "unarmed, low damage",
-      spendsTool && "harder hits than unarmed, slower, tool wear",
+      cost,
       remaining !== undefined && remaining + " durability left",
       delay > 0 && "ready in " + delay + "ms",
     ]
@@ -243,11 +269,14 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const partnerHit = hits?.length && partner
       ? exchange("hit " + partner.username, hits)
       : threat.targeting_player && "hit " + threat.targeting_player;
+    const draw = threat.bow_release_in_ms !== undefined
+      ? `bow release in ~${threat.bow_release_in_ms}ms`
+      : threat.is_charging_ranged && "charging";
     if (step !== undefined && partner) {
       const name = partner.username;
       const approach = step ? "Step " + step + "m" : "Already aligned";
       const source = threat.display_name ?? threat.name;
-      const contact = [partnerHit, threat.is_charging_ranged && "drawing", tradeoff].filter(Boolean).join(", ");
+      const contact = [partnerHit, draw, tradeoff].filter(Boolean).join(", ");
       act(
         "shield:" + threat.id,
         approach + ", shield " + name + " from " + source + (contact ? " (" + contact + ")" : "") +
@@ -282,7 +311,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     if (view.offhandItem === "shield")
       tags.push(view.shieldCooldownMs > 0 ? `shield ready in ${Math.ceil(view.shieldCooldownMs / 1000)}s` : "shield equipped");
     if (threat.is_swelling) tags.push("swelling");
-    if (threat.is_charging_ranged) tags.push("drawing ranged");
+    if (draw) tags.push(draw);
     if (threat.magic_splash) tags.push("magic potions bypass shield");
     if (threat.has_axe) tags.push("axe");
     if (threat.is_provoked) tags.push("provoked");
@@ -327,22 +356,19 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         Math.max(separation, view.position.distanceTo(partner.pos)) > FOLLOW_DISTANCE
           ? `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${partner.distance_m.toFixed(1)}m away`
           : "";
-      const offer = (equipment: string, item?: string) =>
+      const hands = meleeHands(view.meleeEquipment, threat);
+      for (const hand of hands) {
+        const item = hand.heldItem;
         act(
           "melee:" + threat.id + (item ? ":" + item : ""),
-          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${equipment})${detail}${pursuit}`,
+          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,
           protect ? "aid" : "survival",
         );
-      const { weapon, tool, alternatives } = view.meleeEquipment;
-      const preferred = alternatives
-        ? selectMeleeEquipment(alternatives, threat.name).weapon
-        : weapon;
-      offer(readiness(preferred));
-      if (tool) offer(readiness(tool, true), tool.name);
-      meleeOffered++;
+      }
+      if (hands.length) meleeOffered++;
     }
 
     // Offer the most urgent reachable threats first, including threats to the companion.

@@ -11,6 +11,7 @@
  */
 
 import type { Bot } from "mineflayer";
+import { risksPlayerSweep } from "../../../observation/read/combat_geometry.js";
 import { captureEntityTarget } from "../../target.js";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -211,6 +212,7 @@ export async function dismountVehicle(
         boat.position.distanceTo(bot.entity.position) > 4.2
       )
         break;
+      if (risksPlayerSweep(bot, boat)) break;
       bot.attack(boat);
       await delay(240);
     }

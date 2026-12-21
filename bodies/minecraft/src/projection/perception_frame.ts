@@ -280,8 +280,11 @@ function formatWorldSnapshotToFrame(
       ? ` effects=${view.activeEffects.map((e) => e.name).join(",")}`
       : "";
 
+  const foodBrief = view.foodRegen?.shortfall
+    ? ` (food regen needs ${view.foodRegen.minimum_food})` : "";
+
   const summaryText = metadata.redactor.scrub(
-    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20 light=${view.lightLevel}${armorBrief}${effectBrief} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}`,
+    `MC ${view.timePhase}(t=${view.timeOfDay}) ${view.depthBand} pos=(${view.feetCell.x},${view.feetCell.y},${view.feetCell.z}) hp=${formatHealthValue(view.health)}/${formatHealthValue(view.maxHealth)} food=${view.food}/20${foodBrief} light=${view.lightLevel}${armorBrief}${effectBrief} | ${playerBrief} | ${hostileBrief}${hazardBrief} | interactables=${view.interactables.length} | inv: ${topInventory || "empty"}`,
   );
 
   const landmarks = view.landmarks.slice(0, 8).map((landmark) => ({
@@ -362,6 +365,7 @@ function formatWorldSnapshotToFrame(
       ...(view.absorption > 0 ? { absorption: view.absorption } : {}),
       food: view.food,
       saturation: view.saturation,
+      ...(view.foodRegen && { food_regen: view.foodRegen }),
       xp_level: view.xpLevel,
       xp_progress: view.xpProgress,
       oxygen: view.oxygen,
@@ -415,7 +419,7 @@ function formatWorldSnapshotToFrame(
     ...(view.recentDamageDealt?.length && { recent_damage_dealt: view.recentDamageDealt }),
     ...(view.recentDamageTaken?.length && { recent_damage_taken: view.recentDamageTaken }),
     ...(view.tacticalFooting
-      ? { tactical_footing: projectTacticalFooting(view.tacticalFooting, view.food) }
+      ? { tactical_footing: projectTacticalFooting(view.tacticalFooting) }
       : {}),
     ...(view.incomingProjectiles.length > 0
       ? {
@@ -637,7 +641,6 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
 
 export function projectTacticalFooting(
   footing: NonNullable<ConnectedWorldSnapshot["tacticalFooting"]>,
-  food: number | null,
 ) {
   return {
     exits: footing.walkableExits8Dir,
@@ -647,7 +650,6 @@ export function projectTacticalFooting(
     elevation_vs_threats: footing.elevationVsThreats,
     ranged_los_threats: footing.rangedLosThreatCount,
     adjacent_drop_edges: footing.adjacentDropEdges,
-    regen_active: (food ?? 20) >= 18,
     ...(footing.nearestOpenHighGround
       ? {
           nearby_open_high_ground: {
@@ -753,6 +755,7 @@ export function projectThreats(
       ...(hostile.is_provoked ? { is_provoked: true } : {}),
       ...(hostile.is_swelling ? { is_swelling: true, swell_elapsed_ms: hostile.swell_elapsed_ms } : {}),
       ...(hostile.is_charging_ranged ? { is_charging_ranged: true } : {}),
+      ...(hostile.bow_release_in_ms !== undefined && { bow_release_in_ms: hostile.bow_release_in_ms }),
       ...(hostile.has_axe ? { has_axe: true } : {}),
       near_player: hostile.near_player,
       ...(exposures?.length && { exposed_players: exposures.map((entry) => entry.player) }),

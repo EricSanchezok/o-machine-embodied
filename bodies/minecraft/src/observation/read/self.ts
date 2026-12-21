@@ -1,5 +1,6 @@
 import { canSteer, passengerStatus } from "./passenger.js";
 import type { Bot } from "mineflayer";
+import { foodRegenConditions } from "../../knowledge/items.js";
 import { isAirBlock } from "../../knowledge/blocks.js";
 import type { Vec3 } from "vec3";
 import {
@@ -122,6 +123,8 @@ export function readSelf(bot: Bot, store: ObservationStore) {
     isCollidedVertically?: boolean;
   };
   const breathing = readBreathing(bot, store);
+  const maxHealth = getEntityMaxHealth(bot);
+  const foodRegen = foodRegenConditions(bot.health, maxHealth, bot.food, bot.foodSaturation);
   const metadata = Object.fromEntries(
     (bot.registry?.entitiesByName?.player?.metadataKeys ?? []).flatMap((key, index) => {
       const value = entity.metadata?.[index];
@@ -158,7 +161,8 @@ export function readSelf(bot: Bot, store: ObservationStore) {
       air_revision: store.air?.revision ?? null,
       air_source: breathing.airTicks === null ? "not_received" : "self_entity_metadata",
       health: bot.health,
-      max_health: getEntityMaxHealth(bot),
+      max_health: maxHealth,
+      ...(foodRegen && { food_regen: foodRegen }),
       food: bot.food,
       saturation: bot.foodSaturation,
       experience: bot.experience,

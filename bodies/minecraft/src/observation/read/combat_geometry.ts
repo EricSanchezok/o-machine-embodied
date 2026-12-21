@@ -1,6 +1,7 @@
 /** Immediate combat distances. Entity positions refer to the feet. Aim rays start at the live eye. */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { isSword } from "../../knowledge/combat.js";
 import { getEntityInteractionRange } from "../../shared/mineflayer_ext.js";
 import { stepObstacle } from "./clearance.js";
 import { eyeHeight } from "./self.js";
@@ -175,6 +176,26 @@ export function canStepAcross(bot: Bot, to: Vec3, players: readonly Vec3[]) {
 export function crowdsEntity(from: Vec3, to: Vec3, other: Vec3): boolean {
   const hit = segmentEntry(from, to, other.offset(-0.6, -1.8, -0.6), other.offset(0.6, 1.8, 0.6));
   return hit !== null && (hit > 0 || to.minus(from).dot(from.minus(other)) <= 0);
+}
+
+/** A sword sweep extends past the struck body, including players off the
+ * aim ray. Include standing width and a margin for the next physics tick. */
+export function risksPlayerSweep(
+  bot: Bot,
+  target: MeleeTarget,
+  players: readonly Vec3[] = nearbyPlayerPositions(bot, target.position, CONTACT_MARGIN),
+) {
+  return isSword(bot.heldItem?.name) && playerInSweep(target, players);
+}
+
+export function playerInSweep(target: MeleeTarget, players: readonly Vec3[]) {
+  const reach = (target.width || 0.6) / 2 + 1 + 0.6;
+  const height = target.height || 1.8;
+  const { x, y, z } = target.position;
+  return players.some(pos =>
+    Math.abs(pos.x - x) <= reach && Math.abs(pos.z - z) <= reach &&
+    pos.y < y + height + 0.3 && pos.y + 1.8 > y - 0.3,
+  );
 }
 
 /** Project the impact direction beyond the target. Avoid pushing a threat
