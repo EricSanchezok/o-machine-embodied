@@ -55,6 +55,35 @@ function scene() {
   return { bot, target, player, attack, submitted, store, context };
 }
 
+it.each([0, 1, 2, 3])("keeps a shorter return to a second exposure without losing the strike, turn %i", turn => {
+  const { bot } = scene();
+  const point = (x: number, z: number) => {
+    for (let i = 0; i < turn; i++) [x, z] = [-z, x];
+    return new Vec3(x, 64, z);
+  };
+  const origin = point(0.5, 0.5);
+  const ally = point(0.5, 5.5);
+  const target = { position: point(3.25, 0.5), width: 0.6, height: 1.95 };
+  const melee = { target, heightRatio: 0.65, reach: 2.95 };
+  const options = {
+    mode: "kite" as const, melee, allyPositions: [ally],
+    allThreats: [{ pos: target.position }, { pos: point(0.5, 7.5) }],
+  };
+  const stride = (coverPosition?: Vec3) => {
+    const step = evaluateLocalCombatStep(bot, origin, { ...options, coverPosition });
+    return step.stayInPlace ? origin : step.cell.offset(0.5, 0, 0.5);
+  };
+  const before = stride();
+  const next = stride(ally);
+  expect(next.distanceTo(ally)).toBeLessThan(before.distanceTo(ally));
+  expect(meleeLine(bot, next.offset(0, 1.62, 0), melee, [ally]).aim).not.toBeNull();
+  for (const x of [-0.5, 0.5, 1.5]) {
+    const wall = point(x, 1.5).floored();
+    for (const y of [64, 65]) bot.__setBlock(wall.x, y, wall.z, "stone");
+  }
+  expect(stride(ally).distanceTo(ally)).toBeGreaterThanOrEqual(origin.distanceTo(ally));
+});
+
 describe("sword strikes near bystanders", () => {
   function readied() {
     vi.useFakeTimers();

@@ -260,8 +260,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
     const exposure = exposed?.get(threat.id);
     const step = exposure?.shieldStep;
-    const comparison = competingExposure?.(threat.id);
-    const tradeoff = comparison ? ". Elsewhere, " + comparison : "";
+    const { focus = "", tradeoff = "" } = competingExposure?.(threat.id) ?? {};
     const hits = partner && threat.ref
       ? view.recentPartnerDamage?.filter(hit => hit.source_ref === threat.ref)
       : undefined;
@@ -332,7 +331,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     if (canShootThreat && shootOffered < 4) {
       act(
         "shoot:" + threat.id,
-        `Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}${tradeoff}`,
+        `${focus}Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}${tradeoff}`,
         { action: "shoot", entity_id: threat.id, target: threat.name },
         target,
         imminent,
@@ -348,18 +347,22 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       (Math.abs(threat.height_diff) <= 3 || threat.access === "open_path")
     ) {
       const attack = { action: "melee" as const, entity_id: threat.id, target: threat.name };
-      const separation = partner && assistsPartner(ctx.params) ? threat.pos.distanceTo(partner.pos) : undefined;
-      const pursuit =
-        partner && separation !== undefined &&
-        Math.max(separation, view.position.distanceTo(partner.pos)) > FOLLOW_DISTANCE
-          ? `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${partner.distance_m.toFixed(1)}m away`
-          : "";
+      let pursuit = "";
+      if (partner && assistsPartner(ctx.params)) {
+        const separation = threat.pos.distanceTo(partner.pos);
+        if (Math.max(separation, view.position.distanceTo(partner.pos)) > FOLLOW_DISTANCE) {
+          const gap = partner.distance_m.toFixed(1) + "m";
+          pursuit = exposure
+            ? `. You are ${gap} from ${partner.username}`
+            : `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${gap} away`;
+        }
+      }
       const hands = meleeHands(view.meleeEquipment, threat);
       for (const hand of hands) {
         const item = hand.heldItem;
         act(
           "melee:" + threat.id + (item ? ":" + item : ""),
-          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
+          `${focus}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,

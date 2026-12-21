@@ -8,6 +8,7 @@ import { executeAtomicAction } from "../src/action/space.js";
 import { selectActionTarget } from "../src/action/target.js";
 import { beginItemUse, hasItemUse } from "../src/action/skills/primitives/item_use.js";
 import { captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
+import { exposedCompanionPosition } from "../src/observation/read/companion.js";
 import { evaluateTacticalPositions } from "../src/observation/read/tactical_terrain.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView, projectThreats } from "../src/projection/perception_frame.js";
@@ -54,18 +55,43 @@ it("compares same-kind contacts again after a knockback without choosing whom to
   bot.entities[5] = other;
   const label = (id: number) => menu(task).options.find(o => o.id === "melee:" + id)?.label;
   expect(label(4)).toContain("#5");
+  expect(label(4)).not.toContain("closest");
   expect(label(4)).not.toContain("closer");
   expect(label(5)).not.toContain("closer");
+  other.position.z += 0.04;
+  expect(label(5)).not.toMatch(/closest|farther/);
   first.position.x = 9.5;
   expect(label(4)).toContain("#5 closer to Morgan (2.0m)");
   expect(label(4)).toContain("within your reach");
   expect(label(5)).toContain("#4");
   expect(label(5)).toContain("approach at least");
+  expect(label(5)).toMatch(/^Intercept .*closest.*Morgan/);
+  expect(label(4)).toMatch(/^Press .*farther.*Morgan/);
   expect(menu(task).actions.get("melee:4")?.operation).toMatchObject({ params: { entity_id: 4 } });
   expect(menu(task).actions.get("melee:5")?.operation).toMatchObject({ params: { entity_id: 5 } });
   expect(menu(peaceful).actions.has("melee:5")).toBe(false);
   other.position.z = 13;
   expect(label(4)).not.toContain("#5");
+});
+
+it("bases covering footwork on a live exposure of the assigned partner by a different threat", () => {
+  const { bot, sense } = escortLane();
+  const check = (partner?: string) =>
+    exposedCompanionPosition(bot, partner, sense(peaceful).hostiles, 4);
+  expect(check("Morgan")).toBeUndefined();
+  const second = replacementEntity(bot.entities[4]!, {
+    id: 5, uuid: "uuid-5", name: "zombie", position: new Vec3(4, 64, 0.5), equipment: [],
+  });
+  bot.entities[5] = second;
+  expect(check()).toBeUndefined();
+  expect(check("Sam")).toBeUndefined();
+  expect(check("Morgan")).toEqual(bot.players.Morgan!.entity.position);
+  second.position.x = -4;
+  for (let z = -8; z <= 8; z++) for (let y = 64; y <= 68; y++) bot.__setBlock(0, y, z, "stone");
+  expect(check("Morgan")).toBeUndefined();
+  second.position.x = 4;
+  bot.entities[3] = replacementEntity(bot.entities[3]!, { uuid: "replacement" });
+  expect(check("Morgan")).toBeUndefined();
 });
 
 it("compares the nearest other exposure alongside open shots, within the active assignment", () => {
@@ -81,6 +107,7 @@ it("compares the nearest other exposure alongside open shots, within the active 
   const cover = () => menu(peaceful).options.find(o => o.id === "shield:4")?.label;
   expect(cover()).toContain("#5 closer to Morgan (1.0m)");
   expect(cover()).toContain("1 other open line to Morgan");
+  expect(cover()).not.toMatch(/Press|Intercept/);
   const attack = menu(task).options.find(o => o.id === "melee:5");
   expect(attack?.label).toContain("2 other open lines to Morgan");
   expect(attack?.label).toContain("#6");

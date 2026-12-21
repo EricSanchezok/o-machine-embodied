@@ -3,6 +3,7 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { getEntityPhysicsFlags, getMountedVehicle } from "../../shared/mineflayer_ext.js";
+import { APPROACH_DISTANCE } from "../../shared/coords.js";
 import { stepObstacle } from "./clearance.js";
 import {
   CONTACT_MARGIN,
@@ -37,8 +38,10 @@ export function readSwordOpening(bot: Bot, melee: MeleeApproach, players: readon
   return canSprint ? "sprint_required" : "unsafe";
 }
 
+const MELEE_SPACING_COST = 1.9;
+
 type LocalCombatStep =
-  | { mode: "kite" | "press"; melee: MeleeApproach }
+  | { mode: "kite" | "press"; melee: MeleeApproach; coverPosition?: Vec3 }
   | { mode: "ranged" | "retreat"; primaryTargetPos: Vec3 | null };
 
 export interface LocalCombatStepDecision {
@@ -166,6 +169,8 @@ export function evaluateLocalCombatStep(
     "melee" in options && options.allyPositions?.length
       ? meleeOpenings(bot, origin, candidates, options.melee, options.allyPositions)
       : undefined;
+  const cover = "melee" in options ? options.coverPosition : undefined;
+  const returnGap = cover ? Math.max(APPROACH_DISTANCE, origin.distanceTo(cover)) : 0;
   const idealDistance = { kite: 2.85, press: 2.45, ranged: 10.5, retreat: 9 }[options.mode];
 
   let best: LocalCombatStepDecision = {
@@ -192,7 +197,7 @@ export function evaluateLocalCombatStep(
       } else if (openings) {
         if (!openings.has(cell)) score -= 5;
       } else {
-        score -= Math.abs(dist - idealDistance) * (options.mode === "ranged" ? 0.6 : 1.9);
+        score -= Math.abs(dist - idealDistance) * (options.mode === "ranged" ? 0.6 : MELEE_SPACING_COST);
       }
       // Prefer level or higher ground.
       const dyVsTarget = Math.max(-2, Math.min(2, cell.y - primaryTargetPos.y));
@@ -200,6 +205,17 @@ export function evaluateLocalCombatStep(
       if (options.mode === "ranged") {
         const clear = hasLineOfSightBetween(bot, cell.offset(0.5, 1.62, 0.5), primaryTargetPos);
         score += clear ? 4.0 : -4.0;
+      }
+    }
+
+    // Credit a step that keeps the selected opening and a short return to the player.
+    // A full block of extra separation uses up the credit. Closing stops helping at handoff range.
+    if ("melee" in options && cover) {
+      const extra = Math.max(APPROACH_DISTANCE, center.distanceTo(cover)) - returnGap;
+      if (extra < 1) {
+        const viable = openings?.has(cell) ??
+          meleeLine(bot, meleeEye(bot, center), options.melee, options.allyPositions ?? []).aim;
+        if (viable) score += (1 - extra) * MELEE_SPACING_COST;
       }
     }
 

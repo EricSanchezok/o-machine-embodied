@@ -14,20 +14,24 @@ export function compareExposures(
 
   return (target: number) => {
     const other = contacts.find(contact => contact.hostile.id !== target);
-    if (!other) return "";
+    if (!other) return;
     const current = exposures.get(target);
     const { hostile, exposure: { player, distance } } = other;
     const otherLines = lines - (current?.rangedLine ? 1 : 0);
-    const closer = current && Math.round(distance * 10) < Math.round(current.distance * 10);
-    const separation = distance.toFixed(1) + "m";
-    const relation = closer ? `closer to ${player} (${separation})` : `${separation} from ${player}`;
+    // Compare the same precision the player sees. Tied readings carry no preference.
+    const separation = distance.toFixed(1);
+    const difference = current ? Number(current.distance.toFixed(1)) - Number(separation) : 0;
+    let focus = "";
+    if (difference < 0) focus = `Intercept the closest threat to ${player}. `;
+    if (difference > 0) focus = `Press the target farther from ${player}. `;
+    const relation = difference > 0 ? `closer to ${player} (${separation}m)` : `${separation}m from ${player}`;
     const facts = [`#${hostile.id} ${relation}`];
     const melee = hostile.melee;
     if (melee?.opening === "clear") facts.push("within your reach");
     if (melee?.opening === "out_of_reach" && melee.minimum_approach_m > 0)
       facts.push(`approach at least ${melee.minimum_approach_m.toFixed(1)}m to strike it`);
     if (otherLines) facts.push(`${otherLines} other open line${otherLines > 1 ? "s" : ""} to ${player}`);
-    return facts.join(", ");
+    return { focus, tradeoff: ". Elsewhere, " + facts.join(", ") };
   };
 }
 

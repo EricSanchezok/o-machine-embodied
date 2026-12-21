@@ -32,6 +32,7 @@ import {
 import { tryMeleeStrike } from "./strike.js";
 import { ShieldHold } from "./shield.js";
 import { type BowBrace, readBowBrace, shieldReady } from "../../../observation/read/shield.js";
+import { exposedCompanionPosition } from "../../../observation/read/companion.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
   assessCurrentFooting,
@@ -392,6 +393,7 @@ export async function meleeHostileBurst(
           cachedStep = evaluateLocalCombatStep(bot, bot.entity.position, {
             allThreats: hostilesToTacticalThreats(nearbyHostiles),
             allyPositions: players,
+            coverPosition: exposedCompanionPosition(bot, options.protectedPartner, nearbyHostiles, entityId),
             melee,
             avoidImpactPoints: findUnblockableHazardPoints(bot, incoming),
             mode: footMode,
