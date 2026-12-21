@@ -5,10 +5,10 @@ import { DEFAULT_SLICE_BUDGET_MS } from "../../../shared/timing.js";
 import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import {
+  airborneTarget,
   canTraverseEdge,
-  resolveDescent,
-  resolveStride,
   canWalkDirectly,
+  resolveStride,
 } from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
@@ -32,8 +32,8 @@ export function advancePathCarrot(
     const node = activePath[idx]!;
     const horiz = Math.hypot(node.x - here.x, node.z - here.z);
     const dy = node.y - here.y;
-    const descent = resolveDescent(bot, here, node, activePath[idx + 1]);
-    if (descent) return { pathIndex: idx, carrot: descent };
+    const target = airborneTarget(bot, here, node, activePath[idx + 1]);
+    if (target) return { pathIndex: idx, carrot: target };
     // Overlapping the landing in XZ does not prove the feet left the old tread.
     const reachedVertical = Math.abs(dy) <= 0.35;
     if (!reachedVertical || horiz >= 1.45) break;

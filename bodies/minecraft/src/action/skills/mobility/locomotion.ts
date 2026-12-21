@@ -15,7 +15,14 @@
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import type { Bot } from "mineflayer";
 import { readPassage } from "../../../observation/read/passage.js";
-import { canWalkDirectly, climbStride, hasClearance, hasTravelSupport, resolveStride } from "../../../observation/read/clearance.js";
+import {
+  canWalkDirectly,
+  climbStride,
+  hasClearance,
+  hasTravelSupport,
+  isAirborne,
+  resolveStride,
+} from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
@@ -475,7 +482,7 @@ export async function moveContinuously(
       const climb = step && !inWater ? climbStride(bot, here, step) : null;
       // A falling pose can lie above the next tread, outside the walkable
       // grid. Steer along the verified route until we have a departure again.
-      const airborne = !inWater && bot.entity.onGround === false && !hasTravelSupport(bot);
+      const airborne = isAirborne(bot);
       const needsPathfinder =
         !climb &&
         Boolean(step) &&

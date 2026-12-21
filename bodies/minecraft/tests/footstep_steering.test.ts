@@ -1,6 +1,8 @@
+import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { afterEach, expect, it, vi } from "vitest";
 import { AttentionController } from "../src/action/attention.js";
+import { applyMovementControls } from "../src/action/skills/mobility/movement_controls.js";
 import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
 import {
   advancePathCarrot,
@@ -16,6 +18,7 @@ import {
 } from "../src/observation/read/clearance.js";
 import { nextFootstep } from "../src/observation/read/footsteps.js";
 import { ObservationStore } from "../src/observation/record/store.js";
+import { installTestPhysics } from "./fixtures/navigation.js";
 import { gridStep, makeVoxelBot } from "./fixtures/voxel_navigation.js";
 
 afterEach(() => {
@@ -145,6 +148,99 @@ it.each([[1, 0], [0, -1], [-1, 0], [0, 1]])(
     bot.entity.position = here;
     bot.blockAt = p => p.floored().equals(landing.offset(0, -1, 0)) ? null : read(p);
     expect(routeDeparture(bot, here, exit, {})).toBeNull();
+  },
+);
+
+it("holds the approach through the jump apex and can turn while descending onto support", () => {
+  const landing = new Vec3(0.5, 65, 0.5);
+  const exit = landing.offset(1, 1, 0);
+  const here = landing.offset(-0.4, 0.2, 0);
+  const bot = makeVoxelBot({
+    pos: here,
+    blockAtName: (x, y) => y < x + 65 ? "stone" : "air",
+  });
+  bot.entity.onGround = false;
+  const advance = () => advancePathCarrot(bot, here, [landing, exit], 0);
+  bot.entity.velocity = new Vec3(0.1, 0, 0);
+  expect(advance()).toEqual({ pathIndex: 0, carrot: landing });
+  bot.entity.velocity.y = -0.08;
+  expect(advance()).toEqual({ pathIndex: 1, carrot: exit });
+});
+
+function driveRises(bot: Bot, path: Vec3[], gait: "walk" | "run") {
+  const tick = installTestPhysics(bot);
+  const controls = { gait, spacing: "trail", attention: new AttentionController() };
+  const sprint = { value: 0 };
+  const landings: number[] = [];
+  const destination = path.at(-1)!;
+  let index = 0;
+  for (let i = 0; i < 40; i++) {
+    const here = bot.entity.position;
+    const { pathIndex, carrot } = advancePathCarrot(bot, here, path, index);
+    index = pathIndex;
+    const stride = carrot && resolveStride(bot, here, carrot.minus(here), true);
+    applyMovementControls(
+      bot, stride, 6, controls, "follow", false, { pos: destination }, sprint, 10_000 + i * 50, false,
+    );
+    expect(bot.controlState.back).toBe(false);
+    const airborne = !bot.entity.onGround;
+    tick();
+    if (airborne && bot.entity.onGround) landings.push(bot.entity.position.y);
+    if (landings.at(-1) === destination.y) break;
+  }
+  return landings;
+}
+
+function course(dx: number, dz: number, side: number) {
+  const sx = dz * side;
+  const sz = -dx * side;
+  const point = (along: number, rise: number, across: number) =>
+    new Vec3(0.5 + dx * along + sx * across, 64 + rise, 0.5 + dz * along + sz * across);
+  return { sx, sz, point };
+}
+
+it.each([[1, 0], [0, 1], [-1, 0], [0, -1]])(
+  "lands two successive rises with lateral momentum before turning back (%i, %i)",
+  (dx, dz) => {
+    for (const side of [-1, 1]) {
+      const { sx, sz, point } = course(dx, dz, side);
+      const landing = point(1, 1, 0);
+      for (const exit of [point(0, 2, 1), point(1, 2, 1)]) {
+        const bot = makeVoxelBot({
+          pos: point(0.2, 0, -0.22),
+          blockAtName: (x, y, z) => {
+            const level = x * sx + z * sz > 0 ? 66 : x * dx + z * dz > 0 ? 65 : 64;
+            return y < level ? "stone" : "air";
+          },
+        });
+        bot.entity.velocity.set(0.08 * sx, -0.0784, 0.08 * sz);
+        bot.entity.yaw = Math.atan2(-dx, -dz);
+        const path = [landing, exit, exit.offset(sx, 0, sz)];
+        expect(driveRises(bot, path, "walk")).toEqual([landing.y, exit.y]);
+      }
+    }
+  },
+);
+
+it.each([[1, 0], [0, 1], [-1, 0], [0, -1]])(
+  "aligns a running takeoff across a narrow landing without drifting off its side (%i, %i)",
+  (dx, dz) => {
+    for (const side of [-1, 1]) {
+      const { sx, sz, point } = course(dx, dz, side);
+      const bot = makeVoxelBot({
+        pos: point(0.2, 0, 0.07),
+        blockAtName: (x, y, z) => {
+          const ahead = x * dx + z * dz > 0;
+          const beside = x * sx + z * sz > 0;
+          const level = beside ? (ahead ? 68 : 62) : (ahead ? 65 : 64);
+          return y < level ? "stone" : "air";
+        },
+      });
+      bot.entity.velocity.set(0.125 * sx, -0.0784, 0.125 * sz);
+      bot.entity.yaw = Math.atan2(-dx, -dz);
+      const landing = point(1, 1, 0);
+      expect(driveRises(bot, [landing], "run")).toEqual([landing.y]);
+    }
   },
 );
 

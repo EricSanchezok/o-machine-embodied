@@ -1,6 +1,5 @@
-import { simulatedNavigation } from "./fixtures/navigation.js";
+import { installTestPhysics, simulatedNavigation } from "./fixtures/navigation.js";
 import { completion } from "./fixtures/activity.js";
-import { createRequire } from "node:module";
 import { gridStep, makeVoxelBot } from "./fixtures/voxel_navigation.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
@@ -48,24 +47,6 @@ import { createFakeBot } from "./fixtures/world.js";
 afterEach(() => {
   vi.useRealTimers();
 });
-
-function installTestPhysics(bot: Bot) {
-  // Use the physics engine installed with the client, including native stride checks.
-  const client = createRequire(import.meta.url).resolve("mineflayer");
-  const { Physics, PlayerState } = createRequire(client)("prismarine-physics");
-  const world = { getBlock: (pos: Vec3) => bot.blockAt(pos) };
-  const physics = Physics(bot.registry, world);
-  Object.assign(bot.entity, { effects: {}, attributes: {} });
-  Object.assign(bot, {
-    physics,
-    jumpTicks: 0,
-    jumpQueued: false,
-    fireworkRocketDuration: 0,
-    dig: vi.fn(),
-    placeBlock: vi.fn(),
-  });
-  return () => physics.simulatePlayer(new PlayerState(bot, { ...bot.controlState }), world).apply(bot);
-}
 
 describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR 0037)", () => {
   it("1. solves a real 3D Starlight-House + fenced-porch -> 51m outdoor route across incremental A* slices without jumping walls or fences", () => {

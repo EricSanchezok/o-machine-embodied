@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { CLIMBABLE_BLOCK_NAMES } from "../../knowledge/mobility.js";
 import { HAZARD_BLOCK_NAMES, isHandOpenableDoorLike, isWalkableStandingFootBlock } from "../../knowledge/blocks.js";
-import { getBlockProperties, getBlockShapes } from "../../shared/mineflayer_ext.js";
+import { getBlockProperties, getBlockShapes, getEntityPhysicsFlags } from "../../shared/mineflayer_ext.js";
 
 type Point = Pick<Vec3, "x" | "y" | "z">;
 
@@ -210,6 +210,10 @@ export function hasTravelSupport(bot: Bot): boolean {
   return bot.entity.onGround !== false && readFootContact(bot) === true;
 }
 
+export function isAirborne(bot: Bot): boolean {
+  return bot.entity.onGround === false && !getEntityPhysicsFlags(bot.entity).isInWater && !hasTravelSupport(bot);
+}
+
 /** Only the floor below the cell will remain after removing the current support. */
 export function hasFloorAt(bot: Bot, feet: Vec3) {
   const below = feet.floored().offset(0, -1, 0);
@@ -310,16 +314,20 @@ export function canWalkDirectly(bot: Bot, delta: Vec3): boolean {
   }
 }
 
-/** After crossing a landing centre in mid-air, steering back to it reverses
- * the next stride. Keep the pending tread until the feet reach it. Coast
- * over verified support unless the adjoining exit is already clear. */
-export function resolveDescent(bot: Bot, here: Vec3, landing: Vec3, exit?: Vec3): Vec3 | undefined {
-  const { onGround, velocity } = bot.entity;
-  if (onGround !== false || !velocity || velocity.y >= 0 || here.y <= landing.y) return;
+/** Crossing a tread's height during a jump does not mean we can take off
+ * again. Commit to the landing until descending over actual support.
+ * On a descent, coast past the centre or take a verified exit. */
+export function airborneTarget(bot: Bot, here: Vec3, landing: Vec3, exit?: Vec3): Vec3 | undefined {
+  if (!isAirborne(bot)) return;
+  const { velocity } = bot.entity;
+  const below = new Vec3(here.x, landing.y, here.z);
+  const descending = velocity && velocity.y < 0;
+  const nextRise = exit && exit.y > Math.max(here.y, landing.y);
+  if (nextRise && (!descending || readFootContact(bot, below) !== true)) return landing;
+  if (!descending || here.y <= landing.y) return;
   const dx = here.x - landing.x;
   const dz = here.z - landing.z;
   if (dx * velocity.x + dz * velocity.z < 0 || Math.hypot(dx, dz) > footprintRadius(bot)) return;
-  const below = new Vec3(here.x, landing.y, here.z);
   if (!canReachFootstep(bot, here, below)) return;
   if (
     !exit ||

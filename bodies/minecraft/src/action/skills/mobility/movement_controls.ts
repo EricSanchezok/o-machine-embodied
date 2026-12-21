@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { getWalkingAcceleration } from "../../../shared/mineflayer_ext.js";
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import { normalizeAngle } from "../../kinematics.js";
 import { canWalkDirectly } from "../../../observation/read/clearance.js";
@@ -51,6 +52,17 @@ function canSprintJump(
   return canWalkDirectly(bot, forwardMid) && canWalkDirectly(bot, forwardFar);
 }
 
+/** Use ground traction to cancel sideways motion before leaving a ledge.
+ * The velocity projected onto the normal of the stride determines the
+ * fraction of this tick's input needed just to stay on course. */
+function takeoffCorrection(bot: Bot, step: Vec3): number {
+  const acceleration = getWalkingAcceleration(bot);
+  const velocity = bot.entity.velocity;
+  if (!acceleration || !velocity) return 0;
+  const lateral = (velocity.x * step.z - velocity.z * step.x) / Math.hypot(step.x, step.z);
+  return Math.max(-1, Math.min(1, lateral / acceleration));
+}
+
 export function applyMovementControls(
   bot: Bot,
   step: Vec3 | null,
@@ -69,12 +81,16 @@ export function applyMovementControls(
   // Step human head kinematics through the unified AttentionController.
   const head = controls.attention.step(bot, { step, isMoving, mode, companion, nowMs: now }, 50);
   const currentYaw = Number.isFinite(bot.entity.yaw) ? bot.entity.yaw : head.yaw;
-  const relative = normalizeAngle(heading - currentYaw);
+  const turn = normalizeAngle(heading - currentYaw);
 
   // Non-combat locomotion NEVER backward crab-walks, while allowing smooth wide arcs (< 1.45 rad)
   // around corners without hard-braking to wait for head yaw.
   const allowTacticalBackstep = mode === "away";
-  const canStep = isMoving && (allowTacticalBackstep || Math.abs(relative) < 1.45);
+  const canStep = isMoving && (allowTacticalBackstep || Math.abs(turn) < 1.45);
+  const rising = canStep && step!.y > 0.55;
+  const launching = rising && !swim && bot.entity.onGround;
+  const correction = launching ? takeoffCorrection(bot, step!) : 0;
+  const relative = turn - Math.asin(correction);
 
   bot.setControlState("forward", canStep && Math.cos(relative) > 0.25);
   bot.setControlState("back", allowTacticalBackstep && canStep && Math.cos(relative) < -0.35);
@@ -98,6 +114,7 @@ export function applyMovementControls(
   const shouldSprint =
     canStep &&
     !onOrEnteringStairs &&
+    !launching &&
     ((!swim && controls.gait === "run") || (swim && mode !== "surface" && mode !== "exit")) &&
     Math.abs(relative) < 0.55 &&
     (bot.food ?? 20) > 6;
@@ -111,7 +128,8 @@ export function applyMovementControls(
   const smoothStairAscent = onOrEnteringStairs && (step?.y ?? 0) <= 0.75 && horizSpeed >= 0.04;
   const climbing = feetBlock && CLIMBABLE_BLOCK_NAMES.has(feetBlock.name);
   let jump =
-    swim || (climbing && (step?.y ?? 0) > 0) || (canStep && step!.y > 0.55 && !smoothStairAscent);
+    swim || (climbing && (step?.y ?? 0) > 0) ||
+    (rising && !smoothStairAscent && Math.abs(correction) < 1);
   if (
     !jump &&
     shouldSprint &&

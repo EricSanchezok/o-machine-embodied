@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import type { Bot } from "mineflayer";
 import { EventEmitter } from "node:events";
 import type { Vec3 } from "vec3";
 import { vi } from "vitest";
@@ -33,4 +35,22 @@ export function simulatedNavigation(
     off: events.off.bind(events),
     emit: events.emit.bind(events),
   };
+}
+
+export function installTestPhysics(bot: Bot) {
+  // Use the physics engine installed with the client, including native stride checks.
+  const client = createRequire(import.meta.url).resolve("mineflayer");
+  const { Physics, PlayerState } = createRequire(client)("prismarine-physics");
+  const world = { getBlock: (pos: Vec3) => bot.blockAt(pos) };
+  const physics = Physics(bot.registry, world);
+  Object.assign(bot.entity, { effects: {}, attributes: {} });
+  Object.assign(bot, {
+    physics,
+    jumpTicks: 0,
+    jumpQueued: false,
+    fireworkRocketDuration: 0,
+    dig: vi.fn(),
+    placeBlock: vi.fn(),
+  });
+  return () => physics.simulatePlayer(new PlayerState(bot, { ...bot.controlState }), world).apply(bot);
 }

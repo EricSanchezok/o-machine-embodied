@@ -108,6 +108,12 @@ export function clearMountedVehicle(bot: Bot | null | undefined): MountedVehicle
   return current;
 }
 
+/** Prismarine exposes the base walking input as playerSpeed at runtime. */
+export function getWalkingAcceleration(bot: Bot): number | undefined {
+  const physics = bot.physics as Bot["physics"] & { playerSpeed?: number };
+  return physics?.playerSpeed ?? physics?.walkingAcceleration;
+}
+
 export function getEntityPhysicsFlags(
   entity: Bot["entity"] | null | undefined,
 ): EntityPhysicsFlags {
