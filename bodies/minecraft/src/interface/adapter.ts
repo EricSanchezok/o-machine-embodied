@@ -93,7 +93,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly arbiter = new BodyArbiter(this.control, (bot) => this.session.retireStalledDriver(bot));
   private readonly attention = new AttentionController();
   private readonly ambient = new AmbientPresenceController();
-  private readonly task = new Assignment();
+  private readonly task: Assignment;
   private get assignment() {
     return this.task.current;
   }
@@ -128,6 +128,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     super();
     this.bodyId = options.bodyId ?? "minecraft";
     this.observationStore = new ObservationStore({ redactor: this.redactor });
+    this.task = new Assignment(this.observationStore.combat);
     this.cerebellum = new CerebellumExecutor(
       this.arbiter,
       this.optionHistory,

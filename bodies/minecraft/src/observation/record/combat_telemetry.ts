@@ -194,6 +194,28 @@ export class CombatTelemetryRecord {
 
   /** Review the most recent target instances without letting one long fight
    * evict every other target. Death and source attribution are separate facts. */
+  /** Use the existing receipts, including after the short tactical window.
+   * A leg excludes the baseline and includes its final sample. */
+  contactsDuring(startMs: number, endMs: number) {
+    const during = (atMs: number) => atMs > startMs && atMs <= endMs;
+    const mayBeTrimmed = (events: { atMs: number }[], limit: number) =>
+      events.length === limit && events[0]!.atMs > startMs;
+    const targets = new Set<string>();
+    const deaths = new Set<string>();
+    for (const hit of this.damageDealt) {
+      if (!during(hit.atMs)) continue;
+      targets.add(hit.targetRef);
+      if (hit.deathAtMs !== undefined && during(hit.deathAtMs)) deaths.add(hit.targetRef);
+    }
+    return {
+      targets: targets.size,
+      deaths: deaths.size,
+      injuries: this.recentSelfDamages.filter(hit => during(hit.atMs)).length,
+      limited: mayBeTrimmed(this.damageDealt, MAX_ATTRIBUTED_HITS) ||
+        mayBeTrimmed(this.recentSelfDamages, MAX_PLAYER_INJURIES),
+    };
+  }
+
   recentCombat(nowMs: number) {
     const reports = new Map<string, CombatReport>();
     for (let i = this.damageDealt.length - 1; i >= 0; i--) {

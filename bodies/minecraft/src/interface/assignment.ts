@@ -8,7 +8,7 @@ import {
 import type { ActionChoice, Operation } from "../projection/cerebellum_menu.js";
 import { isSurvivalOptionId, type BlueprintProgress } from "../shared/actions.js";
 import { companionExposure } from "../observation/read/companion.js";
-import { FollowProgress } from "./follow_progress.js";
+import { type ContactReview, FollowProgress } from "./follow_progress.js";
 import {
   assistsPartner,
   companionLimit,
@@ -40,6 +40,8 @@ export class Assignment {
   private cancelledThrough = -1;
   private transferred = 0;
   private readonly outgoing = new Set<string>();
+
+  constructor(private readonly combat: ContactReview) {}
 
   get projection() {
     const params = this.agreement?.params;
@@ -313,7 +315,7 @@ export class Assignment {
     if (arrival && activity !== "guard" && this.phase !== "arrived")
       return this.transition("arrived", "Reached the work area, " + arrival);
     this.trackEscort(params, operation);
-    const pause = this.follow?.observe(snapshot);
+    const pause = this.follow?.observe(snapshot, this.combat);
     if (this.limit && !params.quiet && this.reportedLimit !== this.limit) {
       this.reportedLimit = this.limit;
       return this.transition(this.phase, this.limit);
