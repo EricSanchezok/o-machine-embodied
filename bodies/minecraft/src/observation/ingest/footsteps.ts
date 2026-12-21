@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { ObservationStore } from "../record/store.js";
 import { firstObstruction } from "../read/sight.js";
-import { stepObstacle } from "../read/clearance.js";
+import { canReachFootstep } from "../read/clearance.js";
 
 /** Physics-tick sample. Untracked movement, airborne poses and occlusion cannot prove a path. */
 export function observeFootstep(bot: Bot, store: ObservationStore, partner?: string, now = Date.now()) {
@@ -17,7 +17,7 @@ export function observeFootstep(bot: Bot, store: ObservationStore, partner?: str
   if (
     entity.onGround === false ||
     pos.distanceTo(bot.entity.position) > 48 ||
-    stepObstacle(bot, pos, pos) ||
+    !canReachFootstep(bot, pos, pos) ||
     firstObstruction(bot, bot.entity.position.offset(0, 1.62, 0), pos.offset(0, 1.2, 0), false)
       .collision_blocked !== false
   )

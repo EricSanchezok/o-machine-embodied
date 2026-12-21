@@ -163,8 +163,7 @@ function overlapsSupport(
 /** Contact at the current pose is different from planning a safe step.
  * A player can stand across an edge or on a tall shape they cannot walk up.
  * A missing neighbour leaves support unknown unless another face proves it. */
-export function readFootContact(bot: Bot): boolean | undefined {
-  const at = bot.entity?.position;
+export function readFootContact(bot: Bot, at = bot.entity?.position): boolean | undefined {
   if (!at || !bot.blockAt(at)) return;
   const radius = footprintRadius(bot);
   const tolerance = 0.001;
@@ -241,6 +240,12 @@ export function stepObstacle(
   return null;
 }
 
+/** A planner may step up a shallow lip. A recorded or anticipated footprint
+ * needs support at its measured height. */
+export function canReachFootstep(bot: Bot, from: Vec3, to: Vec3): boolean {
+  return readFootContact(bot, to) === true && !stepObstacle(bot, from, to);
+}
+
 /** The moving target may still be climbing. Its current cell need not have
  * a walkable floor. Prove only the next vertical stride, then sample again. */
 export function climbStride(bot: Bot, from: Vec3, delta: Vec3): Vec3 | null {
@@ -286,6 +291,46 @@ export function resolveStride(
     : null;
 }
 
+/** The same direct corridor must be usable at selection and actuation. */
+export function canWalkDirectly(bot: Bot, delta: Vec3): boolean {
+  const feet = bot.entity.position;
+  const length = Math.hypot(delta.x, delta.z);
+  if (length < 0.05 || Math.abs(delta.y) > 0.6) return false;
+  // The lookahead samples the corridor. The controller takes a specific
+  // stride there, which can land in a different cell between two samples.
+  if (!resolveStride(bot, feet, delta, false)) return false;
+  if (length <= 0.45) return true;
+  const reach = Math.min(length, 3.2);
+  let from = feet;
+  for (let distance = 0.45; ; distance += 0.45) {
+    const to = feet.plus(delta.scaled(Math.min(distance, reach) / length));
+    if (stepObstacle(bot, from, to)) return false;
+    if (distance >= reach) return true;
+    from = to;
+  }
+}
+
+/** After crossing a landing centre in mid-air, steering back to it reverses
+ * the next stride. Keep the pending tread until the feet reach it. Coast
+ * over verified support unless the adjoining exit is already clear. */
+export function resolveDescent(bot: Bot, here: Vec3, landing: Vec3, exit?: Vec3): Vec3 | undefined {
+  const { onGround, velocity } = bot.entity;
+  if (onGround !== false || !velocity || velocity.y >= 0 || here.y <= landing.y) return;
+  const dx = here.x - landing.x;
+  const dz = here.z - landing.z;
+  if (dx * velocity.x + dz * velocity.z < 0 || Math.hypot(dx, dz) > footprintRadius(bot)) return;
+  const below = new Vec3(here.x, landing.y, here.z);
+  if (!canReachFootstep(bot, here, below)) return;
+  if (
+    !exit ||
+    exit.y > landing.y ||
+    landing.y - exit.y > 1 ||
+    Math.hypot(exit.x - landing.x, exit.z - landing.z) > Math.SQRT2
+  ) return below;
+  if (!canReachFootstep(bot, below, exit) || !resolveStride(bot, here, exit.minus(here), true)) return below;
+  return exit;
+}
+
 /** A route can leave a low beam horizontally before rising. Revalidation must
  * accept the same approach as the actuator, including fractional landings. */
 export function canTraverseEdge(bot: Bot, from: Vec3, to: Vec3, limits: StepLimits = {}) {
@@ -296,39 +341,42 @@ export function canTraverseEdge(bot: Bot, from: Vec3, to: Vec3, limits: StepLimi
   return !!resolveStride(bot, from, to.minus(from), true, limits);
 }
 
-/** A voxel route starts at the top of a solid cell even when our feet still
- * occupy its lower tread. Find a supported step before turning into the next cell. */
-function approachUpperTread(bot: Bot, here: Vec3, next: Vec3, limits: StepLimits) {
-  const climb = next.y - here.y;
-  if (!bot.entity.onGround || climb <= 0) return;
-  const cell = here.floored();
-  const foot = bot.blockAt(cell);
-  if (!foot || HAZARD_BLOCK_NAMES.has(foot.name)) return;
-  const shapes = collisionBoxes(foot);
-  if (shapes.length < 2) return;
-  // Even a half-step needs a separate approach when turning past a projecting corner.
-  if (climb <= 0.6 && canTraverseEdge(bot, here, next, limits)) return;
+/** Feet can straddle two treads. Before crossing a beam or turning, find a
+ * supported point within this column where the feet can rise or settle.
+ * Both legs must fit the same body and obey the same drop limits. */
+function departureTread(bot: Bot, here: Vec3, next: Vec3, limits: StepLimits) {
   const candidates: Vec3[] = [];
-  for (const shape of shapes) {
-    const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
-    const rise = cell.y + h - here.y;
-    if (rise <= 0.001 || rise > 0.6) continue;
-    const tread = cell.offset((x0 + x1 + 1) / 4, h, (z0 + z1 + 1) / 4);
-    if (canTraverseEdge(bot, here, tread, limits) && canTraverseEdge(bot, tread, next, limits)) {
-      candidates.push(tread);
+  const up = next.y > here.y;
+  const cell = here.floored();
+  const lowest = up ? cell.y : Math.ceil(here.y - (limits.maxDrop ?? 2)) - 1;
+  for (let y = cell.y; y >= lowest; y--) {
+    const base = new Vec3(cell.x, y, cell.z);
+    const block = bot.blockAt(base);
+    if (!block || HAZARD_BLOCK_NAMES.has(block.name)) break;
+    for (const shape of collisionBoxes(block)) {
+      const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
+      const rise = y + h - here.y;
+      if (up ? rise <= 0.001 || rise > 0.6 : rise >= -0.001) continue;
+      const tread = base.offset((x0 + x1 + 1) / 4, h, (z0 + z1 + 1) / 4);
+      if (!overlapsSupport(bot, tread, base, block, 0.001)) continue;
+      if (canTraverseEdge(bot, here, tread, limits) && canTraverseEdge(bot, tread, next, limits)) {
+        candidates.push(tread);
+      }
     }
+    if (candidates.length) break;
   }
   return candidates.sort((a, b) => a.distanceTo(next) - b.distanceTo(next))[0];
 }
 
-/** A voxel node describes a whole cell. A turn that clips the inside corner from
- * the actual feet can still be reached by crossing the same cell in two clear legs. */
+/** A voxel node describes a whole cell. Turning straight from the current
+ * position can clip a corner even when a two-leg departure is clear. */
 export function routeDeparture(bot: Bot, from: Vec3, to: Vec3, limits: StepLimits) {
-  if (from.equals(bot.entity.position)) {
-    const tread = approachUpperTread(bot, from, to, limits);
+  const direct = canTraverseEdge(bot, from, to, limits);
+  if (bot.entity.onGround && from.equals(bot.entity.position) && (!direct || to.y - from.y > 0.6)) {
+    const tread = departureTread(bot, from, to, limits);
     if (tread) return tread;
   }
-  if (canTraverseEdge(bot, from, to, limits)) return from;
+  if (direct) return from;
   const center = new Vec3(Math.floor(from.x) + 0.5, from.y, Math.floor(from.z) + 0.5);
   if (center.distanceTo(from) < 0.05) return null;
   return canTraverseEdge(bot, from, center, limits) && canTraverseEdge(bot, center, to, limits)

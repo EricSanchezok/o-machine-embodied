@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import { normalizeAngle } from "../../kinematics.js";
-import { clearStep } from "./path_planner.js";
+import { canWalkDirectly } from "../../../observation/read/clearance.js";
 import type { AmbientPresenceController } from "../../ambient.js";
 import type { AttentionController } from "../../attention.js";
 
@@ -48,7 +48,7 @@ function canSprintJump(
   if (isFarmlandNearFoot(bot, here.plus(forwardMid)) || isFarmlandNearFoot(bot, here.plus(forwardFar))) {
     return false;
   }
-  return clearStep(bot, forwardMid) && clearStep(bot, forwardFar);
+  return canWalkDirectly(bot, forwardMid) && canWalkDirectly(bot, forwardFar);
 }
 
 export function applyMovementControls(

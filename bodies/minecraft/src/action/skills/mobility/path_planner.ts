@@ -6,32 +6,15 @@ import type { Bot } from "mineflayer";
 import pathfinder from "mineflayer-pathfinder";
 import {
   canTraverseEdge,
+  resolveDescent,
   resolveStride,
-  stepObstacle,
+  canWalkDirectly,
 } from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
 import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import { getPathfinderEx, type PathfinderResultLike } from "../../../shared/mineflayer_ext.js";
 import { type DoorAwareMovementInstance, landingGoal, routePositions } from "../primitives/navigation.js";
-
-export function clearStep(bot: Bot, delta: Vec3): boolean {
-  const feet = bot.entity.position;
-  const length = Math.hypot(delta.x, delta.z);
-  if (length < 0.05 || Math.abs(delta.y) > 0.6) return false;
-  // The lookahead samples the corridor. The controller takes a specific
-  // stride there, which can land in a different cell between two samples.
-  if (!resolveStride(bot, feet, delta, false)) return false;
-  if (length <= 0.45) return true;
-  const reach = Math.min(length, 3.2);
-  let from = feet;
-  for (let distance = 0.45; ; distance += 0.45) {
-    const to = feet.plus(delta.scaled(Math.min(distance, reach) / length));
-    if (stepObstacle(bot, from, to)) return false;
-    if (distance >= reach) return true;
-    from = to;
-  }
-}
 
 /**
  * Monotonically advances `pathIndex` past reached or already-overshot A* nodes and picks a smooth
@@ -49,6 +32,8 @@ export function advancePathCarrot(
     const node = activePath[idx]!;
     const horiz = Math.hypot(node.x - here.x, node.z - here.z);
     const dy = node.y - here.y;
+    const descent = resolveDescent(bot, here, node, activePath[idx + 1]);
+    if (descent) return { pathIndex: idx, carrot: descent };
     // Overlapping the landing in XZ does not prove the feet left the old tread.
     const reachedVertical = Math.abs(dy) <= 0.35;
     if (!reachedVertical || horiz >= 1.45) break;
@@ -91,7 +76,7 @@ export function advancePathCarrot(
       // Stop lookahead right before a climb or drop so we don't diagonal-cut a ledge.
       break;
     }
-    if (clearStep(bot, pt.minus(here))) {
+    if (canWalkDirectly(bot, pt.minus(here))) {
       carrot = pt;
     }
   }
@@ -257,10 +242,13 @@ export class Incremental3DPathPlanner {
     goalPos: Vec3,
     options: IncrementalPathStepOptions = {},
   ): PathPlanStep {
-    // The caller still needs movement. An adjacent goal inside GoalNear's
-    // radius would return a successful empty path, even across two levels.
+    // The solver can begin one node above a partial floor. If either
+    // representation is already in range, ask for the actual landing.
     const radius = options.goalRange ?? 1;
-    const goalRange = startPos.floored().distanceTo(goalPos.floored()) <= radius ? 0 : radius;
+    const start = startPos.floored();
+    const goal = goalPos.floored();
+    if (bot.entity.onGround && goal.y > start.y) start.y = Math.ceil(startPos.y);
+    const goalRange = start.distanceTo(goal) <= radius ? 0 : radius;
     const sliceBudgetMs = Math.max(10, options.sliceBudgetMs ?? DEFAULT_SLICE_BUDGET_MS);
     const totalBudgetMs =
       options.totalBudgetMs ??

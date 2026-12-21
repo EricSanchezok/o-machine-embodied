@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import type { ObservationStore } from "../record/store.js";
-import { stepObstacle } from "./clearance.js";
+import { canWalkDirectly, readFootContact } from "./clearance.js";
 
 /** Only join a directly reachable point. Recheck just the touched support,
  * feet and head cells. Beyond the join the normal 3D planner owns inference. */
@@ -21,7 +21,9 @@ export function nextFootstep(
     if (distance > 1.95) continue;
     if (distance < 0.65) break;
     if (point.cells.some(({ pos, ref }) => store.blockRef(pos) !== ref || !bot.blockAt(pos))) continue;
-    if (stepObstacle(bot, here, point.pos)) continue;
-    return point.pos;
+    // A recorded footprint is a direct join, never a substitute A* goal.
+    // The solver needs the live destination when this corridor is blocked.
+    if (readFootContact(bot, point.pos) === true && canWalkDirectly(bot, point.pos.minus(here)))
+      return point.pos;
   }
 }

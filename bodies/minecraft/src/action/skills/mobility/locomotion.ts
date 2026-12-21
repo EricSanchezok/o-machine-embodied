@@ -15,7 +15,7 @@
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import type { Bot } from "mineflayer";
 import { readPassage } from "../../../observation/read/passage.js";
-import { climbStride, hasClearance, hasTravelSupport, resolveStride } from "../../../observation/read/clearance.js";
+import { canWalkDirectly, climbStride, hasClearance, hasTravelSupport, resolveStride } from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
 
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
@@ -41,7 +41,6 @@ import { escapeSuffocation } from "./entrapment.js";
 import {
   advancePathCarrot,
   canSwimToward,
-  clearStep,
   computePathDeviation,
   DEFAULT_TOTAL_BUDGET_MS,
   GoalProgressGuard,
@@ -187,7 +186,7 @@ export async function moveContinuously(
         };
       }
       let effectiveDestinationPos = destination.pos;
-      let travelNavTarget: Vec3 | null = null;
+      let routeTarget: Vec3 | null = null;
       if (options.continuousExplore && mode === "travel") {
         if (!rollingExploreGoal) {
           rollingExploreGoal = destination.pos.clone();
@@ -237,7 +236,7 @@ export async function moveContinuously(
           };
         }
         const resolved = cachedTravelResolution!.resolved;
-        travelNavTarget = resolved.pos;
+        routeTarget = resolved.pos;
         if (options.arrivalRange === undefined && resolved.snapped && !resolved.isFrontier) {
           // Ground-snapped loaded destination replaces mid-air/buried Y for arrival & movement.
           effectiveDestinationPos = resolved.pos;
@@ -295,6 +294,8 @@ export async function moveContinuously(
         ambientStepActive = motion.purpose === "ambient" && delta.norm() > 0.7;
         ambientCrouchHold = Boolean(motion.crouch);
         rejoining = motion.purpose === "rejoin";
+        // A trail sample guides this stride. Recovery still routes to the companion.
+        if (rejoining) routeTarget = destination.pos;
       }
 
       // Retreat safely to >= 12m (pathfinding around walls rather than backing 2m into corners).
@@ -472,6 +473,9 @@ export async function moveContinuously(
         return Boolean(aboveHead && aboveHead.boundingBox === "empty");
       })();
       const climb = step && !inWater ? climbStride(bot, here, step) : null;
+      // A falling pose can lie above the next tread, outside the walkable
+      // grid. Steer along the verified route until we have a departure again.
+      const airborne = !inWater && bot.entity.onGround === false && !hasTravelSupport(bot);
       const needsPathfinder =
         !climb &&
         Boolean(step) &&
@@ -479,9 +483,9 @@ export async function moveContinuously(
         mode !== "exit" &&
         (mode === "away" ||
           planner.isSearching() ||
+          (airborne && pathIndex < activePath.length) ||
           (inWater && !canSwimToward(bot, delta) && !(delta.y > 0.5 && canRiseDirectly)) ||
-          (!inWater &&
-            (!clearStep(bot, step!) || now - lastProgress > 1_000 || Math.abs(step!.y) > 1.6)));
+          (!inWater && (!canWalkDirectly(bot, step!) || now - lastProgress > 1_000)));
 
       if (openedFenceGates.size > 0) {
         closePassedFenceGates(bot, openedFenceGates, doorCooldownByKey, doorOpenState, now);
@@ -491,12 +495,7 @@ export async function moveContinuously(
         pathIndex = advanced.pathIndex;
         let carrot = advanced.carrot;
 
-        const desiredGoal: Vec3 | null =
-          mode === "away"
-            ? null
-            : mode === "travel" && travelNavTarget
-              ? travelNavTarget.floored()
-              : here.plus(step).floored();
+        const desiredGoal = mode === "away" ? null : (routeTarget ?? here.plus(step)).floored();
 
         const exhausted = activePath.length === 0 || pathIndex >= activePath.length || !carrot;
         const deviated = !exhausted && computePathDeviation(here, activePath, pathIndex) > PATH_DEVIATION_REPLAN_M;
@@ -516,7 +515,7 @@ export async function moveContinuously(
               ((deviated || aheadBlocked || goalShifted || awayRefresh) &&
                 now - pathComputedAtMs >= 150)));
 
-        if (shouldStepPlanner) {
+        if (shouldStepPlanner && !airborne) {
           movements ??= buildDoorAwareMovements(bot, mode === "away" ? "urgent" : "cautious", {
             obstacles: options.obstacles,
             allowOpenClosedDoors: mode !== "away",
@@ -631,19 +630,20 @@ export async function moveContinuously(
           });
         }
         if (step) {
-          step = carrot?.minus(here) ?? (mode === "away" && clearStep(bot, step) ? step : null);
+          step = carrot?.minus(here) ?? (mode === "away" && canWalkDirectly(bot, step) ? step : null);
         }
       } else if (step) {
         activePath = [];
         pathIndex = 0;
         pathGoal = null;
         planner.reset();
-        step = climb ?? new Vec3(step.x, 0, step.z);
+        // Preserve the same landing height that canWalkDirectly just validated.
+        step = climb ?? step;
       }
 
       if (step && !inWater && mode !== "surface" && mode !== "exit") {
         step = resolveStride(bot, here, step, activePath.length > 0);
-        if (!step && !doorOpenState.openingInFlight) {
+        if (!step && !airborne && !doorOpenState.openingInFlight) {
           if (activePath[pathIndex]) options.obstacles?.record(here, activePath[pathIndex]!, now);
           activePath = [];
           planner.reset();

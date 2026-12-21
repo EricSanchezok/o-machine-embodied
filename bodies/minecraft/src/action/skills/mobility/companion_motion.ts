@@ -11,7 +11,7 @@ import {
 } from "../../eqs.js";
 import { normalizeAngle } from "../../kinematics.js";
 import type { MotionControls } from "./movement_controls.js";
-import { clearStep } from "./path_planner.js";
+import { canWalkDirectly } from "../../../observation/read/clearance.js";
 
 /**
  * Computes lateral/trailing world offset relative to a companion facing `yaw`
@@ -97,7 +97,7 @@ export class CompanionMotion {
     const confined = isConfinedSpace(bot, here);
     const loose = settings.spacing === "loose";
     const comfort = confined ? (loose ? 3.4 : 2.7) : loose ? 9.5 : FOLLOW_DISTANCE;
-    const direct = horizontal < 0.05 ? Math.abs(delta.y) < 0.6 : clearStep(bot, delta);
+    const direct = horizontal < 0.05 ? Math.abs(delta.y) < 0.6 : canWalkDirectly(bot, delta);
     const separated =
       Math.abs(delta.y) > FOLLOW_HEIGHT || horizontal > comfort || (!direct && horizontal > 1.1);
     if (horizontal > 9.5) this.catchingUp = true;
@@ -126,7 +126,7 @@ export class CompanionMotion {
       if (now - this.crowdedSince < 350) return move(idle);
       const side = new Vec3(-Math.cos(heading), 0, Math.sin(heading)).scaled(1.1);
       return move(
-        clearStep(bot, side) ? side : clearStep(bot, side.scaled(-1)) ? side.scaled(-1) : idle,
+        canWalkDirectly(bot, side) ? side : canWalkDirectly(bot, side.scaled(-1)) ? side.scaled(-1) : idle,
         "yield",
       );
     }
@@ -151,7 +151,7 @@ export class CompanionMotion {
     if (
       offset &&
       offset.norm() > 0.8 &&
-      clearStep(bot, offset) &&
+      canWalkDirectly(bot, offset) &&
       (crossing || this.yielding || isNearDoorwayOrChoke(bot, here.floored()))
     ) {
       return move(offset, "yield");
