@@ -337,6 +337,12 @@ async function handleAtomicActTool(
     return errorToolResult(command.call_id, "'pitch' must be a finite number (radians).");
   }
 
+  if (action === "equip" && args.target !== undefined && (typeof args.target !== "string" || !args.target.trim()))
+    return errorToolResult(command.call_id, "Use an item ID or display name for target, or omit it when selecting a slot.");
+  if (args.source_slot !== undefined && typeof args.source_slot !== "number")
+    return errorToolResult(command.call_id, "Use an integer source_slot from 9 through 45.");
+  if (action === "equip" && args.slot !== undefined && typeof args.slot !== "string" && typeof args.slot !== "number")
+    return errorToolResult(command.call_id, "Choose a named equipment slot or a carried slot number.");
   if (args.count !== undefined && typeof args.count !== "number") {
     return errorToolResult(command.call_id, "Use a positive integer for count.");
   }
@@ -375,6 +381,7 @@ async function handleAtomicActTool(
       typeof args["slot"] === "string" || typeof args["slot"] === "number"
         ? (parseNumericInventorySlot(args["slot"]) ?? args["slot"])
         : undefined,
+    source_slot: args.source_slot,
     fuel: typeof args["fuel"] === "string" ? args["fuel"] : undefined,
     replant: typeof args["replant"] === "boolean" ? args["replant"] : undefined,
     recursive: typeof args["recursive"] === "boolean" ? args["recursive"] : undefined,
@@ -407,6 +414,8 @@ async function handleAtomicActTool(
   const world = observed.world;
   const health = bot.health;
   const selection = selectActionTarget(bot, actionParams, observed);
+  if (selection?.kind === "equipment" && selection.reason)
+    return errorToolResult(command.call_id, selection.reason, { effect: "not_submitted" });
   const shouldYieldForDialogue = DIALOGUE_YIELDABLE_SYNC_ACTIONS.has(action) ? gate.changed : undefined;
   const attempt = new ActionAttempt(
     actionParams,

@@ -698,8 +698,11 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
         })(),
         items: () => [tagItem],
       },
+      quickBarSlot: 1,
+      heldItem: null,
       equip: async (item: unknown, dest: string) => {
         equipped.push({ item, dest });
+        Object.assign(bot, { quickBarSlot: 0, heldItem: item });
       },
     } as unknown as Bot;
 
@@ -710,6 +713,8 @@ describe("9-item regression suite: reach raycast, 3D flight, WAN craft, anti-spa
     expect(directRes.ok).toBe(true);
     expect(directRes.data).toMatchObject({ item: "name_tag", slot: "hand", source_slot: 36 });
     expect(equipped).toHaveLength(1);
+    expect(bot.heldItem).toBe(tagItem);
+    Object.assign(bot, { quickBarSlot: 1, heldItem: null });
 
     const store = new ObservationStore();
     const host = {

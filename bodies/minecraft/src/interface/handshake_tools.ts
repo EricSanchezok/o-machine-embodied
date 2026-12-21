@@ -287,6 +287,13 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
             description:
               "Action sub-mode. Eating and drinking occupy the hand in place. For consume or food use, 'evade' allows one evasive step. For mine: 'harvest'|'vein'|'tree'|'farm_cell'|'recover_drops'|'tunnel_to'|'tunnel_surface'|'clear' (tunneling permits cutting natural terrain toward a goal. Check support and impact first). For farm: 'harvest'|'plant'|'till'|'till_dry'|'bonemeal'|'compost'|'beehive'|'campfire'|'breed'|'tame'|'tend'|'lure'|'pet_sit'|'pet_stand'|'fish'. For trade: 'inspect'|'buy'|'sell'|'roll_profession'. For station: 'enchanting_table[:inspect|enchant|reroll]'|'anvil[:preview|combine|repair|rename]'|'grindstone[:disenchant|repair_merge]'|'smithing_table'|'brewing_stand[:brew|step|collect|status]'|'stonecutter'|'beacon'|'book'. For chest: 'inspect'|'store'|'take'|'restock'|'audit'. For smelt: 'start'|'check'|'collect'|'batch_smelt'|'collect_all'. For craft: omit or 'compress'. For use: 'scoop'. For interact: 'open'|'closed'|'toggle'|'raycast_right'|'raycast_left' (stationary click. Use pos for a block cell or entity_id alone for an entity. A block click never attacks a mob). For window: inspect|click|right_click|quick_move|close.",
           },
+          source_slot: {
+            type: "integer",
+            minimum: 9,
+            maximum: 45,
+            description:
+              "For equip, choose this exact inventory slot and use slot for the destination. Read query(kind='inventory') to distinguish copies. If supplied, target must match. A name alone keeps matching gear in place.",
+          },
           slot: {
             type: ["string", "integer"],
             description:

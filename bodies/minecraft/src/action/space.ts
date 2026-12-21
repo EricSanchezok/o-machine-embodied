@@ -134,7 +134,7 @@ export async function executeAtomicAction(
         (await dispatchMobilityAction(bot, params, context)) ??
         (await dispatchCombatAndSurvivalAction(bot, params, context, selection)) ??
         (await dispatchLifeAndStationAction(bot, params, context)) ??
-        (await dispatchWorldAndInventoryAction(bot, params, context)),
+        (await dispatchWorldAndInventoryAction(bot, params, context, selection)),
     );
     return attachServerFeedback(outcome, context.store, startedAtMs, prevActionBar, {
       includeActionBar: includeActionBar || !outcome.ok,
@@ -306,10 +306,11 @@ function unavailableTarget(
   params: AtomicActionParams,
   selection: ActionTarget,
 ): AtomicActionOutcome {
-  if (selection.kind === "item") {
+  if (selection.kind === "item" || selection.kind === "equipment") {
     return {
       ok: false,
-      summary: "The selected item changed while waiting. Check the hand or inventory slot.",
+      summary: (selection.kind === "equipment" && selection.reason) ||
+        "The selected item or destination changed while waiting. Check the hand or inventory slot.",
       disposition: "benign",
       effect: "not_submitted",
     };

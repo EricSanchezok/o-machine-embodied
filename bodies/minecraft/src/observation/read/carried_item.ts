@@ -17,6 +17,8 @@ export function sameStackAs(item: unknown) {
     return structuredClone([
       it.name,
       it.metadata ?? 0,
+      // Some drivers expose damage as a plain field instead of an NBT or component value.
+      Object.getOwnPropertyDescriptor(it, "durabilityUsed")?.value ?? 0,
       it.nbt ?? null,
       it.customName ?? null,
       Array.isArray(components)
@@ -67,13 +69,15 @@ function namedCarriedItems(bot: Bot, store: ObservationStore | undefined, query:
   const items = readCarriedItems(bot);
   const exact = items.filter((entry) => entry.name === query);
   if (exact.length) return exact;
+  return items.filter(matchesItemName(bot, store, query));
+}
+
+export function matchesItemName(bot: Bot, store: ObservationStore | undefined, query: string) {
   const registry = getMinecraftRegistry(bot);
   const serverRegistries = store?.getServerItemRegistries();
   const lower = query.toLowerCase();
-  return items.filter((entry) => {
-    const rich = extractItemRichInfo(entry, registry, 0, serverRegistries);
-    return rich?.custom_name?.toLowerCase() === lower;
-  });
+  return (item: Bot["heldItem"] | undefined) => !!item && (item.name === query ||
+    extractItemRichInfo(item, registry, 0, serverRegistries)?.custom_name?.toLowerCase() === lower);
 }
 
 /** An explicit slot is a selection. If it is empty, never substitute a different stack. */

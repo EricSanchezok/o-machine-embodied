@@ -27,19 +27,28 @@ async function trip() {
   return { adapter, bot, assign, after, emitEvent, invoke, stalls };
 }
 
+function mockHandExchange(bot: Awaited<ReturnType<typeof issued>>["bot"], during?: () => unknown) {
+  const slots = bot.inventory.slots;
+  slots[36] = slots[9]!;
+  slots[9] = null;
+  const moveSlotItem = vi.fn(async (from: number, to: number) => {
+    [slots[from], slots[to]] = [slots[to]!, slots[from]!];
+    bot.heldItem = slots[36]!;
+    await during?.();
+  });
+  Object.assign(bot, { quickBarSlot: 0, moveSlotItem });
+  return moveSlotItem;
+}
+
 const travel = { activity: "travel", destination: { x: 9, y: 64, z: 0 } };
 
 it.each(["between frames", "during a frame"])("starts a fresh wait after a hand change %s", async timing => {
   const { bot, assign, after, invoke, stalls } = await trip();
-  const equip = vi.fn(async () => {
-    bot.heldItem = bot.inventory.slots[11]!;
-    if (timing === "during a frame") await after(0);
-  });
-  Object.assign(bot, { equip });
+  const moveSlotItem = mockHandExchange(bot, () => timing === "during a frame" ? after(0) : undefined);
   await assign(travel);
   await after(14_900);
   expect((await invoke("act", { action: "equip", slot: "11" })).is_error).toBe(false);
-  expect(equip).toHaveBeenCalledOnce();
+  expect(moveSlotItem).toHaveBeenCalledOnce();
   expect(bot.heldItem?.name).toBe("torch");
   expect((await after(100)).state).not.toHaveProperty("activity_stalled");
   expect(stalls()).toHaveLength(0);
@@ -49,14 +58,13 @@ it.each(["between frames", "during a frame"])("starts a fresh wait after a hand 
 
 it("breaks a wait when an autonomous action finishes between samples", async () => {
   const { adapter, bot, assign, after, stalls } = await trip();
-  const equip = vi.fn(async () => { bot.heldItem = bot.inventory.slots[11]!; });
-  Object.assign(bot, { equip });
+  const moveSlotItem = mockHandExchange(bot);
   await assign({ ...travel, allowed: ["travel", "equip"] });
   const frame = await after(14_900);
   const choice = command(frame.sequence, "equip:torch", 2);
   expect((await adapter.onExecute(choice)).status).toBe("accepted");
   await vi.waitFor(() => expect(adapter.getArbiter().getActiveOptionId()).toBeNull());
-  expect(equip).toHaveBeenCalledOnce();
+  expect(moveSlotItem).toHaveBeenCalledOnce();
   expect((await after(100)).state).not.toHaveProperty("activity_stalled");
   expect(stalls()).toHaveLength(0);
   await after(15_000);

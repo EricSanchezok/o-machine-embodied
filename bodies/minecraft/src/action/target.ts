@@ -1,6 +1,7 @@
 import type { Bot } from "mineflayer";
 
 import { sameStackAs, selectedUseItem } from "../observation/read/carried_item.js";
+import { selectEquipment, type EquipmentTarget } from "../observation/read/equipment.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import { ATTACK_START_RANGE, type AtomicActionParams } from "../shared/actions.js";
 
@@ -51,6 +52,7 @@ function selectShieldTarget(bot: Bot, params: AtomicActionParams, store?: Observ
 }
 
 export type ActionTarget =
+  | { kind: "equipment"; target?: EquipmentTarget; reason?: string }
   | { kind: "item"; target: { current: () => boolean } }
   | { kind: "entity"; target?: EntityTarget }
   | { kind: "shield"; target?: ShieldTarget }
@@ -67,6 +69,10 @@ export function selectActionTarget(
   params: AtomicActionParams,
   store?: ObservationStore,
 ): ActionTarget | undefined {
+  if (params.action === "equip") {
+    const target = selectEquipment(bot, params, store);
+    return typeof target === "string" ? { kind: "equipment", reason: target } : { kind: "equipment", target };
+  }
   if (params.action === "shield") return { kind: "shield", target: selectShieldTarget(bot, params, store) };
   if ((params.action === "aid_heal" || params.action === "give") && params.player) {
     const name = params.player;

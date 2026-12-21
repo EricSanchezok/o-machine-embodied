@@ -56,6 +56,7 @@ export async function dispatchWorldAndInventoryAction(
   bot: Bot,
   params: AtomicActionParams,
   context: AtomicActionContext,
+  selection = context.selection,
 ): Promise<AtomicActionOutcome> {
   const { isCancelled, worldRecord, unreachable, store, markProgress } = context;
   switch (params.action) {
@@ -413,6 +414,9 @@ export async function dispatchWorldAndInventoryAction(
     case "equip":
       return equipSpecificItem(bot, {
         isCancelled,
+        onSubmitted: context.onSubmitted,
+        selection: selection?.kind === "equipment" ? selection.target : undefined,
+        source_slot: params.source_slot,
         target: params.target,
         slot: params.slot,
         store,

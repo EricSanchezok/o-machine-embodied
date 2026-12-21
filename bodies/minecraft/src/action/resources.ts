@@ -1,5 +1,5 @@
 import type { Bot } from "mineflayer";
-import { selectedUseItem } from "../observation/read/carried_item.js";
+import { parseNumericInventorySlot, selectedUseItem } from "../observation/read/carried_item.js";
 import { resolveDoubleChestPair } from "../observation/read/warehouse.js";
 import { formatBlockKey } from "../shared/coords.js";
 import type { AtomicActionParams } from "../shared/actions.js";
@@ -55,6 +55,11 @@ export function affectedResources(operation: AtomicActionParams, bot?: Bot, deat
     if (name) keys.add("inventory:" + normalized(name));
   }
   if (slot !== undefined) keys.add("slot:" + slot);
+  if (action === "equip") {
+    if (slot === undefined || slot === "both" || parseNumericInventorySlot(slot) !== undefined) keys.add("slot:hand");
+    if (slot === "both" || slot === "off-hand") keys.add("slot:45");
+    if (operation.source_slot !== undefined) keys.add("slot:" + operation.source_slot);
+  }
   if (!keys.size) keys.add([action, normalized(target ?? ""), mode].join(":"));
   return [...keys];
 }

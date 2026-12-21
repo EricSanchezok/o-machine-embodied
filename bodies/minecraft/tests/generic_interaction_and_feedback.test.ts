@@ -155,6 +155,9 @@ function makeMockBot(options: {
         }
       }
     },
+    moveSlotItem: async (from: number, to: number) => {
+      [slots[from], slots[to]] = [slots[to] ?? null, slots[from] ?? null];
+    },
     clickWindow: async (slotIndex: number) => {
       // Minimal cursor swap simulator for inventory slot moves.
       const inv = bot.inventory as unknown as { selectedItem?: Record<string, unknown> | null };

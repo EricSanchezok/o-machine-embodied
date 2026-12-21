@@ -8,6 +8,11 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 
+import { getMinecraftRegistry } from "../../../knowledge/registry.js";
+import { extractItemRichInfo } from "../../../observation/decode/items.js";
+import {
+  armorDestinations, equipmentAt, equipmentSlot, sameEquipmentStackAs, selectEquipment, type EquipmentRequest, type EquipmentTarget,
+} from "../../../observation/read/equipment.js";
 import { isAirBlock } from "../../../knowledge/blocks.js";
 import { ATTACK_EXCLUDED } from "../../evidence.js";
 import { isConsumableItem, PROJECTILE_WEAPONS } from "../../../knowledge/items.js";
@@ -15,8 +20,6 @@ import type { AtomicActionParams } from "../../../shared/actions.js";
 import { beginItemUse } from "../primitives/item_use.js";
 import { consumeCarriedItem } from "./consume.js";
 import {
-  parseNumericInventorySlot,
-  resolveCarriedItem,
   sameStackAs,
   selectedUseItem,
 } from "../../../observation/read/carried_item.js";
@@ -26,7 +29,7 @@ import {
 } from "../../../observation/read/scans.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
-import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
+import { syncInventoryWithServer } from "../../inventory_resync.js";
 import { smoothLookAt } from "../../kinematics.js";
 import type { AtomicActionContext, AtomicActionOutcome } from "../../space_types.js";
 import type { BlockActionOutcome } from "../primitives/blocks.js";
@@ -92,127 +95,125 @@ export async function dropInventoryItem(
   };
 }
 
-/**
- * Safely clears main hand, off-hand, or both without EVER tossing items on the ground when the
- * inventory is full (unlike Mineflayer's built-in `bot.unequip("hand")`).
- */
+type EquipmentContext = Pick<AtomicActionContext, "isCancelled" | "store" | "onSubmitted">;
+
+function inventoryOwner(bot: Bot, store?: ObservationStore) {
+  const { inventory, entity } = bot;
+  const world = store?.world;
+  return () => bot.inventory === inventory && bot.entity === entity && world === store?.world && !bot.currentWindow;
+}
+
+// A swap can arrive as several slot and cursor packets. An unrelated first
+// packet must neither confirm the transfer nor make a partial update final.
+async function observeExchange(
+  bot: Bot,
+  isCancelled: () => boolean,
+  active: () => boolean,
+  complete: () => boolean,
+) {
+  const deadline = performance.now() + 650;
+  do {
+    checkInventoryOpActive(isCancelled);
+    if (!active()) return false;
+    const received = await syncInventoryWithServer(bot, Math.min(240, deadline - performance.now()));
+    checkInventoryOpActive(isCancelled);
+    if (!active()) return false;
+    if (!bot.inventory.selectedItem && complete()) return true;
+    if (!received) return false;
+  } while (performance.now() < deadline);
+  return false;
+}
+
+async function exchangeSlots(bot: Bot, from: number, to: number, context: EquipmentContext) {
+  const active = inventoryOwner(bot, context.store);
+  const { inventory } = bot;
+  const source = sameEquipmentStackAs(inventory.slots[from]);
+  const destination = sameEquipmentStackAs(inventory.slots[to]);
+  const exchanged = () => source(inventory.slots[to]) && destination(inventory.slots[from]);
+  checkInventoryOpActive(context.isCancelled);
+  if (!active() || inventory.selectedItem || !inventory.slots[from]) return false;
+  // Auto-equip may choose a different occupied hotbar slot. Only move the bound pair.
+  await bot.moveSlotItem(from, to);
+  const confirmed = await observeExchange(bot, context.isCancelled, active, exchanged);
+  if (active()) {
+    // Two variants can share a name and count, even after a rejected move.
+    context.store?.inventory.invalidatePlayerSlot(from);
+    context.store?.inventory.invalidatePlayerSlot(to);
+  }
+  return confirmed;
+}
+
+function uncertainExchange() {
+  return {
+    ok: false,
+    summary: "Equipment change unconfirmed. Inspect the source, destination and cursor before retrying.",
+    data: { unconfirmed: true },
+  };
+}
+
+/** Reserve space for both hands before acting. Never drop an item to make room. */
 export async function emptyHandsSafe(
   bot: Bot,
   destination: "hand" | "off-hand" | "both",
   isCancelled: () => boolean,
+  options: Omit<EquipmentContext, "isCancelled"> = {},
 ): Promise<BlockActionOutcome> {
   checkInventoryOpActive(isCancelled);
+  if (bot.currentWindow?.selectedItem || bot.inventory.selectedItem)
+    return { ok: false, summary: "Clear the inventory cursor before changing equipment." };
   if (bot.currentWindow) {
-    try {
-      bot.closeWindow(bot.currentWindow);
-    } catch {
-      // Ignore stale window close errors.
-    }
+    bot.closeWindow(bot.currentWindow);
     await delay(60);
-  }
-  const slots = bot.inventory?.slots;
-  const wantHand = destination === "hand" || destination === "both";
-  const wantOffhand = destination === "off-hand" || destination === "both";
-  const currentHotbarIdx = Number.isInteger(bot.quickBarSlot) ? bot.quickBarSlot : 0;
-  const currentHotbarSlot = 36 + currentHotbarIdx;
-  const hasMainItem = Boolean(
-    Array.isArray(slots) ? slots[currentHotbarSlot] : bot.heldItem,
-  );
-  const hasOffhandItem = Boolean(Array.isArray(slots) ? slots[45] : null);
-
-  const emptyHotbarIndices: number[] = [];
-  const emptyMainSlots: number[] = [];
-  if (Array.isArray(slots)) {
-    for (let i = 0; i < 9; i++) {
-      if (!slots[36 + i]) emptyHotbarIndices.push(i);
-    }
-    for (let s = 9; s <= 35; s++) {
-      if (!slots[s]) emptyMainSlots.push(s);
-    }
-  }
-
-  // Atomic upfront slot budget check so we never leave half-cleared hands or drop items.
-  let chosenHotbarIndex = currentHotbarIdx;
-  let mainHandDestSlot: number | null = null;
-  if (wantHand && hasMainItem) {
-    if (emptyHotbarIndices.length > 0) {
-      chosenHotbarIndex = emptyHotbarIndices[0]!;
-    } else if (emptyMainSlots.length > 0 && typeof bot.clickWindow === "function") {
-      mainHandDestSlot = emptyMainSlots[0]!;
-    } else {
-      return {
-        ok: false,
-        summary: "Inventory is full; store or drop an item to free a slot before emptying your hand.",
-      };
-    }
-  }
-
-  let offhandDestSlot: number | null = null;
-  if (wantOffhand && hasOffhandItem) {
-    const reservedHotbarSlot = 36 + chosenHotbarIndex;
-    const freeMain = emptyMainSlots.find((s) => s !== mainHandDestSlot);
-    const freeOtherHotbar = emptyHotbarIndices
-      .map((i) => 36 + i)
-      .find((s) => s !== reservedHotbarSlot);
-    offhandDestSlot = freeMain ?? freeOtherHotbar ?? null;
-    if (offhandDestSlot === null || typeof bot.clickWindow !== "function") {
-      return {
-        ok: false,
-        summary:
-          "Inventory is full; store or drop an item to free a slot before clearing your off-hand.",
-      };
-    }
-  }
-
-  const moveSlotToEmpty = async (fromSlot: number, toEmptySlot: number) => {
-    const s1 = waitForWindowSlotSync(bot, 0, 220);
-    await bot.clickWindow(fromSlot, 0, 0);
-    await s1;
     checkInventoryOpActive(isCancelled);
-    const s2 = waitForWindowSlotSync(bot, 0, 220);
-    await bot.clickWindow(toEmptySlot, 0, 0);
-    await s2;
-  };
-
-  if (wantHand && hasMainItem) {
-    if (chosenHotbarIndex !== currentHotbarIdx) {
-      if (typeof bot.setQuickBarSlot === "function") {
-        bot.setQuickBarSlot(chosenHotbarIndex);
-      } else {
-        (bot as { quickBarSlot?: number }).quickBarSlot = chosenHotbarIndex;
-      }
-      await delay(40);
-    } else if (mainHandDestSlot !== null) {
-      await moveSlotToEmpty(currentHotbarSlot, mainHandDestSlot);
-    }
+    if (bot.currentWindow || bot.inventory.selectedItem)
+      return { ok: false, summary: "Close the open window and clear the inventory cursor first." };
   }
 
-  if (wantOffhand && hasOffhandItem && offhandDestSlot !== null) {
-    await moveSlotToEmpty(45, offhandDestSlot);
-  }
+  const { inventory } = bot;
+  const active = inventoryOwner(bot, options.store);
+  const hand = equipmentSlot(bot, "hand");
+  const offhand = equipmentSlot(bot, "off-hand");
+  if (!Number.isInteger(hand) || hand < 36 || hand > 44)
+    return { ok: false, summary: "Wait until the selected hotbar slot is known." };
+  const clearHand = destination !== "off-hand" && !!inventory.slots[hand];
+  const clearOffhand = destination !== "hand" && !!inventory.slots[offhand];
+  const sameOffhand = sameEquipmentStackAs(inventory.slots[offhand]);
+  const free: number[] = [];
+  for (let slot = 9; slot < 45; slot++)
+    if (!inventory.slots[slot] && slot !== hand) free.push(slot);
+  const select = clearHand ? free.find(slot => slot >= 36) : undefined;
+  const handStorage = clearHand ? select ?? free[0] : undefined;
+  const offhandStorage = clearOffhand ? free.find(slot => slot !== handStorage) : undefined;
+  if ((clearHand && handStorage === undefined) || (clearOffhand && offhandStorage === undefined))
+    return { ok: false, summary: "Inventory is full. Free enough storage for the equipment first." };
 
-  await syncInventoryWithServer(bot, 160);
-  const label =
-    destination === "both"
-      ? "both hands"
-      : destination === "off-hand"
-        ? "off-hand"
-        : "main hand";
-  return {
-    ok: true,
-    summary: `Cleared ${label}.`,
-    data: { cleared: destination },
-  };
+  const context = { ...options, isCancelled };
+  if (clearHand || clearOffhand)
+    options.onSubmitted?.({ action: "equip", slot: destination, target: "empty" });
+  if (select !== undefined) {
+    bot.setQuickBarSlot(select - 36);
+  } else if (handStorage !== undefined && !(await exchangeSlots(bot, hand, handStorage, context))) {
+    return uncertainExchange();
+  }
+  if (offhandStorage !== undefined && (
+    !active() || inventory.slots[offhandStorage] || !sameOffhand(inventory.slots[offhand]) ||
+    !(await exchangeSlots(bot, offhand, offhandStorage, context))
+  )) return uncertainExchange();
+
+  checkInventoryOpActive(isCancelled);
+  if (!active() || inventory.selectedItem ||
+      (destination !== "off-hand" && bot.heldItem) ||
+      (destination !== "hand" && inventory.slots[offhand])) return uncertainExchange();
+  const label = destination === "both" ? "both hands" : destination;
+  return { ok: true, summary: `Cleared ${label}.`, data: { cleared: destination } };
 }
-
-const armorDestinations = ["head", "torso", "legs", "feet"] as const;
 
 async function removeArmor(
   bot: Bot,
   slot: number,
-  isCancelled: () => boolean,
-  store?: ObservationStore,
+  context: EquipmentContext,
 ): Promise<BlockActionOutcome> {
+  const { isCancelled, store } = context;
   checkInventoryOpActive(isCancelled);
   const inventory = bot.inventory;
   if (bot.currentWindow || inventory.selectedItem)
@@ -228,24 +229,13 @@ async function removeArmor(
   const storage = () => inventory.slots.slice(9, 45);
   const quantity = () => storage().reduce((n, it) => n + (it && same(it) ? it.count : 0), 0);
   const before = quantity();
-  const world = store?.world;
-  // Vanilla inventory shift-click performs a single transfer without a cursor or a drop path.
+  const active = inventoryOwner(bot, store);
+  // Vanilla shift-click removes armor without a cursor or a drop path.
+  context.onSubmitted?.({ action: "equip", slot: destination, target: "empty" });
   await bot.clickWindow(slot, 0, 1);
-  await syncInventoryWithServer(bot, 240);
-  checkInventoryOpActive(isCancelled);
-  if (
-    world !== store?.world ||
-    bot.inventory !== inventory ||
-    bot.currentWindow ||
-    inventory.selectedItem ||
-    inventory.slots[slot] ||
-    quantity() !== before + count
-  ) {
-    return {
-      ok: false,
-      summary: `Could not confirm removing ${item.name}. Check worn and carried items before retrying.`,
-    };
-  }
+  const removed = await observeExchange(bot, isCancelled, active,
+    () => !inventory.slots[slot] && quantity() === before + count);
+  if (!removed) return uncertainExchange();
   store?.inventory.reconcilePlayerSlotWithLive(slot, null);
   storage().forEach((it, i) => {
     if (it && same(it)) store?.inventory.reconcilePlayerSlotWithLive(i + 9, it);
@@ -259,62 +249,64 @@ async function removeArmor(
 
 export async function equipSpecificItem(
   bot: Bot,
-  options: {
-    target?: string;
-    slot?: string | number;
-    store?: ObservationStore;
-    isCancelled: () => boolean;
+  options: EquipmentRequest & EquipmentContext & {
+    selection?: EquipmentTarget;
   },
 ): Promise<BlockActionOutcome> {
-  const itemName = options.target?.trim();
-  const numericSlot = parseNumericInventorySlot(options.slot);
-
-  if (itemName?.toLowerCase() === "empty" || itemName?.toLowerCase() === "none") {
-    const dest = options.slot ?? "hand";
+  checkInventoryOpActive(options.isCancelled);
+  const { store } = options;
+  const selection = options.selection ?? selectEquipment(bot, options, store);
+  if (typeof selection === "string") return { ok: false, summary: selection };
+  if (!selection.current())
+    return { ok: false, summary: "The equipment selection changed. Check the inventory before choosing again." };
+  if (selection.clear) {
+    const dest = selection.destination;
     if (dest === "hand" || dest === "off-hand" || dest === "both")
-      return emptyHandsSafe(bot, dest, options.isCancelled);
-    const index = armorDestinations.findIndex((name) => name === dest);
-    if (index < 0)
-      return { ok: false, summary: "Choose hand, off-hand, both, head, torso, legs or feet to clear." };
-    return removeArmor(bot, 5 + index, options.isCancelled, options.store);
+      return emptyHandsSafe(bot, dest, options.isCancelled, options);
+    return removeArmor(bot, equipmentSlot(bot, dest), options);
   }
-  if (!itemName && numericSlot === undefined) {
-    return {
-      ok: false,
-      summary:
-        "equip requires 'target' (item name, custom name, or 'empty') or an integer inventory 'slot' (9..45).",
-    };
+
+  const { sourceSlot, destination, inPlace } = selection;
+  const before = equipmentAt(bot, destination);
+  const item = inPlace ? before : bot.inventory.slots[sourceSlot];
+  if (!item || (Number.isInteger(item.slot) && item.slot !== sourceSlot))
+    return { ok: false, summary: "The selected item is no longer in its slot. Read the current inventory." };
+
+  const active = inventoryOwner(bot, store);
+  const matches = sameEquipmentStackAs(item);
+  const hotbar = destination === "hand" && sourceSlot >= 36 && sourceSlot < 45;
+  const destinationSlot = hotbar ? sourceSlot : equipmentSlot(bot, destination);
+  if (!inPlace) {
+    if (!hotbar && before && before.count < before.stackSize && sameStackAs(item)(before))
+      return { ok: false, summary: "These stacks would merge. Clear the destination before switching copies." };
+    options.onSubmitted?.({ action: "equip", target: item.name, source_slot: sourceSlot, slot: destination });
+    if (hotbar) {
+      await bot.equip(item, destination);
+    } else if (!(await exchangeSlots(bot, sourceSlot, destinationSlot, options))) {
+      return uncertainExchange();
+    }
   }
   checkInventoryOpActive(options.isCancelled);
-  if (numericSlot !== undefined && (numericSlot < 9 || numericSlot > 45))
-    return { ok: false, summary: "Choose a carried inventory slot from 9 through 45." };
-  const item = resolveCarriedItem(
-    bot,
-    options.store,
-    numericSlot === undefined ? { target: itemName } : { slot: numericSlot },
-  );
-  if (!item) {
-    return {
-      ok: false,
-      summary:
-        numericSlot !== undefined
-          ? `Inventory slot ${numericSlot} is empty.`
-          : `No '${itemName}' in inventory to equip.`,
-    };
-  }
-  const dest = numericSlot !== undefined ? "hand" : (options.slot ?? "hand");
-  const destination = (["hand", "off-hand", ...armorDestinations] as const).find((name) => name === dest);
-  if (!destination)
-    return { ok: false, summary: "Choose hand, off-hand, head, torso, legs or feet for equipment." };
-  checkInventoryOpActive(options.isCancelled);
-  await bot.equip(item, destination);
+  const observed = equipmentAt(bot, destination);
+  if (!active() || bot.inventory.selectedItem || !observed || !matches(observed) ||
+      equipmentSlot(bot, destination) !== destinationSlot) return uncertainExchange();
+  const rich = extractItemRichInfo(observed, getMinecraftRegistry(bot), 0);
+  const remaining = rich?.durability_remaining;
+  const condition = remaining === undefined ? "" : ` Durability ${remaining}/${rich?.durability_max}.`;
+  const summary = inPlace
+    ? `Already equipped ${observed.name} in ${destination}. Choose source_slot to switch copies.`
+    : `Equipped ${observed.name} from slot ${sourceSlot} into ${destination}.`;
   return {
     ok: true,
-    summary: `Equipped ${item.name} into ${destination}.`,
+    summary: summary + condition,
     data: {
-      item: item.name,
+      item: observed.name,
       slot: destination,
-      ...(numericSlot !== undefined ? { source_slot: numericSlot } : {}),
+      ...(inPlace && { already_equipped: true }),
+      ...(sourceSlot >= 9 && { source_slot: sourceSlot }),
+      ...(remaining !== undefined && {
+        durability_remaining: remaining, durability_max: rich?.durability_max, durability_pct: rich?.durability_pct,
+      }),
     },
   };
 }

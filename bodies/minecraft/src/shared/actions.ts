@@ -345,6 +345,7 @@ export interface AtomicActionParams {
   count?: number;
   mode?: string;
   slot?: string | number;
+  source_slot?: number;
   fuel?: string;
   held_item?: string;
   ingredients?: Record<string, number>;
@@ -412,6 +413,8 @@ export interface BlueprintProgress {
 /** Mode constraints shared by both policy callers before taking control. */
 export function invalidActionInput(params: AtomicActionParams): string | undefined {
   const { action, count, target, properties } = params;
+  if (params.source_slot !== undefined && action !== "equip")
+    return "source_slot selects equipment. For other actions use the slot described for that action.";
   if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 2304))
     return "Choose a positive whole count up to 2304.";
   if (
