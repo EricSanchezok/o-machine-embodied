@@ -469,6 +469,8 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
 
     expect(frame1.summary_text).not.toContain("skeleton");
     expect(frame2.summary_text).not.toContain("skeleton");
+    expect(frame1.summary_text).toContain("access unknown");
+    expect(frame2.summary_text).toBe(frame1.summary_text);
     const threats1 = (frame1.state as { threats?: Array<{ name: string; distance_m: number }> }).threats ?? [];
     expect(threats1.some((t) => t.name === "skeleton" && Number.isInteger(t.distance_m))).toBe(true);
 

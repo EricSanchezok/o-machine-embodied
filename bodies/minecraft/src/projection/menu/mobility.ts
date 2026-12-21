@@ -112,11 +112,11 @@ export function offerRoutesAndViews(ctx: MenuBuilderContext): void {
       move(
         "travel",
         "visit:" + coordinate(destCell),
-        (ctx.params.activity === "guard" ? "Return to guard post " : "Go to ") +
+        (ctx.params.activity === "guard" ? "Return to guard post " : "Walk toward ") +
           coordinate(destCell) +
           snappedNote +
           (approach
-            ? ` (within ${approach.radius} blocks, ${approach.distance.toFixed(2)} away${view.destinationSeparated ? ", on another floor" : ""})`
+            ? `. ${approach.distance.toFixed(2)} blocks away${view.destinationSeparated ? ", on another floor" : ""}. Route around obstacles, check each step and stop within ${approach.radius} blocks.`
             : ""),
         { pos: destPoint, ref: null, arrivalRange: approach?.routeRadius },
       );

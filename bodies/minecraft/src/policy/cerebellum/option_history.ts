@@ -3,6 +3,7 @@
 import { type BodyProjectionContext, type DiscreteOption, unixNowMs } from "@omachine/body-sdk";
 
 import { distanceBetween, measureDestination, type DestinationObservation } from "../../shared/coords.js";
+import type { Operation } from "../../projection/cerebellum_menu.js";
 import { exposedToAvatar } from "../../observation/read/threats.js";
 import type { ConnectedWorldSnapshot } from "../../observation/read/snapshot.js";
 import {
@@ -39,6 +40,15 @@ interface OkProgressEntry {
   timestampMs: number;
 }
 
+interface ActivityObservation {
+  revision: number;
+  params?: BodyProjectionContext["params"];
+  blueprint: BlueprintProgress | null;
+  operation?: Operation;
+  actionId?: string;
+  canTrackPause: boolean;
+}
+
 interface StallNotice {
   summary: string;
   directiveRevision: number;
@@ -51,6 +61,7 @@ const EXPLORE_BLOCKED_TABU_DURATION_MS = 25_000;
 const NO_PROGRESS_LOOP_THRESHOLD = 5;
 const NO_PROGRESS_LOOP_WINDOW_MS = 45_000;
 const DESTINATION_HOLD_MS = 15_000;
+const DESTINATION_HOLD_RADIUS = 0.4;
 const NO_PROGRESS_TABU_DURATION_MS = 30_000;
 const SOCIAL_EMOTE_COOLDOWN_MS = 30_000;
 const REPOSITION_COOLDOWN_MS = 3_500;
@@ -130,6 +141,27 @@ export class OptionHistory {
     this.completed.clear();
   }
 
+  /** Starting a walk does not prove a step. Preserve the position sample
+   * across short starts, and report an outstanding stall only at rest. */
+  observeActivity(snapshot: ConnectedWorldSnapshot, activity: ActivityObservation) {
+    const { revision, params, blueprint, operation, actionId, canTrackPause } = activity;
+    this.observeProgress(computeProgressDigest(snapshot, blueprint, params));
+    const holding = !actionId || actionId === "hold_position";
+    const approaching =
+      operation?.kind === "move" &&
+      operation.mode === "travel" &&
+      operation.target.arrivalRange !== undefined;
+    const destinationPause = this.observeDestinationHold(
+      canTrackPause && (holding || approaching) ? params ?? null : null,
+      snapshot,
+      revision,
+    );
+    const alert = canTrackPause && holding && this.takeStallAlert(revision, snapshot.nowMs)
+      ? this.getActiveStallNotice(revision, snapshot.nowMs)
+      : undefined;
+    return { destinationPause, alert };
+  }
+
   observeProgress(digest: string): void {
     if (digest && digest !== this.lastProgressDigest) {
       for (const [key, failure] of this.optionFailures)
@@ -168,7 +200,7 @@ export class OptionHistory {
     }
     const { goal, radius, distance } = approach;
     const key = [connection, world, revision, goal.x, goal.y, goal.z, radius].join(",");
-    if (this.waiting?.key !== key || distanceBetween(position, this.waiting.position) > 0.4) {
+    if (this.waiting?.key !== key || distanceBetween(position, this.waiting.position) > DESTINATION_HOLD_RADIUS) {
       this.waiting = { key, since: nowMs, position: { ...position } };
       return;
     }
@@ -181,7 +213,7 @@ export class OptionHistory {
           ? "A floor separates you from the destination"
           : `Arrival requires ${radius} blocks or less`;
     // A crossed threshold changes the decision. Another second alone does not.
-    const pause = `Holding for at least ${DESTINATION_HOLD_MS / 1000}s, ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). ${missing}.`;
+    const pause = `Still within ${DESTINATION_HOLD_RADIUS} blocks of the same spot after ${DESTINATION_HOLD_MS / 1000}s, ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). ${missing}.`;
     this.heldDestination = {
       summary: pause + " Inspect the approach or choose an intermediate waypoint.",
       directiveRevision: revision,

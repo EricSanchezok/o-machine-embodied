@@ -73,6 +73,13 @@ export function describeDirectClose(
   return `Closing straight in could leave you ~${gap(partner.pos)} from ${partner.username}, ~${gap(other.pos)} from #${other.id} if they stay. `;
 }
 
+/** A relative height alone says nothing about the terrain between us. */
+export function describeElevation(dy: number): string {
+  if (dy >= 2) return `${dy}m above`;
+  if (dy <= -2) return `${-dy}m below`;
+  return "";
+}
+
 /** Identify one observed mob before giving ranges from different viewpoints. */
 function describeThreat(hostile: HostileInfo, partner?: string) {
   const exposures = hostile.playerExposures ?? [];
@@ -93,10 +100,13 @@ function describeThreat(hostile: HostileInfo, partner?: string) {
       facts.push(`moved ${Math.abs(change).toFixed(1)}m ${direction} ${partner}'s current position since your hit`);
     }
   }
-  facts.push(hostile.access);
-  const dy = hostile.height_diff;
-  if (dy >= 2) facts.push(`+${dy}m upstairs`);
-  if (dy <= -2) facts.push(`${dy}m below`);
+  if (hostile.access === "unknown") {
+    facts.push(hostile.has_los === false ? "sight blocked, path unknown" : "sight and path unknown");
+  } else {
+    facts.push(hostile.access);
+  }
+  const elevation = describeElevation(hostile.height_diff);
+  if (elevation) facts.push(elevation);
   if (hostile.is_swelling) facts.push("swelling");
   if (hostile.targeting_player) facts.push("hit " + hostile.targeting_player);
   if (hostile.is_charging_ranged) facts.push("drawing");
@@ -119,13 +129,21 @@ export function summarizeHostiles(hostiles: readonly HostileInfo[], partner?: st
   const exposed: HostileInfo[] = [];
   const behind: HostileInfo[] = [];
   const unknown: HostileInfo[] = [];
+  let distant = false;
   for (const hostile of hostiles) {
     if (exposedToAvatar(hostile)) exposed.push(hostile);
     else if (hostile.access === "blocked_by_barrier") behind.push(hostile);
-    else {
-      // Distant mobs on other floors stay in the full state. Keep a visible risk to a player.
-      if (Math.abs(hostile.height_diff) < 6 || hostile.distance <= 12 || hostile.playerExposures?.length)
-        unknown.push(hostile);
+    else if (
+      Math.abs(hostile.height_diff) < 6 ||
+      hostile.distance <= 12 ||
+      hostile.targeting_player ||
+      hostile.playerExposures?.length
+    ) {
+      unknown.push(hostile);
+    } else {
+      // A distant contact belongs in the detailed state. Its movement
+      // need not change this summary, but its presence rules out an all-clear.
+      distant = true;
     }
   }
   const describe = (group: HostileInfo[]) =>
@@ -134,10 +152,13 @@ export function summarizeHostiles(hostiles: readonly HostileInfo[], partner?: st
   if (exposed.length) parts.push("HOSTILES(exposed): " + describe(exposed));
   if (behind.length) {
     const relevant = behind.filter(hostile => hostile.playerExposures?.length);
-    if (!exposed.length) parts.push("behind_barrier: " + describe(behind) + " (no exposed hostiles on your side)");
-    else if (relevant.length) parts.push("behind_barrier: " + describe(relevant));
+    if (!exposed.length) {
+      const coverage = unknown.length || distant ? "" : " (no exposed hostiles on your side)";
+      parts.push("behind_barrier: " + describe(behind) + coverage);
+    } else if (relevant.length) parts.push("behind_barrier: " + describe(relevant));
     else parts.push(`${behind.length} behind_barrier`);
   }
   if (unknown.length) parts.push("access unknown: " + describe(unknown));
+  if (distant) parts.push("distant contacts at other heights, access unknown");
   return parts.join(" · ") || "no hostiles";
 }

@@ -24,6 +24,7 @@ export const MINECRAFT_CEREBELLUM_GUIDANCE = [
   "- Respond quickly to drowning, fire, suffocation, unstable ground or an imminent blast. Avoid opening a fall or a path for lava. Recover health, food and equipment when there is time and cover. Splash effects can pass a shield.",
   "",
   "## Progress and changes to the world",
+  "- Walking to a destination includes finding a route and stopping in range. Waiting interrupts that trip. Weigh a reason to wait or take cover against the time lost standing still. A sighting without a clear line or known path leaves access uncertain.",
   "- Follow safe ground and recent visible footsteps. A detour can gain height or get around a barrier even while distance grows. Check headroom, support, drops and turns. Report a blocked exit or missing evidence when there is no usable alternative.",
   "- Prefer existing paths. Use only agreed materials and remaining allowance for a necessary bridge or step. Account for supports left behind. Cutting access, adding light and building each need their own permission. Protect other people's work, animals and supplies.",
   "- Check actual inventory, delivery, block state and remaining work. Leave uncertain changes alone until checked. Use available tools and workstations. Keep useful drops separate from items put down deliberately.",

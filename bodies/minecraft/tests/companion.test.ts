@@ -227,6 +227,46 @@ it.each(["arrived", "complete"])("retires an offered route when the task becomes
   expect(ack.status).toBe("stale_dropped");
 });
 
+it("counts time without displacement across brief attempts to walk to the same destination", async () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { adapter, bot, activity, sense, emitEvent } = await issued();
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.entity.onGround = true;
+  const destination = new Vec3(12, 64, 0);
+  await adapter.onProjectionContext({
+    ...activity, directive_revision: 2, params: { activity: "travel", destination },
+  });
+  let traveling = false;
+  vi.spyOn(CerebellumExecutor.prototype, "activeOperation", "get").mockImplementation(() =>
+    traveling
+      ? { kind: "move", mode: "travel", target: { pos: destination, ref: null, arrivalRange: 1.5 } }
+      : { kind: "hold" });
+  vi.spyOn(adapter.getArbiter(), "getActiveExecution").mockImplementation(() => ({
+    action_id: traveling ? "visit:12,64,0" : "hold_position",
+    elapsed_ms: 100, interruptible: true, stalled: false,
+  }));
+  const notices = () => emitEvent.mock.calls.filter(([event]) => event.code === "activity_stalled");
+  await sense();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    now += 3_500;
+    traveling = true;
+    await sense();
+    now += 100;
+    traveling = false;
+    await sense();
+  }
+  expect(notices()).toHaveLength(0);
+  now += 600;
+  expect((await sense()).state).toHaveProperty("activity_stalled");
+  expect(notices()).toHaveLength(1);
+  traveling = true;
+  now += 500;
+  bot.entity.position.x += 2;
+  expect((await sense()).state).not.toHaveProperty("activity_stalled");
+  expect(notices()).toHaveLength(1);
+});
+
 it("keeps the current destination pause visible after notification without a ticking reminder", async () => {
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -239,7 +279,10 @@ it("keeps the current destination pause visible after notification without a tic
   });
   const first = await sense();
   expect(first.options?.find(option => option.id === "hold_position")?.label).toContain("9.0 blocks away from the destination");
-  expect(first.options?.some(option => option.id === "visit:9,64,0")).toBe(true);
+  expect(first.options?.find(option => option.id === "hold_position")?.label).toContain("interrupts walking");
+  const trip = first.options?.find(option => option.id === "visit:9,64,0");
+  expect(trip?.label).toContain("check each step");
+  expect(trip?.label).toContain("stop within");
   const currentPause = async () => {
     const frame = await sense();
     expect(frame.projection?.topics?.stalled).toBeUndefined();

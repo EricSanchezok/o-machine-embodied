@@ -665,12 +665,12 @@ describe("Orthogonal combat primitives, strict survival boundaries, and field bu
     const projectedWitch = threats.find((t) => t.id === 602)!;
     expect(projectedWitch.dy).toBe(6);
     expect(projectedWitch.magic_splash).toBe(true);
-    expect(frame.summary_text).toContain("+6m upstairs");
+    expect(frame.summary_text).toContain("6m above");
     expect(frame.summary_text).toContain("armor=none");
 
     const shootOpt = frame.options.find((o) => o.id === "shoot:602");
     expect(shootOpt).toBeDefined();
-    expect(shootOpt!.label).toContain("+6m upstairs");
+    expect(shootOpt!.label).toContain("6m above");
     expect(shootOpt!.label).toContain("magic potions bypass shield");
   });
 });

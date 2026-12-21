@@ -16,6 +16,7 @@ import {
 } from "../src/observation/ingest/packet_combat.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
+import { summarizeHostiles } from "../src/projection/threat_summary.js";
 import { projectBrainView } from "../src/projection/brain_view.js";
 import {
   buildProjectedWorldView,
@@ -27,6 +28,33 @@ import { SecretRedactor } from "../src/shared/redaction.js";
 import { assignment } from "./fixtures/activity.js";
 import { encounter, replacementEntity } from "./fixtures/encounter.js";
 import { createFakeBot } from "./fixtures/world.js";
+
+it("keeps uncertain contact distinct from clear sight, a sealed barrier and no observations", () => {
+  const { sense } = encounter();
+  const hostile = sense({}).hostiles[0]!;
+  const below = {
+    ...hostile, access: "unknown" as const, distance: 17, height_diff: -14, has_los: false,
+    playerExposures: [], targeting_player: null,
+  };
+  expect(summarizeHostiles([])).toBe("no hostiles");
+  const remote = summarizeHostiles([below]);
+  expect(remote).toContain("access unknown");
+  expect(remote).not.toContain("no hostiles");
+  const hidden = summarizeHostiles([{ ...below, targeting_player: "Morgan" }]);
+  expect(hidden).toContain("14m below");
+  expect(hidden).toContain("sight blocked");
+  expect(hidden).toContain("path unknown");
+  expect(hidden).not.toContain("behind_barrier");
+  const unseen = summarizeHostiles([{ ...below, height_diff: 15, has_los: null, targeting_player: "Morgan" }]);
+  expect(unseen).toContain("15m above");
+  expect(unseen).toContain("sight and path unknown");
+  expect(unseen).not.toContain("sight blocked");
+  const exposed = { ...below, id: 51, access: "direct_los" as const, has_los: true };
+  expect(summarizeHostiles([below, exposed])).toContain("HOSTILES(exposed)");
+  const behind = { ...below, id: 52, access: "blocked_by_barrier" as const };
+  expect(summarizeHostiles([below, behind])).not.toContain("no exposed hostiles");
+  expect(summarizeHostiles([behind])).toContain("behind_barrier");
+});
 
 it("never invents a damage source or grants rescue authority to a bystander or recipient", () => {
   const { menu, sense, injury } = encounter();

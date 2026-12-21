@@ -54,7 +54,7 @@ import {
   type MinecraftToolHost,
 } from "../policy/brain/tools.js";
 import { CerebellumExecutor } from "../policy/cerebellum/executor.js";
-import { computeProgressDigest, OptionHistory } from "../policy/cerebellum/option_history.js";
+import { OptionHistory } from "../policy/cerebellum/option_history.js";
 import { canContinueActionStep } from "../policy/cerebellum/preflight.js";
 import { LocalProtectionCoordinator } from "../policy/reflex/reflex.js";
 import { projectBrainView } from "../projection/brain_view.js";
@@ -743,9 +743,9 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const rev = this.task.revision;
     const operation = this.cerebellum.activeOperation;
     const tracking =
-      bot?.entity &&
+      !!bot?.entity &&
       snapshot.connected &&
-      agreement &&
+      !!agreement &&
       !this.task.completed &&
       this.task.accepts(agreement, snapshot.nowMs);
     const canAdvance =
@@ -774,23 +774,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     const recentOutcomes = this.optionHistory.getRecentOutcomes(6, rev, 35_000);
     let destinationPause: string | undefined;
     if (snapshot.connected) {
-      this.optionHistory.observeProgress(
-        computeProgressDigest(snapshot, blueprintProgress, agreement?.params),
-      );
-      const waiting =
-        tracking &&
-        canAdvance &&
-        !this.task.completed &&
-        !hasDanger &&
-        (!execution || execution.action_id === "hold_position");
-      destinationPause = this.optionHistory.observeDestinationHold(
-        waiting ? agreement.params : null,
-        snapshot,
-        rev,
-      );
-      if (waiting && this.optionHistory.takeStallAlert(rev, snapshot.nowMs)) {
-        this.reporter.reportStall(this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs), snapshot.nowMs);
-      }
+      const progress = this.optionHistory.observeActivity(snapshot, {
+        revision: rev,
+        params: agreement?.params,
+        blueprint: blueprintProgress,
+        operation,
+        actionId: execution?.action_id,
+        canTrackPause: tracking && canAdvance && !this.task.completed && !hasDanger,
+      });
+      destinationPause = progress.destinationPause;
+      if (progress.alert) this.reporter.reportStall(progress.alert, snapshot.nowMs);
       this.thoughtBubble.onAmbientUpdate(this.arbiter.getActiveOptionId(), blueprintProgress);
     }
     const attachments = snapshot.connected && bot?.entity && this.camera.enabled && this.camera.viewer

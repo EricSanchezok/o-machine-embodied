@@ -20,6 +20,7 @@ import {
   climbStride,
   hasClearance,
   isAirborne,
+  landingStride,
   resolveStride,
 } from "../../../observation/read/clearance.js";
 import { Vec3 } from "vec3";
@@ -354,7 +355,11 @@ export async function moveContinuously(
           reason: "arrived",
         };
 
-      let step: Vec3 | null = stepping ? delta : null;
+      const landing =
+        stepping && !inWater && explicitRange !== undefined
+          ? landingStride(bot, effectiveDestinationPos, explicitRange)
+          : null;
+      let step = landing ?? (stepping ? delta : null);
       const horizontalProgress = Math.hypot(previous.x - here.x, previous.z - here.z);
       const verticalProgress =
         (bot.entity.onGround ||
@@ -464,6 +469,7 @@ export async function moveContinuously(
       // grid. Steer along the verified route until we have a departure again.
       const airborne = isAirborne(bot);
       const needsPathfinder =
+        !landing &&
         !climb &&
         Boolean(step) &&
         Boolean(bot.pathfinder) &&

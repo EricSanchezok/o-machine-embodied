@@ -13,7 +13,7 @@ import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, isSword, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
 import { mayBreakOnStrike, selectMeleeEquipment } from "../../observation/read/inventory.js";
 import type { ItemRichInfo } from "../../observation/decode/items.js";
-import { compareExposures, describeDirectClose } from "../threat_summary.js";
+import { compareExposures, describeDirectClose, describeElevation } from "../threat_summary.js";
 import { coordinate, type MenuBuilderContext, type Target } from "./context.js";
 
 function isValuableOrNeededDrop(
@@ -287,12 +287,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       );
     }
     if (threat.access === "unknown" || threat.access === "blocked_by_barrier") continue;
-    const elevNote =
-      threat.height_diff >= 2
-        ? `, +${threat.height_diff}m upstairs`
-        : threat.height_diff <= -2
-          ? `, ${threat.height_diff}m below`
-          : "";
+    const bearing = [threat.relative_dir, describeElevation(threat.height_diff)].filter(Boolean).join(", ");
     const tags: string[] = [];
     const dealt = threat.ref ? view.recentDamageDealt?.filter(hit => hit.target_ref === threat.ref) : undefined;
     if (threat.ref) {
@@ -333,7 +328,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     if (canShootThreat && shootOffered < 4) {
       act(
         "shoot:" + threat.id,
-        `${focus}Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}${tradeoff}`,
+        `${focus}Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${bearing})${detail}${tradeoff}`,
         { action: "shoot", entity_id: threat.id, target: threat.name },
         target,
         imminent,
@@ -370,7 +365,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         const item = hand.heldItem;
         act(
           "melee:" + threat.id + (followUp ? ":follow_up" : "") + (item ? ":" + item : ""),
-          `${focus}${closing}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
+          `${focus}${closing}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${bearing}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,
@@ -386,7 +381,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       const gazeId = `threat:${threat.id}`;
       gaze.set(gazeId, target);
       gazeChoices[gazeId] =
-        `Watch threat ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})`;
+        `Watch threat ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${bearing})`;
     }
   }
 

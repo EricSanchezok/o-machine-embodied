@@ -66,7 +66,7 @@ export function offerSurvivalAndWindow(ctx: MenuBuilderContext): void {
 
   const approach = ctx.approach;
   const hold = approach && !approach.reached
-    ? `Pause here, ${approach.distance.toFixed(1)} blocks away from the ${params.activity === "guard" ? "post" : "destination"}. Arrival still pending.`
+    ? `Wait here, ${approach.distance.toFixed(1)} blocks away from the ${params.activity === "guard" ? "post" : "destination"}. This interrupts walking.`
     : "Stay here and observe. Leave others room.";
   const consequence = ctx.companionRisk?.hasRangedLine
     ? ` ${ctx.companionRisk.player} is in a ranged threat's line of fire.`

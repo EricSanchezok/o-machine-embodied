@@ -250,6 +250,23 @@ export function canReachFootstep(bot: Bot, from: Vec3, to: Vec3): boolean {
   return readFootContact(bot, to) === true && !stepObstacle(bot, from, to);
 }
 
+/** A cell route can end before the avatar is inside the requested radius.
+ * Aim inside the cell by the width of the footprint, retaining the actual
+ * support height. Only the subsequent position can prove arrival. */
+export function landingStride(bot: Bot, goal: Vec3, radius: number): Vec3 | null {
+  const here = bot.entity.position;
+  const cell = goal.floored();
+  if (!occupiesLanding(bot, cell) || !hasTravelSupport(bot)) return null;
+
+  const inset = (bot.entity.width || 0.6) / 2;
+  const fit = (point: number, edge: number) =>
+    Math.max(edge + inset, Math.min(point, edge + 1 - inset));
+  const aim = new Vec3(fit(goal.x, cell.x), here.y, fit(goal.z, cell.z));
+  if (aim.distanceTo(goal) > radius) return null;
+  const stride = aim.minus(here);
+  return canWalkDirectly(bot, stride) ? stride : null;
+}
+
 /** The moving target may still be climbing. Its current cell need not have
  * a walkable floor. Prove only the next vertical stride, then sample again. */
 export function climbStride(bot: Bot, from: Vec3, delta: Vec3): Vec3 | null {
