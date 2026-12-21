@@ -27,6 +27,7 @@ import { handleVisualQuery } from "./tool_vision.js";
 import { parseNumericInventorySlot } from "../../observation/read/carried_item.js";
 import { sendChatMessage, sendWhisperMessage } from "../../action/skills/social/chat.js";
 import { ActionAttempt, rejectAction } from "../../action/evidence.js";
+import { writesResources } from "../../action/resources.js";
 import { selectActionTarget } from "../../action/target.js";
 import { executeAtomicAction } from "../../action/space.js";
 import { watchVisibleChanges } from "../../observation/read/changes.js";
@@ -412,6 +413,8 @@ async function handleAtomicActTool(
     (operation, id) => host.project.submit(bot, operation, undefined, id),
     (text) => redactor.scrub(text),
   );
+  const needsReview = () => attempt.attemptId &&
+    host.project.pendingEffects().some((entry) => entry.attemptId === attempt.attemptId);
   let resultOfAction: Awaited<ReturnType<ActionAttempt["run"]>>;
   const cancelOnDamage = CANCEL_ON_DAMAGE_ACTION_SET.has(action);
   const partner = cancelOnDamage ? host.getProtectedPartner?.() : undefined;
@@ -424,7 +427,7 @@ async function handleAtomicActTool(
     resultOfAction = await host.getArbiter().runBrainAction(
       bot,
       `${action}${actionParams.target ? `:${actionParams.target}` : ""}`,
-      (isCancelled, markProgress) =>
+      (isCancelled, markProgress, signal) =>
         attempt.run(() =>
           withReviewedImpact(
             bot,
@@ -443,14 +446,16 @@ async function handleAtomicActTool(
                     : undefined,
                 markProgress,
                 attemptId: attempt.id,
-                onSubmitted: (resolved) =>
-                  attempt.submit(() => isCancelled() || (gated && gate.changed()), resolved),
+                onSubmitted: (resolved, readProgress) =>
+                  attempt.submit(() => isCancelled() || (gated && gate.changed()), resolved, readProgress),
                 isCancelled,
                 shouldYieldForDialogue,
                 onCue: (text) => host.pushCue(text),
                 onGiftTossed: () => host.notifyGiftTossed(),
               }),
           ),
+          // A transfer can finish its own verification during cooperative cleanup.
+          writesResources(actionParams) ? undefined : signal,
         ),
       () => {
         if (cancelToken.isCancelled) {
@@ -493,7 +498,7 @@ async function handleAtomicActTool(
     } else {
       const result = errorToolResult(
         command.call_id,
-        id
+        needsReview()
           ? `Attempt ${id} is unresolved. ${message} Check server_status and the world. Record evidence with update_project(note=..., reviewed="${id}") before retrying.`
           : message,
         { effect: attempt.submitted ? "unknown" : "not_submitted", ...(id ? { attempt_id: id } : {}) },
@@ -523,10 +528,7 @@ async function handleAtomicActTool(
       `${exchange.hits_by_you} hit(s) by you on ${target} #${exchange.entity_id}${death}.`;
   }
 
-  if (
-    attempt.attemptId &&
-    host.project.pendingEffects().some((entry) => entry.attemptId === attempt.attemptId)
-  ) {
+  if (needsReview()) {
     cleanSummary += ` Check attempt ${attempt.attemptId} before repeating (${effect}).`;
   }
   const feedback = visibleFeedback(readChanges);

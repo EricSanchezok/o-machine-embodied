@@ -99,7 +99,11 @@ A later field review estimated less than half the separation in the independent 
 
 The policy paced successful changes of cover only. A completed step with a firing line still open was correctly reported as ineffective, but could immediately solicit the same movement again. In a no-attack trial the local policy repeatedly selected movement while an ally took six hits. The protection option also lost the attribution carried by the attack labels. Pace settled movement independently from tactical success and show the same confirmed source on defensive choices.
 
+During an escort without attacks, the server registered blocked damage. The client observed two distinct times with shield contact. The agent could review only the latest one. Switching choices also closed the outgoing attempt before its next 50 ms sample, erasing observations already available at that boundary. The packet record now retains bounded, self-bound signals without counting collisions. The outgoing action can report partial evidence synchronously before releasing input. A resource change still needs independent verification.
+
 ## Guardrails
+
+- [Interruption tests](../../bodies/minecraft/tests/companion_defense.test.ts) stop a hold with and without contact between samples. Change the owner and check that a later packet cannot update the first receipt. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) compare direct damage before, during and after a swing. [Assignment tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) check that posture cannot settle a resource write.
 
 - [Defence tests](../../bodies/minecraft/tests/companion_defense.test.ts) complete a real movement command in an open lane, distinguish a still open line from an improved outcome and preserve immediate evasion on a new projectile. A different enemy instance, health loss or an assignment change reopens movement.
 

@@ -12,6 +12,9 @@ import type { ActionEffect, ActionOutcomeDisposition, AtomicActionParams } from 
 import type { UnreachableBlocks } from "./reachability.js";
 import type { ActionTarget } from "./target.js";
 
+/** Synchronous, read-only evidence from this execution while its inputs are still owned. */
+export type ReadProgress = () => Pick<AtomicActionOutcome, "summary" | "data"> | undefined;
+
 export interface AtomicActionContext {
   selection?: ActionTarget;
   allowAttacks?: boolean;
@@ -30,7 +33,7 @@ export interface AtomicActionContext {
   onCue?: (text: string) => void;
   onGiftTossed?: () => void;
   /** Bind a skill's selected resource at the first physical submission. */
-  onSubmitted?: (resolved?: AtomicActionParams) => void;
+  onSubmitted?: (resolved?: AtomicActionParams, readProgress?: ReadProgress) => void;
   onCombatSwing?: (targetPos: { x: number; y: number; z: number }) => void;
   onArrowShot?: (
     from: { x: number; y: number; z: number },

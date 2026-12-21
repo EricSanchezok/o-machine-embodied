@@ -275,6 +275,44 @@ describe("contact around terrain", () => {
   });
 });
 
+it.each(["prior", "between", "after", "other"] as const)(
+  "keeps only this swing's observed evidence when preempted (%s)", async phase => {
+    vi.useFakeTimers();
+    const { bot, target, player, attack, context, store } = scene();
+    player.position.z += 4;
+    const params = { action: "melee", target: target.name } as const;
+    const settle = vi.fn();
+    const submit = vi.fn(() => settle);
+    const attempt = new ActionAttempt(params, submit);
+    const controller = new AbortController();
+    const isCancelled = () => controller.signal.aborted;
+    const hit = (ref = store.entityRef(target.id, target.uuid)!) => store.combat.recordDamageDealt({
+      targetRef: ref, targetId: target.id, target: target.name, via: "direct", atMs: Date.now(),
+    });
+    hit();
+    const pending = attempt.run(() => executeAtomicAction(bot, params, {
+      ...context, isCancelled, onSubmitted: (resolved, read) => attempt.submit(isCancelled, resolved, read),
+    }), controller.signal);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(attack).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ ...params, entity_id: target.id }, attempt.id);
+    expect(submit.mock.invocationCallOrder[0]).toBeLessThan(attack.mock.invocationCallOrder[0]!);
+    if (phase === "between") hit();
+    if (phase === "other") hit("new occupant");
+    controller.abort();
+    if (phase === "after") hit();
+    await vi.advanceTimersByTimeAsync(3000);
+    const evidence = { damage_observed: phase === "between", swings: 1, entity_id: target.id };
+    const receipt = { effect: "partial", outcome: { ok: false, data: evidence } };
+    expect(await pending).toMatchObject(receipt);
+    expect(attempt.observation).toMatchObject(receipt);
+    expect(settle).toHaveBeenCalledExactlyOnceWith(
+      false, expect.stringMatching(/^Interrupted/), "partial", expect.objectContaining(evidence),
+    );
+    expect(attack).toHaveBeenCalledOnce();
+  },
+);
+
 describe("hunt evidence", () => {
   it("does not put a blocked approach in the pending ledger or start a loot sweep", async () => {
     vi.useFakeTimers();

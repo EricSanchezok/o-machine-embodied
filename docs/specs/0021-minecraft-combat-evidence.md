@@ -24,13 +24,16 @@ Let the local policy judge an open line to a companion independently of its own 
 
 - A settled change of position and protection are separate observations. Pace repeated steps against the same exposure even when movement left an open line. Keep urgent evasion available and release the pacing on new danger, injury, or a change of assignment. Use the same attributed injury evidence for cover and offensive choices, including when attacks are prohibited.
 
+- Keep the latest twelve self-bound shield signals within the same review window. Preserve the time and kind of each signal as well as the latest timestamp. One collision can produce multiple signals. Never treat their count as a count of blocked attacks.
+- When an action loses control, retain already observed physical progress from its own execution as partial evidence. Read the evidence before releasing its inputs. A changed owner cannot complete an old attempt. Never infer a hit from raising a shield, a swing or an earlier contact. A changed line before an autonomous step was submitted is a reason to look again. An actual failed approach remains a failure. Resource changes still require their own receipts.
+
 ## Plan
 
 Use one measurement for each hostile and player pair. Derive the public exposure summary and the local options from that measurement. Keep repeated damage, target identity and equipment evidence in the existing combat record. Reuse the inventory decoder for durability.
 
 ## Verification
 
-Rotate the protected pair relative to cover. Test clear sight, an accessible detour, an unknown or blocked ray, neutral entities, disabled assistance and no legal attack. Repeat the two delayed field poses under changed positions. Replay overlapping exchanges, more than twelve hits, disappearance, respawn, changed hands and a near-broken item. Check telemetry and combat decision cost with and without a crowd.
+Rotate the protected pair relative to cover. Test clear sight, an accessible detour, an unknown or blocked ray, neutral entities, disabled assistance and no legal attack. Repeat the two delayed field poses under changed positions. Replay overlapping exchanges, more than twelve hits, disappearance, respawn, changed hands and a near-broken item. Interrupt a hold between ticks and replace the owner. Compare raw signals, actual damage and the interrupted receipt. Repeat after a quiet hold, before first submission, across body replacement and with competing damage. Check telemetry and combat decision cost with and without a crowd.
 
 ## Evidence
 

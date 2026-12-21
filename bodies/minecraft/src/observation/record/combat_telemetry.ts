@@ -93,6 +93,11 @@ interface CombatReport {
   death_observed_at_ms?: number;
 }
 
+interface ShieldSignal {
+  readonly atMs: number;
+  readonly via: "status" | "sound";
+}
+
 interface MeleeInterruption {
   target_ref: string | null;
   weapon: string | null;
@@ -103,6 +108,7 @@ interface MeleeInterruption {
 const INJURY_WINDOW_MS = 10_000;
 const COMBAT_HISTORY_MS = 30_000;
 const MAX_PLAYER_INJURIES = 12;
+const MAX_SHIELD_SIGNALS = 12;
 const MAX_ATTRIBUTED_HITS = 128;
 const MAX_REPORTED_TARGETS = 12;
 const HIT_SCOPE = `last ${MAX_ATTRIBUTED_HITS} hits attributed to you across targets within ${COMBAT_HISTORY_MS / 1000}s`;
@@ -130,7 +136,16 @@ export class CombatTelemetryRecord {
   private readonly damageDealt: DamageDealt[] = [];
   private interruptedHand?: MeleeInterruption;
   lastSwingAt = 0;
-  lastShieldBlockAt = 0;
+  private readonly shieldSignals: ShieldSignal[] = [];
+
+  recordShieldSignal(via: ShieldSignal["via"], atMs = Date.now()) {
+    this.shieldSignals.push({ via, atMs });
+    if (this.shieldSignals.length > MAX_SHIELD_SIGNALS) this.shieldSignals.shift();
+  }
+
+  get lastShieldSignal() {
+    return this.shieldSignals.at(-1);
+  }
 
   recordMeleeInterruption(event: MeleeInterruption) {
     this.interruptedHand = { ...event };
@@ -210,10 +225,11 @@ export class CombatTelemetryRecord {
     return Array.from(reports.values()).reverse();
   }
 
-  observedContact(targetRef: string | null | undefined, since: number) {
-    return this.damageDealt.some(
-      (event) => event.targetRef === targetRef && event.via === "direct" && event.atMs >= since,
-    );
+  lastDirectHit(targetRef: string | null | undefined, since = 0): Readonly<DamageDealt> | undefined {
+    for (let i = this.damageDealt.length - 1; i >= 0; i--) {
+      const hit = this.damageDealt[i]!;
+      if (hit.targetRef === targetRef && hit.via === "direct" && hit.atMs >= since) return hit;
+    }
   }
 
   recentDamageDealt(nowMs: number) {
@@ -228,9 +244,9 @@ export class CombatTelemetryRecord {
   recentDefense(nowMs: number) {
     const recent = (at: number) => at <= nowMs && nowMs - at <= COMBAT_HISTORY_MS;
     const hits = this.recentSelfDamages.filter(hit => recent(hit.atMs));
-    const block = this.lastShieldBlockAt;
-    const blocked = block > 0 && recent(block);
-    if (!hits.length && !blocked) return;
+    const signals = this.shieldSignals.filter(signal => recent(signal.atMs));
+    const last = signals.at(-1);
+    if (!hits.length && !last) return;
     return {
       window_ms: COMBAT_HISTORY_MS,
       damage_event_limit: MAX_PLAYER_INJURIES,
@@ -240,7 +256,12 @@ export class CombatTelemetryRecord {
         first_damage_at_ms: hits[0]!.atMs,
         last_damage_at_ms: hits[hits.length - 1]!.atMs,
       }),
-      ...(blocked && { last_shield_block_at_ms: block }),
+      // One contact can arrive as both status and sound. Keep observations, never count arrows.
+      ...(last && {
+        last_shield_block_at_ms: last.atMs,
+        shield_signal_limit: MAX_SHIELD_SIGNALS,
+        shield_signals: signals.map(({ atMs, via }) => ({ at_ms: atMs, via })),
+      }),
     };
   }
 
@@ -420,7 +441,7 @@ export class CombatTelemetryRecord {
     this.interruptedHand = undefined;
     this.dead = new WeakMap();
     this.lastSwingAt = 0;
-    this.lastShieldBlockAt = 0;
+    this.shieldSignals.length = 0;
     this.recentSelfDamages.length = 0;
     this.companionAttacks.clear();
   }

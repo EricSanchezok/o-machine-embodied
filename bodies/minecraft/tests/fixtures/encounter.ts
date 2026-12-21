@@ -1,3 +1,4 @@
+import { vi } from "vitest";
 import { Vec3 } from "vec3";
 import { applyDamageEventPacket } from "../../src/observation/ingest/packet_combat.js";
 import { readWorldSnapshot } from "../../src/observation/read/snapshot.js";
@@ -58,4 +59,27 @@ export function encounter() {
     );
   }
   return { bot, store, sense, menu, injury };
+}
+
+export function escortLane() {
+  const trial = encounter();
+  const { bot } = trial;
+  bot.entity.position = new Vec3(3.5, 64, 1.5);
+  bot.players.Morgan.entity.position = new Vec3(2.5, 64, 0.5);
+  Object.assign(bot.entities[4], {
+    name: "skeleton", height: 1.99, position: new Vec3(11.5, 64, 0.5), equipment: [{ name: "bow" }],
+  });
+  for (let x = 0; x <= 12; x++) for (let z = -3; z <= 4; z++) bot.__setBlock(x, 63, z, "stone");
+  bot.inventory.slots[45] = { name: "shield", count: 1, slot: 45 };
+  return trial;
+}
+
+export function alignedEscort() {
+  const lane = escortLane();
+  const { bot } = lane;
+  bot.entity.position.z = 0.5;
+  Object.assign(bot, {
+    setControlState: vi.fn(), activateItem: vi.fn(), deactivateItem: vi.fn(), attack: vi.fn(),
+  });
+  return lane;
 }

@@ -374,6 +374,7 @@ it("retains bounded personal damage and shield evidence for review after the liv
     const review = {
       window_ms: 30_000, damage_event_limit: 12, damage_events: 2, first_damage_at_ms: first,
       last_damage_at_ms: first + 500, last_shield_block_at_ms: first + 1_000,
+      shield_signal_limit: 12, shield_signals: [{ at_ms: first + 1_000, via: "status" }],
       damage: [
         { source_ref: store.entityRef(4, bot.entities[4]!.uuid), source: "zombie", via: "unknown", at_ms: first },
         { source_ref: null, source: null, via: "unknown", at_ms: first + 500 },
@@ -390,6 +391,7 @@ it("retains bounded personal damage and shield evidence for review after the liv
     vi.advanceTimersByTime(21_501);
     expect(query().recent_defense).toEqual({
       window_ms: 30_000, damage_event_limit: 12, damage_events: 0, last_shield_block_at_ms: first + 1_000,
+      shield_signal_limit: 12, shield_signals: review.shield_signals,
     });
     vi.advanceTimersByTime(500);
     expect(query().recent_defense).toBeUndefined();
@@ -400,6 +402,22 @@ it("retains bounded personal damage and shield evidence for review after the liv
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("bounds personal shield signals without inferring the number or target of blocked attacks", () => {
+  const { store } = encounter();
+  for (let i = 0; i < 15; i++) store.combat.recordShieldSignal("sound", 100 + i);
+  store.combat.recordShieldSignal("status", 114);
+  const review = store.combat.recentDefense(115)!;
+  expect(review.shield_signals).toHaveLength(12);
+  expect(review.shield_signals![0]).toEqual({ via: "sound", at_ms: 104 });
+  expect(review.shield_signals!.slice(-2)).toEqual([
+    { via: "sound", at_ms: 114 }, { via: "status", at_ms: 114 },
+  ]);
+  expect(store.combat.recentDefense(110)?.last_shield_block_at_ms).toBe(110);
+  expect(store.combat.recentDefense(30_115)).toBeUndefined();
+  store.combat.resetForBody();
+  expect(store.combat.recentDefense(115)).toBeUndefined();
 });
 
 it("reviews peak separation even after returning and expires it without carrying it to another player", () => {
@@ -477,12 +495,12 @@ it("keeps delayed indirect hits visible without attributing them to a new swing"
     );
   hit(19);
   expect(sense({}).recentDamageDealt).toMatchObject([{ target: "zombie", via: "indirect" }]);
-  expect(store.combat.observedContact(ref, 0)).toBe(false);
+  expect(store.combat.lastDirectHit(ref, 0)).toBeUndefined();
   hit(bot.entity.id);
   hit(20);
-  expect(store.combat.observedContact(ref, 0)).toBe(true);
-  expect(store.combat.observedContact(ref, Date.now() + 1_000)).toBe(false);
-  expect(store.combat.observedContact(store.entityRef(4, "replacement"), 0)).toBe(false);
+  expect(store.combat.lastDirectHit(ref, 0)).toBeDefined();
+  expect(store.combat.lastDirectHit(ref, Date.now() + 1_000)).toBeUndefined();
+  expect(store.combat.lastDirectHit(store.entityRef(4, "replacement"), 0)).toBeUndefined();
   expect(store.combat.recentDamageDealt(Date.now() + 6_000)).toEqual([]);
   store.combat.resetForBody();
   expect(sense({}).recentDamageDealt).toEqual([]);
@@ -804,7 +822,7 @@ it("keeps server attribution by target when a long exchange overlaps other encou
   ]);
   expect(review[2]).not.toHaveProperty("death_observed_at_ms");
   expect(store.combat.recentDamageDealt(12000)).toHaveLength(4);
-  expect(store.combat.observedContact("near", 0)).toBe(false);
+  expect(store.combat.lastDirectHit("near", 0)).toBeUndefined();
   store.combat.resetForBody();
   expect(store.combat.recentCombat(12000)).toEqual([]);
 });
@@ -913,7 +931,7 @@ it("keeps an observed death separate from a despawn and from a reused entity ID"
   expect(bot.attack).not.toHaveBeenCalled();
   bot.entities[4] = { ...victim, uuid: "replacement" };
   expect(menu(params).actions.has("melee:4")).toBe(true);
-  expect(store.combat.observedContact(store.entityRef(4, "replacement"), 0)).toBe(false);
+  expect(store.combat.lastDirectHit(store.entityRef(4, "replacement"), 0)).toBeUndefined();
   detach();
   events.emit("entityDead", bot.entities[4]);
   expect(store.combat.observedDeath(bot.entities[4], store.entityRef(4, "replacement"))).toBe(false);

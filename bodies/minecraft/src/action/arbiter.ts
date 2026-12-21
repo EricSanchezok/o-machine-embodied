@@ -269,7 +269,7 @@ export class BodyArbiter {
   async runBrainAction<T>(
     bot: Bot,
     label: string,
-    action: (isCancelled: () => boolean, markProgress: () => void) => Promise<T>,
+    action: (isCancelled: () => boolean, markProgress: () => void, signal: AbortSignal) => Promise<T>,
     externalCancelReason?: () => string | null,
   ): Promise<T> {
     const generation = this.stopGeneration;
@@ -357,7 +357,7 @@ export class BodyArbiter {
         }, 50);
       });
       try {
-        const result = await Promise.race([action(isCancelled, markProgress), stalled]);
+        const result = await Promise.race([action(isCancelled, markProgress, execution.controller.signal), stalled]);
         if (isCancelled()) {
           throw new Error(
             this.describeBlockOrInterruptReason(bot, execution, externalCancelReason, "interrupt"),

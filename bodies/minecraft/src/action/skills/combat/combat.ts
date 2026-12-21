@@ -30,7 +30,7 @@ import {
   meleeEye,
   meleeLine,
 } from "../../../observation/read/combat_geometry.js";
-import { ItemUse } from "../primitives/item_use.js";
+import { ShieldHold } from "./shield.js";
 import { shieldReady } from "../../../observation/read/shield.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
@@ -111,7 +111,8 @@ export async function meleeHostileBurst(
   const motion = new CombatMotion(bot, store);
   let swings = 0;
   let firstSwingAt = Infinity;
-  let raisedShield = false;
+  const shield = new ShieldHold(bot, store?.combat);
+  let priorHit: ReturnType<ObservationStore["combat"]["lastDirectHit"]>;
   let closedDistance = 0;
   let flank = false;
   let unsafeDrop = false;
@@ -124,22 +125,28 @@ export async function meleeHostileBurst(
   const partnerInjury = () => (partner ? store?.combat.recentInjury(partner) : undefined);
   const previousInjury = partnerInjury();
   const started = Date.now();
-  const result = () => ({
-    swings,
-    shield_raised: raisedShield,
-    shield_blocked: raisedShield && (store?.combat.lastShieldBlockAt ?? 0) >= started,
-    closed_m: Number(closedDistance.toFixed(1)),
-    damage_observed: swings > 0 && !!store?.combat.observedContact(ref, firstSwingAt),
-    target_present: selected(),
-    flank_exposed: flank,
-    unsafe_drop: unsafeDrop,
-    screened_by_player: screened,
-    interrupted_for_aid: interruptedForAid,
-    weapon,
-    weapon_changed: weaponChanged,
-    ...(weaponChanged ? { held_item: bot.heldItem?.name ?? null } : {}),
-    ...(weaponUnavailable ? { weapon_unavailable: weaponUnavailable } : {}),
-  });
+  const result = () => {
+    const hit = store?.combat.lastDirectHit(ref, firstSwingAt);
+    return {
+      swings,
+      ...shield.evidence(),
+      closed_m: Number(closedDistance.toFixed(1)),
+      damage_observed: swings > 0 && !!hit && hit !== priorHit,
+      target_present: selected(),
+      flank_exposed: flank,
+      unsafe_drop: unsafeDrop,
+      screened_by_player: screened,
+      interrupted_for_aid: interruptedForAid,
+      weapon,
+      weapon_changed: weaponChanged,
+      ...(weaponChanged ? { held_item: bot.heldItem?.name ?? null } : {}),
+      ...(weaponUnavailable ? { weapon_unavailable: weaponUnavailable } : {}),
+    };
+  };
+  const progress = () => {
+    const contact = result();
+    return contact.swings ? describeMelee(contact, target, mobName) : undefined;
+  };
   if (!selected() || !bot.entity || isCancelled()) return result();
   const nearbyThreats = () =>
     findNearestHostiles(bot, 8, store).filter((threat) => !threat.is_neutral || threat.is_provoked);
@@ -185,7 +192,6 @@ export async function meleeHostileBurst(
   };
 
   const attackCooldownMs = getWeaponAttackCooldownMs(weapon);
-  const shield = new ItemUse(bot, "shield");
   let lastAttackAtMs = store?.combat.lastSwingAt ?? 0;
   let lastFootworkEvalMs = 0;
   let cachedStep: ReturnType<typeof evaluateLocalCombatStep> | null = null;
@@ -198,7 +204,6 @@ export async function meleeHostileBurst(
     if (isCancelled() || (raise && !canUseShieldNow())) return;
     if (!raise) shield.release();
     else if (shield.press()) {
-      raisedShield = true;
       callbacks?.markProgress?.();
     }
   };
@@ -356,8 +361,11 @@ export async function meleeHostileBurst(
           await delay(50);
           continue;
         }
-        if (swings === 0) firstSwingAt = Date.now();
-        callbacks?.onSubmitted?.();
+        if (swings === 0) {
+          firstSwingAt = Date.now();
+          priorHit = store?.combat.lastDirectHit(ref, firstSwingAt);
+        }
+        callbacks?.onSubmitted?.(undefined, progress);
         bot.attack(liveEntity);
         swings++;
         lastAttackAtMs = Date.now();
@@ -440,4 +448,31 @@ export async function meleeHostileBurst(
     }
   }
   return result();
+}
+
+export function describeMelee(
+  contact: Awaited<ReturnType<typeof meleeHostileBurst>>,
+  target: EntityTarget,
+  mobName: string,
+) {
+  const summary = [
+    contact.damage_observed ? "Damage confirmed" : "No damage confirmed",
+    contact.weapon_unavailable,
+    `${contact.swings} swings at ${mobName}${contact.weapon ? " with " + contact.weapon : ""}`,
+    contact.weapon_changed &&
+      `hand changed or no longer usable (holding ${contact.held_item ?? "nothing"})`,
+    `closed ${contact.closed_m}m`,
+    contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
+    !contact.target_present && "lost target",
+    contact.flank_exposed && "new threat in reach",
+    contact.interrupted_for_aid && "companion hurt by another threat",
+    contact.unsafe_drop && "target below a drop",
+    contact.screened_by_player && "a player blocks the swing",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return {
+    summary,
+    data: { entity_id: target.entity.id, target_ref: target.ref, target: mobName, ...contact },
+  };
 }

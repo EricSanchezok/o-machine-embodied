@@ -12,6 +12,8 @@ import {
   sendChatMessage,
   sendCommandAndCapture,
 } from "../src/action/skills/social/chat.js";
+import { WorldProject } from "../src/interface/project.js";
+import { alignedEscort } from "./fixtures/encounter.js";
 import { BodyReporter } from "../src/interface/reporting.js";
 import {
   isAnyWhisperLine,
@@ -763,6 +765,41 @@ describe("Dialogue while queued for the wire or actuator", () => {
     expect(host.project.submit).not.toHaveBeenCalled();
     expect(host.flushPendingDialogue).toHaveBeenCalledOnce();
   });
+});
+
+it.each([0, 170])("revokes a direct hold after %i ms without asking for a spurious review", async elapsed => {
+  vi.useFakeTimers();
+  const { bot, store } = alignedEscort();
+  const project = new WorldProject("", "test");
+  const host = { ...makeToolHost(bot, store), project };
+  try {
+    const pending = dispatchMinecraftTool(
+      { tool_name: "act", control_revision: 1, call_id: "guard", timeout_ms: 3500,
+        args: { action: "shield", player: "Morgan", entity_id: 4 } },
+      host, dummySession, dummyCancel,
+    );
+    if (elapsed) {
+      await vi.advanceTimersByTimeAsync(elapsed);
+      expect(bot.activateItem).toHaveBeenCalledOnce();
+      store.combat.recordShieldSignal("sound");
+    }
+    host.getArbiter().stopAll(bot);
+    await vi.advanceTimersByTimeAsync(3000);
+    const { result } = await pending;
+    expect(result.is_error).toBe(true);
+    expect(JSON.stringify(result.parts)).not.toContain("update_project");
+    expect(project.pendingEffects()).toHaveLength(0);
+    if (elapsed) {
+      expect(result.parts.find(p => p.kind === "json")?.value).toMatchObject({
+        effect: "partial", shield_blocked: true, shield_raised: true, aligned: true,
+      });
+      expect(project.summary().recent).toMatchObject([{ effect: "partial" }]);
+    } else {
+      expect(bot.activateItem).not.toHaveBeenCalled();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reviews injuries and attacks together without extending live danger", async () => {

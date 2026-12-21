@@ -462,8 +462,8 @@ export class CerebellumExecutor {
                       markProgress,
                       isCancelled: interrupted,
                       targetChanged: changed,
-                      onSubmitted: (resolved) => {
-                        attempt.submit(interrupted, resolved);
+                      onSubmitted: (resolved, readProgress) => {
+                        attempt.submit(interrupted, resolved, readProgress);
                         markProgress();
                       },
                     }),

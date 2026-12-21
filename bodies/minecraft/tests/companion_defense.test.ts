@@ -12,20 +12,7 @@ import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView, projectThreats } from "../src/projection/perception_frame.js";
 import { FOLLOW_DISTANCE } from "../src/shared/activity.js";
 import { assignment } from "./fixtures/activity.js";
-import { encounter } from "./fixtures/encounter.js";
-
-function escortLane() {
-  const trial = encounter();
-  const { bot } = trial;
-  bot.entity.position = new Vec3(3.5, 64, 1.5);
-  bot.players.Morgan.entity.position = new Vec3(2.5, 64, 0.5);
-  Object.assign(bot.entities[4], {
-    name: "skeleton", height: 1.99, position: new Vec3(11.5, 64, 0.5), equipment: [{ name: "bow" }],
-  });
-  for (let x = 0; x <= 12; x++) for (let z = -3; z <= 4; z++) bot.__setBlock(x, 63, z, "stone");
-  bot.inventory.slots[45] = { name: "shield", count: 1, slot: 45 };
-  return trial;
-}
+import { alignedEscort, escortLane } from "./fixtures/encounter.js";
 
 const peaceful = { activity: "follow", partner: "Morgan", allow_attacks: false };
 
@@ -164,16 +151,6 @@ it("recognizes a shield contact bound to this avatar across packet formats", () 
   expect(sense({}).recentDefense?.last_shield_block_at_ms).toBeGreaterThan(0);
 });
 
-function alignedEscort() {
-  const lane = escortLane();
-  const { bot } = lane;
-  bot.entity.position.z = 0.5;
-  Object.assign(bot, {
-    setControlState: vi.fn(), activateItem: vi.fn(), deactivateItem: vi.fn(), attack: vi.fn(),
-  });
-  return lane;
-}
-
 it.each(["source", "recipient", "avatar"] as const)("drops a queued shield if the %s changed", async changed => {
   const { bot, store } = alignedEscort();
   const selection = selectActionTarget(bot, shield, store);
@@ -190,7 +167,7 @@ it.each(["block", "hit", "neither"] as const)("reports alignment, blocks and com
   vi.useFakeTimers();
   try {
     const { bot, store, injury } = alignedEscort();
-    store.combat.lastShieldBlockAt = Date.now() - 1;
+    store.combat.recordShieldSignal("sound");
     const outcome = executeAtomicAction(bot, shield, { store, isCancelled: () => false, allowAttacks: false });
     await vi.advanceTimersByTimeAsync(250);
     expect(bot.activateItem).toHaveBeenCalledWith(true);
@@ -267,8 +244,10 @@ it("checks for fresh player coordinates after relocation before offering a step"
 function escortController() {
   const { bot, store, menu, sense } = alignedEscort();
   const controller = new CerebellumExecutor();
+  const settle = vi.fn();
   const runtime = {
     store,
+    submit: vi.fn(() => settle),
     worldRecord: store.worldRecord,
     unreachable: new UnreachableBlocks(),
     matches: () => true,
@@ -279,8 +258,68 @@ function escortController() {
     const choice = menu({ ...peaceful, partner }).actions.get(id)!;
     return controller.executeOption(bot, choice, {}, 5, runtime);
   };
-  return { bot, controller, choose, sense, store, runtime };
+  return { bot, controller, choose, sense, store, runtime, settle };
 }
+
+it.each(["block", "quiet", "later"] as const)(
+  "settles a revoked hold once before the next owner, including between ticks (%s)", async event => {
+    vi.useFakeTimers();
+    const { bot, controller, choose, store, runtime, settle } = escortController();
+    try {
+      const signal = () =>
+        handleCooldownAndStatusPacket(bot, store, "entity_status", { entityId: bot.entity.id, entityStatus: 29 }, {});
+      signal();
+      expect(choose("shield:4")).toBe("executed");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(choose("shield:4")).toBe("executed");
+      expect(hasItemUse(bot)).toBe(true);
+      if (event === "block") signal();
+      const at = Date.now();
+      expect(choose("hold_position")).toBe("executed");
+      expect(runtime.submit).toHaveBeenCalledOnce();
+      expect(settle).toHaveBeenCalledExactlyOnceWith(
+        false, expect.stringMatching(/Interrupted.*protection unconfirmed/), "partial",
+        expect.objectContaining({
+          shield_raised: true, shield_blocked: event === "block", aligned: true,
+          ...(event === "block" && { last_shield_block_at_ms: at }),
+        }),
+      );
+      const next = beginItemUse(bot, "shield");
+      if (event === "later") signal();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(next.held).toBe(true);
+      expect(settle).toHaveBeenCalledOnce();
+      expect(settle.mock.calls[0]![3].shield_blocked).toBe(event === "block");
+      next.release();
+    } finally {
+      controller.stop(bot);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("yields a stale local line before submitting, but reports an actual failed approach", async () => {
+  vi.useFakeTimers();
+  try {
+    const { bot, store } = escortLane();
+    const selection = selectActionTarget(bot, shield, store);
+    const onSubmitted = vi.fn();
+    const context = { selection, store, isCancelled: () => false, autonomous: true, onSubmitted };
+    bot.entity.onGround = false;
+    expect(await executeAtomicAction(bot, shield, context)).toMatchObject({
+      ok: false, effect: "not_submitted", disposition: "benign",
+    });
+    expect(onSubmitted).not.toHaveBeenCalled();
+    bot.entity.onGround = true;
+    Object.assign(bot, { setControlState: vi.fn() });
+    const pending = executeAtomicAction(bot, shield, context);
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(await pending).toMatchObject({ ok: false, effect: "no_effect", disposition: "transient" });
+    expect(onSubmitted).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("shows who is being hit on the available cover even without attacking", () => {
   const { bot, menu, injury } = alignedEscort();

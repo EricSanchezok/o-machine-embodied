@@ -24,7 +24,7 @@ import { dispatchWorldAndInventoryAction } from "./dispatch_world.js";
 import { relativeOrientation } from "../observation/read/visual_geometry.js";
 import { clampPitch, normalizeAngle, smoothLookAngles, smoothLookAt } from "./kinematics.js";
 import { selectActionTarget, type ActionTarget } from "./target.js";
-import { meleeHostileBurst } from "./skills/combat/combat.js";
+import { type CombatEffectCallbacks, describeMelee, meleeHostileBurst } from "./skills/combat/combat.js";
 import { shieldCompanion } from "./skills/combat/shield.js";
 import { shootHostileBurst } from "./skills/combat/ranged.js";
 import { aidTeammate } from "./skills/combat/aid.js";
@@ -343,9 +343,11 @@ async function dispatchAttack(
     isCancelled,
     callbacks: {
       markProgress,
+      onSubmitted: (_, readProgress) =>
+        context.onSubmitted?.({ ...params, entity_id: identity.entity_id }, readProgress),
       onCombatSwing: context.onCombatSwing,
       onArrowShot: context.onArrowShot,
-    },
+    } satisfies CombatEffectCallbacks,
   };
   if (params.action === "shoot") {
     const shot = await shootHostileBurst(bot, combat);
@@ -368,26 +370,9 @@ async function dispatchAttack(
     protectedPartner: context.protectedPartner,
     heldItem: params.held_item,
   });
-  const summary = [
-    contact.damage_observed ? "Damage confirmed" : "No damage confirmed",
-    contact.weapon_unavailable,
-    `${contact.swings} swings at ${mobName}${contact.weapon ? " with " + contact.weapon : ""}`,
-    contact.weapon_changed &&
-      `hand changed or no longer usable (holding ${contact.held_item ?? "nothing"})`,
-    `closed ${contact.closed_m}m`,
-    contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
-    !contact.target_present && "lost target",
-    contact.flank_exposed && "new threat in reach",
-    contact.interrupted_for_aid && "companion hurt by another threat",
-    contact.unsafe_drop && "target below a drop",
-    contact.screened_by_player && "a player blocks the swing",
-  ]
-    .filter(Boolean)
-    .join(", ");
   return {
     ok: contact.damage_observed,
-    summary,
-    data: { ...identity, ...contact },
+    ...describeMelee(contact, target, mobName),
     effect: contact.damage_observed ? "confirmed" : contact.swings ? "unknown" : "not_submitted",
     disposition: contact.damage_observed
       ? "ok"

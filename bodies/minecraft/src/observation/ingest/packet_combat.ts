@@ -94,7 +94,7 @@ export function handleCooldownAndStatusPacket(
     if (status === 3 && bot.health > 0) {
       store.combat.recordFatalLoadout(captureLoadout);
     } else if (status === 29) {
-      store.combat.lastShieldBlockAt = Date.now();
+      store.combat.recordShieldSignal("status");
     } else if (status === 30) {
       store.eventLog.push("Shield broke or was disabled!");
       const stimulus = store.recordStimulus({
@@ -408,7 +408,7 @@ export function captureSalientPacketStimulus(
       // A server can deliver a shield contact as a sound attached to this
       // avatar instead of a status event. Nearby sounds have no such identity.
       if (soundName === "item.shield.block" || soundName === "minecraft:item.shield.block")
-        store.combat.lastShieldBlockAt = Date.now();
+        store.combat.recordShieldSignal("sound");
       return;
     }
     const classified = classifySoundEvent(soundName);

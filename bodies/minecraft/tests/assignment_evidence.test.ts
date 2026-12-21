@@ -105,6 +105,28 @@ describe("world evidence and policy progress", () => {
     expect(task.progress(grants)).toBeUndefined();
   });
 
+  it("cannot use an interrupted posture to clear a world write", () => {
+    const { bot, pos, work } = setup();
+    const params = { action: "mine", target: "iron_ore", pos } as const;
+    const attempt = new ActionAttempt(params, (p, id) => work.submit(bot, p, undefined, id));
+    const progress = vi.fn(() => ({ summary: "Reached the line." }));
+    attempt.submit(() => false, params, progress);
+    attempt.interrupt();
+    expect(progress).not.toHaveBeenCalled();
+    expect(work.summary().pending).toMatchObject([{ attempt_id: attempt.id, effect: "unknown" }]);
+  });
+
+  it("settles only once if the observer is unavailable during revocation", () => {
+    const settle = vi.fn();
+    const params = { action: "shield", player: "Morgan", entity_id: 5 } as const;
+    const attempt = new ActionAttempt(params, () => settle);
+    attempt.submit(() => false, params, () => { throw new Error("Disconnected"); });
+    attempt.interrupt();
+    attempt.interrupt();
+    expect(settle).toHaveBeenCalledExactlyOnceWith(false, expect.any(String), "unknown", undefined);
+    expect(() => attempt.submit(() => false)).toThrow(/cancelled/);
+  });
+
   it("admits one physical write across 4,611 frames, unrelated changes and revised goals", async () => {
     const { bot, pos, work, task, snapshot, history, events, reporter } = setup();
     const params = { action: "mine" as const, mode: "vein", target: "iron_ore", pos };

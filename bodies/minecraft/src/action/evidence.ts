@@ -15,7 +15,8 @@ import {
 import { aidPackets } from "../observation/read/aid.js";
 import { readHuntMethod } from "../observation/read/resources.js";
 import { unavailablePacket } from "../shared/packet_encoding.js";
-import type { AtomicActionOutcome } from "./space_types.js";
+import type { AtomicActionOutcome, ReadProgress } from "./space_types.js";
+import { writesResources } from "./resources.js";
 
 export type SettleAttempt = ((
   confirmed: boolean,
@@ -114,6 +115,7 @@ export class ActionAttempt {
   private closed = false;
   private observed?: { outcome: AtomicActionOutcome; effect: ActionEffect };
   private started = false;
+  private readProgress?: ReadProgress;
 
   constructor(
     private readonly params: AtomicActionParams,
@@ -127,10 +129,19 @@ export class ActionAttempt {
   }
 
   interrupt() {
-    this.close(
-      this.started ? "unknown" : "not_submitted",
-      "Interrupted. Verify the effect before retrying.",
-    );
+    if (this.closed) return;
+    let progress: ReturnType<ReadProgress>;
+    try {
+      progress = this.readProgress?.();
+    } catch {
+      // Losing a sensor must never prevent the arbiter from releasing the controls.
+    }
+    const effect = progress ? "partial" : this.started ? "unknown" : "not_submitted";
+    const summary = progress?.summary ?? "Verify the effect before retrying.";
+    if (this.readProgress) {
+      this.observed = { effect, outcome: { ok: false, effect, summary, data: progress?.data } };
+    }
+    this.close(effect, "Interrupted. " + summary, progress?.data);
   }
 
   get submitted() {
@@ -140,10 +151,13 @@ export class ActionAttempt {
     return this.receipt?.attemptId;
   }
 
-  submit(isCancelled: () => boolean, resolved = this.params): void {
+  submit(isCancelled: () => boolean, resolved = this.params, readProgress?: ReadProgress): void {
     if (this.closed || isCancelled()) throw new Error("Action cancelled before submission.");
     if (this.started) return;
     this.receipt = this.record(resolved, this.id);
+    // Resource changes have independent receipts. A posture cannot settle a transfer.
+    if (readProgress && !writesResources(this.params) && !writesResources(resolved))
+      this.readProgress = readProgress;
     this.started = true;
   }
 
@@ -165,6 +179,8 @@ export class ActionAttempt {
       signal?.throwIfAborted();
       signal?.addEventListener("abort", cancel, { once: true });
       const outcome = await execute();
+      // Once control passes, the next owner's observations belong to a different attempt.
+      if (this.observed) return this.observed;
       const effect = this.close(
         actionEffect(this.params, outcome, this.started),
         outcome.summary,
