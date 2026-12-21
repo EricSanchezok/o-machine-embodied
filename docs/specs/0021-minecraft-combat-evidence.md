@@ -32,6 +32,9 @@ Let the local policy judge an open line to a companion independently of its own 
 - Keep the latest twelve self-bound shield signals within the same review window. Preserve the time and kind of each signal as well as the latest timestamp. One collision can produce multiple signals. Never treat their count as a count of blocked attacks.
 - When an action loses control, retain already observed physical progress from its own execution as partial evidence. Read the evidence before releasing its inputs. A changed owner cannot complete an old attempt. Never infer a hit from raising a shield, a swing or an earlier contact. A changed line before an autonomous step was submitted is a reason to look again. An actual failed approach remains a failure. Resource changes still require their own receipts.
 
+- Keep danger alerts factual and non-halting. State what remains active between turns and where to inspect recent evidence. A live alert needs no mandatory follow-up query. Ordinary play must allow the Brain to return while the local controller proceeds. In a continuing escort the next observed joint pause can summarize the leg. No new wake loop is required.
+- Treat a status effect as active while the server reports it. Preserve the reported ticks and the existing seconds at nominal tick rate. Label estimates separately. Estimate remaining ticks only for the same effect update and a usable server age in the same world. A renewal replaces the baseline. Unknown clocks, reversals, resets and an indefinite duration cannot fabricate an expiry. Raw detail and compact views must agree. Timing adds no authority or background timer.
+
 ## Plan
 
 Use one measurement for each hostile and player pair. Derive the public exposure summary and the local options from that measurement. Keep repeated damage, target identity and equipment evidence in the existing combat record. Reuse the inventory decoder for durability.
@@ -41,6 +44,8 @@ Use one measurement for each hostile and player pair. Derive the public exposure
 Rotate the protected pair relative to cover. Test clear sight, an accessible detour, an unknown or blocked ray, neutral entities, disabled assistance and no legal attack. Repeat the two delayed field poses under changed positions. Replay overlapping exchanges, more than twelve hits, disappearance, respawn, changed hands and a near-broken item. Interrupt a hold between ticks and replace the owner. Compare raw signals, actual damage and the interrupted receipt. Repeat after a quiet hold, before first submission, across body replacement and with competing damage. Check telemetry and combat decision cost with and without a crowd.
 
 ## Evidence
+
+[Status effects](../../bodies/minecraft/tests/observation.test.ts) cover renewal, missing and reversed time, resets and removal. [Danger alerts](../../bodies/minecraft/tests/companion_safety.test.ts) distinguish ordinary shared travel from quiet work. See [ADR 0054](../decisions/0054-minecraft-effect-time.md).
 
 [Shared pauses](../../bodies/minecraft/tests/follow_progress.test.ts) count distinct instances during one observed leg without extending immediate threat evidence.
 

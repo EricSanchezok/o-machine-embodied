@@ -13,6 +13,7 @@ import {
   assistsPartner,
   companionLimit,
   followingPartner,
+  sharedTravelPartner,
   normalizeActivity,
   STATIONARY_TOLERANCE,
   type ActivityParams,
@@ -213,13 +214,13 @@ export class Assignment {
   /** An actual follow establishes joint travel, never permission to intervene.
    * A recipient name or nearby player alone establishes neither. */
   private trackEscort(params: ActivityParams, operation?: Operation) {
-    const { partner } = params;
-    if (this.follow || !partner || params.quiet || params.destination || params.target) return;
+    if (this.follow) return;
     const movingWith =
-      operation?.kind === "move" && operation.mode === "follow" && operation.target.player === partner;
-    if (!movingWith && !followingPartner(params)) return;
+      operation?.kind === "move" && operation.mode === "follow" ? operation.target.player : undefined;
+    const partner = sharedTravelPartner(params, movingWith);
+    if (!partner) return;
     this.follow = new FollowProgress(partner);
-    if (movingWith && !this.limit) {
+    if (movingWith === partner && !this.limit) {
       this.limit = companionLimit(params, { following: partner });
     }
   }

@@ -12,7 +12,7 @@ import { unixNowMs } from "@omachine/body-sdk";
 import type { Vec3 } from "vec3";
 import { observePickups } from "./pickups.js";
 import { isOutgoing } from "../record/outgoing.js";
-import type { Bot } from "mineflayer";
+import type { Bot, Effect } from "mineflayer";
 import { decodeDroppedItem } from "../decode/entities.js";
 
 import { isContainerBlock } from "../../knowledge/blocks.js";
@@ -108,7 +108,10 @@ export function attachWorldEventIngest(
     }
   };
 
+  const onEffect = (_entity: Bot["entity"], effect: Effect) =>
+    store.effectClock.observe(effect, unixNowMs());
   const onTime = () => {
+    store.effectClock.synchronize(bot.time?.age, unixNowMs());
     if (!bot.entity) return;
     const wrappedTick = (((bot.time?.timeOfDay ?? 0) % 24_000) + 24_000) % 24_000;
     const scenicPhase =
@@ -340,6 +343,7 @@ export function attachWorldEventIngest(
   bot.on("entitySpawn", onPlayerPosition);
   bot.on("entityMoved", onPlayerPosition);
   bot.on("entityDead", onEntityDead);
+  bot.on("entityEffect", onEffect);
   const stopPickups = observePickups(bot, onPlayerCollect);
   bot.on("time", onTime);
   bot.on("health", onHealth);
@@ -360,6 +364,7 @@ export function attachWorldEventIngest(
     bot.off("entitySpawn", onPlayerPosition);
     bot.off("entityMoved", onPlayerPosition);
     bot.off("entityDead", onEntityDead);
+    bot.off("entityEffect", onEffect);
     stopPickups();
     bot.off("time", onTime);
     bot.off("health", onHealth);

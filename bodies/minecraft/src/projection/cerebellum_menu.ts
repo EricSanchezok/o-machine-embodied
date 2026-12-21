@@ -21,6 +21,7 @@ import {
   type ProjectedWorldView,
   type Target,
 } from "./menu/context.js";
+import { sharedTravelPartner } from "../shared/activity.js";
 import { summarizeRecentContact } from "./contact_review.js";
 import { offerRoutesAndViews } from "./menu/mobility.js";
 import { describeIncoming, offerCompanionship, offerResponsesToEntities } from "./menu/social.js";
@@ -184,7 +185,9 @@ export function buildDecisionMenu(
       [
         `Near ${coordinate(view.position.floored())}, ${parts.join(", ")}.`,
         summarizeRecentContact(view),
-        "Review recent_defense, recent_combat, recent_player_damage and recent_spacing in the entities query.",
+        "Local control continues between turns. Foreground waits delay new messages.",
+        sharedTravelPartner(params) && "The next shared stop can summarize hits and your lowest health.",
+        'query(kind="entities") has recent_defense, recent_combat, recent_player_damage and recent_spacing.',
       ].filter(Boolean).join(" "),
       "high",
       false,

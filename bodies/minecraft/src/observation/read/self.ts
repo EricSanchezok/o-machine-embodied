@@ -1,5 +1,6 @@
 import { canSteer, passengerStatus } from "./passenger.js";
-import type { Bot } from "mineflayer";
+import type { Bot, Effect } from "mineflayer";
+import type { EffectClock, EffectTiming } from "../record/effect_clock.js";
 import { foodRegenConditions } from "../../knowledge/items.js";
 import { isAirBlock } from "../../knowledge/blocks.js";
 import type { Vec3 } from "vec3";
@@ -167,7 +168,7 @@ export function readSelf(bot: Bot, store: ObservationStore) {
       saturation: bot.foodSaturation,
       experience: bot.experience,
       attributes: entity.attributes,
-      effects: entity.effects,
+      effects: store.effectClock.describe(entity.effects),
       metadata,
       game_mode: bot.game?.gameMode,
       dimension: bot.game?.dimension,
@@ -185,7 +186,7 @@ export function readSelf(bot: Bot, store: ObservationStore) {
   ) as Record<string, unknown>;
 }
 
-export interface DecodedStatusEffect {
+export interface DecodedStatusEffect extends EffectTiming {
   name: string;
   amplifier: number;
   duration_s: number;
@@ -220,10 +221,8 @@ export interface SelfCombatVitals {
  * Decodes active status effects, absorption hearts, on-fire/freezing metadata, and item-use state
  * directly from live Mineflayer self entity metadata + registry without extra polling.
  */
-export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
-  const entity = bot.entity as (Bot["entity"] & {
-    effects?: Record<number | string, { id?: number; amplifier?: number; duration?: number }>;
-  }) | null;
+export function readSelfCombatVitals(bot: Bot, clock?: EffectClock): SelfCombatVitals {
+  const entity = bot.entity;
   const metaKeys = bot.registry?.entitiesByName?.player?.metadataKeys ?? [];
   const meta = entity?.metadata ?? [];
   const sharedFlagsIdx = metaKeys.indexOf("shared_flags");
@@ -238,10 +237,7 @@ export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
       effects?: Record<number, { name?: string } | undefined>;
     }
   )?.effects;
-  const rawEffects = (entity?.effects ?? {}) as Record<
-    string,
-    { id?: number; amplifier?: number; duration?: number } | undefined
-  >;
+  const rawEffects: Record<string, Effect | undefined> | Effect[] = entity?.effects ?? {};
   const active_effects: DecodedStatusEffect[] = [];
   for (const [key, eff] of Object.entries(rawEffects)) {
     if (!eff) continue;
@@ -256,6 +252,7 @@ export function readSelfCombatVitals(bot: Bot): SelfCombatVitals {
       name: normalizedName,
       amplifier: Number(eff.amplifier ?? 0),
       duration_s: Math.max(0, Math.round(Number(eff.duration ?? 0) / 20)),
+      ...clock?.timing(eff),
     });
   }
 

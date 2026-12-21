@@ -75,6 +75,12 @@ export function followingPartner(params?: ActivityParams) {
     return params.partner;
 }
 
+/** A stop belongs to an observable joint walk, including one already under way. */
+export function sharedTravelPartner(params: ActivityParams, movingWith?: string) {
+  if (params.quiet || params.destination || params.target) return;
+  return params.partner === movingWith ? movingWith : followingPartner(params);
+}
+
 export function companionLimit(
   params: ActivityParams,
   context: { previous?: string; following?: string } = {},

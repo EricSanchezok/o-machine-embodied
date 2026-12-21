@@ -163,7 +163,7 @@ export function readEntities(
               extractItemRichInfo(item, registry, Infinity, serverRegistries),
             ),
             metadata: entity.metadata,
-            effects: entity.effects,
+            effects: store.effectClock.describe(entity.effects),
             attributes: (entity as { attributes?: unknown }).attributes,
             passengers: entity.passengers?.map((p) => p.id),
             vehicle: entity.vehicle?.id,

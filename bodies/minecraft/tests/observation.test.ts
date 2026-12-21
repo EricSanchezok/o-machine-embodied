@@ -12,7 +12,7 @@ import { readEntities, readPlayers } from "../src/observation/read/entities.js";
 import { readCommandNodes, readServer, readWorld } from "../src/observation/read/server.js";
 import { ChangeHistory } from "../src/observation/record/changes.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
-import { readBreathing } from "../src/observation/read/self.js";
+import { readBreathing, readSelf, readSelfCombatVitals } from "../src/observation/read/self.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
@@ -52,6 +52,65 @@ function fixture() {
   }
   return { bot, store, client, receive };
 }
+
+describe("server timing for active effects", () => {
+  function effectTrial() {
+    const { bot, store, client } = fixture();
+    const detach = attachWorldEventIngest(bot, store);
+    const tick = (age: number) => {
+      Object.assign(bot, { time: { age, timeOfDay: 6000 } });
+      bot.emit("time");
+    };
+    const apply = (duration: number, effectId = 1) =>
+      client.emit("entity_effect", { entityId: bot.entity.id, effectId, duration, amplifier: 0 });
+    const raw = () => readSelf(bot, store).effects as Record<string, Record<string, unknown>>;
+    const active = () => readSelfCombatVitals(bot, store.effectClock).active_effects;
+    return { bot, store, client, tick, apply, detach, raw, active };
+  }
+
+  it("preserves server durations and estimates only elapsed world ticks for the last update", () => {
+    const { bot, client, tick, apply, detach, raw, active } = effectTrial();
+    tick(900);
+    apply(72);
+    tick(925);
+    expect(raw()[1]).toMatchObject({ duration: 72, estimated_remaining_ticks: 47 });
+    expect(active()[0]).toMatchObject({
+      duration_s: 4, reported_ticks: 72, estimated_remaining_ticks: 47, estimate_at_ms: expect.any(Number),
+    });
+    expect(bot.entity.effects[1]).not.toHaveProperty("estimated_remaining_ticks");
+    apply(72);
+    expect(raw()[1]?.estimated_remaining_ticks).toBe(72);
+    tick(1000);
+    expect(active()[0]).toMatchObject({ estimated_remaining_ticks: 0 });
+    client.emit("remove_entity_effect", { entityId: bot.entity.id, effectId: 1 });
+    expect(active()).toEqual([]);
+    expect(raw()[1]).toBeUndefined();
+    detach();
+  });
+
+  it("never borrows timing across an unobserved start, reset or reversed clock", () => {
+    const { tick, apply, raw, active, store, detach } = effectTrial();
+    apply(280);
+    tick(30);
+    expect(active()[0]).not.toHaveProperty("estimated_remaining_ticks");
+    apply(321);
+    apply(-1, 5);
+    tick(42);
+    expect(raw()[5]).toMatchObject({ indefinite: true, duration: -1 });
+    expect(raw()[5]).not.toHaveProperty("estimated_remaining_ticks");
+    expect(raw()[1]?.estimated_remaining_ticks).toBe(309);
+    tick(10);
+    tick(94);
+    expect(raw()[1]).not.toHaveProperty("estimated_remaining_ticks");
+    apply(120);
+    store.resetWorld();
+    tick(110);
+    expect(raw()[1]).not.toHaveProperty("estimated_remaining_ticks");
+    detach();
+    apply(240);
+    expect(raw()[1]).not.toHaveProperty("estimated_remaining_ticks");
+  });
+});
 
 describe("Minecraft observation fidelity", () => {
   it.each([true, false])(

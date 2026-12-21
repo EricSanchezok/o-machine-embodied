@@ -347,7 +347,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const saturation = bot.foodSaturation ?? null;
   const breathing = readBreathing(bot, input.store);
   const { oxygen, isSubmerged } = breathing;
-  const combatVitals = readSelfCombatVitals(bot);
+  const combatVitals = readSelfCombatVitals(bot, input.store.effectClock);
   const shieldCooldownMs = input.store.combat.getItemCooldownRemainingMs("shield", nowMs);
   const hasFireResistance = combatVitals.active_effects.some((e) => e.name === "fire_resistance");
   const hasNegativeEffect = combatVitals.active_effects.some((e) => NEGATIVE_STATUS_EFFECTS.has(e.name));

@@ -19,6 +19,7 @@ import type { SystemMessageKind } from "../decode/commands.js";
 import { publicEvidence } from "../decode/evidence.js";
 import type { ServerItemRegistries } from "../decode/items.js";
 import { VisualMemory } from "./visual_memory.js";
+import { EffectClock } from "./effect_clock.js";
 import { ChangeHistory } from "./changes.js";
 import {
   CombatTelemetryRecord,
@@ -101,6 +102,7 @@ export class ObservationStore {
 
   /** Cohesive real-time combat telemetry sub-record. */
   readonly combat = new CombatTelemetryRecord();
+  readonly effectClock = new EffectClock();
   /** Cohesive cross-dimension portal, temporary traversal block, and MLG state sub-record. */
   readonly mobility = new MobilityRecord((pos) => this.blockRef(pos));
 
@@ -143,6 +145,7 @@ export class ObservationStore {
     this.serverAllowFlying = false;
     this.positionCorrection++;
     this.combat.resetForBody();
+    this.effectClock.reset();
     this.mobility.resetForBody();
   }
 

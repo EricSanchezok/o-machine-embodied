@@ -476,6 +476,8 @@ it("makes the cost of pursuing a distant opponent visible without forbidding pur
   expect(label("approach:Morgan")).toBeDefined();
   expect(current.topics.danger?.summary).toContain("recent_defense");
   expect(current.topics.danger?.summary).toContain("from zombie");
+  expect(current.topics.danger?.summary).toContain("between turns");
+  expect(current.topics.danger?.summary).toContain("shared stop");
 });
 
 it("keeps delayed indirect hits visible without attributing them to a new swing", () => {
@@ -513,6 +515,7 @@ it("offers immediate aid within the intersection of protection and explicit perm
   const ordinary = menu(follow);
   expect(ordinary.actions.get("melee:4")).toMatchObject({ protection: true, urgent: true });
   expect(ordinary.topics.danger).toMatchObject({ urgency: "high", halt_cerebellum: false });
+  expect(ordinary.topics.danger?.summary).not.toContain("shared stop");
   expect(ordinary.actions.has("aid_heal:Morgan")).toBe(false);
   expect(ordinary.actions.get("approach:Morgan")).toMatchObject({ protection: true });
   for (const allowed of [["follow"], ["follow", "shoot"], ["hold"]]) {
