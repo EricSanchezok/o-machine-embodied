@@ -105,7 +105,13 @@ A player 2.35 blocks away appeared roughly 3 blocks away after rounding. The men
 
 The next walk exposed two gaps. The companion could enter range during inference, so two earlier observations both reported arrival. A rejected choice could become valid again when the companion left range. In combat, the same work window deferred ordinary changes away from short steps and withdrawals. Check the live range before taking control, consume each answered menu and release reversible steering in both directions.
 
+The same block states at a different location hid a second source of stalls. Paper positions some collision boxes using the column coordinates. The client used the registry sample at the origin everywhere. In an isolated copy at the original coordinates, one walk drew 344 server corrections in 18 seconds. A separate run reached an ordinary stair but its leg timer expired during a jump. The caller treated the missing landing as final even with time left in the trip.
+
+At a doorway a partial search returned a node at height 79 and a later slice of the same search returned it at 80. Its grid height was 78 throughout. The pathfinder's default postprocessing rewrote nodes shared with its pending search. Real-time steering now requests raw cells and positions only the selected route. A missing generator fails closed. There is no single-shot fallback that changes the coordinate contract.
+
 ## Guardrails
+
+- [Positioned collision tests](../../bodies/minecraft/tests/positioned_collision.test.ts) compare physical reads and planned shapes with Paper at different coordinates and keep the registry unchanged. [Navigation tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) vary expansions per slice on the same doorway and carpet. They interrupt a leg in flight, then exercise landing, dialogue, cancellation, missing support and an expiring travel budget.
 
 - [Steering tests](../../bodies/minecraft/tests/companion_steering.test.ts) rotate and reflect a player near the stopping distance, cross a vertical boundary and retain display coordinates. During equipment preparation and pursuit request the same nonurgent changes. Check who owns motion, including changes away from evasive movement, and ensure there is no later strike or delayed route cancellation. The [adapter regression](../../bodies/minecraft/tests/companion.test.ts) replays an answered observation after a player leaves range.
 

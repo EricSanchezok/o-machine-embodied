@@ -2,7 +2,7 @@ import { completion } from "./fixtures/activity.js";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
-import pathfinderPkg from "mineflayer-pathfinder";
+import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -33,7 +33,9 @@ import {
   buildDoorAwareMovements,
   routePositions,
 } from "../src/action/skills/primitives/navigation.js";
-import { executeAtomicAction } from "../src/action/space.js";
+import { UnreachableBlocks } from "../src/action/reachability.js";
+import { WorldRecord } from "../src/observation/record/world_record.js";
+import { executeAtomicAction, type AtomicActionContext } from "../src/action/space.js";
 import { getMinecraftRegistry } from "../src/knowledge/registry.js";
 import { readWorldSnapshot } from "../src/observation/read/snapshot.js";
 import {
@@ -45,6 +47,26 @@ import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView } from "../src/projection/perception_frame.js";
 import { createFakeBot } from "./fixtures/world.js";
+
+function gridStep(from: Vec3): Move {
+  return Object.assign(from.clone(), {
+    remainingBlocks: 0,
+    cost: 0,
+    toBreak: [],
+    toPlace: [],
+    parkour: false,
+    hash: [from.x, from.y, from.z].join(","),
+  });
+}
+
+function travelContext(store?: ObservationStore): AtomicActionContext {
+  return {
+    store,
+    worldRecord: new WorldRecord(),
+    unreachable: new UnreachableBlocks(),
+    isCancelled: () => false,
+  };
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -246,6 +268,50 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(end.distanceTo(goal)).toBeLessThanOrEqual(2.0);
   });
 
+  it.each([1, 3, 30])("keeps real landing heights with %i A* expansions per slice", (perSlice) => {
+    const here = new Vec3(-1.5, 64, 0.5);
+    const bot = makeVoxelBot({
+      pos: here,
+      attachRealPathfinder: true,
+      blockAtName: (x, y, z) => {
+        if (x !== -2 || y < 64 || y > 65 || z < 0 || z > 8) return "stone";
+        if (z === 1) return "oak_door";
+        if (z === 2 && y === 64) return "red_carpet";
+        return "air";
+      },
+      blockProps: (_, y) => ({ open: true, half: y === 64 ? "lower" : "upper" }),
+    });
+    const read = bot.blockAt.bind(bot);
+    bot.blockAt = (pos) => {
+      const block = read(pos);
+      if (block?.name === "oak_door") block.shapes = [[0, 0, 0, 0.1875, 1, 1]];
+      if (block?.name === "red_carpet") block.shapes = [[0, 0, 0, 1, 0.0625, 1]];
+      return block;
+    };
+    const moves = buildDoorAwareMovements(bot, "cautious");
+    const planner = new Incremental3DPathPlanner();
+    const goal = new Vec3(-2, 64, 7);
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const expand = moves.getNeighbors.bind(moves);
+    moves.getNeighbors = (node) => {
+      elapsed += 11 / perSlice;
+      return expand(node);
+    };
+    try {
+      let plan;
+      do {
+        plan = planner.step(bot, moves, here, goal, { goalRange: 0, sliceBudgetMs: 10 });
+      } while (plan.state === "searching");
+      if (plan.state !== "ready") throw new Error("corridor did not produce a route");
+      expect(plan.path[0]).toEqual(new Vec3(-1.42, 64, 1.5));
+      expect(plan.path[1]).toEqual(new Vec3(-1.5, 64.0625, 2.5));
+      expect(plan.path.at(-1)).toEqual(new Vec3(-1.5, 64, 7.5));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("2. continues incremental getPathFromTo slices without discarding the open heap and rejects zero-progress partial dead-ends", () => {
     let generatorCreations = 0;
     const bot = makeVoxelBot({
@@ -425,6 +491,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
       rules: [],
       params: assignmentParams,
       directive_revision: 1,
+      created_at_ms: 0,
     });
     expect(menu.options.some((o) => o.id.startsWith("visit:"))).toBe(false);
 
@@ -453,6 +520,72 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     if (!towerSnap.connected) throw new Error("expected connected snapshot");
     expect(towerSnap.resolvedDestination).toBeUndefined();
     expect(completion(towerParams, towerSnap, null)).toBeUndefined();
+  });
+
+  it.each(["land", "stop", "yield", "unverified"] as const)(
+    "rechecks an airborne intermediate leg before resuming travel (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const bot = makeVoxelBot({
+        pos: new Vec3(0.5, 64, 0.5),
+        blockAtName: (x, y) => (y < (x < 2 ? 64 : 65) ? "stone" : "air"),
+      });
+      const target = new Vec3(6.5, 65, 0.5);
+      const progress = vi.fn();
+      let stopped = false;
+      let dialogue = false;
+      const route = vi.fn(async () => {
+        bot.entity.position = target.clone();
+      });
+      route.mockImplementationOnce(async () => {
+        bot.entity.position = new Vec3(2.5, 65.2, 0.5);
+        bot.entity.onGround = false;
+        throw new Error("interrupted leg");
+      });
+      Object.assign(bot, { pathfinder: { setMovements: vi.fn(), setGoal: vi.fn(), goto: route } });
+      const trip = travel.travelToTarget(bot, target, {
+        isCancelled: () => stopped,
+        shouldYieldForDialogue: () => dialogue,
+        markProgress: progress,
+      });
+      await vi.advanceTimersByTimeAsync(120);
+      expect(route).toHaveBeenCalledTimes(1);
+      expect(progress).not.toHaveBeenCalled();
+      stopped = outcome === "stop";
+      dialogue = outcome === "yield";
+      if (outcome !== "unverified") {
+        bot.entity.position.y = 65;
+        bot.entity.onGround = true;
+        bot.emit("physicsTick");
+      }
+      await vi.advanceTimersByTimeAsync(950);
+      const result = await trip;
+      expect(route).toHaveBeenCalledTimes(outcome === "land" ? 2 : 1);
+      expect(result.data?.arrived).toBe(outcome === "land");
+      expect(Boolean(result.data?.yielded_for_dialogue)).toBe(dialogue);
+      if (outcome !== "land") expect(progress).not.toHaveBeenCalled();
+    },
+  );
+
+  it("limits an unfinished leg to the remaining trip budget", async () => {
+    vi.useFakeTimers();
+    const bot = makeVoxelBot({
+      pos: new Vec3(0.5, 64, 0.5),
+      blockAtName: (_, y) => (y < 64 ? "stone" : "air"),
+    });
+    const route = vi.fn(async () => {
+      await new Promise<void>(() => {});
+    });
+    const setGoal = vi.fn();
+    Object.assign(bot, { pathfinder: { setMovements: vi.fn(), setGoal, goto: route } });
+    const trip = travel.travelToTarget(bot, new Vec3(10.5, 64, 0.5), {
+      isCancelled: () => false,
+      timeoutMs: 450,
+    });
+    await vi.advanceTimersByTimeAsync(455);
+    expect(setGoal).toHaveBeenCalledWith(null);
+    expect((await trip).ok).toBe(false);
+    expect(route).toHaveBeenCalledTimes(1);
   });
 
   it("does not refresh progress on a path callback without motion", async () => {
@@ -494,7 +627,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
       const result = await executeAtomicAction(
         bot,
         { action: "move_to", pos: destination },
-        { store, isCancelled: () => false },
+        travelContext(store),
       );
       const reached = elevation === 65;
       expect(result.ok).toBe(reached);
@@ -508,6 +641,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
           params,
           rules: [],
           directive_revision: 1,
+          created_at_ms: 0,
         });
         expect(menu.options.some((o) => o.id.startsWith("visit:"))).toBe(false);
       }
@@ -547,6 +681,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
         params,
         rules: [],
         directive_revision: 1,
+        created_at_ms: 0,
       });
       expect(menu.options.some((o) => o.id.startsWith("visit:"))).toBe(true);
       bot.entity.position.y = goal;
@@ -569,7 +704,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
       return { ok: true, summary: "Path ended." };
     });
     const direct = (args: { player?: string; pos?: Vec3 }) =>
-      executeAtomicAction(bot, { action: "move_to", ...args }, { isCancelled: () => false });
+      executeAtomicAction(bot, { action: "move_to", ...args }, travelContext());
     try {
       expect(await direct({ pos })).toMatchObject({ ok: false, data: { arrived: false } });
       floor = true;
@@ -609,7 +744,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     const snappedOutcome = await executeAtomicAction(
       bot,
       { action: "move_to", pos: { x: -2374, y: 77, z: -2531 } },
-      { store: new ObservationStore(), isCancelled: () => false },
+      travelContext(new ObservationStore()),
     );
     expect(snappedOutcome.data?.snapped_to).toEqual({ x: -2374, y: 76, z: -2531 });
 
@@ -618,7 +753,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     const outcome = await executeAtomicAction(
       bot,
       { action: "move_to", pos: { x: -2374, y: 82, z: -2531 } },
-      { store: new ObservationStore(), isCancelled: () => false },
+      travelContext(new ObservationStore()),
     );
     const elapsedMs = Date.now() - t0;
     expect(outcome.ok).toBe(false);
@@ -703,6 +838,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
         rules: [],
         params: { partner: "Eric" },
         directive_revision: 1,
+        created_at_ms: 0,
       }).options.map((o) => o.id);
     };
 
@@ -753,17 +889,17 @@ it.each(["1.21.4", "26.1"])("checks both sides of the real open panel in %s", as
       if (!p.floored().equals(new Vec3(0, 64, 0))) return get(p);
       const leaf = factory.fromProperties(
         "spruce_trapdoor",
-        { open: true, half: "bottom", facing, waterlogged: false },
+        { open: "true", half: "bottom", facing, waterlogged: "false" },
         0,
       );
       leaf.position = p.floored();
       return leaf;
     };
-    const moves = buildDoorAwareMovements(bot) as any;
+    const moves = buildDoorAwareMovements(bot);
     function enters(from: Vec3) {
       return moves
-        .getNeighbors(Object.assign(from, { remainingBlocks: 0 }))
-        .some((n: Vec3) => n.x === 0 && n.y === 64 && n.z === 0);
+        .getNeighbors(gridStep(from))
+        .some((n) => n.x === 0 && n.y === 64 && n.z === 0);
     }
     expect(enters(origin)).toBe(false);
     expect(enters(new Vec3(z, 64, x))).toBe(true);
@@ -784,7 +920,7 @@ describe("explicit destination progress", () => {
     });
     if (!snap.connected) throw new Error("expected connected snapshot");
     const menu = buildDecisionMenu(buildProjectedWorldView(snap, null), {
-      intent: "visit", rules: [], params, directive_revision: 1,
+      intent: "visit", rules: [], params, directive_revision: 1, created_at_ms: 0,
     });
     const choice = menu.actions.get("visit:0,64,0");
     if (arrived) {
@@ -865,7 +1001,7 @@ it.each(["north", "south", "east", "west"])(
   "uses the upper tread before turning on a %s stair",
   async (facing) => {
     const factory = (await import("prismarine-block")).default("1.21.4");
-    const facingAxis = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] }[facing]!;
+    const facingAxis = ({ north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] } as const)[facing]!;
     const [dx, dz] = facingAxis;
     const center = new Vec3(0.5, 64.5, 0.5);
     const here = center.offset(-dx * 0.32, 0, -dz * 0.32);
@@ -881,18 +1017,18 @@ it.each(["north", "south", "east", "west"])(
         facing,
         half: "bottom",
         shape: "straight",
-        waterlogged: false,
+        waterlogged: "false",
       },
       0,
     );
     stair.position = center.floored();
     bot.blockAt = (p) => (p.floored().equals(stair.position) ? stair : get(p));
-    const tread = routePositions(bot, [next])[0]!;
+    const tread = routePositions(bot, [next.floored()])[0]!;
     expect(tread.y).toBe(65);
     expect(tread.minus(center).dot(new Vec3(dx, 0, dz))).toBeGreaterThan(0);
     expect(hasClearance(bot, here, tread)).toBe(true);
     bot.entity.position = tread;
-    expect(routePositions(bot, [next])).toEqual([next]);
+    expect(routePositions(bot, [next.floored()])).toEqual([next]);
   },
 );
 
@@ -907,18 +1043,18 @@ it("keeps the last half-step when cutting across the landing would clip a corner
   });
   const get = bot.blockAt.bind(bot);
   const stair = factory.fromProperties("brick_stairs", {
-    facing: "north", half: "bottom", shape: "straight", waterlogged: false,
+    facing: "north", half: "bottom", shape: "straight", waterlogged: "false",
   }, 0);
   stair.position = here.floored();
   bot.blockAt = p => p.floored().equals(stair.position) ? stair : get(p);
   expect(hasClearance(bot, here, landing)).toBe(false);
-  const tread = routePositions(bot, [landing])[0]!;
+  const tread = routePositions(bot, [landing.floored()])[0]!;
   expect(tread?.y).toBe(landing.y);
   expect(hasClearance(bot, here, tread)).toBe(true);
   expect(hasClearance(bot, tread, landing)).toBe(true);
   expect(advancePathCarrot(bot, here, [tread, landing], 0).carrot).toEqual(tread);
   const straight = here.offset(0, 0.5, -1);
-  expect(routePositions(bot, [straight])).toEqual([straight]);
+  expect(routePositions(bot, [straight.floored()])).toEqual([straight.floored().offset(0.5, 0, 0.5)]);
 });
 
 it.each([
@@ -939,11 +1075,11 @@ it.each([
     },
   });
   expect(hasClearance(bot, here, exit)).toBe(false);
-  const path = routePositions(bot, [exit]);
+  const path = routePositions(bot, [exit.floored()]);
   expect(path).toEqual([turn, exit]);
   expect(advancePathCarrot(bot, here, path, 0).carrot).toEqual(turn);
   wall = true;
-  const sealed = routePositions(bot, [exit]);
+  const sealed = routePositions(bot, [exit.floored()]);
   expect(sealed).toEqual([exit]);
 });
 
@@ -973,7 +1109,7 @@ it.each([1, -1])(
     const reached = vi.fn();
     bot.on("goal_reached", reached);
     try {
-      bot.pathfinder.setMovements(buildDoorAwareMovements(bot) as typeof bot.pathfinder.movements);
+      bot.pathfinder.setMovements(buildDoorAwareMovements(bot));
       bot.pathfinder.setGoal(new pathfinderPkg.goals.GoalBlock(0, 64, 2));
       bot.emit("physicsTick");
       expect(bot.controlState.forward).toBe(true);
@@ -1059,7 +1195,7 @@ it("accounts for shallow support without stepping through a low ceiling", async 
     pos: from, blockAtName: (x, y) => y < 64 || (ceiling && x === 1 && y === 66) ? "stone" : "air",
   });
   const get = bot.blockAt.bind(bot);
-  const step = factory.fromProperties("brick_slab", { type: "bottom", waterlogged: false }, 0);
+  const step = factory.fromProperties("brick_slab", { type: "bottom", waterlogged: "false" }, 0);
   step.position = new Vec3(1, 64, 0);
   bot.blockAt = p => p.floored().equals(step.position) ? step : get(p);
   expect(hasClearance(bot, from, to)).toBe(true);
@@ -1071,7 +1207,7 @@ it.each(["1.21.4", "26.1"])("steps off a compound support from its lower rim on 
   const blocks = (await import("prismarine-block")).default(version);
   const from = new Vec3(-0.75, 32.4375, -0.03);
   const exit = from.offset(0, -0.4375, -1);
-  const support = blocks.fromProperties("lantern", { hanging: false, waterlogged: false }, 0);
+  const support = blocks.fromProperties("lantern", { hanging: "false", waterlogged: "false" }, 0);
   support.position = from.floored();
   const bot = makeVoxelBot({ pos: from, blockAtName: (_, y) => y < 32 ? "stone" : "air" });
   const read = bot.blockAt.bind(bot);
@@ -1093,10 +1229,7 @@ it.each([1, -1])("plans the first turn at the actual height of a narrow support 
   const read = bot.blockAt.bind(bot);
   bot.blockAt = (p) => p.floored().equals(pot.position) ? pot : read(p);
   const movements = buildDoorAwareMovements(bot, "cautious");
-  const steps = (movements as typeof bot.pathfinder.movements)
-    .getNeighbors(Object.assign(new Vec3(0, 33, 0), {
-      remainingBlocks: 0, cost: 0, toBreak: [], toPlace: [], parkour: false, hash: "0,33,0",
-    }));
+  const steps = movements.getNeighbors(gridStep(new Vec3(0, 33, 0)));
   expect(steps.some(p => p.x === side && p.z === 1)).toBe(false);
   expect(steps.some(p => p.x === 0 && p.z === 1)).toBe(true);
   const goal = new Vec3(side, 32, 7);
@@ -1120,7 +1253,7 @@ it("rechecks the entire raised body over a narrow lip and rejects unsupported st
     blockAtName: (_, y) => y < 64 || (ceiling && y === 66) ? "stone" : "air",
   });
   const read = bot.blockAt.bind(bot);
-  const support = read(from.floored());
+  const support = read(from.floored())!;
   support.shapes = [[0, 0, 0, 1, 0.125, 1], [0.5, 0.125, 0.25, 0.75, 0.5, 0.75]];
   bot.blockAt = (p) => p.floored().equals(support.position) ? support : read(p);
   expect(stepObstacle(bot, from, to)).toBeNull();
@@ -1189,7 +1322,7 @@ describe("evidence for departing a cell", () => {
     };
     const search = [65, 66, 67, 68, 69].map((y) => new Vec3(0.93, y, 0.5));
     search.push(new Vec3(1.5, 69, 0.5));
-    const path = routePositions(bot, search);
+    const path = routePositions(bot, search.map((node) => node.floored()));
     expect(search[0]).toEqual(new Vec3(0.93, 65, 0.5));
     expect(path.slice(0, 5).map((p) => p.x)).toEqual([0.5, 0.5, 0.5, 0.5, 0.5]);
     expect(path.map((p) => p.y)).toEqual([64, 65, 66, 67, 68, 69]);
@@ -1316,7 +1449,7 @@ it.each(["1.21.4", "26.1"])("plans and verifies a stop on the actual tread in %s
     blockAtName: (_, y) => y < 32 ? "stone" : "air",
   });
   const stair = blocks.fromProperties("stone_brick_stairs", {
-    facing: "east", half: "bottom", shape: "straight", waterlogged: false,
+    facing: "east", half: "bottom", shape: "straight", waterlogged: "false",
   }, 0);
   const target = new Vec3(2, 32, 0);
   stair.position = target;
@@ -1332,9 +1465,7 @@ it.each(["1.21.4", "26.1"])("plans and verifies a stop on the actual tread in %s
   expect(plan.path.at(-1)?.floored()).toEqual(target.offset(0, 1, 0));
   bot.entity.position = target.offset(0.6, 1, 0.5);
   expect(occupiesLanding(bot, target)).toBe(true);
-  const outcome = await executeAtomicAction(bot, { action: "move_to", pos: target, mode: "exact" }, {
-    isCancelled: () => false,
-  });
+  const outcome = await executeAtomicAction(bot, { action: "move_to", pos: target, mode: "exact" }, travelContext());
   expect(outcome.data).toMatchObject({ target_cell_reached: true, arrived: true });
   bot.entity.position = target.offset(0.12, 1, 0.5);
   expect(occupiesLanding(bot, target)).toBe(false);

@@ -65,7 +65,6 @@ export interface MineflayerPathfinderEx {
   setGoal?: (goal: unknown, dynamic?: boolean) => void;
   setMovements?: (movements: unknown) => void;
   goto?: (goal: unknown) => Promise<void>;
-  getPathTo?: (movements: unknown, goal: unknown, timeoutMs?: number) => PathfinderResultLike;
   getPathFromTo?: (
     movements: unknown,
     startPos: Vec3,
@@ -74,7 +73,7 @@ export interface MineflayerPathfinderEx {
   ) => Generator<{ result: PathfinderResultLike; astarContext?: unknown }, void, unknown>;
   bestHarvestTool?: (block: unknown) => unknown;
   isMoving?: () => boolean;
-  movements?: { allowOpenClosedDoors?: boolean } & Record<string, unknown>;
+  movements?: { allowOpenClosedDoors?: boolean; allowOpenClosedFenceGates?: boolean };
 }
 
 export function getRawClient(bot: Bot | null | undefined): RawMinecraftClient | undefined {

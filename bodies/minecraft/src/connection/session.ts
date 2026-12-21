@@ -19,6 +19,7 @@ import {
   installSneakProtocolCompat,
 } from "../shared/mineflayer_ext.js";
 import { installPassengerLook } from "../shared/passenger_look.js";
+import { installPositionedCollisions } from "../shared/positioned_collision.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import { type AuthMeResult, isAuthMeSystemMessage, performAuthMeHandshake } from "./authme.js";
 import { type AuthMode, ProfileStore, type ServerProfile } from "./profiles.js";
@@ -191,6 +192,7 @@ export class MinecraftSession {
       },
     });
 
+    bot.loadPlugin(installPositionedCollisions);
     bot.loadPlugin(pathfinderPkg.pathfinder);
     bot.loadPlugin(toolPkg.plugin);
     bot.loadPlugin(installPassengerLook);

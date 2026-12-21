@@ -34,7 +34,8 @@ export function reviewPlan(bot: Bot, plan: BlueprintDefinition, exportCompiled: 
   const site = createHash("sha256");
   const collision = plannedCollisions(getMinecraftRegistry(bot));
   const voxels = plan.voxels.map(({ dx, dy, dz, block, properties, phase, signText }) => {
-    const live = bot.blockAt(origin.offset(dx, dy, dz));
+    const cell = origin.offset(dx, dy, dz);
+    const live = bot.blockAt(cell);
     site.update(
       JSON.stringify(
         live
@@ -55,7 +56,7 @@ export function reviewPlan(bot: Bot, plan: BlueprintDefinition, exportCompiled: 
       properties: state,
       phase: phase ?? 0,
       sign_text: signText,
-      collision: collision.index(block, state),
+      collision: collision.index(block, state, cell),
     };
   });
   const payload = Buffer.from(

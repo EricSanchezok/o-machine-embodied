@@ -124,28 +124,10 @@ export function routeNodePosition(bot: Bot, node: PathNodeLike) {
   return here.x === node.x && here.z === node.z && atFeet ? feet : nodeCenter(node);
 }
 
-type PathfinderBlockLike = {
-  name?: string;
-  type?: number;
-  position?: Vec3;
-  safe?: boolean;
-  physical?: boolean;
-  shapes?: number[][];
-  getProperties?: () => Record<string, unknown>;
-};
-
-export interface DoorAwareMovementInstance {
-  canDig: boolean;
-  canOpenDoors: boolean;
+export type DoorAwareMovementInstance = InstanceType<typeof Movements> & {
   allowOpenClosedDoors: boolean;
   allowOpenClosedFenceGates: boolean;
-  allowSprinting: boolean;
-  allowParkour: boolean;
-  maxDropDown: number;
-  scafoldingBlocks: number[];
-  blocksToAvoid: Set<number>;
-  exclusionAreasStep: Array<(block: PathfinderBlockLike) => number>;
-}
+};
 
 /**
  * Constructs a `Movements` instance with global `canDig = false` (zero wall tunneling) and
@@ -160,14 +142,12 @@ export function buildDoorAwareMovements(
   const allowOpenClosedDoors = options.allowOpenClosedDoors ?? true;
   const allowOpenClosedFenceGates = options.allowOpenClosedFenceGates ?? allowOpenClosedDoors;
 
-  const movements = new Movements(bot) as unknown as DoorAwareMovementInstance & {
-    getNeighbors: (node: PathNodeLike) => Move[];
-    getBlock: (pos: Vec3, dx: number, dy: number, dz: number) => PathfinderBlockLike;
-  };
+  const movements = Object.assign(new Movements(bot), {
+    allowOpenClosedDoors,
+    allowOpenClosedFenceGates,
+  });
   movements.canDig = false;
   movements.canOpenDoors = false;
-  movements.allowOpenClosedDoors = allowOpenClosedDoors;
-  movements.allowOpenClosedFenceGates = allowOpenClosedFenceGates;
   movements.scafoldingBlocks = [];
   movements.allowSprinting = pace !== "cautious" && (bot.food ?? 20) > 6;
   movements.allowParkour = pace === "urgent";
@@ -181,7 +161,7 @@ export function buildDoorAwareMovements(
     if (blockDefinition) movements.blocksToAvoid.add(blockDefinition.id);
   }
 
-  movements.exclusionAreasStep.push((block: PathfinderBlockLike) => {
+  movements.exclusionAreasStep.push((block) => {
     if (!block?.name) return 0;
     if (isHandOpenableDoorLike(block.name)) {
       const isOpen = Boolean(block.getProperties?.()?.["open"]);
@@ -199,7 +179,7 @@ export function buildDoorAwareMovements(
   });
 
   const originalGetBlock = movements.getBlock.bind(movements);
-  movements.getBlock = (pos: Vec3, dx: number, dy: number, dz: number): PathfinderBlockLike => {
+  movements.getBlock = (pos, dx, dy, dz) => {
     const block = originalGetBlock(pos, dx, dy, dz);
     if (!block || !block.name || !isDoorLikeBlock(block.name)) return block;
 
@@ -333,10 +313,26 @@ function alignRoute<T extends PathNodeLike>(
   if (departure && departure !== feet) pathNodes.unshift(makeTurn(departure, first));
 }
 
-/** The local steering controller needs positions without pathfinder actions.
- * Give it its own copy so aligning it cannot change a resumable search. */
+/** Only finalized grid cells become steering targets. Resolve the actual
+ * tread before checking the departure, without writing to the search nodes.
+ * Source: mineflayer-pathfinder 2.4.5, getPositionOnTopOf (bias toward the
+ * center of the highest faces). https://unpkg.com/mineflayer-pathfinder@2.4.5/index.js */
 export function routePositions(bot: Bot, nodes: readonly PathNodeLike[]): Vec3[] {
-  const positions = nodes.map(({ x, y, z }) => new Vec3(x, y, z));
+  const positions = nodes.map((node) => {
+    const cell = new Vec3(node.x, node.y, node.z);
+    const surface = landingSurface(bot, cell) ?? landingSurface(bot, cell.offset(0, -1, 0));
+    const shapes = surface && getBlockShapes(surface);
+    if (!surface || !shapes?.length) return nodeCenter(node);
+    const top = Math.max(...shapes.map((box) => box[4]!));
+    const treads = shapes.filter((box) => box[4] === top);
+    const center = (axis: number) =>
+      treads.reduce((sum, box) => sum + (box[axis]! + box[axis + 3]!) / 2, 0) / treads.length;
+    return new Vec3(
+      cell.x + (0.5 + center(0)) / 2,
+      surface.position.y + top,
+      cell.z + (0.5 + center(2)) / 2,
+    );
+  });
   alignRoute(bot, positions, (point) => point);
   return positions;
 }
@@ -516,9 +512,7 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
     const pathfinder = getPathfinderEx(bot);
     if (!pathfinder?.isMoving?.()) return;
     if (!pathfinder.movements?.allowOpenClosedDoors) return;
-    const allowFenceGates =
-      (pathfinder.movements as { allowOpenClosedFenceGates?: boolean }).allowOpenClosedFenceGates !==
-      false;
+    const allowFenceGates = pathfinder.movements.allowOpenClosedFenceGates !== false;
     openClosedDoorAlongPath(bot, latestPath, 0, lastClickedDoorMsByKey, doorState, Date.now(), {
       allowFenceGates,
       openedFenceGates,

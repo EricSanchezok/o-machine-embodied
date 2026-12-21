@@ -262,7 +262,6 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       setGoal: vi.fn(),
       stop: vi.fn(),
       isMoving: () => false,
-      getPathTo: () => ({ status: "noPath", path: [] }),
       goto: async () => {
         gotoCalls += 1;
       },

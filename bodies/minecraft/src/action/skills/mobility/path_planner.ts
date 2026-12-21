@@ -1,17 +1,5 @@
-/**
- * Pure-3D Incremental Path Planner & Ping-Pong Loop Guard (`action/skills/mobility/path_planner.ts`).
- *
- * Responsibility:
- * - Drive `mineflayer-pathfinder`'s `getPathFromTo` generator across multiple 50ms locomotion ticks
- *   (`30ms` per slice, `450–750ms` total budget) so complex multi-room indoor exits, fenced porches,
- *   and 50–100m loaded 3D routes are solved without hitting `getPathTo`'s hidden 40ms `tickTimeout`
- *   cap or blocking Node's event loop.
- * - Explicitly inspect `route.status` (`"success" | "partial" | "timeout" | "noPath"`) and accept
- *   timed-out partial frontier paths ONLY when they make genuine monotonic progress toward the goal.
- * - Detect dead-end ping-pong oscillation cleanly (`GoalProgressGuard`) while NEVER falsely aborting
- *   valid U-shaped detours (e.g. walking away from an outdoor east target to exit a south door first)
- *   as long as the bot advances monotonically along a complete `"success"` 3D path.
- */
+/** Advance one resumable A* search per goal. Check partial progress against
+ * the destination while allowing complete routes to take real detours. */
 
 import { DEFAULT_SLICE_BUDGET_MS } from "../../../shared/timing.js";
 import type { Bot } from "mineflayer";
@@ -166,7 +154,6 @@ export interface IncrementalPathStepOptions {
   goalRange?: number;
   totalBudgetMs?: number;
   sliceBudgetMs?: number;
-  nowMs?: number;
 }
 
 interface PendingSearch {
@@ -174,8 +161,6 @@ interface PendingSearch {
   startPos: Vec3;
   goalPos: Vec3;
   goalRange: number;
-  startedAtMs: number;
-  totalBudgetMs: number;
   maxSlices: number;
   slices: number;
 }
@@ -276,7 +261,6 @@ export class Incremental3DPathPlanner {
     // radius would return a successful empty path, even across two levels.
     const radius = options.goalRange ?? 1;
     const goalRange = startPos.floored().distanceTo(goalPos.floored()) <= radius ? 0 : radius;
-    const nowMs = options.nowMs ?? Date.now();
     const sliceBudgetMs = Math.max(10, options.sliceBudgetMs ?? DEFAULT_SLICE_BUDGET_MS);
     const totalBudgetMs =
       options.totalBudgetMs ??
@@ -292,7 +276,7 @@ export class Incremental3DPathPlanner {
     }
 
     const pf = getPathfinderEx(bot);
-    if (!pf) {
+    if (!pf?.getPathFromTo) {
       this.pending = null;
       return {
         state: "blocked",
@@ -306,34 +290,21 @@ export class Incremental3DPathPlanner {
       const goalObj = goalRange === 0
         ? landingGoal(bot, goalPos)
         : new pathfinder.goals.GoalNear(goalPos.x, goalPos.y, goalPos.z, goalRange);
-      if (typeof pf.getPathFromTo === "function") {
-        const generator = pf.getPathFromTo(movements, startPos, goalObj, {
-          timeout: totalBudgetMs,
-          tickTimeout: sliceBudgetMs,
-        });
-        const maxSlices = Math.max(4, Math.ceil(totalBudgetMs / sliceBudgetMs) + 3);
-        this.pending = {
-          generator,
-          startPos: startPos.clone(),
-          goalPos: goalPos.clone(),
-          goalRange,
-          startedAtMs: nowMs,
-          totalBudgetMs,
-          maxSlices,
-          slices: 0,
-        };
-      } else if (typeof pf.getPathTo === "function") {
-        // Lightweight single-shot adapter for minimal test stubs that omit `getPathFromTo`.
-        const result = pf.getPathTo(movements, goalObj, totalBudgetMs);
-        return finalizePathResult(bot, result, startPos, goalPos, options.canExtend);
-      } else {
-        return {
-          state: "blocked",
-          reason: "no_path",
-          visitedNodes: 0,
-          bestDistM: startPos.distanceTo(goalPos),
-        };
-      }
+      // The default smoother edits shared A* nodes on every partial result.
+      // Keep grid coordinates intact until this search yields its final route.
+      const generator = pf.getPathFromTo(movements, startPos, goalObj, {
+        timeout: totalBudgetMs,
+        tickTimeout: sliceBudgetMs,
+        optimizePath: false,
+      });
+      this.pending = {
+        generator,
+        startPos: startPos.clone(),
+        goalPos: goalPos.clone(),
+        goalRange,
+        maxSlices: Math.max(4, Math.ceil(totalBudgetMs / sliceBudgetMs) + 3),
+        slices: 0,
+      };
     }
 
     const active = this.pending;

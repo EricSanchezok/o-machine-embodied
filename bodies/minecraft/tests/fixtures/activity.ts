@@ -4,7 +4,7 @@ import type { BlueprintProgress } from "../../src/shared/actions.js";
 
 export function assignment(params: Record<string, unknown>) {
   const task = new Assignment();
-  task.accept({ params, directive_revision: 1, intent: "Work", rules: [] });
+  task.accept({ params, directive_revision: 1, created_at_ms: 0, intent: "Work", rules: [] });
   return task;
 }
 

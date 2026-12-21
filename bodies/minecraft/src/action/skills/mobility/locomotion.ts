@@ -549,7 +549,6 @@ export async function moveContinuously(
                 explicitRange !== undefined && !cachedTravelResolution?.resolved.isFrontier ? 0 : 1,
               canExtend: mayExtend ? (from) => canExtendPassage(bot, from, plannedGoal) : undefined,
               totalBudgetMs,
-              nowMs: now,
             });
             if (goalDirectedMode) {
               progressGuard.recordPlanResult(planStep, here, now);

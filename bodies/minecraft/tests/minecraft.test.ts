@@ -310,7 +310,7 @@ describe("@omachine/body-minecraft v0.5", () => {
 
     // Door waypoint normalizer fixes postProcessPath's +1 Y lift and shifts away from the 0.1875 leaf.
     expect(clearWaypointCenter([[0, 0, 0, 0.1875, 1, 1]])).toEqual([0.58, 0.5]);
-    const pts = routePositions(bot, [{ x: 2.5, y: 65, z: 0.5 }]);
+    const pts = routePositions(bot, [{ x: 2, y: 65, z: 0 }]);
     expect(pts[0]!.y).toBe(64);
     expect(pts[0]!.x).toBeCloseTo(2.58, 2);
   });

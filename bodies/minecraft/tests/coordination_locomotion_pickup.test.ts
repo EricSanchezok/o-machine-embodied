@@ -65,7 +65,9 @@ function makeFlatMockBot(pos = new Vec3(0.5, 64, 0.5)) {
       setGoal: vi.fn(),
       setMovements: vi.fn(),
       goto: vi.fn(async () => {}),
-      getPathTo: vi.fn(() => ({ path: [] })),
+      *getPathFromTo() {
+        yield { result: { status: "noPath", path: [] } };
+      },
     },
     on: vi.fn(),
     off: vi.fn(),
