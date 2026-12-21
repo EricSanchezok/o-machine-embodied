@@ -1,4 +1,35 @@
-import { exposedToAvatar, type HostileInfo } from "../observation/read/threats.js";
+import { exposedToAvatar, type HostileInfo, type PlayerExposure } from "../observation/read/threats.js";
+
+/** Rank measured exposure once per menu. A clear path says nothing about a mob's intent. */
+export function compareExposures(
+  hostiles: readonly HostileInfo[],
+  exposures: ReadonlyMap<number, PlayerExposure | undefined>,
+) {
+  const contacts = hostiles.flatMap(hostile => {
+    const exposure = exposures.get(hostile.id);
+    return exposure ? [{ hostile, exposure }] : [];
+  });
+  contacts.sort((a, b) => a.exposure.distance - b.exposure.distance);
+  const lines = contacts.filter(contact => contact.exposure.rangedLine).length;
+
+  return (target: number) => {
+    const other = contacts.find(contact => contact.hostile.id !== target);
+    if (!other) return "";
+    const current = exposures.get(target);
+    const { hostile, exposure: { player, distance } } = other;
+    const otherLines = lines - (current?.rangedLine ? 1 : 0);
+    const closer = current && Math.round(distance * 10) < Math.round(current.distance * 10);
+    const separation = distance.toFixed(1) + "m";
+    const relation = closer ? `closer to ${player} (${separation})` : `${separation} from ${player}`;
+    const facts = [`#${hostile.id} ${relation}`];
+    const melee = hostile.melee;
+    if (melee?.opening === "clear") facts.push("within your reach");
+    if (melee?.opening === "out_of_reach" && melee.minimum_approach_m > 0)
+      facts.push(`approach at least ${melee.minimum_approach_m.toFixed(1)}m to strike it`);
+    if (otherLines) facts.push(`${otherLines} other open line${otherLines > 1 ? "s" : ""} to ${player}`);
+    return facts.join(", ");
+  };
+}
 
 /** Identify one observed mob before giving ranges from different viewpoints. */
 function describeThreat(hostile: HostileInfo, partner?: string) {

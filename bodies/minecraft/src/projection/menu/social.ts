@@ -13,6 +13,7 @@ import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, isSword, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
 import { mayBreakOnStrike, selectMeleeEquipment } from "../../observation/read/inventory.js";
 import type { ItemRichInfo } from "../../observation/decode/items.js";
+import { compareExposures } from "../threat_summary.js";
 import { coordinate, type MenuBuilderContext, type Target } from "./context.js";
 
 function isValuableOrNeededDrop(
@@ -236,7 +237,6 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
 
   const injured = ctx.companionRisk?.hurt;
   const exposed = ctx.companionRisk?.exposureByThreat;
-  const openLines = exposed ? [...exposed.values()].filter(e => e?.rangedLine).length : 0;
   const candidates = view.hostiles.filter(
     (threat) =>
       !threat.is_neutral &&
@@ -244,6 +244,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         (danger.immediateThreats.includes(threat) &&
           ((!ctx.params.activity && ctx.params.protection !== "self") || threatensSelf(threat)))),
   );
+  const competingExposure = partner && exposed?.size ? compareExposures(candidates, exposed) : undefined;
   const currentAttacker = (id: number) => injured?.attackerId === id && exposed?.has(id) === true;
   const contactDistance = (threat: (typeof candidates)[number]) =>
     Math.min(threat.distance, exposed?.get(threat.id)?.distance ?? Infinity);
@@ -259,10 +260,8 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
     const exposure = exposed?.get(threat.id);
     const step = exposure?.shieldStep;
-    const otherLines = openLines - (exposure?.rangedLine ? 1 : 0);
-    const tradeoff = otherLines && partner
-      ? `${otherLines} other open line${otherLines > 1 ? "s" : ""} to ${partner.username}`
-      : "";
+    const comparison = competingExposure?.(threat.id);
+    const tradeoff = comparison ? ". Elsewhere, " + comparison : "";
     const hits = partner && threat.ref
       ? view.recentPartnerDamage?.filter(hit => hit.source_ref === threat.ref)
       : undefined;
@@ -276,11 +275,11 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       const name = partner.username;
       const approach = step ? "Step " + step + "m" : "Already aligned";
       const source = threat.display_name ?? threat.name;
-      const contact = [partnerHit, draw, tradeoff].filter(Boolean).join(", ");
+      const contact = [partnerHit, draw].filter(Boolean).join(", ");
       act(
         "shield:" + threat.id,
         approach + ", shield " + name + " from " + source + (contact ? " (" + contact + ")" : "") +
-          ". Can block incoming shots. You risk a hit. Repeat to hold, switching lowers the shield",
+          ". Can block incoming shots. You risk a hit. Repeat to hold, switching lowers the shield" + tradeoff,
         { action: "shield", entity_id: threat.id, player: name },
         { ...target, recipient: { name, ref: partner.ref } },
         true,
@@ -303,7 +302,6 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     }
     if (threat.is_ranged && threat.has_los) tags.push("open line to you");
     if (partnerHit) tags.push(partnerHit);
-    if (tradeoff) tags.push(tradeoff);
     if (exposure) {
       const relation = exposure.rangedLine ? "open line to" : "from";
       tags.push(`${exposure.distance.toFixed(1)}m ${relation} ${exposure.player}`);
@@ -334,7 +332,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     if (canShootThreat && shootOffered < 4) {
       act(
         "shoot:" + threat.id,
-        `Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}`,
+        `Shoot ${threat.display_name ?? threat.name} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote})${detail}${tradeoff}`,
         { action: "shoot", entity_id: threat.id, target: threat.name },
         target,
         imminent,
@@ -361,7 +359,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
         const item = hand.heldItem;
         act(
           "melee:" + threat.id + (item ? ":" + item : ""),
-          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}`,
+          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,

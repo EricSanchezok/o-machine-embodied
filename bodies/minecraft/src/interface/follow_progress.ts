@@ -83,7 +83,8 @@ export class FollowProgress {
     body: Vec3,
     review: ReturnType<ContactReview["contactsDuring"]>,
   ) {
-    const { gap, lowestHealth } = samples;
+    const { lowestHealth } = samples;
+    const gap = samples.describeGap("apart");
     if (gap === undefined) return;
     const facts = samples.describeSpacing();
     if (Number.isFinite(lowestHealth))
@@ -93,6 +94,6 @@ export class FollowProgress {
     if (injuries) facts.push(`${injuries} damage event${injuries === 1 ? "" : "s"} to you`);
     if (review.limited) facts.push("earlier contacts may be missing");
     return `You and ${this.partner} both stopped near ${formatBlockKey(body)} for at least ${ACTIVITY_SETTLE_MS / 1000}s, ` +
-      `${gap.toFixed(1)}m apart. On this leg we observed ${facts.join(", ")}`;
+      `${gap}. On this leg we observed ${facts.join(", ")}`;
   }
 }

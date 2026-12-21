@@ -476,6 +476,7 @@ it("makes the cost of pursuing a distant opponent visible without forbidding pur
   expect(label("approach:Morgan")).toBeDefined();
   expect(current.topics.danger?.summary).toContain("recent_defense");
   expect(current.topics.danger?.summary).toContain("from zombie");
+  expect(current.topics.danger?.summary).toContain("At alert time");
   expect(current.topics.danger?.summary).toContain("between turns");
   expect(current.topics.danger?.summary).toContain("outcome arrives automatically");
   expect(current.topics.danger?.summary).toContain("shared stop");

@@ -50,7 +50,7 @@ it("reports a shared pause with the observed gap, health low and distinct contac
   expect(combat.recentCombat(44000)).toEqual([]);
   expect(pause?.terminal).toBe(false);
   expect(pause?.evidence).toContain("both stopped near");
-  expect(pause?.evidence).toContain("2.0m apart");
+  expect(pause?.evidence).toContain("2.0m apart, within follow range");
   expect(pause?.evidence).toContain("peak gap 6.0m");
   expect(pause?.evidence).toContain("1.2s outside follow range");
   expect(pause?.evidence).toContain("lowest sampled health 17.3 HP");

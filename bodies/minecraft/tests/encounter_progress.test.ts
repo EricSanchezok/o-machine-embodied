@@ -10,11 +10,11 @@ function trial(params: Record<string, unknown> = { activity: "follow", partner: 
   const initial = sense(params);
   const player = initial.players.find(p => p.username === "Morgan")!;
   const sample = (nowMs: number, {
-    exposed = false, ref = player.ref, x = 0, gap = 2, health = 20, food = 16, world = 1, busy = false,
-  }: { exposed?: boolean; ref?: string | null; x?: number; gap?: number; health?: number; food?: number; world?: number; busy?: boolean } = {}) =>
+    exposed = false, ref = player.ref, x = 0, gap = 2, rise = 0, health = 20, food = 16, world = 1, busy = false,
+  }: { exposed?: boolean; ref?: string | null; x?: number; gap?: number; rise?: number; health?: number; food?: number; world?: number; busy?: boolean } = {}) =>
     task.observe({
       ...initial, nowMs, world, health, food,
-      position: new Vec3(x, 64, 0), players: ref ? [{ ...player, pos: new Vec3(x + gap, 64, 0), ref }] : [],
+      position: new Vec3(x, 64, 0), players: ref ? [{ ...player, pos: new Vec3(x + gap, 64 + rise, 0), ref }] : [],
       hostiles: exposed ? initial.hostiles : [],
     }, null, { canAdvance: !busy });
   const hit = (atMs: number, targetRef = "original") => store.combat.recordDamageDealt({
@@ -53,7 +53,7 @@ it("returns evidence once after exposure and late contact settle, even without a
   expect(notice?.evidence).toContain("lowest 13");
   expect(notice?.evidence).toContain("shield signal");
   expect(notice?.evidence).toContain("Morgan");
-  expect(notice?.evidence).toContain("from zombie");
+  expect(notice?.evidence).toContain("last from zombie #4 at 1860");
   expect(notice?.evidence).not.toMatch(/killed|safe|blocked|saved/i);
   expect(task.progress()?.last_encounter?.evidence).toBe(notice?.evidence);
   expect(task.state?.result).toBeUndefined();
@@ -83,6 +83,18 @@ it("separates contact distance, food change and actual hit type across two encou
   expect(second).toContain("peak gap 3.0m");
   expect(second).not.toMatch(/9\.0m|outside follow range|indirect/);
   expect(second).toContain("food 16 → 15");
+});
+
+it.each([
+  { gap: 4.5, rise: 0, expected: "within" },
+  { gap: 4.5, rise: 2, expected: "outside" },
+  { gap: 1, rise: 2, expected: "outside" },
+])("reports follow range at contact end with a $gap block gap and $rise block rise", ({ gap, rise, expected }) => {
+  const { sample, hit } = trial();
+  sample(1000, { exposed: true });
+  hit(1100);
+  sample(1500, { gap, rise });
+  expect(sample(4500, { gap, rise })?.evidence).toContain("away, " + expected + " follow range");
 });
 
 it("does not count an absence as time outside follow range", () => {
@@ -153,6 +165,7 @@ it("preserves a witnessed injury when the partner leaves, and never assigns a la
   const message = sample(5000, { ref: null })?.evidence;
   expect(message).toContain("Morgan out of sight");
   expect(message).toContain("1 injury observed, last from unknown source");
+  expect(message).not.toContain("unknown source #");
   expect(message).toContain("coverage incomplete");
   sample(6000, { ref: "successor", exposed: true });
   sample(7000, { ref: "successor" });

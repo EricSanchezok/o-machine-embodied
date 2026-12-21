@@ -174,9 +174,9 @@ export function buildDecisionMenu(
     ];
     topics.danger = makeTopic(
       [
-        `Near ${coordinate(view.position.floored())}, ${parts.join(", ")}.`,
+        `At alert time near ${coordinate(view.position.floored())}, ${parts.join(", ")}.`,
         summarizeRecentContact(view),
-        "Local control continues between turns.",
+        "Local control continues between turns. The latest summary may reflect a later observation.",
         assignment && !params.quiet && "After contact settles, an outcome arrives automatically. A foreground wait delays delivery.",
         sharedTravelPartner(params) && "The shared stop also summarizes the leg.",
         'query(kind="entities") has recent_defense, recent_combat, recent_player_damage and recent_spacing.',

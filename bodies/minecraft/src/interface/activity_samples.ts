@@ -5,7 +5,7 @@ import { inFollowRange } from "../shared/activity.js";
 /** A journey and an encounter have different boundaries but use the same measurements. */
 export class ActivitySamples {
   lowestHealth = Infinity;
-  gap?: number;
+  private gap?: number;
   private peakGap?: number;
   private outsideSince?: number;
   private longestOutsideMs = 0;
@@ -27,6 +27,12 @@ export class ActivitySamples {
       if (together) this.outsideSince = undefined;
     }
     return together;
+  }
+
+  describeGap(relation: "apart" | "away") {
+    if (this.gap === undefined) return;
+    const range = this.outsideSince === undefined ? "within" : "outside";
+    return `${this.gap.toFixed(1)}m ${relation}, ${range} follow range`;
   }
 
   describeSpacing() {

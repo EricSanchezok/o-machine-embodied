@@ -56,10 +56,12 @@ function describeOutcome(
   }
   if (partner) {
     const last = partnerDamage.at(-1);
+    const attacker = last?.attackerName ?? "unknown source";
+    const identity = last?.attackerName && last.attackerEntityId != null ? " #" + last.attackerEntityId : "";
     const injury = last
-      ? `${partnerDamage.length} ${partnerDamage.length === 1 ? "injury" : "injuries"} observed, last from ${last.attackerName ?? "unknown source"} at ${last.atMs}`
+      ? `${partnerDamage.length} ${partnerDamage.length === 1 ? "injury" : "injuries"} observed, last from ${attacker}${identity} at ${last.atMs}`
       : limited || encounter.missingPartner ? "injury history uncertain" : "no injury observed";
-    const position = samples.gap === undefined ? "out of sight" : samples.gap.toFixed(1) + "m away";
+    const position = samples.describeGap("away") ?? "out of sight";
     facts.push([`${partner} ${position}`, injury, ...samples.describeSpacing()].join(", "));
   }
   if (limited || encounter.missingPartner) facts.push("coverage incomplete");

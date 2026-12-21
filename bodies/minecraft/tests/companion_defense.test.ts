@@ -45,6 +45,52 @@ it("compares concurrent exposure without assigning every injury to the latest at
   expect(label("melee:5")).not.toContain("other open line");
 });
 
+it("compares same-kind contacts again after a knockback without choosing whom to pursue", () => {
+  const { bot, menu } = escortLane();
+  const task = { ...peaceful, allow_attacks: true };
+  const first = bot.entities[4]!;
+  Object.assign(first, { name: "zombie", equipment: [], position: new Vec3(4.5, 64, 0.5) });
+  const other = replacementEntity(first, { id: 5, uuid: "uuid-5", position: new Vec3(2.5, 64, 2.5) });
+  bot.entities[5] = other;
+  const label = (id: number) => menu(task).options.find(o => o.id === "melee:" + id)?.label;
+  expect(label(4)).toContain("#5");
+  expect(label(4)).not.toContain("closer");
+  expect(label(5)).not.toContain("closer");
+  first.position.x = 9.5;
+  expect(label(4)).toContain("#5 closer to Morgan (2.0m)");
+  expect(label(4)).toContain("within your reach");
+  expect(label(5)).toContain("#4");
+  expect(label(5)).toContain("approach at least");
+  expect(menu(task).actions.get("melee:4")?.operation).toMatchObject({ params: { entity_id: 4 } });
+  expect(menu(task).actions.get("melee:5")?.operation).toMatchObject({ params: { entity_id: 5 } });
+  expect(menu(peaceful).actions.has("melee:5")).toBe(false);
+  other.position.z = 13;
+  expect(label(4)).not.toContain("#5");
+});
+
+it("compares the nearest other exposure alongside open shots, within the active assignment", () => {
+  const { bot, menu } = escortLane();
+  const task = { ...peaceful, allow_attacks: true };
+  const bow = bot.entities[4]!;
+  bot.entities[5] = replacementEntity(bow, {
+    id: 5, uuid: "uuid-5", name: "husk", equipment: [], position: new Vec3(2.5, 64, 1.5),
+  });
+  bot.entities[6] = replacementEntity(bow, {
+    id: 6, uuid: "uuid-6", position: new Vec3(10.5, 64, 1.5),
+  });
+  const cover = () => menu(peaceful).options.find(o => o.id === "shield:4")?.label;
+  expect(cover()).toContain("#5 closer to Morgan (1.0m)");
+  expect(cover()).toContain("1 other open line to Morgan");
+  const attack = menu(task).options.find(o => o.id === "melee:5");
+  expect(attack?.label).toContain("2 other open lines to Morgan");
+  expect(attack?.label).toContain("#6");
+  const solo = menu({ ...task, protection: "self" });
+  expect(solo.options.some(o => o.label.includes("closer to Morgan"))).toBe(false);
+  expect(solo.options.some(o => o.label.includes("other open line"))).toBe(false);
+  bot.entities[5]!.isValid = false;
+  expect(cover()).not.toContain("#5");
+});
+
 it("reports attainable shield geometry separately from sight and successful contact", () => {
   const { bot, sense } = escortLane();
   const threat = () => projectThreats(sense(peaceful).hostiles)[0]!;
