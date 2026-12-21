@@ -1,3 +1,4 @@
+import { DiscreteOptionSchema } from "@omachine/body-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
 import { TerrainGrants } from "../src/action/terrain_grants.js";
@@ -48,7 +49,7 @@ describe("world evidence and policy progress", () => {
     const grants = new TerrainGrants([]);
     const temporary_passage = {materials:["dirt"],max_placements:2};
     const issue = (revision:number,reference?:string) => task.accept({
-      directive_revision:revision, intent:"Travel", rules:[],
+      directive_revision: revision, created_at_ms: 0, intent: "Travel", rules: [],
       params:{activity:"travel",destination:{x:24,y:46,z:15},temporary_passage:{...temporary_passage,reference}},
     },grants);
     issue(2);
@@ -217,7 +218,7 @@ describe("world evidence and policy progress", () => {
     const choose = (choice: typeof tool | typeof retreat) =>
       executor.executeOption(bot, choice, {}, task.revision, runtime);
     const actions = new Map([tool, unarmed, other, retreat].map((c) => [c.id, c]));
-    const candidates = [...actions.keys()].map((id) => ({ id, label: id }));
+    const candidates = [...actions.keys()].map((id) => DiscreteOptionSchema.parse({ id, label: id }));
     const available = () =>
       availableChoices(
         candidates,
@@ -323,7 +324,11 @@ describe("world evidence and policy progress", () => {
       { destination: snapshot.position, once: true, activity: "travel" },
     ]) {
       const task = assignment(params);
-      const step = { id: "visit:0,64,0", primary: true, target: { arrivalRange: 1.05 } };
+      const target = { ref: null, pos: snapshot.position, arrivalRange: 1.05 };
+      const step = {
+        id: "visit:0,64,0", primary: true, urgent: false, target,
+        operation: { kind: "move" as const, mode: "travel" as const, target },
+      };
       expect(task.confirmed(step, "Reached destination.")).toBeUndefined();
       expect(task.observe({ ...snapshot, destinationSeparated: true }, null)).toBeUndefined();
       expect(task.observe({ ...snapshot, destinationUnverified: true }, null)).toBeUndefined();
@@ -335,7 +340,11 @@ describe("world evidence and policy progress", () => {
   it("never treats an incidental action or stale revision as a terminal observation", () => {
     const { snapshot } = setup();
     const task = assignment({ once: true, until: { inventory: { stone: 2 } } });
-    expect(task.confirmed({ id: "eat", primary: false }, "Ate")).toBeUndefined();
+    const snack = {
+      id: "eat", primary: false, urgent: false,
+      operation: { kind: "act" as const, params: { action: "consume" as const, target: "bread" } },
+    };
+    expect(task.confirmed(snack, "Ate")).toBeUndefined();
     const first = task.current!;
     task.cancel();
     expect(task.accept(first)).toBe(false);

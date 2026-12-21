@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by [0049](0049-minecraft-contact-and-resumption.md)
 Class: architecture
 
 ## Context and Problem Statement

@@ -172,6 +172,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading, CompanionDam
   recentDamageTaken: ReturnType<ObservationStore["combat"]["recentDamageTaken"]>;
   recentDefense?: ReturnType<ObservationStore["combat"]["recentDefense"]>;
   recentSpacing?: ReturnType<typeof readCompanionSpacing>;
+  recentContact?: ReturnType<ObservationStore["mobility"]["companion"]["recentContact"]>;
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
   placeable: string[];
@@ -743,6 +744,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     lastSwingAt: input.store.combat.lastSwingAt,
     recentDefense: input.store.combat.recentDefense(nowMs),
     recentSpacing: readCompanionSpacing(bot, input.store, nowMs),
+    recentContact: input.store.mobility.companion.recentContact(nowMs),
     breathing,
     velocity: bot.entity.velocity?.clone() ?? null,
     placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),

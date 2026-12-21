@@ -32,6 +32,12 @@ import {
   type BlueprintProgress,
   type HandoffEvidence,
 } from "../shared/actions.js";
+import {
+  followingPartner,
+  inFollowRange,
+  stationaryActivity,
+  STATIONARY_TOLERANCE,
+} from "../shared/activity.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
 import type { SecretRedactor } from "../shared/redaction.js";
 import {
@@ -530,6 +536,49 @@ function formatWorldSnapshotToFrame(
   };
 }
 
+/** Only the final, permission- and effect-filtered menu can justify a fresh decision. */
+function shouldResume(context: ProjectionContext, view: ConnectedWorldSnapshot, menu: DecisionMenu) {
+  const { assignment } = context;
+  if (
+    !assignment ||
+    (assignment.expires_at_ms ?? Infinity) <= view.nowMs ||
+    context.activeExecution ||
+    view.window ||
+    view.usingItem
+  ) return false;
+  if (menu.hasDanger) {
+    for (const choice of menu.actions.values()) {
+      if (choice.urgent && (choice.protection || isSurvivalOptionId(choice.id))) return true;
+    }
+  }
+
+  const { params } = assignment;
+  const partner = followingPartner(params);
+  const last = view.recentContact;
+  if (
+    !partner ||
+    params.quiet ||
+    stationaryActivity(params) ||
+    view.isSleeping ||
+    context.pendingEffects?.length ||
+    !last ||
+    last.atMs < assignment.created_at_ms
+  ) return false;
+  for (const { operation } of menu.actions.values()) {
+    if (operation.kind !== "move" || operation.mode !== "follow") continue;
+    const { target } = operation;
+    if (target.player !== partner || target.ref !== last.ref) continue;
+    // The partner left the previous pair and is still away. Walking away
+    // ourselves or watching a player return cannot justify a handoff.
+    return (
+      target.pos.distanceTo(last.partner) > STATIONARY_TOLERANCE &&
+      !inFollowRange(last.body, target.pos) &&
+      !inFollowRange(view.position, target.pos)
+    );
+  }
+  return false;
+}
+
 /** Compose the frame exclusively from the captured facts and caller-supplied metadata. */
 export function projectPerceptionFrame(context: ProjectionContext): BodyPerceptionFrame {
   const { snapshot } = context;
@@ -575,23 +624,12 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
     }
   }
   if (context.assignment) {
-    // A pushed observation can end the gap between physical calls. Inspect
-    // only actions still available after permissions and effect checks.
-    const requestResume =
-      menu.hasDanger &&
-      !context.activeExecution &&
-      !snapshot.window &&
-      !snapshot.usingItem &&
-      menu.options.some(({ id }) => {
-        const choice = menu.actions.get(id);
-        return choice?.urgent && (choice.protection || isSurvivalOptionId(id));
-      });
     frame.projection = {
       directive_revision: context.assignment.directive_revision,
       decision_axes: menu.axes,
       topics: menu.topics,
       suppress_confidence_escalation: true,
-      ...(requestResume && { request_directive_resume: true }),
+      ...(shouldResume(context, snapshot, menu) && { request_directive_resume: true }),
     };
   }
   return frame;

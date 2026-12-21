@@ -3,6 +3,7 @@
  * cross-dimension portal transition pairing, companion footsteps and failed route edges.
  */
 
+import { FOLLOW_PAUSE_MS, inFollowRange } from "../../shared/activity.js";
 import { TransitRecord } from "./transit.js";
 import type { Vec3 } from "vec3";
 
@@ -21,6 +22,7 @@ export interface Footstep {
 }
 
 const SPACING_WINDOW_MS = 30_000;
+const TRAIL_GAP_MS = 800;
 
 /** Track only the current companion. A gap in vision cannot become an observed edge. */
 export class CompanionTrail {
@@ -30,6 +32,7 @@ export class CompanionTrail {
   readonly steps: Footstep[] = [];
   private segment = 0;
   private lastObserved?: Vec3;
+  private contact?: { ref: string; atMs: number; body: Vec3; partner: Vec3 };
   private lastAtMs = 0;
 
   reset() {
@@ -38,6 +41,7 @@ export class CompanionTrail {
     this.player = undefined;
     this.peaks.length = 0;
     this.lastObserved = undefined;
+    this.contact = undefined;
     this.segment = 0;
     this.lastAtMs = 0;
   }
@@ -59,8 +63,18 @@ export class CompanionTrail {
     while (this.peaks.length && this.peaks.at(-1)!.distance <= distance) this.peaks.pop();
     if (this.peaks.at(-1)?.at !== now) this.peaks.push({ at: now, distance });
     this.lastObserved = pos.clone();
+    if (now - this.lastAtMs > TRAIL_GAP_MS) this.contact = undefined;
+    if (inFollowRange(body, pos)) {
+      this.contact = { ref: owner, atMs: now, body: body.clone(), partner: this.lastObserved };
+    }
     this.lastAtMs = now;
     while (this.steps[0] && this.steps[0].atMs < now - 12_000) this.steps.shift();
+  }
+
+  /** Last observed pair within walking range. A peak alone cannot explain who moved. */
+  recentContact(now: number) {
+    if (!this.contact || now < this.lastAtMs || now - this.lastAtMs > TRAIL_GAP_MS) return;
+    if (now - this.contact.atMs <= FOLLOW_PAUSE_MS) return this.contact;
   }
 
   private expireSpacing(now: number) {
@@ -101,7 +115,7 @@ export class CompanionTrail {
 
   append(pos: Vec3, atMs: number, cells: Footstep["cells"]) {
     const last = this.steps.at(-1);
-    if (last && (last.pos.distanceTo(pos) > 2 || atMs - last.atMs > 800)) this.gap();
+    if (last && (last.pos.distanceTo(pos) > 2 || atMs - last.atMs > TRAIL_GAP_MS)) this.gap();
     if (
       last &&
       last.segment === this.segment &&

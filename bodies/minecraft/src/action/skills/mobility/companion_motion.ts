@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { FOLLOW_DISTANCE, FOLLOW_HEIGHT } from "../../../shared/activity.js";
+import { FOLLOW_DISTANCE, inFollowRange } from "../../../shared/activity.js";
 import { getWeatherState } from "../../../shared/mineflayer_ext.js";
 import {
   evaluateCompanionEqs,
@@ -99,7 +99,7 @@ export class CompanionMotion {
     const comfort = confined ? (loose ? 3.4 : 2.7) : loose ? 9.5 : FOLLOW_DISTANCE;
     const direct = horizontal < 0.05 ? Math.abs(delta.y) < 0.6 : canWalkDirectly(bot, delta);
     const separated =
-      Math.abs(delta.y) > FOLLOW_HEIGHT || horizontal > comfort || (!direct && horizontal > 1.1);
+      !inFollowRange(here, partner.pos, comfort) || (!direct && horizontal > 1.1);
     if (horizontal > 9.5) this.catchingUp = true;
     if (horizontal < 4.8) this.catchingUp = false;
     const gait = this.catchingUp && settings.gait === "walk" ? "run" : settings.gait;

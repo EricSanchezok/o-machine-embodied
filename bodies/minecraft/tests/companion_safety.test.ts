@@ -25,7 +25,7 @@ import {
 } from "../src/projection/perception_frame.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 import { assignment } from "./fixtures/activity.js";
-import { encounter } from "./fixtures/encounter.js";
+import { encounter, replacementEntity } from "./fixtures/encounter.js";
 import { createFakeBot } from "./fixtures/world.js";
 
 it("never invents a damage source or grants rescue authority to a bystander or recipient", () => {
@@ -236,9 +236,9 @@ it("does not attribute an earlier injury to a new attacker or victim with the sa
   const { bot, sense, injury } = encounter();
   const task = { activity: "follow", partner: "Morgan" };
   injury(3, 4);
-  bot.entities[4] = { ...bot.entities[4]!, uuid: "new-source" };
+  bot.entities[4] = replacementEntity(bot.entities[4]!, { uuid: "new-source" });
   expect(sense(task).companionUnderAttack?.attackerId).toBeNull();
-  const next = { ...bot.entities[3]!, uuid: "another-player" };
+  const next = replacementEntity(bot.entities[3]!, { uuid: "another-player" });
   bot.entities[3] = next;
   bot.players.Morgan!.entity = next;
   expect(sense(task).companionUnderAttack).toBeNull();
@@ -257,7 +257,7 @@ it("keeps unknown sources unknown and bounds the visible injury history", () => 
   const injuries = store.combat.recentPlayerDamage(Date.now());
   expect(injuries).toHaveLength(12);
   expect(injuries[0]).toMatchObject({ player: "Morgan", source_ref: null, source: null });
-  bot.entities[5] = { ...bot.entities[4]!, id: 5, uuid: "late" };
+  bot.entities[5] = replacementEntity(bot.entities[4]!, { id: 5, uuid: "late" });
   expect(sense(guard).companionUnderAttack).toMatchObject({ observedHits: 12, attackerId: null });
   expect(sense(guard).hostiles.every((h) => !h.targeting_player)).toBe(true);
 });
@@ -322,7 +322,7 @@ it("marks the current exchange by identity and does not transfer it to a replace
   expect(label()).toContain("hit you ×2");
   injury(4, bot.entity.id);
   expect(label()).toContain("you hit");
-  bot.entities[4] = { ...bot.entities[4]!, uuid: "replacement" };
+  bot.entities[4] = replacementEntity(bot.entities[4]!, { uuid: "replacement" });
   expect(label()).not.toMatch(/hit you|you hit/);
 });
 
@@ -332,7 +332,7 @@ it("reports received hits even after health regenerates, without reassigning an 
   applyDamageEventPacket(bot, store, {
     entityId: bot.entity.id, sourceCauseId: 5, sourceDirectId: 22,
   }, {}, {});
-  bot.entities[4] = { ...bot.entities[4]!, uuid: "new-source" };
+  bot.entities[4] = replacementEntity(bot.entities[4]!, { uuid: "new-source" });
   const input = {
     snapshot: sense({}),
     controlRevision: 3,
@@ -341,8 +341,8 @@ it("reports received hits even after health regenerates, without reassigning an 
     redactor: new SecretRedactor(),
   };
   const receipt = [{ source_ref: ref, source: "zombie", via: "indirect", at_ms: expect.any(Number) }];
-  expect(projectPerceptionFrame(input).state.recent_damage_taken).toEqual(receipt);
-  expect(projectBrainView(input, store.lastDeath).state.recent_damage_taken).toEqual(receipt);
+  expect(projectPerceptionFrame(input).state).toHaveProperty("recent_damage_taken", receipt);
+  expect(projectBrainView(input, store.lastDeath).state).toHaveProperty("recent_damage_taken", receipt);
   const query = () => executeWorldQuery({ kind: "entities" }, { bot, store }).data;
   expect(query().recent_damage_taken).toEqual(receipt);
   expect(store.combat.recentDamageTaken(Date.now() + 5_000)).toEqual([]);
@@ -380,8 +380,8 @@ it("retains bounded personal damage and shield evidence for review after the liv
         { source_ref: null, source: null, via: "unknown", at_ms: first + 500 },
       ],
     };
-    expect(read().recent_damage_taken).toBeUndefined();
-    expect(read().recent_defense).toEqual(review);
+    expect(read()).not.toHaveProperty("recent_damage_taken");
+    expect(read()).toHaveProperty("recent_defense", review);
     expect(project().summary_text).toContain("last shield block 8s ago");
     expect(project().summary_text).toContain("2 damage events recorded for you");
     expect(project().summary_text).toContain("source unknown");
@@ -396,9 +396,9 @@ it("retains bounded personal damage and shield evidence for review after the liv
     vi.advanceTimersByTime(500);
     expect(query().recent_defense).toBeUndefined();
     for (let i = 0; i < 15; i++) injury(bot.entity.id, 4);
-    expect(read().recent_defense).toMatchObject({ damage_events: 12 });
+    expect(read()).toMatchObject({ recent_defense: { damage_events: 12 } });
     store.combat.resetForBody();
-    expect(read().recent_defense).toBeUndefined();
+    expect(read()).not.toHaveProperty("recent_defense");
   } finally {
     vi.useRealTimers();
   }
@@ -448,7 +448,7 @@ it("reviews peak separation even after returning and expires it without carrying
     for (let i = 0; i < 48; i++) sample(2, 600);
     sample(2, 1);
     expect(read("players")).toMatchObject({ peak_m: 9 });
-    bot.players.Morgan!.entity = bot.entities[3] = { ...bot.entities[3]!, uuid: "new" };
+    bot.players.Morgan!.entity = bot.entities[3] = replacementEntity(bot.entities[3]!, { uuid: "new" });
     expect(read("players")).toBeUndefined();
     sample(1.4, 50);
     expect(read("players")).toMatchObject({ peak_m: 1.4 });
@@ -675,7 +675,7 @@ it("does not attack a same-name substitute or administer unknown splash contents
 it("yields once for a new flank and honors the next selection without switching enemies", async () => {
   const { bot, store } = encounter();
   const target = bot.entities[4]!;
-  const other = { ...target, id: 5, uuid: "uuid-5", position: new Vec3(10, 64, 1) };
+  const other = replacementEntity(target, { id: 5, uuid: "uuid-5", position: new Vec3(10, 64, 1) });
   bot.entities[5] = other;
   target.position = new Vec3(7, 64, 0);
   const attack = vi.fn();
@@ -708,7 +708,9 @@ it("yields once for a new flank and honors the next selection without switching 
 
 it("hands back a distant pursuit after another opponent hurts the designated companion", async () => {
   const { bot, store, menu, injury } = encounter();
-  bot.entities[5] = {...bot.entities[4]!,id:5,uuid:"uuid-5",position:new Vec3(7,64,0)};
+  bot.entities[5] = replacementEntity(bot.entities[4]!, {
+    id: 5, uuid: "uuid-5", position: new Vec3(7, 64, 0),
+  });
   const attack = vi.fn();
   const move = (goal:unknown) => { if(goal) injury(3,5); };
   Object.assign(bot,{attack, setControlState:vi.fn(),clearControlStates:vi.fn(),
@@ -929,12 +931,12 @@ it("keeps an observed death separate from a despawn and from a reused entity ID"
   );
   expect(outcome.ok).toBe(false);
   expect(bot.attack).not.toHaveBeenCalled();
-  bot.entities[4] = { ...victim, uuid: "replacement" };
+  bot.entities[4] = replacementEntity(victim, { uuid: "replacement" });
   expect(menu(params).actions.has("melee:4")).toBe(true);
   expect(store.combat.lastDirectHit(store.entityRef(4, "replacement"), 0)).toBeUndefined();
   detach();
   events.emit("entityDead", bot.entities[4]);
-  expect(store.combat.observedDeath(bot.entities[4], store.entityRef(4, "replacement"))).toBe(false);
+  expect(store.combat.observedDeath(bot.entities[4]!, store.entityRef(4, "replacement"))).toBe(false);
   expect(store.combat.recentCombat(Date.now() + 31_000)).toEqual([]);
   store.combat.resetForBody();
   expect(report()).toBeUndefined();
@@ -1032,7 +1034,7 @@ it("makes a narrow escort and a dropped companion visible without granting eithe
   expect(task.observe(view, null)).toBeUndefined();
   expect(task.state).toMatchObject({ partner: "Morgan", protection: "assist" });
   task.cancel();
-  task.accept({ params: { activity: "guard" }, directive_revision: 6, intent: "Wait", rules: [] });
+  task.accept({ params: { activity: "guard" }, directive_revision: 6, created_at_ms: 0, intent: "Wait", rules: [] });
   expect(task.observe(view, null)).toBeUndefined();
 });
 
@@ -1208,8 +1210,8 @@ it("shows one interrupted handoff in both perceptions and social reads without c
     redactor: new SecretRedactor(),
     recentHandoffs,
   };
-  expect(projectBrainView(input, store.lastDeath).state.recent_handoffs).toEqual(recentHandoffs);
-  expect(projectPerceptionFrame(input).state.recent_handoffs).toEqual(recentHandoffs);
+  expect(projectBrainView(input, store.lastDeath).state).toHaveProperty("recent_handoffs", recentHandoffs);
+  expect(projectPerceptionFrame(input).state).toHaveProperty("recent_handoffs", recentHandoffs);
   for (const kind of ["entities", "players"]) {
     const result = executeWorldQuery({ kind }, { bot, store, recentHandoffs });
     expect(result.data.recent_handoffs).toEqual(recentHandoffs);

@@ -47,6 +47,8 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - During a follow-up test of protection, six hits on the defender coincided with a change of shield use. With two shots spanning a change of action, twenty trials produced twenty hits on the defender despite consistent decisions to keep shielding.
 
+- On December 21 a companion covered twenty blocks while the avatar finished eating and the Brain inspected the result. Two consecutive local decisions were 26.995 seconds apart. During the next encounter a fresh threat could still resume the assignment.
+
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request. Even after startup, applying a pose did not guarantee that the compositor displayed its pixels when the separate screenshot arrived.
@@ -123,6 +125,8 @@ The climb used to subtract a block from the height of each intermediate rung to 
 
 On the reverse trip both clients could arrive even when the leader spent seconds bouncing against a wall. The physics engine interprets horizontal contact on a climbable block as a request to ascend. Aiming at each lower cell centre kept applying that pressure. Even a clear lateral exit could cause the same problem when a turning head and the actual movement keys pointed in different directions. Both controllers now let gravity carry a clear vertical step until an exit is usable. Continuous steering checks the direction of the keys against the nearby wall before taking that exit.
 
+The reservation after a physical tool could end early for imminent danger. The local projection lacked evidence that an assigned partner had just moved beyond walking range. A current distance or the maximum gap alone cannot distinguish that event from an intentional walk by the avatar. Keep the last pair within range alongside the existing trail, with the same identity and continuity checks.
+
 ## Guardrails
 
 - [Positioned collision tests](../../bodies/minecraft/tests/positioned_collision.test.ts) compare physical reads and planned shapes with Paper at different coordinates and keep the registry unchanged. [Navigation tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) vary expansions per slice on the same doorway and carpet. They also run the native physics loop with a detour whose first frontier is empty, an exact goal on a slice boundary and six different ways to relinquish a route. They interrupt a leg in flight, then exercise landing, dialogue, cancellation, missing support and an expiring travel budget.
@@ -138,6 +142,7 @@ On the reverse trip both clients could arrive even when the leader spent seconds
 
 - [Immediate aid](../../bodies/minecraft/tests/companion_aid.test.ts) checks an unavailable landing, movement before and during execution, a newly occupied splash area and changes in reserves. Recheck an independent recipient's inventory in the field. Confirm that a held shield without a block provides partial evidence and that regeneration cannot erase the recent exchange. See [the decision](../decisions/0048-minecraft-immediate-assistance.md).
 
+- [Following across a physical interruption](../../bodies/minecraft/tests/follow_handoff.test.ts) requires a recent shared position, the same partner and a permitted follow option. It rejects replacements, teleports, drift, deliberate departures by the avatar, unfinished work and stale observations.
 - [Companion safety](../../bodies/minecraft/tests/companion_safety.test.ts) checks the [request to resume](../specs/0020-body-directive-resumption.md) against permitted options, danger, active physical work and open windows. [Assignment evidence](../../bodies/minecraft/tests/assignment_evidence.test.ts) exercises both the menu and late command admission without blocking withdrawal or a new opponent.
 
 - [Queue tests](../../bodies/minecraft/tests/dialogue_guard.test.ts) replace targets before dispatch. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) change the generation during aim and transfer input ownership while sneaking. [Equipment](../../bodies/minecraft/tests/minecraft.test.ts) and [review](../../bodies/minecraft/tests/observation.test.ts) tests cover the last usable durability point and the lifetime of hand evidence.

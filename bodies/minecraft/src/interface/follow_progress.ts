@@ -1,11 +1,10 @@
 import type { Vec3 } from "vec3";
 import { companionExposure } from "../observation/read/companion.js";
 import { evaluateActiveDanger, type ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import { FOLLOW_DISTANCE, FOLLOW_HEIGHT, STATIONARY_TOLERANCE } from "../shared/activity.js";
+import { FOLLOW_DISTANCE, FOLLOW_PAUSE_MS, inFollowRange, STATIONARY_TOLERANCE } from "../shared/activity.js";
 import { formatBlockKey } from "../shared/coords.js";
 
 type Pair = { body: Vec3; partner: Vec3 };
-const SETTLED_MS = 3_000;
 
 /** Surface a real pause between legs even when the route has no named end.
  * No timer or queued work survives a gap, a new companion or a new task. */
@@ -28,7 +27,7 @@ export class FollowProgress {
     const body = view.position;
     const partner = player.pos;
     const sample = () => ({ body: body.clone(), partner: partner.clone() });
-    if (player.ref !== this.ref || now - this.lastSeen > SETTLED_MS) {
+    if (player.ref !== this.ref || now - this.lastSeen > FOLLOW_PAUSE_MS) {
       this.origin = sample();
       this.stop = undefined;
       this.ref = player.ref;
@@ -38,8 +37,7 @@ export class FollowProgress {
       !this.origin ||
       body.distanceTo(this.origin.body) <= FOLLOW_DISTANCE ||
       partner.distanceTo(this.origin.partner) <= FOLLOW_DISTANCE ||
-      Math.abs(partner.y - body.y) > FOLLOW_HEIGHT ||
-      Math.hypot(partner.x - body.x, partner.z - body.z) > FOLLOW_DISTANCE ||
+      !inFollowRange(body, partner) ||
       !view.controls.grounded ||
       view.mobility?.mounted ||
       view.mobility?.landing?.supported === false ||
@@ -57,7 +55,7 @@ export class FollowProgress {
       this.stop = { ...sample(), since: now };
       return;
     }
-    if (now - this.stop.since < SETTLED_MS) return;
+    if (now - this.stop.since < FOLLOW_PAUSE_MS) return;
     this.origin = sample();
     this.stop = undefined;
     return `You and ${name} have stopped near ${formatBlockKey(body)} after travelling together. Following continues. Check any work you planned here`;
