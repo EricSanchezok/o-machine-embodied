@@ -17,6 +17,7 @@
 
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { canWalkBetween } from "../observation/read/clearance.js";
 import { getWeatherState } from "../shared/mineflayer_ext.js";
 
 import {
@@ -46,6 +47,7 @@ export interface AmbientUpdateInput {
   mode: "hold" | "follow";
   anchorPos: Vec3;
   partner?: PartnerSpatialState | null;
+  keepsContact?: (at: Vec3) => boolean;
   allowAmbientDrift: boolean;
   hasDanger: boolean;
   gazeIsNatural: boolean;
@@ -95,6 +97,7 @@ const SCAN_INTERVAL_MS = 1_600;
 const HABITUATION_COOLDOWN_MS = 60_000;
 const DRIFT_COOLDOWN_MS = 11_000;
 const GLANCE_COOLDOWN_MS = 5_000;
+const STAND_RADIUS = 0.85;
 const MAX_ROAM_RADIUS = 5.5;
 const MAX_PARTNER_RADIUS = 7.5;
 const BRIEF_CROUCH_MS = 900;
@@ -232,8 +235,10 @@ export class AmbientPresenceController {
   }
 
   /** Immediately aborts any ambient drift/glance (called on threats, tasks, or partner movement). */
-  clearActive(): void {
-    this.active = null;
+  clearActive(nowMs = Date.now()): void {
+    // A real interruption still spends the cooldown for a step already attempted.
+    if (this.active?.mode === "drift") this.finishActive(nowMs);
+    else this.active = null;
   }
 
   getActiveSummary(nowMs = Date.now()): AmbientActivitySummary | null {
@@ -256,18 +261,21 @@ export class AmbientPresenceController {
     };
 
     if (!bot.entity || hasDanger || !gazeIsNatural) {
-      this.active = null;
+      this.clearActive(nowMs);
       return empty;
     }
 
     const here = bot.entity.position;
     const raining = isBotRaining(bot) && isOverworldDimension(bot);
 
-    // Maintain active ambient state if still valid.
+    const canVisit = (at: Vec3) =>
+      canWalkBetween(bot, here, at) && (input.keepsContact?.(at) ?? true);
+
+    // Recheck moving goals against live terrain and the current companion.
     if (this.active) {
       const stillValid = this.validateActive(bot, here, anchorPos, partner, allowAmbientDrift, raining, nowMs);
-      if (stillValid) {
-        return this.renderActive(here, nowMs);
+      if (stillValid && (!this.active.moveTo || canVisit(this.active.moveTo))) {
+        return this.renderActive(nowMs);
       }
       this.finishActive(nowMs);
     }
@@ -282,7 +290,7 @@ export class AmbientPresenceController {
     // 1. High-priority ecological reflex: seek nearby dry shelter when outdoors in rain/thunder.
     if (raining && allowAmbientDrift && !hasOverheadCover(bot, here)) {
       const shelterSpot = evaluateShelterEqs(bot, anchorPos, partner, 7.5);
-      if (shelterSpot && shelterSpot.distanceTo(here) > 0.6) {
+      if (shelterSpot && shelterSpot.distanceTo(here) > STAND_RADIUS && canVisit(shelterSpot)) {
         this.active = {
           key: `shelter:${Math.floor(shelterSpot.x)},${Math.floor(shelterSpot.z)}`,
           kind: "weather_shelter",
@@ -297,7 +305,7 @@ export class AmbientPresenceController {
           startedAtMs: nowMs,
           expiresAtMs: nowMs + 25_000,
         };
-        return this.renderActive(here, nowMs);
+        return this.renderActive(nowMs);
       }
     }
 
@@ -312,54 +320,40 @@ export class AmbientPresenceController {
       !isUndergroundDark(bot, here);
     const canGlanceNow = nowMs >= this.nextGlanceAllowedAtMs;
 
-    for (const cand of candidates) {
-      if (canDriftNow && cand.canDrift && cand.targetPos) {
-        const standSpot = evaluateAffordanceStandSpot(bot, cand.targetPos, {
+    for (const candidate of candidates) {
+      let stand: Vec3 | null = null;
+      if (canDriftNow && candidate.canDrift && candidate.targetPos) {
+        stand = evaluateAffordanceStandSpot(bot, candidate.targetPos, {
           anchorPos,
-          idealMinDist: cand.idealMinDist,
-          idealMaxDist: cand.idealMaxDist,
+          idealMinDist: candidate.idealMinDist,
+          idealMaxDist: candidate.idealMaxDist,
           maxRoamRadius: MAX_ROAM_RADIUS,
           partner,
           maxPartnerDist: MAX_PARTNER_RADIUS,
         });
-        if (standSpot) {
-          const needsWalk = standSpot.distanceTo(here) > 0.65;
-          this.active = {
-            key: cand.key,
-            kind: cand.kind,
-            label: cand.label,
-            mode: needsWalk ? "drift" : "glance",
-            moveTo: needsWalk ? standSpot : null,
-            lookPos: cand.lookPos,
-            entityId: cand.entityId,
-            direction: cand.direction,
-            crouchFriendly: cand.crouchFriendly,
-            crouchStartedAtMs: null,
-            arrivedAtMs: needsWalk ? null : nowMs,
-            startedAtMs: nowMs,
-            expiresAtMs: nowMs + cand.durationMs + (needsWalk ? 3_500 : 0),
-          };
-          return this.renderActive(here, nowMs);
-        }
       }
-      if (canGlanceNow) {
-        this.active = {
-          key: cand.key,
-          kind: cand.kind,
-          label: cand.label,
-          mode: "glance",
-          moveTo: null,
-          lookPos: cand.lookPos,
-          entityId: cand.entityId,
-          direction: cand.direction,
-          crouchFriendly: false,
-          crouchStartedAtMs: null,
-          arrivedAtMs: nowMs,
-          startedAtMs: nowMs,
-          expiresAtMs: nowMs + Math.min(4_500, cand.durationMs),
-        };
-        return this.renderActive(here, nowMs);
-      }
+      const atStand = !!stand && stand.distanceTo(here) <= STAND_RADIUS;
+      const moveTo = stand && !atStand && canVisit(stand) ? stand : null;
+      if (!moveTo && !canGlanceNow) continue;
+
+      // An unreachable interest can still draw the eye from here.
+      const duration = moveTo ? candidate.durationMs + 3_500 : Math.min(4_500, candidate.durationMs);
+      this.active = {
+        key: candidate.key,
+        kind: candidate.kind,
+        label: candidate.label,
+        mode: moveTo ? "drift" : "glance",
+        moveTo,
+        lookPos: candidate.lookPos,
+        entityId: candidate.entityId,
+        direction: candidate.direction,
+        crouchFriendly: candidate.crouchFriendly && (atStand || !!moveTo),
+        crouchStartedAtMs: null,
+        arrivedAtMs: moveTo ? null : nowMs,
+        startedAtMs: nowMs,
+        expiresAtMs: nowMs + duration,
+      };
+      return this.renderActive(nowMs);
     }
 
     return empty;
@@ -380,31 +374,25 @@ export class AmbientPresenceController {
     if (act.mode === "shelter") {
       if (!raining) return false;
       if (partner && here.distanceTo(partner.pos) > MAX_PARTNER_RADIUS + 1.5) return false;
-      if (act.moveTo && here.distanceTo(act.moveTo) < 0.85) {
-        act.arrivedAtMs ??= nowMs;
-      }
-      return true;
+    } else {
+      if (here.distanceTo(anchorPos) > MAX_ROAM_RADIUS + 1.0) return false;
+      if (partner && here.distanceTo(partner.pos) > MAX_PARTNER_RADIUS + 1.0) return false;
     }
-    if (here.distanceTo(anchorPos) > MAX_ROAM_RADIUS + 1.0) return false;
-    if (partner && here.distanceTo(partner.pos) > MAX_PARTNER_RADIUS + 1.0) return false;
     if (act.entityId !== undefined) {
       const ent = bot.entities?.[act.entityId];
       if (!ent?.position || ent.position.distanceTo(here) > 10.5) return false;
     }
-    if (act.moveTo && here.distanceTo(act.moveTo) < 0.85) {
-      if (act.arrivedAtMs === null) {
-        act.arrivedAtMs = nowMs;
-      }
+    if (act.moveTo && here.distanceTo(act.moveTo) <= STAND_RADIUS) {
+      act.arrivedAtMs = nowMs;
       act.moveTo = null;
     }
     return true;
   }
 
-  private renderActive(here: Vec3, nowMs: number): AmbientUpdateResult {
+  private renderActive(nowMs: number): AmbientUpdateResult {
     const act = this.active!;
-    const stillWalking = Boolean(act.moveTo && here.distanceTo(act.moveTo) > 0.75);
     let crouchHold = false;
-    if (!stillWalking && act.crouchFriendly && act.arrivedAtMs !== null) {
+    if (!act.moveTo && act.crouchFriendly && act.arrivedAtMs !== null) {
       if (act.crouchStartedAtMs === null && nowMs - act.arrivedAtMs >= 500) {
         act.crouchStartedAtMs = nowMs;
       }
@@ -412,7 +400,7 @@ export class AmbientPresenceController {
         crouchHold = true;
       }
     }
-    const lookTarget: AmbientLookTarget | null = stillWalking
+    const lookTarget: AmbientLookTarget | null = act.moveTo
       ? null
       : {
           reason: act.label,
@@ -422,7 +410,7 @@ export class AmbientPresenceController {
           expiresAtMs: act.expiresAtMs,
         };
     return {
-      moveTo: stillWalking ? act.moveTo : null,
+      moveTo: act.moveTo,
       lookTarget,
       crouchHold,
       activity: { kind: act.kind, label: act.label, mode: act.mode },

@@ -308,16 +308,24 @@ export function resolveStride(
     : null;
 }
 
-/** The same direct corridor must be usable at selection and actuation. */
-export function canWalkDirectly(bot: Bot, delta: Vec3): boolean {
-  const feet = bot.entity.position;
+/** Ordinary travel only commits to the next strides. */
+export function canWalkDirectly(bot: Bot, delta: Vec3, feet = bot.entity.position): boolean {
+  return walkableCorridor(bot, feet, delta, 3.2);
+}
+
+/** Optional repositioning must be possible without starting a separate route. */
+export function canWalkBetween(bot: Bot, from: Vec3, to: Vec3): boolean {
+  return walkableCorridor(bot, from, to.minus(from), Infinity);
+}
+
+function walkableCorridor(bot: Bot, feet: Vec3, delta: Vec3, horizon: number): boolean {
   const length = Math.hypot(delta.x, delta.z);
-  if (length < 0.05 || Math.abs(delta.y) > 0.6) return false;
+  if (!Number.isFinite(length) || length < 0.05 || Math.abs(delta.y) > 0.6) return false;
   // The lookahead samples the corridor. The controller takes a specific
   // stride there, which can land in a different cell between two samples.
   if (!resolveStride(bot, feet, delta, false)) return false;
   if (length <= 0.45) return true;
-  const reach = Math.min(length, 3.2);
+  const reach = Math.min(length, horizon);
   let from = feet;
   for (let distance = 0.45; ; distance += 0.45) {
     const to = feet.plus(delta.scaled(Math.min(distance, reach) / length));

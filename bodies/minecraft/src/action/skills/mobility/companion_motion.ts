@@ -11,7 +11,7 @@ import {
 } from "../../eqs.js";
 import { normalizeAngle } from "../../kinematics.js";
 import type { MotionControls } from "./movement_controls.js";
-import { canWalkDirectly } from "../../../observation/read/clearance.js";
+import { canWalkBetween, canWalkDirectly } from "../../../observation/read/clearance.js";
 
 /**
  * Computes lateral/trailing world offset relative to a companion facing `yaw`
@@ -34,6 +34,17 @@ interface FollowStep {
   gait: string;
   purpose: "rejoin" | "accompany" | "yield" | "ambient";
   crouch?: boolean;
+}
+
+/** Evaluate both the current position and a proposed pause by the same rule. */
+function companionContact(bot: Bot, here: Vec3, partner: Vec3, loose: boolean) {
+  const delta = partner.minus(here);
+  const horizontal = Math.hypot(delta.x, delta.z);
+  const confined = isConfinedSpace(bot, here);
+  const comfort = confined ? (loose ? 3.4 : 2.7) : loose ? 9.5 : FOLLOW_DISTANCE;
+  const direct = horizontal < 0.05 ? Math.abs(delta.y) < 0.6 : canWalkDirectly(bot, delta, here);
+  const separated = !inFollowRange(here, partner, comfort) || (!direct && horizontal > 1.1);
+  return { delta, horizontal, confined, direct, separated };
 }
 
 /** Only local, reachable spacing is a social choice. When separated, the
@@ -92,20 +103,14 @@ export class CompanionMotion {
   ): FollowStep {
     const partner = this.track(leader, now);
     const here = bot.entity.position;
-    const delta = leader.pos.minus(here);
-    const horizontal = Math.hypot(delta.x, delta.z);
-    const confined = isConfinedSpace(bot, here);
     const loose = settings.spacing === "loose";
-    const comfort = confined ? (loose ? 3.4 : 2.7) : loose ? 9.5 : FOLLOW_DISTANCE;
-    const direct = horizontal < 0.05 ? Math.abs(delta.y) < 0.6 : canWalkDirectly(bot, delta);
-    const separated =
-      !inFollowRange(here, partner.pos, comfort) || (!direct && horizontal > 1.1);
+    const { delta, horizontal, confined, direct, separated } = companionContact(bot, here, partner.pos, loose);
     if (horizontal > 9.5) this.catchingUp = true;
     if (horizontal < 4.8) this.catchingUp = false;
     const gait = this.catchingUp && settings.gait === "walk" ? "run" : settings.gait;
     const idle = new Vec3(0, 0, 0);
     const move = (towards: Vec3, purpose: FollowStep["purpose"] = "accompany"): FollowStep => {
-      settings.ambient?.clearActive();
+      settings.ambient?.clearActive(now);
       settings.attention.clearAmbientTarget();
       return { delta: towards, purpose, gait };
     };
@@ -119,16 +124,16 @@ export class CompanionMotion {
       return move(join ? join.minus(here) : delta, "rejoin");
     }
 
+    const keepsContact = (at: Vec3) => !companionContact(bot, at, partner.pos, loose).separated;
+    const canYield = (at: Vec3) => canWalkBetween(bot, here, at) && keepsContact(at);
     const heading = this.heading ?? partner.yaw;
     const crossing = isPredictiveCollisionImminent(here, partner.pos, this.velocity).imminent;
     if (horizontal < 1.05 && !crossing) {
       this.crowdedSince ??= now;
       if (now - this.crowdedSince < 350) return move(idle);
       const side = new Vec3(-Math.cos(heading), 0, Math.sin(heading)).scaled(1.1);
-      return move(
-        canWalkDirectly(bot, side) ? side : canWalkDirectly(bot, side.scaled(-1)) ? side.scaled(-1) : idle,
-        "yield",
-      );
+      const free = [side, side.scaled(-1)].find((offset) => canYield(here.plus(offset)));
+      return move(free ?? idle, "yield");
     }
     this.crowdedSince = undefined;
 
@@ -147,26 +152,27 @@ export class CompanionMotion {
       this.yielding = !!spot?.currentBlocked;
       this.reconsiderAt = now + 350;
     }
-    const offset = this.spot?.minus(here);
+    const spot = this.spot;
     if (
-      offset &&
-      offset.norm() > 0.8 &&
-      canWalkDirectly(bot, offset) &&
-      (crossing || this.yielding || isNearDoorwayOrChoke(bot, here.floored()))
+      spot &&
+      spot.distanceTo(here) > 0.8 &&
+      (crossing || this.yielding || isNearDoorwayOrChoke(bot, here.floored())) &&
+      canYield(spot)
     ) {
-      return move(offset, "yield");
+      return move(spot.minus(here), "yield");
     }
     if (partner.isMoving && !confined) {
       const projected = partner.pos
         .plus(this.velocity.scaled(0.6))
         .plus(companionOffset(heading, settings.spacing));
-      return move(offset ?? projected.minus(here));
+      return move((spot ?? projected).minus(here));
     }
     if (settings.attention.isInSpeechListeningBeat(now)) return move(idle);
     if (settings.ambient && (now - this.lastMoved >= 3500 || raining)) {
       const ambient = settings.ambient.update({
         bot,
         mode: "follow",
+        keepsContact,
         anchorPos: here,
         partner,
         allowAmbientDrift: Boolean(settings.allowAmbientDrift),

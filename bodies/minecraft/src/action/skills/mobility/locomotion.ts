@@ -253,9 +253,7 @@ export async function moveContinuously(
       const horizontal = Math.hypot(delta.x, delta.z);
       let effectiveGait = settings.gait;
       let ambientCrouchHold = false;
-      let allowHoldStep = false;
-      let ambientStepActive = false;
-      let courtesyStepActive = false;
+      let optionalStep: "ambient" | "yield" | undefined;
       let rejoining = false;
 
       if (mode === "surface" && !inWater) {
@@ -285,8 +283,7 @@ export async function moveContinuously(
           ambientCrouchHold = ambientOut.crouchHold;
           if (ambientOut.moveTo) {
             delta = ambientOut.moveTo.minus(here);
-            allowHoldStep = Math.hypot(delta.x, delta.z) > 0.7;
-            ambientStepActive = allowHoldStep;
+            optionalStep = "ambient";
           } else {
             delta = new Vec3(0, 0, 0);
           }
@@ -297,8 +294,7 @@ export async function moveContinuously(
         const motion = companion.step(bot, destination, settings, now, options.followStep);
         delta = motion.delta;
         effectiveGait = motion.gait;
-        courtesyStepActive = motion.purpose === "yield";
-        ambientStepActive = motion.purpose === "ambient" && delta.norm() > 0.7;
+        if (motion.purpose === "yield" || motion.purpose === "ambient") optionalStep = motion.purpose;
         ambientCrouchHold = Boolean(motion.crouch);
         rejoining = motion.purpose === "rejoin";
         // A trail sample guides this stride. Recovery still routes to the companion.
@@ -336,7 +332,7 @@ export async function moveContinuously(
               : mode === "follow"
                 ? rejoining
                   ? 0.35
-                  : stepping
+                  : optionalStep || stepping
                     ? 0.85
                     : 1.65
                 : 1.05;
@@ -351,7 +347,7 @@ export async function moveContinuously(
             floorSeparates(bot, here, effectiveDestinationPos, explicitRange);
       stepping =
         mode === "exit" ||
-        (mode === "hold" && allowHoldStep) ||
+        (mode === "hold" && optionalStep === "ambient" && distance > 0.7) ||
         (mode !== "hold" && mode !== "surface" && outsideRange);
       if (!stepping && !["hold", "follow", "surface"].includes(mode))
         return {
@@ -376,16 +372,12 @@ export async function moveContinuously(
       }
       const suffocationCheckMs = options.continuousExplore ? 1_600 : 2_000;
       const stallAbortMs = options.continuousExplore ? 2_800 : 4_500;
-      const cancelSoftYieldStep = (): void => {
-        if (ambientStepActive) {
-          settings.ambient?.clearActive();
+      const cancelOptionalStep = (): void => {
+        if (optionalStep === "ambient") {
+          settings.ambient?.clearActive(now);
           settings.attention.clearAmbientTarget();
-          allowHoldStep = false;
-          ambientStepActive = false;
-        }
-        if (courtesyStepActive) {
+        } else {
           companion.cancelYield(now);
-          courtesyStepActive = false;
         }
         stepping = false;
         step = null;
@@ -430,8 +422,8 @@ export async function moveContinuously(
         mode === "collect" ||
         mode === "exit" ||
         mode === "follow";
-      if (!stepping) progressGuard.reset(now);
-      if (goalDirectedMode && stepping) {
+      if (!stepping || optionalStep) progressGuard.reset(now);
+      else if (goalDirectedMode) {
         progressGuard.observePosition(
           here,
           effectiveDestinationPos,
@@ -441,18 +433,14 @@ export async function moveContinuously(
         );
       }
 
-      if ((ambientStepActive || courtesyStepActive) && now - lastProgress > 2_000) {
-        // An ambient Smart Object micro-step or EQS courtesy yield got blocked (e.g. porch railing,
-        // stairs, or furniture): silently cancel only the micro-shift and keep holding/following calmly.
-        cancelSoftYieldStep();
-      } else if (now - lastProgress > suffocationCheckMs && !planner.isSearching()) {
+      if (!optionalStep && now - lastProgress > suffocationCheckMs && !planner.isSearching()) {
         const freed = await escapeSuffocation(bot, { isCancelled: cancelled });
         if (freed.ok) {
           lastProgress = Date.now();
           continue;
         }
       }
-      if (mode !== "hold" && !courtesyStepActive && !ambientStepActive) {
+      if (mode !== "hold" && !optionalStep) {
         const loopCheck = goalDirectedMode ? progressGuard.checkBlocked(now) : { blocked: false };
         if (loopCheck.blocked) {
           return {
@@ -493,6 +481,12 @@ export async function moveContinuously(
           (airborne && pathIndex < activePath.length) ||
           (inWater && !canSwimToward(bot, delta) && !(delta.y > 0.5 && canRiseDirectly)) ||
           (!inWater && (!canWalkDirectly(bot, step!) || now - lastProgress > 1_000)));
+
+      // A glance or courtesy shift cannot start a route, open a passage or
+      // spend the shared journey's recovery budget.
+      if (optionalStep && (climb || needsPathfinder || now - lastProgress > 2_000)) {
+        cancelOptionalStep();
+      }
 
       if (openedFenceGates.size > 0) {
         closePassedFenceGates(bot, openedFenceGates, doorCooldownByKey, doorOpenState, now);
@@ -545,8 +539,6 @@ export async function moveContinuously(
                 : DEFAULT_TOTAL_BUDGET_MS;
             const mayExtend =
               !cachedTravelResolution?.resolved.isFrontier &&
-              !ambientStepActive &&
-              !courtesyStepActive &&
               (mode === "follow" || mode === "approach" || mode === "travel");
             const planStep = planner.step(bot, movements, here, plannedGoal, {
               // A cell adjacent to a precise point can already satisfy GoalNear while
@@ -577,8 +569,6 @@ export async function moveContinuously(
               // (and automatically close the gate behind us after passing through).
               if (
                 !allowClosedFenceGates &&
-                !ambientStepActive &&
-                !courtesyStepActive &&
                 (mode === "travel" || mode === "approach" || mode === "follow")
               ) {
                 allowClosedFenceGates = true;
@@ -593,9 +583,7 @@ export async function moveContinuously(
               } else {
                 lastBlockedPlanAtMs = now;
                 pathComputedAtMs = now;
-                if (ambientStepActive || courtesyStepActive) {
-                  cancelSoftYieldStep();
-                } else if (mode === "away" && !carrot) {
+                if (mode === "away" && !carrot) {
                   carrot = plannedGoal;
                 } else if (goalDirectedMode) {
                   const blockedCheck = progressGuard.checkBlocked(now);
@@ -624,13 +612,7 @@ export async function moveContinuously(
             pathComputedAtMs = now;
           }
         }
-        if (
-          step &&
-          activePath.length > 0 &&
-          mode !== "away" &&
-          !ambientStepActive &&
-          !courtesyStepActive
-        ) {
+        if (step && activePath.length > 0 && mode !== "away") {
           openClosedDoorAlongPath(bot, activePath, pathIndex, doorCooldownByKey, doorOpenState, now, {
             allowFenceGates: allowClosedFenceGates,
             openedFenceGates,
