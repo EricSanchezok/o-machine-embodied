@@ -403,9 +403,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       this.blueprints,
       nowMs,
     );
+    // One decision per observation, including a rejected choice. A later
+    // change of position must not make that old choice executable again.
+    this.menus.delete(command.source_perception_sequence);
     if ("rejection" in decision) return decision.rejection;
     const { bot, assignment, choice, axes, gaze } = decision;
-    this.menus.delete(command.source_perception_sequence);
     this.lastCommandAtMs = nowMs;
     const menuHealth = bot.health;
     const disposition = this.cerebellum.executeOption(

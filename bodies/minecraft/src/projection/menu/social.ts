@@ -5,7 +5,7 @@
  */
 
 import { ATTACK_START_RANGE } from "../../shared/actions.js";
-import { APPROACH_DISTANCE, inWalkingRange } from "../../shared/coords.js";
+import { inApproachRange } from "../../shared/coords.js";
 import { assistsPartner, FOLLOW_DISTANCE } from "../../shared/activity.js";
 import type { HostileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
@@ -71,8 +71,7 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         target,
       );
     }
-    const horizDist = Math.hypot(player.pos.x - view.position.x, player.pos.z - view.position.z);
-    if (!inWalkingRange(horizDist, player.pos.y - view.position.y, APPROACH_DISTANCE)) {
+    if (!inApproachRange(view.position, player.pos)) {
       // This walk ends near the player. It neither intercepts attacks nor finds shelter.
       move(
         "approach",

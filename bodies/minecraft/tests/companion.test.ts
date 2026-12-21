@@ -106,6 +106,29 @@ async function issued() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("retires a stale approach even if the same player leaves reach again", async () => {
+  const { adapter, bot, sense } = await issued();
+  const player = {
+    id: 51, uuid: "test-peer", name: "player", username: "Kai",
+    position: bot.entity.position.offset(5, 0, 0), isValid: true, yaw: 0, pitch: 0,
+  };
+  Object.assign(bot, {
+    entities: { 51: player }, players: { Kai: { username: "Kai", entity: player } },
+    setControlState: vi.fn(),
+  });
+  const id = "approach:Kai";
+  const frame = await sense();
+  expect(frame.options?.some(o => o.id === id)).toBe(true);
+  const pick = command(frame.sequence, id);
+  player.position = bot.entity.position.offset(1.4, 0, 0);
+  expect((await adapter.onExecute(pick)).status).toBe("stale_dropped");
+  player.position = bot.entity.position.offset(4.5, 0, 0);
+  expect((await adapter.onExecute({ ...pick, sequence: 2 })).status).toBe("stale_dropped");
+  expect(adapter.getArbiter().getActiveOptionId()).toBeNull();
+  const next = await sense();
+  expect(next.options?.some(o => o.id === id)).toBe(true);
+});
+
 it("forgets the last companion immediately on reassignment or stop between physics ticks", async () => {
   const { adapter, bot, activity } = await issued();
   const trail = adapter.getObservationStore().mobility.companion;
@@ -767,11 +790,11 @@ describe("Lifecycle and asynchronous decisions", () => {
     ).toBe("stale_dropped");
   });
   it("63 unknown or expired selections have no effect", async () => {
-    const { adapter, frame } = await issued();
+    const { adapter, frame, sense } = await issued();
     expect((await adapter.onExecute(command(frame.sequence, "not-offered"))).status).toBe(
       "stale_dropped",
     );
-    const cmd = command(frame.sequence, "explore:E");
+    const cmd = command((await sense()).sequence, "explore:E");
     cmd.valid_until_ms = 0;
     expect((await adapter.onExecute(cmd)).status).toBe("stale_dropped");
     expect(adapter.getArbiter().getActiveExecution()).toBeNull();

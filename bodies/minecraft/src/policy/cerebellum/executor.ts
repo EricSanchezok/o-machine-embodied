@@ -22,7 +22,7 @@ import { writesResources } from "../../action/resources.js";
 import type { ActionOutcomeDisposition } from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
 import { collectSelectedDrop } from "../../action/skills/mobility/collect.js";
-import { changesMeleeHand } from "./preflight.js";
+import { changesMeleeHand, targetEntity } from "./preflight.js";
 import { OptionHistory, type RetryScope } from "./option_history.js";
 
 export interface CerebellumRuntime {
@@ -296,11 +296,7 @@ export class CerebellumExecutor {
                   mode,
                   () => {
                     if (stale()) return null;
-                    const entity = target?.player
-                      ? bot.players[target.player]?.entity
-                      : target?.entity !== undefined
-                        ? bot.entities[target.entity]
-                        : null;
+                    const entity = target && targetEntity(bot, target);
                     if ((target?.player || target?.entity !== undefined) && !entity) return null;
                     return entity
                       ? {

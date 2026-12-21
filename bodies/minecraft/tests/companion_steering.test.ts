@@ -1,5 +1,7 @@
 import { Vec3 } from "vec3";
 import { expect, it, vi } from "vitest";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { verifyActionPreflight } from "../src/policy/cerebellum/preflight.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { projectBrainView } from "../src/projection/brain_view.js";
@@ -103,3 +105,76 @@ it.each(["hold_position", "reposition", "follow:Morgan"])(
     }
   },
 );
+
+it("rechecks the current positions before admitting a walk from an earlier observation", () => {
+  const { bot, store, menu } = encounter();
+  const task = { activity: "follow", partner: "Morgan" };
+  const plan = new BlueprintBuilder();
+  const actions = menu(task).actions;
+  const check = (id: string) => verifyActionPreflight(bot, actions.get(id)!, store, plan).ok;
+  const partner = bot.players.Morgan.entity;
+  expect(check("approach:Morgan")).toBe(true);
+  partner.position = bot.entity.position.offset(-2.3, 0, 0);
+  expect(check("approach:Morgan")).toBe(false);
+  expect(check("follow:Morgan")).toBe(true);
+  partner.position = partner.position.offset(0, 2, 0);
+  expect(check("approach:Morgan")).toBe(true);
+  bot.entity.position = partner.position.offset(0, 0, 2);
+  expect(check("approach:Morgan")).toBe(false);
+});
+
+it("evaluates a mobile entity at its live position and a fixed point at the recorded site", () => {
+  const { bot, store } = encounter();
+  const plan = new BlueprintBuilder();
+  const site = bot.entity.position.offset(4, 0, 0);
+  const available = (id?: number) => {
+    const target = { entity: id, pos: site, ref: null };
+    return verifyActionPreflight(bot, {
+      id: "approach:target", target, urgent: false,
+      operation: { kind: "move", mode: "approach", target },
+    }, store, plan).ok;
+  };
+  bot.entities[4]!.position = bot.entity.position.offset(1, 0, 0);
+  expect(available(4)).toBe(false);
+  expect(available()).toBe(true);
+  bot.entity.position = site;
+  expect(available(4)).toBe(true);
+  expect(available()).toBe(false);
+});
+
+it.each(["reposition", "retreat"])("can release an active %s route before it finishes", async first => {
+  vi.useFakeTimers();
+  const { bot, store, menu, injury } = encounter();
+  const executor = new CerebellumExecutor();
+  const goto = vi.fn(() => new Promise<void>(() => {}));
+  const setGoal = vi.fn();
+  Object.assign(bot, {
+    on: vi.fn(), off: vi.fn(), look: vi.fn(), setControlState: vi.fn(),
+    pathfinder: { goto, setGoal, setMovements: vi.fn() },
+  });
+  try {
+    bot.entities[4]!.position = new Vec3(4.5, 64, 0.5);
+    injury(1, 4);
+    const runtime = {
+      store, worldRecord: store.worldRecord, unreachable: new UnreachableBlocks(),
+      matches: () => true, onActionFinished: vi.fn(), onCue: vi.fn(), protectedPartner: "Morgan",
+    };
+    const options = () => menu({ activity: "follow", partner: "Morgan" }).actions;
+    const choose = (id: string) => executor.executeOption(bot, options().get(id)!, {}, 12, runtime);
+    expect(choose(first)).toBe("executed");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(choose(first)).toBe("executed");
+    expect(goto).toHaveBeenCalledOnce();
+    expect(options().get("hold_position")?.urgent).toBe(false);
+    expect(choose("hold_position")).toBe("executed");
+    expect(setGoal).toHaveBeenCalledWith(null);
+    setGoal.mockClear();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(executor.activeChoice?.id).toBe("hold_position");
+    expect(setGoal).not.toHaveBeenCalled();
+    expect(runtime.onActionFinished).not.toHaveBeenCalled();
+  } finally {
+    executor.stop(bot);
+    vi.useRealTimers();
+  }
+});

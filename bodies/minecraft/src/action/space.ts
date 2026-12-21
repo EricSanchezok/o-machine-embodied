@@ -402,6 +402,7 @@ async function dispatchCombatAndSurvivalAction(
   switch (params.action) {
     case "reposition":
     case "retreat":
+      context.onSteeringStarted?.();
       return changeCombatPosition(bot, params.action, {
         store,
         partner: params.player,

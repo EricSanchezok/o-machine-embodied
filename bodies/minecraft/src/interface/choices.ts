@@ -4,7 +4,7 @@ import { readPassage } from "../observation/read/passage.js";
 import { rejectAction } from "../action/evidence.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
 import type { ObservationStore } from "../observation/record/store.js";
-import { changesMeleeHand, verifyActionPreflight } from "../policy/cerebellum/preflight.js";
+import { changesMeleeHand, targetEntity, verifyActionPreflight } from "../policy/cerebellum/preflight.js";
 import type { OptionHistory } from "../policy/cerebellum/option_history.js";
 import type { ActionChoice, DecisionMenu, Target } from "../projection/cerebellum_menu.js";
 import type { Assignment } from "./assignment.js";
@@ -89,7 +89,7 @@ export function matchesTarget(bot: Bot, store: ObservationStore, target: Target)
         store.entityRef(recipient.id, recipient.uuid) !== target.recipient.ref) return false;
   }
   if (target.player || target.entity !== undefined) {
-    const entity = target.player ? bot.players[target.player]?.entity : bot.entities[target.entity!];
+    const entity = targetEntity(bot, target);
     return (
       !!entity &&
       store.mobility.transit.fresh(entity) &&

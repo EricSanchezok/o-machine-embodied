@@ -12,7 +12,13 @@ import type { Bot } from "mineflayer";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import type { ObservationStore } from "../../observation/record/store.js";
-import type { ActionChoice } from "../../projection/cerebellum_menu.js";
+import type { ActionChoice, Target } from "../../projection/cerebellum_menu.js";
+import { inApproachRange } from "../../shared/coords.js";
+
+export function targetEntity(bot: Bot, target: Target) {
+  if (target.player) return bot.players[target.player]?.entity;
+  return target.entity === undefined ? undefined : bot.entities[target.entity];
+}
 
 /** Equipment is chosen for one burst. Other targets and tactics remain independent. */
 export function changesMeleeHand(active: ActionChoice | null, next: ActionChoice): boolean {
@@ -28,19 +34,24 @@ export function changesMeleeHand(active: ActionChoice | null, next: ActionChoice
   );
 }
 
-/**
- * Checks whether an `act` choice's concrete preconditions still hold immediately before execution.
- * Only checks the exact supplies required by this option (never locking on unrelated inventory changes).
- */
+/** Recheck the selected operation against the live world before acquiring control.
+ * A one-shot walk may have completed while the decision was in flight. */
 export function verifyActionPreflight(
   bot: Bot,
   choice: ActionChoice,
   store: ObservationStore,
   blueprints: BlueprintBuilder,
 ): { ok: true } | { ok: false; reason: string } {
-  if (choice.operation.kind !== "act") return { ok: true };
+  const { operation } = choice;
+  if (operation.kind === "move" && operation.mode === "approach") {
+    const { target } = operation;
+    const position = targetEntity(bot, target)?.position ?? target.pos;
+    if (inApproachRange(bot.entity.position, position))
+      return { ok: false, reason: "Already within approach range." };
+  }
+  if (operation.kind !== "act") return { ok: true };
 
-  const { params } = choice.operation;
+  const { params } = operation;
   const inventory = readInventory(bot, store.inventory, store.getServerItemRegistries()).totals;
   const insufficient = Object.entries(choice.required ?? {}).some(
     ([item, count]) => (inventory[item] ?? 0) < count,

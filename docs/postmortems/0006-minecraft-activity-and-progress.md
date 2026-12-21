@@ -103,9 +103,11 @@ During an escort without attacks, the server registered blocked damage. The clie
 
 A player 2.35 blocks away appeared roughly 3 blocks away after rounding. The menu offered another approach six times as the locomotor kept reporting arrival. Elsewhere the policy chose to step aside twelve times during three consecutive pursuits. The executor deferred those changes using the ordinary work window even after the equipment change had finished. Display precision belongs at the public boundary. The skill performing a reversible input knows when its preparation ends.
 
+The next walk exposed two gaps. The companion could enter range during inference, so two earlier observations both reported arrival. A rejected choice could become valid again when the companion left range. In combat, the same work window deferred ordinary changes away from short steps and withdrawals. Check the live range before taking control, consume each answered menu and release reversible steering in both directions.
+
 ## Guardrails
 
-- [Steering tests](../../bodies/minecraft/tests/companion_steering.test.ts) rotate and reflect a player near the stopping distance, cross a vertical boundary and retain display coordinates. During equipment preparation and pursuit request the same nonurgent changes. Check who owns motion and ensure there is no later strike.
+- [Steering tests](../../bodies/minecraft/tests/companion_steering.test.ts) rotate and reflect a player near the stopping distance, cross a vertical boundary and retain display coordinates. During equipment preparation and pursuit request the same nonurgent changes. Check who owns motion, including changes away from evasive movement, and ensure there is no later strike or delayed route cancellation. The [adapter regression](../../bodies/minecraft/tests/companion.test.ts) replays an answered observation after a player leaves range.
 
 - [Interruption tests](../../bodies/minecraft/tests/companion_defense.test.ts) stop a hold with and without contact between samples. Change the owner and check that a later packet cannot update the first receipt. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) compare direct damage before, during and after a swing. [Assignment tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) check that posture cannot settle a resource write.
 

@@ -18,6 +18,11 @@ export function inWalkingRange(horizontal: number, height: number, radius: numbe
   return horizontal <= radius && Math.abs(height) <= 1.6;
 }
 
+export function inApproachRange(origin: Position, target: Position) {
+  const horizontal = Math.hypot(target.x - origin.x, target.z - origin.z);
+  return inWalkingRange(horizontal, target.y - origin.y, APPROACH_DISTANCE);
+}
+
 export function destinationRadius(params: Record<string, unknown>) {
   const requested = (params.until as { distance?: number } | undefined)?.distance;
   if (requested !== undefined) return requested;
