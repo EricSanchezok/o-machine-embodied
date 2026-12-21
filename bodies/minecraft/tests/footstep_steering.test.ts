@@ -16,6 +16,7 @@ import {
   resolveStride,
   routeDeparture,
 } from "../src/observation/read/clearance.js";
+import { reachedLanding } from "../src/observation/read/destination.js";
 import { nextFootstep } from "../src/observation/read/footsteps.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { installTestPhysics } from "./fixtures/navigation.js";
@@ -23,6 +24,28 @@ import { gridStep, makeVoxelBot } from "./fixtures/voxel_navigation.js";
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it("uses the same live landing for a late walk and for its final step", () => {
+  const feet = new Vec3(-0.25, 64, 2.5);
+  const target = feet.offset(1.25, 0, 0);
+  let loaded = true;
+  const bot = makeVoxelBot({
+    pos: feet,
+    blockAtName: (x, y) => {
+      if (!loaded && x === 1) return null;
+      return y === 63 || y === 67 ? "stone" : "air";
+    },
+  });
+  bot.entity.onGround = true;
+  expect(reachedLanding(bot, target, 1.24)).toBe(false);
+  expect(reachedLanding(bot, target, 1.25)).toBe(true);
+  expect(reachedLanding(bot, target.offset(0, 4, 0), 5)).toBe(false);
+  bot.entity.onGround = false;
+  expect(reachedLanding(bot, target, 1.25)).toBe(false);
+  bot.entity.onGround = true;
+  loaded = false;
+  expect(reachedLanding(bot, target, 1.25)).toBe(false);
 });
 
 it("keeps a nearby final waypoint until the feet enter its cell from every direction", () => {

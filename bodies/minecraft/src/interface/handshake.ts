@@ -249,7 +249,7 @@ export function buildHandshake(bodyId = "minecraft", vision = true, auxiliary = 
         destination: {
           ...coordinateSchema,
           description:
-            "Set the known destination even when following a partner. Arrival reports progress. Use travel for one trip, until.distance to stop in range.",
+            "Set the known endpoint, including when following a partner. For one trip, travel handles routing and reports arrival. Set until.distance for a stopping radius.",
         },
         until: {
           type: "object",

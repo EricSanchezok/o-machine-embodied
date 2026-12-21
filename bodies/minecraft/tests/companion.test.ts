@@ -227,6 +227,66 @@ it.each(["arrived", "complete"])("retires an offered route when the task becomes
   expect(ack.status).toBe("stale_dropped");
 });
 
+it("keeps the current destination pause visible after notification without a ticking reminder", async () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { adapter, bot, activity, sense, emitEvent } = await issued();
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.entity.onGround = true;
+  const destination = { x: 9, y: 64, z: 0 };
+  await adapter.onProjectionContext({
+    ...activity, directive_revision: 2, params: { activity: "travel", destination },
+  });
+  const first = await sense();
+  expect(first.options?.find(option => option.id === "hold_position")?.label).toContain("9.0 blocks away from the destination");
+  expect(first.options?.some(option => option.id === "visit:9,64,0")).toBe(true);
+  const currentPause = async () => {
+    const frame = await sense();
+    expect(frame.projection?.topics?.stalled).toBeUndefined();
+    return (frame.state as Record<string, unknown>).activity_stalled;
+  };
+  expect(await currentPause()).toBeUndefined();
+  now += 15_000;
+  const held = await currentPause();
+  expect(held).toEqual(expect.stringContaining("9.00"));
+  now += 8_000;
+  expect(await currentPause()).toBe(held);
+  expect(emitEvent.mock.calls.filter(([event]) => event.code === "activity_stalled")).toHaveLength(1);
+  bot.entity.position = new Vec3(3, 64, 0);
+  expect(await currentPause()).toBeUndefined();
+  await adapter.onProjectionContext({
+    ...activity, directive_revision: 3, params: { activity: "guard" },
+  });
+  now += 60_000;
+  expect(await currentPause()).toBeUndefined();
+});
+
+it("rejects a late trip on landing before the next observation, without completing the task itself", async () => {
+  const { adapter, bot, activity, sense } = await issued();
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.entity.onGround = true;
+  Object.assign(bot, { setControlState: vi.fn() });
+  await adapter.onProjectionContext({
+    ...activity, directive_revision: 2,
+    params: { activity: "travel", destination: { x: 9, y: 64, z: 0 }, until: { distance: 1.5 } },
+  });
+  const proposal = await sense();
+  const id = "visit:9,64,0";
+  expect(proposal.options?.some(option => option.id === id)).toBe(true);
+  const pick = command(proposal.sequence, id, 2);
+  bot.entity.position = new Vec3(7.6, 64, 0);
+  expect((await adapter.onExecute(pick)).status).toBe("stale_dropped");
+  expect(adapter.getArbiter().getActiveOptionId()).toBeNull();
+  expect(adapter.getActivityProgress()?.phase).not.toBe("complete");
+  bot.entity.position = new Vec3(6, 64, 0);
+  expect((await adapter.onExecute({ ...pick, sequence: 2 })).status).toBe("stale_dropped");
+  const next = await sense();
+  expect(next.options?.some(option => option.id === id)).toBe(true);
+  bot.entity.position = new Vec3(7.6, 64, 0);
+  await sense();
+  expect(adapter.getActivityProgress()?.phase).toBe("complete");
+});
+
 it("retires a stale approach even if the same player leaves reach again", async () => {
   const { adapter, bot, sense } = await issued();
   const player = {

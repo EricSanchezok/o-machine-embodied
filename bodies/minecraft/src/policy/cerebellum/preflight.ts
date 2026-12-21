@@ -10,6 +10,7 @@
 import type { BodyProjectionContext } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
 import type { BlueprintBuilder } from "../../action/skills/building/building.js";
+import { reachedLanding } from "../../observation/read/destination.js";
 import { readInventory } from "../../observation/read/inventory.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { ActionChoice, Target } from "../../projection/cerebellum_menu.js";
@@ -43,11 +44,20 @@ export function verifyActionPreflight(
   blueprints: BlueprintBuilder,
 ): { ok: true } | { ok: false; reason: string } {
   const { operation } = choice;
-  if (operation.kind === "move" && operation.mode === "approach") {
-    const { target } = operation;
-    const position = targetEntity(bot, target)?.position ?? target.pos;
-    if (inApproachRange(bot.entity.position, position))
-      return { ok: false, reason: "Already within approach range." };
+  if (operation.kind === "move") {
+    const { mode, target } = operation;
+    if (mode === "approach") {
+      const position = targetEntity(bot, target)?.position ?? target.pos;
+      if (inApproachRange(bot.entity.position, position))
+        return { ok: false, reason: "Already within approach range." };
+    }
+    if (
+      mode === "travel" &&
+      target.arrivalRange !== undefined &&
+      reachedLanding(bot, target.pos, target.arrivalRange)
+    ) {
+      return { ok: false, reason: "Already at the destination." };
+    }
   }
   if (operation.kind !== "act") return { ok: true };
 

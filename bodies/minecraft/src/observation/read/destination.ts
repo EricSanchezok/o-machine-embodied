@@ -1,7 +1,19 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { formatBlockKey, type DestinationReading } from "../../shared/coords.js";
-import { resolveStandableTarget } from "./terrain_graph.js";
+import { hasTravelSupport } from "./clearance.js";
+import { isStandableCell, resolveStandableTarget } from "./terrain_graph.js";
+
+/** Check a walker's already resolved landing against the live world. */
+export function reachedLanding(bot: Bot, goal: Vec3, radius: number): boolean {
+  const here = bot.entity.position;
+  return (
+    here.distanceTo(goal) <= radius &&
+    hasTravelSupport(bot) &&
+    isStandableCell(bot, goal.floored()) &&
+    !floorSeparates(bot, here, goal, radius)
+  );
+}
 
 /** Compare the two block cells, independent of where the player is standing
  * inside either one. A plausible landing outside this budget is a suggestion. */

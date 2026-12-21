@@ -772,6 +772,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     }
     const execution = this.arbiter.getActiveExecution();
     const recentOutcomes = this.optionHistory.getRecentOutcomes(6, rev, 35_000);
+    let destinationPause: string | undefined;
     if (snapshot.connected) {
       this.optionHistory.observeProgress(
         computeProgressDigest(snapshot, blueprintProgress, agreement?.params),
@@ -782,7 +783,11 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         !this.task.completed &&
         !hasDanger &&
         (!execution || execution.action_id === "hold_position");
-      this.optionHistory.observeDestinationHold(waiting ? agreement.params : null, snapshot, rev);
+      destinationPause = this.optionHistory.observeDestinationHold(
+        waiting ? agreement.params : null,
+        snapshot,
+        rev,
+      );
       if (waiting && this.optionHistory.takeStallAlert(rev, snapshot.nowMs)) {
         this.reporter.reportStall(this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs), snapshot.nowMs);
       }
@@ -811,6 +816,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       lastGiftTossAtMs: this.lastGiftTossAtMs,
       redactor: this.redactor,
       isUnreachableBlock: (pos) => this.unreachableBlocks.isUnreachable(pos),
+      destinationPause,
       stallNotice: this.optionHistory.getUnreportedStallNotice(rev, snapshot.nowMs),
       socialEmoteCoolingDown: this.optionHistory.isSocialEmoteCoolingDown(snapshot.nowMs),
       repositionCoolingDown: snapshot.connected && this.optionHistory.isRepositionCoolingDown(snapshot),

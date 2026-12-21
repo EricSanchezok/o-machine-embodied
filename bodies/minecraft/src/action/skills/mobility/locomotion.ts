@@ -19,7 +19,6 @@ import {
   canWalkDirectly,
   climbStride,
   hasClearance,
-  hasTravelSupport,
   isAirborne,
   resolveStride,
 } from "../../../observation/read/clearance.js";
@@ -27,12 +26,11 @@ import { Vec3 } from "vec3";
 
 import { evaluateTacticalPositions } from "../../../observation/read/tactical_terrain.js";
 import {
-  isStandableCell,
   resolveStandableTarget,
   type ResolvedStandableTarget,
 } from "../../../observation/read/terrain_graph.js";
-import { floorSeparates } from "../../../observation/read/destination.js";
-import { APPROACH_DISTANCE, distanceBetween, inWalkingRange } from "../../../shared/coords.js";
+import { reachedLanding } from "../../../observation/read/destination.js";
+import { APPROACH_DISTANCE, inWalkingRange } from "../../../shared/coords.js";
 import { delay } from "../../../shared/timing.js";
 import type { PartnerSpatialState } from "../../eqs.js";
 import { CompanionMotion } from "./companion_motion.js";
@@ -44,13 +42,13 @@ import {
 } from "../primitives/navigation.js";
 import { applyMovementControls, type MotionControls } from "./movement_controls.js";
 import { canExtendPassage, extendPassage } from "../primitives/traversal_primitives.js";
+import { RouteProgress } from "./route_progress.js";
 import { escapeSuffocation } from "./entrapment.js";
 import {
   advancePathCarrot,
   canSwimToward,
   computePathDeviation,
   DEFAULT_TOTAL_BUDGET_MS,
-  GoalProgressGuard,
   Incremental3DPathPlanner,
   isPathAheadBlocked,
   LONG_ROUTE_TOTAL_BUDGET_MS,
@@ -142,7 +140,7 @@ export async function moveContinuously(
   let lastBlockedPlanAtMs = 0;
   let routeStatus = "no walkable 3D path";
   const planner = new Incremental3DPathPlanner();
-  const progressGuard = new GoalProgressGuard();
+  const progress = new RouteProgress();
   let cachedTravelResolution: {
     rawKey: string;
     resolved: ResolvedStandableTarget;
@@ -177,7 +175,7 @@ export async function moveContinuously(
         pathIndex = 0;
         pathGoal = null;
         planner.reset();
-        progressGuard.reset(now);
+        progress.reset();
         cachedTravelResolution = null;
         rollingExploreGoal = null;
         companion = new CompanionMotion();
@@ -341,10 +339,7 @@ export async function moveContinuously(
         ? delta.norm() > stop
         : explicitRange === undefined
           ? !inWalkingRange(distance, delta.y, stop)
-          : distanceBetween(here, effectiveDestinationPos) > explicitRange ||
-            !hasTravelSupport(bot) ||
-            !isStandableCell(bot, effectiveDestinationPos.floored()) ||
-            floorSeparates(bot, here, effectiveDestinationPos, explicitRange);
+          : !reachedLanding(bot, effectiveDestinationPos, explicitRange);
       stepping =
         mode === "exit" ||
         (mode === "hold" && optionalStep === "ambient" && distance > 0.7) ||
@@ -385,7 +380,7 @@ export async function moveContinuously(
         pathIndex = 0;
         pathGoal = null;
         planner.reset();
-        progressGuard.reset(now);
+        progress.reset();
         if (bot.pathfinder) bot.pathfinder.setGoal(null);
         bot.clearControlStates();
         previous = here.clone();
@@ -410,8 +405,6 @@ export async function moveContinuously(
               (span.cells.length === 1 ? " safe placement" : " safe placements") +
               ". Check temporary_passage, protected cells and spare blocks";
         }
-        const failed = activePath[pathIndex];
-        if (failed) options.obstacles?.record(here, failed, now);
         const t = targetPoint.floored();
         return `Route blocked from (${f.x},${f.y},${f.z}) toward (${t.x},${t.y},${t.z}) (${suffix}).`;
       };
@@ -422,15 +415,9 @@ export async function moveContinuously(
         mode === "collect" ||
         mode === "exit" ||
         mode === "follow";
-      if (!stepping || optionalStep) progressGuard.reset(now);
+      if (!stepping || optionalStep) progress.reset();
       else if (goalDirectedMode) {
-        progressGuard.observePosition(
-          here,
-          effectiveDestinationPos,
-          pathIndex,
-          activePath.length,
-          now,
-        );
+        progress.observePosition(here, effectiveDestinationPos, activePath.length ? pathIndex : 0, now);
       }
 
       if (!optionalStep && now - lastProgress > suffocationCheckMs && !planner.isSearching()) {
@@ -441,20 +428,25 @@ export async function moveContinuously(
         }
       }
       if (mode !== "hold" && !optionalStep) {
-        const loopCheck = goalDirectedMode ? progressGuard.checkBlocked(now) : { blocked: false };
-        if (loopCheck.blocked) {
+        const blockage = goalDirectedMode ? progress.blockage(now) : undefined;
+        if (blockage) {
           return {
             ok: false,
             detail: formatBlockedDetail(
               effectiveDestinationPos,
-              loopCheck.reason === "ping_pong"
-                ? "no net progress toward destination"
+              blockage === "no_progress"
+                ? "no new ground along the route or toward the destination"
                 : "no walkable 3D path",
             ),
             reason: "route_blocked",
           };
         }
         if (now - lastProgress > stallAbortMs) {
+          // A failed stride is local evidence. An unfinished search or a
+          // loop over several cells says nothing about this particular edge.
+          const failed = activePath[pathIndex];
+          if (failed && !planner.isSearching() && !isAirborne(bot) && !doorOpenState.openingInFlight)
+            options.obstacles?.record(here, failed, now);
           return {
             ok: false,
             detail: formatBlockedDetail(effectiveDestinationPos, "stalled against obstacle"),
@@ -548,9 +540,7 @@ export async function moveContinuously(
               canExtend: mayExtend ? (from) => canExtendPassage(bot, from, plannedGoal) : undefined,
               totalBudgetMs,
             });
-            if (goalDirectedMode) {
-              progressGuard.recordPlanResult(planStep, here, now);
-            }
+            if (goalDirectedMode) progress.recordPlanResult(planStep);
             if (planStep.state === "ready") {
               activePath = planStep.path;
               pathIndex = 0;
@@ -585,26 +575,23 @@ export async function moveContinuously(
                 pathComputedAtMs = now;
                 if (mode === "away" && !carrot) {
                   carrot = plannedGoal;
-                } else if (goalDirectedMode) {
-                  const blockedCheck = progressGuard.checkBlocked(now);
-                  if (blockedCheck.blocked) {
-                    if (
-                      planStep.reason === "no_path" &&
-                      mayExtend &&
-                      (await extendPassage(bot, plannedGoal, { isCancelled: cancelled }))
-                    ) {
-                      lastProgress = Date.now();
-                      progressGuard.reset(lastProgress);
-                      activePath = [];
-                      planner.reset();
-                      continue;
-                    }
-                    return {
-                      ok: false,
-                      detail: formatBlockedDetail(effectiveDestinationPos, "no walkable 3D path"),
-                      reason: "route_blocked",
-                    };
+                } else if (goalDirectedMode && progress.blockage(now) === "no_path") {
+                  if (
+                    planStep.reason === "no_path" &&
+                    mayExtend &&
+                    (await extendPassage(bot, plannedGoal, { isCancelled: cancelled }))
+                  ) {
+                    lastProgress = Date.now();
+                    progress.reset();
+                    activePath = [];
+                    planner.reset();
+                    continue;
                   }
+                  return {
+                    ok: false,
+                    detail: formatBlockedDetail(effectiveDestinationPos, "no walkable 3D path"),
+                    reason: "route_blocked",
+                  };
                 }
               }
             }

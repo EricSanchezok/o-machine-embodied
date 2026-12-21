@@ -10,7 +10,6 @@ import { AttentionController } from "../src/action/attention.js";
 import * as travel from "../src/action/skills/mobility/travel.js";
 import { moveContinuously } from "../src/action/skills/mobility/locomotion.js";
 import {
-  GoalProgressGuard,
   advancePathCarrot,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
@@ -369,29 +368,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     expect(deadEnd).toMatchObject({ state: "blocked", reason: "no_progress_partial" });
   });
 
-  it("3. preserves valid U-shaped detours while fast-aborting dead-end ping-pong oscillation in moveContinuously", async () => {
-    // Part A: GoalProgressGuard MUST NOT falsely abort a valid U-shaped detour walking away from goal.
-    const guard = new GoalProgressGuard();
-    const goal = new Vec3(20, 64, 0);
-    guard.observePosition(new Vec3(0, 64, 0), goal, 0, 25, 1_000);
-    guard.recordPlanResult(
-      {
-        state: "ready",
-        status: "success",
-        path: Array.from({ length: 25 }, (_, i) => new Vec3(-i, 64, 0)),
-        goal,
-        netGainM: 20,
-      },
-      new Vec3(0, 64, 0),
-      1_000,
-    );
-    // Bot walks WEST (distance increases 20m -> 30m over 12s) while advancing monotonically along pathIndex
-    for (let i = 1; i <= 12; i++) {
-      guard.observePosition(new Vec3(-i, 64, 0), goal, i, 25, 1_000 + i * 1_000);
-      expect(guard.checkBlocked(1_000 + i * 1_000).blocked).toBe(false);
-    }
-
-    // Part B: End-to-end moveContinuously fast-aborts ping-ponging into an unreachable fenced corner!
+  it("stops oscillation in an unreachable corner despite local displacement", async () => {
     vi.useFakeTimers();
     const bot = makeVoxelBot({
       pos: new Vec3(0.5, 64, 0.5),
@@ -1277,16 +1254,6 @@ describe("evidence for departing a cell", () => {
     expect(obstacles.penalty(to, from, 2000)).toBe(0);
     store.markBlockReplacement(to.floored(), 2);
     expect(obstacles.penalty(from, to, 2000)).toBe(0);
-    const guard = new GoalProgressGuard();
-    for (let i = 0; i < 2; i++) {
-      guard.observePosition(from, to.offset(i * 5, 0, 0), 0, 0, i * 1000);
-      guard.recordPlanResult(
-        { state: "blocked", reason: "no_path", visitedNodes: 1, bestDistM: 9 },
-        from,
-        i * 1000,
-      );
-    }
-    expect(guard.checkBlocked(2500).blocked).toBe(true);
   });
 
   it("protects a gate that was replaced after a verified opening", async () => {

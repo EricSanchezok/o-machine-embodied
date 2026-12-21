@@ -50,6 +50,7 @@ const FAILURE_TABU_DURATION_MS = 35_000;
 const EXPLORE_BLOCKED_TABU_DURATION_MS = 25_000;
 const NO_PROGRESS_LOOP_THRESHOLD = 5;
 const NO_PROGRESS_LOOP_WINDOW_MS = 45_000;
+const DESTINATION_HOLD_MS = 15_000;
 const NO_PROGRESS_TABU_DURATION_MS = 30_000;
 const SOCIAL_EMOTE_COOLDOWN_MS = 30_000;
 const REPOSITION_COOLDOWN_MS = 3_500;
@@ -138,12 +139,13 @@ export class OptionHistory {
     }
   }
 
-  /** An accepted hold can outlive a route failure and never emit an action completion. */
+  /** Return the current evidence even after the one notification was sent.
+   * A pause can outlive a failed walk without another action finishing. */
   observeDestinationHold(
     params: BodyProjectionContext["params"] | null,
     snapshot: DestinationObservation & Pick<ConnectedWorldSnapshot, "connection" | "world" | "nowMs">,
     revision: number,
-  ): void {
+  ): string | undefined {
     const approach = params && measureDestination(params, snapshot);
     this.heldDestination = undefined;
     if (
@@ -162,7 +164,7 @@ export class OptionHistory {
         directiveRevision: revision,
         expiresAtMs: nowMs + 5000,
       };
-      return;
+      return approach.gap;
     }
     const { goal, radius, distance } = approach;
     const key = [connection, world, revision, goal.x, goal.y, goal.z, radius].join(",");
@@ -170,8 +172,7 @@ export class OptionHistory {
       this.waiting = { key, since: nowMs, position: { ...position } };
       return;
     }
-    const elapsed = nowMs - this.waiting.since;
-    if (elapsed < 15_000) return;
+    if (nowMs - this.waiting.since < DESTINATION_HOLD_MS) return;
     const missing = !approach.verified
       ? "The destination or passenger position is unverified"
       : !approach.stable
@@ -179,8 +180,14 @@ export class OptionHistory {
         : snapshot.destinationSeparated
           ? "A floor separates you from the destination"
           : `Arrival requires ${radius} blocks or less`;
-    const summary = `Holding position for ${Math.floor(elapsed / 1000)}s, ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). ${missing}. Inspect the approach or choose an intermediate waypoint.`;
-    this.heldDestination = { summary, directiveRevision: revision, expiresAtMs: nowMs + 5_000 };
+    // A crossed threshold changes the decision. Another second alone does not.
+    const pause = `Holding for at least ${DESTINATION_HOLD_MS / 1000}s, ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). ${missing}.`;
+    this.heldDestination = {
+      summary: pause + " Inspect the approach or choose an intermediate waypoint.",
+      directiveRevision: revision,
+      expiresAtMs: nowMs + 5_000,
+    };
+    return pause;
   }
 
   /** Signal once per observed state, without interrupting the player's current action. */
