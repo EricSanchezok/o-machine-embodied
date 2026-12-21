@@ -185,8 +185,9 @@ export function buildDecisionMenu(
       [
         `Near ${coordinate(view.position.floored())}, ${parts.join(", ")}.`,
         summarizeRecentContact(view),
-        "Local control continues between turns. Foreground waits delay new messages.",
-        sharedTravelPartner(params) && "The next shared stop can summarize hits and your lowest health.",
+        "Local control continues between turns.",
+        assignment && !params.quiet && "After contact settles, an outcome arrives automatically. A foreground wait delays delivery.",
+        sharedTravelPartner(params) && "The shared stop also summarizes the leg.",
         'query(kind="entities") has recent_defense, recent_combat, recent_player_damage and recent_spacing.',
       ].filter(Boolean).join(" "),
       "high",

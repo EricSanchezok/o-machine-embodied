@@ -477,6 +477,7 @@ it("makes the cost of pursuing a distant opponent visible without forbidding pur
   expect(current.topics.danger?.summary).toContain("recent_defense");
   expect(current.topics.danger?.summary).toContain("from zombie");
   expect(current.topics.danger?.summary).toContain("between turns");
+  expect(current.topics.danger?.summary).toContain("outcome arrives automatically");
   expect(current.topics.danger?.summary).toContain("shared stop");
 });
 
@@ -516,6 +517,7 @@ it("offers immediate aid within the intersection of protection and explicit perm
   expect(ordinary.actions.get("melee:4")).toMatchObject({ protection: true, urgent: true });
   expect(ordinary.topics.danger).toMatchObject({ urgency: "high", halt_cerebellum: false });
   expect(ordinary.topics.danger?.summary).not.toContain("shared stop");
+  expect(ordinary.topics.danger?.summary).not.toContain("automatically");
   expect(ordinary.actions.has("aid_heal:Morgan")).toBe(false);
   expect(ordinary.actions.get("approach:Morgan")).toMatchObject({ protection: true });
   for (const allowed of [["follow"], ["follow", "shoot"], ["hold"]]) {
@@ -1242,7 +1244,7 @@ it("reports real joint travel on a name-only assignment without silently grantin
     bot.entities[3]!.position = new Vec3(x + 2, 64, 0);
     const view = { ...sense(params), nowMs: (now += 1000) };
     expect(delivery.observe(view, null)).toBeUndefined();
-    return task.observe(view, null, follow);
+    return task.observe(view, null, { operation: follow });
   };
   // A name alone has not established any movement or granted a combat role.
   expect(task.observe(sense(params), null)).toBeUndefined();

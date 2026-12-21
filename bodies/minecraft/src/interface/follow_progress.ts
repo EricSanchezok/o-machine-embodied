@@ -1,12 +1,9 @@
 import type { Vec3 } from "vec3";
-import { companionExposure } from "../observation/read/companion.js";
-import { evaluateActiveDanger, type ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import type { CombatTelemetryRecord } from "../observation/record/combat_telemetry.js";
-import { FOLLOW_DISTANCE, FOLLOW_PAUSE_MS, inFollowRange, STATIONARY_TOLERANCE } from "../shared/activity.js";
+import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
+import type { ContactReview } from "./encounter_progress.js";
+import { FOLLOW_DISTANCE, ACTIVITY_SETTLE_MS, inFollowRange, STATIONARY_TOLERANCE } from "../shared/activity.js";
 import { formatBlockKey } from "../shared/coords.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
-
-export type ContactReview = Pick<CombatTelemetryRecord, "contactsDuring">;
 
 type Sample = { body: Vec3; partner: Vec3; at: number };
 type Leg = {
@@ -53,7 +50,7 @@ export class FollowProgress {
     let leg = this.leg;
     if (
       !leg || leg.ref !== ref || leg.connection !== connection || leg.world !== world ||
-      now < leg.lastSeen || now - leg.lastSeen > FOLLOW_PAUSE_MS
+      now < leg.lastSeen || now - leg.lastSeen > ACTIVITY_SETTLE_MS
     ) {
       leg = beginLeg(view, ref, partner);
       this.leg = leg;
@@ -73,9 +70,7 @@ export class FollowProgress {
       partner.distanceTo(leg.origin.partner) <= FOLLOW_DISTANCE ||
       !view.controls.grounded ||
       view.mobility?.mounted ||
-      view.mobility?.landing?.supported === false ||
-      evaluateActiveDanger(view).hasDanger ||
-      companionExposure(view, this.partner)
+      view.mobility?.landing?.supported === false
     ) {
       leg.stop = undefined;
       return;
@@ -88,7 +83,7 @@ export class FollowProgress {
       leg.stop = sample(body, partner, now);
       return;
     }
-    if (now - leg.stop.at < FOLLOW_PAUSE_MS) return;
+    if (now - leg.stop.at < ACTIVITY_SETTLE_MS) return;
     this.leg = beginLeg(view, ref, partner);
     return this.describePause(leg, body, gap, combat.contactsDuring(leg.origin.at, now));
   }
@@ -108,7 +103,7 @@ export class FollowProgress {
     if (targets) facts.push(`${targets} target${targets === 1 ? "" : "s"} hit by you (${deaths} observed dead)`);
     if (injuries) facts.push(`${injuries} damage event${injuries === 1 ? "" : "s"} to you`);
     if (review.limited) facts.push("earlier contacts may be missing");
-    return `You and ${this.partner} both stopped near ${formatBlockKey(body)} for at least ${FOLLOW_PAUSE_MS / 1000}s, ` +
+    return `You and ${this.partner} both stopped near ${formatBlockKey(body)} for at least ${ACTIVITY_SETTLE_MS / 1000}s, ` +
       `${gap.toFixed(1)}m apart. On this leg we observed ${facts.join(", ")}`;
   }
 }

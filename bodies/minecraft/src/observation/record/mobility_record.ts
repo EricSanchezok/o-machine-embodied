@@ -3,7 +3,7 @@
  * cross-dimension portal transition pairing, companion footsteps and failed route edges.
  */
 
-import { FOLLOW_PAUSE_MS, inFollowRange } from "../../shared/activity.js";
+import { ACTIVITY_SETTLE_MS, inFollowRange } from "../../shared/activity.js";
 import { TransitRecord } from "./transit.js";
 import type { Vec3 } from "vec3";
 
@@ -74,7 +74,7 @@ export class CompanionTrail {
   /** Last observed pair within walking range. A peak alone cannot explain who moved. */
   recentContact(now: number) {
     if (!this.contact || now < this.lastAtMs || now - this.lastAtMs > TRAIL_GAP_MS) return;
-    if (now - this.contact.atMs <= FOLLOW_PAUSE_MS) return this.contact;
+    if (now - this.contact.atMs <= ACTIVITY_SETTLE_MS) return this.contact;
   }
 
   private expireSpacing(now: number) {

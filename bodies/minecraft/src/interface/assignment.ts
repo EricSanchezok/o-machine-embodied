@@ -8,7 +8,8 @@ import {
 import type { ActionChoice, Operation } from "../projection/cerebellum_menu.js";
 import { isSurvivalOptionId, type BlueprintProgress } from "../shared/actions.js";
 import { companionExposure } from "../observation/read/companion.js";
-import { type ContactReview, FollowProgress } from "./follow_progress.js";
+import { type ContactReview, EncounterProgress } from "./encounter_progress.js";
+import { FollowProgress } from "./follow_progress.js";
 import {
   assistsPartner,
   companionLimit,
@@ -35,6 +36,7 @@ export class Assignment {
   private phase: Stage = "working";
   private lastResult?: Milestone;
   private follow?: FollowProgress;
+  private encounters = new EncounterProgress();
   private farthestFromPost = 0;
   private limit?: string;
   private reportedLimit?: string;
@@ -102,7 +104,10 @@ export class Assignment {
       summary && (active?.length || summary.gaps.length)
         ? { grants: active, gaps: summary.gaps }
         : undefined;
-    return { ...state, active: Boolean(params), terrain };
+    return {
+      ...state, active: Boolean(params), terrain,
+      ...(this.encounters.latest && { last_encounter: this.encounters.latest }),
+    };
   }
 
   get revision() {
@@ -163,6 +168,7 @@ export class Assignment {
     }
     this.follow = undefined;
     this.farthestFromPost = 0;
+    this.encounters = new EncounterProgress();
     this.agreement = { ...context, params };
     this.phase = "working";
     this.lastResult = undefined;
@@ -173,6 +179,7 @@ export class Assignment {
   cancel(revision = this.revision): void {
     this.cancelledThrough = Math.max(this.revision, revision);
     this.agreement = undefined;
+    this.encounters = new EncounterProgress();
     this.limit = undefined;
     this.follow = undefined;
     this.farthestFromPost = 0;
@@ -249,15 +256,36 @@ export class Assignment {
   observe(
     snapshot: ConnectedWorldSnapshot,
     plan: BlueprintProgress | null,
-    operation?: Operation,
-    canAdvance = true,
+    context: {
+      operation?: Operation;
+      canAdvance?: boolean;
+      danger?: ReturnType<typeof evaluateActiveDanger>;
+    } = {},
   ): Milestone | undefined {
     const params = this.agreement?.params;
     if (!params || this.completed) return;
     // A busy actuator suspends milestones, not the observations that inform them.
+    const { operation, canAdvance = true, danger = evaluateActiveDanger(snapshot) } = context;
     this.trackEscort(params, operation);
-    const pause = this.follow?.observe(snapshot, this.combat, canAdvance);
+    const partnerAtRisk = Boolean(companionExposure(snapshot, params.partner));
+    const canPause = canAdvance && !danger.hasDanger && !partnerAtRisk;
+    const pause = this.follow?.observe(snapshot, this.combat, canPause);
+    const outcome = this.encounters.observe(
+      snapshot, this.combat, params.partner, danger.hasCombatRisk || partnerAtRisk, canAdvance,
+    );
     if (!canAdvance) return;
+    const progress = this.advance(snapshot, plan, params, { pause, partnerAtRisk, hasDanger: danger.hasDanger });
+    if (!outcome || params.quiet || progress?.terminal) return progress;
+    return { evidence: progress ? progress.evidence + ". " + outcome : outcome, terminal: false };
+  }
+
+  private advance(
+    snapshot: ConnectedWorldSnapshot,
+    plan: BlueprintProgress | null,
+    params: ActivityParams,
+    observed: { pause?: string; partnerAtRisk: boolean; hasDanger: boolean },
+  ): Milestone | undefined {
+    const { pause, partnerAtRisk, hasDanger } = observed;
     const { activity, until } = params;
     if (
       activity === "guard" &&
@@ -270,7 +298,7 @@ export class Assignment {
       params.destination = snapshot.position.clone();
     const approach = measureDestination(params, snapshot);
     if (activity === "guard") {
-      const assisting = assistsPartner(params) && companionExposure(snapshot, params.partner);
+      const assisting = assistsPartner(params) && partnerAtRisk;
       if (approach?.verified && approach.distance > approach.radius + STATIONARY_TOLERANCE) {
         this.farthestFromPost = Math.max(this.farthestFromPost, approach.distance);
       }
@@ -332,7 +360,7 @@ export class Assignment {
       approach?.reached &&
       snapshot.controls.grounded &&
       !snapshot.mobility?.mounted &&
-      !evaluateActiveDanger(snapshot).hasDanger
+      !hasDanger
     ) {
       const result = this.transition(
         "guarding",

@@ -6,7 +6,7 @@ export const FOLLOW_DISTANCE = 4.6;
 export const FOLLOW_HEIGHT = 1.25;
 /** Ignore sub-block drift at a shared stop or the edge of a post. */
 export const STATIONARY_TOLERANCE = 0.5;
-export const FOLLOW_PAUSE_MS = 3_000;
+export const ACTIVITY_SETTLE_MS = 3_000;
 
 export function inFollowRange(body: Position, partner: Position, radius = FOLLOW_DISTANCE) {
   return (

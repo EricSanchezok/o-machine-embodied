@@ -192,38 +192,57 @@ export class CombatTelemetryRecord {
     return ref;
   }
 
-  /** Use the existing receipts, including after the short tactical window.
-   * A leg excludes the baseline and includes its final sample. */
-  contactsDuring(startMs: number, endMs: number) {
-    const during = (atMs: number) => atMs > startMs && atMs <= endMs;
+  lastContactAt(partner?: string) {
+    const nearby = partner ? this.companionAttacks.get(partner.toLowerCase()) : undefined;
+    return Math.max(
+      this.damageDealt.at(-1)?.atMs ?? 0,
+      this.recentSelfDamages.at(-1)?.atMs ?? 0,
+      this.lastShieldSignal?.atMs ?? 0,
+      nearby?.at(-1)?.atMs ?? 0,
+    );
+  }
+
+  /** A review excludes its baseline and includes the final sample. */
+  contactsDuring(startMs: number, endMs: number, partner?: { name: string; ref: string }) {
+    const during = (event: { atMs: number }) => event.atMs > startMs && event.atMs <= endMs;
     const mayBeTrimmed = (events: { atMs: number }[], limit: number) =>
       events.length === limit && events[0]!.atMs > startMs;
-    const targets = new Set<string>();
-    const deaths = new Set<string>();
-    for (const hit of this.damageDealt) {
-      if (!during(hit.atMs)) continue;
-      targets.add(hit.targetRef);
-      if (hit.deathAtMs !== undefined && during(hit.deathAtMs)) deaths.add(hit.targetRef);
-    }
+    const reports = this.targetReports(startMs + 1, endMs, MAX_ATTRIBUTED_HITS, "observed interval");
+    const damage = this.recentSelfDamages.filter(during);
+    const attacks = partner ? this.companionAttacks.get(partner.name.toLowerCase()) ?? [] : [];
+    const partnerDamage = attacks.filter(hit => during(hit) && hit.victimRef === partner?.ref);
+    const partnerHistoryLimited = Boolean(partner) && (
+      endMs - startMs > COMBAT_HISTORY_MS || mayBeTrimmed(attacks, MAX_PLAYER_INJURIES) ||
+      attacks.some(hit => during(hit) && hit.victimRef !== partner?.ref)
+    );
     return {
-      targets: targets.size,
-      deaths: deaths.size,
-      injuries: this.recentSelfDamages.filter(hit => during(hit.atMs)).length,
+      targets: reports.length,
+      deaths: reports.filter(report => report.death_observed_at_ms !== undefined).length,
+      injuries: damage.length,
+      lastInjury: damage.at(-1),
+      lastShield: this.shieldSignals.filter(during).at(-1),
+      reports,
+      partnerDamage,
       limited: mayBeTrimmed(this.damageDealt, MAX_ATTRIBUTED_HITS) ||
-        mayBeTrimmed(this.recentSelfDamages, MAX_PLAYER_INJURIES),
+        mayBeTrimmed(this.recentSelfDamages, MAX_PLAYER_INJURIES) ||
+        partnerHistoryLimited,
     };
   }
 
   /** Review the most recent target instances without letting one long fight
    * evict every other target. Death and source attribution are separate facts. */
   recentCombat(nowMs: number) {
+    return this.targetReports(nowMs - COMBAT_HISTORY_MS, nowMs, MAX_REPORTED_TARGETS, HIT_SCOPE);
+  }
+
+  private targetReports(firstMs: number, nowMs: number, limit: number, scope: string) {
     const reports = new Map<string, CombatReport>();
     for (let i = this.damageDealt.length - 1; i >= 0; i--) {
       const hit = this.damageDealt[i]!;
-      if (hit.atMs > nowMs || nowMs - hit.atMs > COMBAT_HISTORY_MS) continue;
+      if (hit.atMs > nowMs || hit.atMs < firstMs) continue;
       let report = reports.get(hit.targetRef);
       if (!report) {
-        if (reports.size >= MAX_REPORTED_TARGETS) continue;
+        if (reports.size >= limit) continue;
         report = {
           entity_id: hit.targetId,
           target_ref: hit.targetRef,
@@ -232,7 +251,7 @@ export class CombatTelemetryRecord {
           direct_hits: 0,
           indirect_hits: 0,
           unknown_hits: 0,
-          count_scope: HIT_SCOPE,
+          count_scope: scope,
           first_hit_at_ms: hit.atMs,
           last_hit_at_ms: hit.atMs,
         };

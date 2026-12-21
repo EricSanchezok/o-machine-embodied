@@ -737,7 +737,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       blueprintMissing: blueprintProgress?.missing ?? null,
     });
     const isPinnedHold = stationaryActivity(this.assignment?.params);
-    const hasDanger = snapshot.connected && evaluateActiveDanger(snapshot).hasDanger;
+    const danger = snapshot.connected ? evaluateActiveDanger(snapshot) : undefined;
+    const hasDanger = danger?.hasDanger ?? false;
     this.cerebellum.setAmbientContext({ allowAmbientDrift: !isPinnedHold && !hasDanger, hasDanger });
     const agreement = this.assignment;
     const rev = this.task.revision;
@@ -756,7 +757,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     if (tracking) {
       const seatLoss = canAdvance && this.observationStore.mobility.transit.takeSeatLoss();
       if (seatLoss) this.reporter.reportStall(seatLoss);
-      const milestone = this.task.observe(snapshot, blueprintProgress, operation, canAdvance);
+      const milestone = this.task.observe(snapshot, blueprintProgress, { operation, canAdvance, danger });
       if (milestone && this.task.accepts(agreement)) {
         if (milestone.terminal && agreement.params.until?.built && blueprintProgress?.complete) {
           this.blueprints.markCompleted();

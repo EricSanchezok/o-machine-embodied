@@ -847,6 +847,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
 
 export interface ActiveDangerAssessment {
   hasDanger: boolean;
+  hasCombatRisk: boolean;
   immediateThreats: HostileInfo[];
   occludedThreats: HostileInfo[];
   activeHazards: string[];
@@ -896,12 +897,12 @@ export function evaluateActiveDanger(
     }
   }
   const activeHazards = view.hazards.filter(isActiveHazard);
-  const hasDanger =
-    activeHazards.length > 0 ||
+  const hasCombatRisk =
     immediateThreats.some((h) => h.distance <= 16 || h.targeting_player !== null || h.is_swelling) ||
     view.incomingProjectiles.length > 0;
   return {
-    hasDanger,
+    hasDanger: activeHazards.length > 0 || hasCombatRisk,
+    hasCombatRisk,
     immediateThreats,
     occludedThreats,
     activeHazards,

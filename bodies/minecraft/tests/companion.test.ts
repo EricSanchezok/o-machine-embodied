@@ -166,6 +166,38 @@ it.each(["action", "reflex", "brain"] as const)(
   },
 );
 
+it("notifies once about witnessed contact without halting the local controller", async () => {
+  let now = 100_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { adapter, activity, bot, sense, emitPerception } = await issued();
+  const peer = {
+    id: 51, uuid: "peer", name: "player", username: "Kai",
+    position: bot.entity.position.offset(2, 0, 0), isValid: true, yaw: 0, pitch: 0,
+  };
+  Object.assign(bot, { entities: { 51: peer }, players: { Kai: { username: "Kai", entity: peer } } });
+  const emitEvent = vi.fn(async (_event: { code: string }) => {});
+  Object.assign(adapter, { activeSession: { emitPerception, emitEvent } });
+  await adapter.onProjectionContext({
+    ...activity, directive_revision: 2, params: { activity: "follow", partner: "Kai" },
+  });
+  await sense();
+  const store = adapter.getObservationStore();
+  store.combat.recordCompanionAttack({
+    playerUsername: "Kai", victimRef: store.entityRef(peer.id, peer.uuid), playerPos: peer.position,
+    attackerEntityId: null, attackerName: null, atMs: now + 500,
+  });
+  for (let tick = 0; tick < 8; tick++) {
+    now += 1000;
+    await sense();
+  }
+  const notices = emitEvent.mock.calls.map(([event]) => event).filter(event => event.code === "activity_threshold");
+  expect(notices).toEqual([expect.objectContaining({
+    urgency: "normal", cooldown_secs: 0, halt_cerebellum: false,
+    summary: expect.stringMatching(/Kai.*1 injury observed.*task is still active/),
+  })]);
+  expect(adapter.getActivityProgress()).toMatchObject({ active: true, revision: 2 });
+});
+
 it("retires a stale approach even if the same player leaves reach again", async () => {
   const { adapter, bot, sense } = await issued();
   const player = {
