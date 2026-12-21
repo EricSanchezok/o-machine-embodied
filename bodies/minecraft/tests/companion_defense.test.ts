@@ -8,7 +8,6 @@ import { executeAtomicAction } from "../src/action/space.js";
 import { selectActionTarget } from "../src/action/target.js";
 import { beginItemUse, hasItemUse } from "../src/action/skills/primitives/item_use.js";
 import { captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
-import { exposedCompanionPosition } from "../src/observation/read/companion.js";
 import { evaluateTacticalPositions } from "../src/observation/read/tactical_terrain.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView, projectThreats } from "../src/projection/perception_frame.js";
@@ -74,24 +73,32 @@ it("compares same-kind contacts again after a knockback without choosing whom to
   expect(label(4)).not.toContain("#5");
 });
 
-it("bases covering footwork on a live exposure of the assigned partner by a different threat", () => {
-  const { bot, sense } = escortLane();
-  const check = (partner?: string) =>
-    exposedCompanionPosition(bot, partner, sense(peaceful).hostiles, 4);
-  expect(check("Morgan")).toBeUndefined();
-  const second = replacementEntity(bot.entities[4]!, {
-    id: 5, uuid: "uuid-5", name: "zombie", position: new Vec3(4, 64, 0.5), equipment: [],
+it("offers a fresh follow-up only for a real hit with competing exposure", () => {
+  const { bot, store, menu } = escortLane();
+  const task = { ...peaceful, allow_attacks: true };
+  const first = bot.entities[4]!;
+  bot.entities[5] = replacementEntity(first, {
+    id: 5, uuid: "uuid-5", name: "zombie", position: new Vec3(2.5, 64, 2.5), equipment: [],
   });
-  bot.entities[5] = second;
-  expect(check()).toBeUndefined();
-  expect(check("Sam")).toBeUndefined();
-  expect(check("Morgan")).toEqual(bot.players.Morgan!.entity.position);
-  second.position.x = -4;
-  for (let z = -8; z <= 8; z++) for (let y = 64; y <= 68; y++) bot.__setBlock(0, y, z, "stone");
-  expect(check("Morgan")).toBeUndefined();
-  second.position.x = 4;
-  bot.entities[3] = replacementEntity(bot.entities[3]!, { uuid: "replacement" });
-  expect(check("Morgan")).toBeUndefined();
+  const hit = (via: "direct" | "indirect") => store.combat.recordDamageDealt({
+    targetId: first.id, targetRef: store.entityRef(first.id, first.uuid)!, target: first.name!, via, atMs: Date.now(),
+  });
+  const followUp = "melee:4:follow_up";
+  hit("indirect");
+  expect(menu(task).actions.has(followUp)).toBe(false);
+  hit("direct");
+  const next = menu(task);
+  expect(next.actions.has("melee:4")).toBe(false);
+  expect(next.actions.get(followUp)?.operation).toMatchObject({ params: { action: "melee", entity_id: 4 } });
+  expect(next.options.find(o => o.id === followUp)?.label).toContain("Follow up");
+  expect(next.actions.has("melee:5")).toBe(true);
+  expect(menu(peaceful).actions.has(followUp)).toBe(false);
+  expect(menu({ ...task, protection: "self" }).actions.has(followUp)).toBe(false);
+  bot.entities[5]!.position.z += 18;
+  expect(menu(task).actions.has("melee:4")).toBe(true);
+  bot.entities[5]!.position.z -= 18;
+  bot.entities[4] = replacementEntity(first, { uuid: "replacement" });
+  expect(menu(task).actions.has(followUp)).toBe(false);
 });
 
 it("compares the nearest other exposure alongside open shots, within the active assignment", () => {

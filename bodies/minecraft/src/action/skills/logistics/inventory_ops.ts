@@ -132,7 +132,7 @@ export async function giveItemToPlayer(
     if (options.approach === false) return changed();
     return {
       ok: false,
-      summary: `No clear landing within reach of ${username}. Move to firm, open ground together. Nothing tossed.`,
+      summary: `No clear landing within reach of ${username}. Leave about two blocks of space on firm, open ground. Nothing tossed.`,
     };
   }
 

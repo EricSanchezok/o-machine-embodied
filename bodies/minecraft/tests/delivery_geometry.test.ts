@@ -44,7 +44,7 @@ function delivery(dx: number, dz: number, recover = false) {
 
 // Replay Java item motion independently of the aim calculation. A server collect
 // is possible only after the pickup delay, long after the item hits the floor.
-function restingOffset(yaw: number, pitch: number) {
+function restingOffset(yaw: number, pitch: number, lift = 0.1, dx = 0, dz = 0) {
   const item = new Vec3(0, 1.32, 0);
   const velocity = new Vec3(
     -Math.sin(yaw) * Math.cos(pitch),
@@ -52,7 +52,7 @@ function restingOffset(yaw: number, pitch: number) {
     -Math.cos(yaw) * Math.cos(pitch),
   )
     .scaled(0.3)
-    .offset(0, 0.1, 0);
+    .offset(dx, lift, dz);
   for (let tick = 0; tick < 40; tick++) {
     velocity.y -= 0.04;
     item.add(velocity);
@@ -67,19 +67,72 @@ function restingOffset(yaw: number, pitch: number) {
 }
 
 it.each([
-  [0.8, 0],
-  [-0.65, 0.65],
+  [1.2, 0],
+  [-1.4, 1.4],
   [0, -1.3],
   [1.5, 1.2],
   [0, 2.5],
 ])("targets the recipient pickup area beyond the sender at %f, %f", async (dx, dz) => {
   const { bot, give, click } = delivery(dx, dz);
   expect((await give()).deliveryStatus).toBe("confirmed_received");
-  const { x, z } = restingOffset(bot.entity.yaw, bot.entity.pitch);
-  expect(Math.max(Math.abs(x), Math.abs(z))).toBeGreaterThan(1.425);
-  expect(Math.max(Math.abs(x - dx), Math.abs(z - dz))).toBeLessThan(1.425);
+  for (const lift of [0, 0.1, 0.2]) {
+    for (let i = 0; i < 8; i++) {
+      const angle = (i * Math.PI) / 4;
+      const { x, z } = restingOffset(
+        bot.entity.yaw, bot.entity.pitch, lift, 0.02 * Math.cos(angle), 0.02 * Math.sin(angle),
+      );
+      expect(Math.max(Math.abs(x), Math.abs(z))).toBeGreaterThan(1.425);
+      expect(Math.max(Math.abs(x - dx), Math.abs(z - dz))).toBeLessThan(1.425);
+    }
+  }
   expect(click).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  [0.17, 0.04],
+  [-0.2, 0.28],
+  [0, -0.4],
+  [-0.55, -0.55],
+  [0.8, 0],
+  [-0.65, 0.65],
+  [0, 1],
+])("keeps the stack when the spread could miss at %f, %f and can pass once apart", async (dx, dz) => {
+  const { recipient, give, click, submit } = delivery(dx, dz);
+  const result = await give();
+  expect(result.ok).toBe(false);
+  expect(result.summary).toMatch(/space/i);
+  expect(click).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  recipient.position.x += Math.sign(dx || 1) * 1.7;
+  expect((await give()).deliveryStatus).toBe("confirmed_received");
+  expect(click).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("withdraws a throw if only its mean still lands in the recipient pickup box", async () => {
+  const { bot, recipient, give, click, submit } = delivery(0, -2.4);
+  const look = bot.look;
+  bot.look = async (yaw, pitch) => {
+    await look(yaw, pitch, true);
+    recipient.position = bot.entity.position.offset(0, 0, -1.05);
+    expect(Math.abs(restingOffset(yaw, pitch).z + 1.05)).toBeLessThan(1.425);
+  };
+  await expect(give()).rejects.toThrow(/recipient/i);
+  expect(click).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it.each([[0, 1.3], [1.2, 0], [-1.4, 1.4], [2.1, -0.7]])(
+  "keeps a usable landing when the client rounds its look at %f, %f", async (dx, dz) => {
+    const { bot, give, click } = delivery(dx, dz);
+    const step = 0.15 * Math.PI / 180;
+    const round = (angle: number) => Math.round(angle / step) * step;
+    const look = bot.look;
+    bot.look = (yaw: number, pitch: number) => look(round(yaw), round(pitch), true);
+    expect((await give()).deliveryStatus).toBe("confirmed_received");
+    expect(click).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("uses the top surface of a slab and rejects a ceiling at launch", async () => {
   const { bot, recipient, give, click } = delivery(0, -1.8);
@@ -95,7 +148,7 @@ it("uses the top surface of a slab and rejects a ceiling at launch", async () =>
 it.each(["lava", "air", "hopper", "ice"])(
   "keeps the stack when the landing is over %s",
   async (floor) => {
-    const { bot, give, click, submit } = delivery(0, -0.8);
+    const { bot, give, click, submit } = delivery(0, -1.8);
     for (let z = -2; z >= -5; z--) bot.__setBlock(-5, 63, z, floor);
     expect((await give()).ok).toBe(false);
     expect(click).not.toHaveBeenCalled();
@@ -116,7 +169,7 @@ it("cancels a stale toss even when the recipient remains close", async () => {
 });
 
 it("settles a self-pickup only after the stack returns to inventory", async () => {
-  const { give, submit, click } = delivery(1, 0, true);
+  const { give, submit, click } = delivery(1.8, 0, true);
   expect(await give()).toMatchObject({
     ok: false,
     effect: "no_effect",

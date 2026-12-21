@@ -8,6 +8,12 @@ import { firstObstruction } from "./sight.js";
 export const DELIVERY_APPROACH_M = 2.6;
 const ITEM_RADIUS = 0.125;
 const GROUND_DRAG = 0.98 * 0.6;
+const THROW_SPEED = 0.3;
+const MIN_LIFT = 0;
+const MAX_LIFT = 0.2;
+const HORIZONTAL_JITTER = 0.02;
+// Mineflayer rounds each look to 0.15 degrees (plugins/physics.js, bot.look).
+const LOOK_TOLERANCE = (0.15 * Math.PI) / 360;
 
 type Aim = { yaw: number; pitch: number };
 type Player = Bot["entity"];
@@ -20,8 +26,8 @@ function projectToss(
   lift = 0.1,
   pass?: (distance: number, y: number) => boolean,
 ) {
-  let horizontal = 0.3 * Math.cos(pitch);
-  let vertical = 0.3 * Math.sin(pitch) + lift;
+  let horizontal = THROW_SPEED * Math.cos(pitch);
+  let vertical = THROW_SPEED * Math.sin(pitch) + lift;
   let distance = 0;
   for (let tick = 0; tick < 40; tick++) {
     distance += horizontal;
@@ -34,37 +40,70 @@ function projectToss(
   return NaN;
 }
 
-// Vary the launch impulse around its mean. A single tick of flight can
-// otherwise put an entire stack on the wrong side of the pickup boundary.
-function pitchForRange(range: number, height: number) {
-  let low = -Math.PI / 2;
-  let high = Math.PI / 6;
-  for (let i = 0; i < 10; i++) {
-    const pitch = (low + high) / 2;
-    const near = projectToss(pitch, height, 0.06);
-    const far = projectToss(pitch, height, 0.14);
-    if ((near + far) / 2 < range) low = pitch;
-    else high = pitch;
-  }
-  return (low + high) / 2;
+function halfWidth(player: Player) {
+  return (player.width || 0.6) / 2;
 }
 
 function pickupRadius(player: Player) {
-  return 1 + (player.width || 0.6) / 2 + ITEM_RADIUS;
+  return 1 + halfWidth(player) + ITEM_RADIUS;
 }
 
-// Pickup boxes are axis aligned. Aim just beyond the sender along the
-// separating axis, keeping the other coordinate centred on the recipient.
-function aimForPickup(delta: Vec3, clearance: number, height: number): Aim {
+// Keep the minor coordinate centred on the recipient. Aim along the
+// separating axis for the middle of the exclusive pickup interval.
+function pickupYaw(delta: Vec3, clearance: number): number {
   const target = delta.clone();
   const axis = Math.abs(delta.x) >= Math.abs(delta.z) ? "x" : "z";
   const reach = Math.abs(delta[axis]);
-  const margin = Math.min(0.5, reach / 2);
-  target[axis] = Math.sign(delta[axis]) * Math.max(reach, clearance + margin);
+  target[axis] = Math.sign(delta[axis]) * Math.max(reach, clearance + reach / 2);
+  return Math.atan2(-target.x, -target.z);
+}
+
+// Horizontal drift accumulates over exactly the same drag as the throw.
+// At a fixed pitch the extremes of lift bound all intermediate flight times.
+function pickupMargins(
+  pitch: number,
+  height: number,
+  direction: Vec3,
+  delta: Vec3,
+  clearance: number,
+  capture: number,
+  tolerance: number,
+) {
+  const near = projectToss(pitch - tolerance, height, MIN_LIFT);
+  const far = projectToss(pitch + tolerance, height, MAX_LIFT);
+  const drift = HORIZONTAL_JITTER / (THROW_SPEED * Math.cos(pitch - tolerance)) + tolerance;
+  const forward = Math.max(Math.abs(direction.x), Math.abs(direction.z));
+  const miss = (range: number) =>
+    range * drift + Math.max(
+      Math.abs(delta.x - range * direction.x),
+      Math.abs(delta.z - range * direction.z),
+    );
   return {
-    yaw: Math.atan2(-target.x, -target.z),
-    pitch: pitchForRange(Math.hypot(target.x, target.z), height),
+    shortMargin: Math.min(near * (forward - drift) - clearance, capture - miss(near)),
+    longMargin: capture - miss(far),
+    near, far, drift,
   };
+}
+
+// A single tick can change the landing distance discontinuously. Keep the
+// best observed pitch along the search, including either side of a jump.
+function pickupPitch(margins: (pitch: number) => ReturnType<typeof pickupMargins>) {
+  let low = -Math.PI / 2;
+  let high = 0;
+  let best = 0;
+  let selected: number | undefined;
+  for (let i = 0; i < 10; i++) {
+    const pitch = (low + high) / 2;
+    const { shortMargin, longMargin } = margins(pitch);
+    const margin = Math.min(shortMargin, longMargin);
+    if (margin > best) {
+      best = margin;
+      selected = pitch;
+    }
+    if (shortMargin < longMargin) low = pitch;
+    else high = pitch;
+  }
+  return selected;
 }
 
 function canPass(bot: Bot, point: Vec3, floor: number) {
@@ -114,7 +153,7 @@ export function readDeliveryToss(bot: Bot, recipient: Player, facing?: Aim): Aim
   if (
     recipient.isValid === false ||
     !Number.isFinite(distance) ||
-    reach < ITEM_RADIUS ||
+    reach < halfWidth(sender) + halfWidth(recipient) ||
     distance > 3.2 ||
     height <= 0
   )
@@ -123,31 +162,34 @@ export function readDeliveryToss(bot: Bot, recipient: Player, facing?: Aim): Aim
   if (line.collision_blocked !== false) return;
 
   const clearance = pickupRadius(sender);
-  const aim = facing ?? aimForPickup(delta, clearance, height);
-  if (!Number.isFinite(aim.yaw) || !Number.isFinite(aim.pitch)) return;
-  const direction = new Vec3(-Math.sin(aim.yaw), 0, -Math.cos(aim.yaw));
+  const capture = pickupRadius(recipient);
+  const yaw = facing ? facing.yaw : pickupYaw(delta, clearance);
+  const direction = new Vec3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const margins = (pitch: number) =>
+    pickupMargins(pitch, height, direction, delta, clearance, capture, facing ? 0 : LOOK_TOLERANCE);
+  const pitch = facing ? facing.pitch : pickupPitch(margins);
+  if (pitch === undefined || !Number.isFinite(yaw) || !Number.isFinite(pitch) || Math.cos(pitch) <= 0)
+    return;
+  const { shortMargin, longMargin, near, far, drift } = margins(pitch);
+  if (!(shortMargin > 0 && longMargin > 0)) return;
+
   const base = sender.position.offset(0, delta.y, 0);
   const floor = Math.min(sender.position.y, base.y);
-  const range = projectToss(aim.pitch, height, 0.1, (distance, y) =>
+  const range = projectToss(pitch, height, 0.1, (distance, y) =>
     canPass(bot, base.plus(direction.scaled(distance)).offset(0, y, 0), floor),
   );
   if (!Number.isFinite(range)) return;
-  const offset = direction.scaled(range);
-  const miss = delta.minus(offset);
-  if (
-    Math.max(Math.abs(offset.x), Math.abs(offset.z)) <= clearance ||
-    Math.max(Math.abs(miss.x), Math.abs(miss.z)) >= pickupRadius(recipient)
-  )
-    return;
-  // Check both sides of the flight line. Even a tiny yaw error can put
-  // the centre into the adjacent cell at an exact block boundary.
+  // Sample the footprint on both sides of the flight line at each extreme.
   const across = new Vec3(-direction.z, 0, direction.x);
-  for (const along of [-0.3, 0, 0.3]) {
-    const point = base.plus(direction.scaled(range + along));
-    for (const lateral of [-0.2, 0, 0.2]) {
-      const landing = point.plus(across.scaled(lateral));
-      if (!canPass(bot, landing, floor) || !canRestAt(bot, landing)) return;
+  for (const distance of [near, range, far]) {
+    const spread = distance * drift;
+    for (const along of [-spread, 0, spread]) {
+      const point = base.plus(direction.scaled(distance + along));
+      for (const lateral of [-spread, 0, spread]) {
+        const landing = point.plus(across.scaled(lateral));
+        if (!canPass(bot, landing, floor) || !canRestAt(bot, landing)) return;
+      }
     }
   }
-  return { yaw: aim.yaw, pitch: aim.pitch };
+  return { yaw, pitch };
 }

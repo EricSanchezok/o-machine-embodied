@@ -21,22 +21,6 @@ function currentPlayer(bot: Bot, player?: string) {
   if (entity && entity.isValid !== false && bot.entities[entity.id] === entity) return entity;
 }
 
-/** Keep a route back to the named player when another threat still has access. */
-export function exposedCompanionPosition(
-  bot: Bot,
-  partner: string | undefined,
-  hostiles: readonly HostileInfo[],
-  engagedId: number,
-) {
-  const player = currentPlayer(bot, partner);
-  if (!player) return;
-  const exposed = hostiles.some(threat =>
-    !threat.is_neutral && threat.id !== engagedId &&
-    threat.playerExposures?.some(exposure => exposure.player === partner)
-  );
-  if (exposed) return player.position;
-}
-
 export function readCompanionDamage(
   bot: Bot,
   store: ObservationStore,

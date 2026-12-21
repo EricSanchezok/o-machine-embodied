@@ -73,6 +73,8 @@ A path update exposes the array that the native navigator will execute. The cent
 
 Aiming at a player’s torso put the resting item outside their pickup box. The original stack size also ceased to identify the transferred amount when multiple new entities merged into one. Landing estimates now guide a throw, while matching pickup events and inventory changes settle it.
 
+A near handoff then exposed a second mistake. The mean trajectory cleared the sender but the observed spread extended outside the exclusive pickup region. Even two pieces of one stack could have different recipients. The pitch selected on the edge of a flight tick could also fail when the client rounded its look.
+
 The controller can yield before a handoff finishes. Its recent actions omit cancelled work by design, while the world project can still receive the pickup. The original activity was missing from the stored evidence.
 
 Search rounded the feet up to a voxel node that cleared the turn. The departing body was lower. The steering check also assumed that only full-width shapes could provide a small step, even when the feet already overlapped the lower face of a compound shape.
@@ -141,9 +143,12 @@ A first intervention hid continued exposure on the other side. In six observed e
 
 Showing the second distance at the end of the action label did not prevent the second opponent reaching the player in a repeat of all six encounters. The local step ranked the selected strike, threats to the avatar and bystanders. Equivalent openings could still leave a much longer route back to the exposed partner.
 
+Giving extra weight to the return route reduced the number of steps away from the player in a flat replay. It did not reduce injuries in the live repeat. We removed the weight. A burst could keep pressing beyond confirmed contact while another opponent was closing. Continuing that exchange and covering a different threat need a fresh decision.
+
 ## Guardrails
 
-- [Exposure comparisons](../../bodies/minecraft/tests/companion_defense.test.ts) change the distance between contacts without changing identity. Keep both choices, report the nearest competing exposure and check permission independently. Compare injuries from all sides and time to each intervention on the server. A first hit alone cannot establish that the companion was protected. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) exercise the return step with a clear strike and with a new obstruction.
+- [Exposure comparisons](../../bodies/minecraft/tests/companion_defense.test.ts) change the distance between contacts without changing identity. Keep both choices, report the nearest competing exposure and check permission independently. Compare injuries from all sides and time to each intervention on the server. A first hit alone cannot establish that the companion was protected. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) verify the decision boundary after a confirmed strike against the same target, a different target or no competing exposure.
+- [Handoff tests](../../bodies/minecraft/tests/delivery_geometry.test.ts) replay both extremes of the throw, including rounded angles. Verify both inventories and count unresolved attempts independently on the server.
 
 - [Encounter progress](../../bodies/minecraft/tests/encounter_progress.test.ts) checks that the Brain can release the foreground and still receive observed outcomes without a shared stop. Test both renewed exposure during the lull and a new task replacing the old one. [Adapter tests](../../bodies/minecraft/tests/companion.test.ts) verify one non-halting event after a companion injury, execution of an in-flight follow exactly once, and rejection of old routes on arrival and completion.
 - [Leg evidence](../../bodies/minecraft/tests/follow_progress.test.ts) breaks shared travel on missing observations, a change of player or world, and time reversal. A field report missed an early contact and treated recovered health as uninterrupted health. The next shared pause now reports the lowest sampled value and a single review of retained contacts. An incomplete history is marked. A second trial exposed a gap at the adapter. Its ownership check suppressed observations for the whole action. Once that outlasted the pause interval the next frame discarded the leg, including a sampled health drop. The [adapter regression](../../bodies/minecraft/tests/companion.test.ts) keeps observations through exclusive actions and requires a fresh, uninterrupted stop after release.

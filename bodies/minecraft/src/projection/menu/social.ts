@@ -260,7 +260,8 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const target: Target = { entity: threat.id, ref: threat.ref ?? null, pos: threat.pos };
     const exposure = exposed?.get(threat.id);
     const step = exposure?.shieldStep;
-    const { focus = "", tradeoff = "" } = competingExposure?.(threat.id) ?? {};
+    const competing = competingExposure?.(threat.id);
+    const { focus = "", tradeoff = "" } = competing ?? {};
     const hits = partner && threat.ref
       ? view.recentPartnerDamage?.filter(hit => hit.source_ref === threat.ref)
       : undefined;
@@ -293,9 +294,9 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
           ? `, ${threat.height_diff}m below`
           : "";
     const tags: string[] = [];
+    const dealt = threat.ref ? view.recentDamageDealt?.filter(hit => hit.target_ref === threat.ref) : undefined;
     if (threat.ref) {
       const taken = view.recentDamageTaken?.filter(hit => hit.source_ref === threat.ref);
-      const dealt = view.recentDamageDealt?.filter(hit => hit.target_ref === threat.ref);
       if (taken?.length) tags.push(exchange("hit you", taken));
       if (dealt?.length) tags.push(exchange("you hit it", dealt));
     }
@@ -357,12 +358,16 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
             : `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${gap} away`;
         }
       }
+      // After confirmed contact the next commitment competes with the
+      // other exposed line. Leave both subjects selectable by identity.
+      const followUp = competing && dealt?.some(hit => hit.via === "direct");
+      const engagement = followUp ? "Follow up your hit. " : "";
       const hands = meleeHands(view.meleeEquipment, threat);
       for (const hand of hands) {
         const item = hand.heldItem;
         act(
-          "melee:" + threat.id + (item ? ":" + item : ""),
-          `${focus}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
+          "melee:" + threat.id + (followUp ? ":follow_up" : "") + (item ? ":" + item : ""),
+          `${engagement}${focus}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,

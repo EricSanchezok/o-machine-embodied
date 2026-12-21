@@ -32,7 +32,6 @@ import {
 import { tryMeleeStrike } from "./strike.js";
 import { ShieldHold } from "./shield.js";
 import { type BowBrace, readBowBrace, shieldReady } from "../../../observation/read/shield.js";
-import { exposedCompanionPosition } from "../../../observation/read/companion.js";
 import { evaluateLocalCombatStep } from "../../../observation/read/combat_footwork.js";
 import {
   assessCurrentFooting,
@@ -126,13 +125,18 @@ export async function meleeHostileBurst(
   const partnerInjury = () => (partner ? store?.combat.recentInjury(partner) : undefined);
   const previousInjury = partnerInjury();
   const started = Date.now();
-  const result = () => {
+  const confirmedHit = () => {
+    if (!swings) return;
     const hit = store?.combat.lastDirectHit(ref, firstSwingAt);
+    return hit !== priorHit ? hit : undefined;
+  };
+  let assessedHit: ReturnType<typeof confirmedHit>;
+  const result = () => {
     return {
       swings,
       ...shield.evidence(),
       closed_m: Number(closedDistance.toFixed(1)),
-      damage_observed: swings > 0 && !!hit && hit !== priorHit,
+      damage_observed: !!confirmedHit(),
       target_present: selected(),
       flank_exposed: flank,
       unsafe_drop: unsafeDrop,
@@ -243,6 +247,17 @@ export async function meleeHostileBurst(
       ) {
         interruptedForAid = true;
         break;
+      }
+      // One confirmed contact settles the current exchange when someone
+      // else can reach the partner. Only a new decision can commit to more.
+      const hit = partner ? confirmedHit() : undefined;
+      if (hit && hit !== assessedHit) {
+        assessedHit = hit;
+        const competing = findNearestHostiles(bot, undefined, store).some(threat =>
+          threat.id !== entityId &&
+          threat.playerExposures?.some(exposure => exposure.player === options.protectedPartner),
+        );
+        if (competing) break;
       }
       const nearbyHostiles = nearbyThreats();
       if (
@@ -393,7 +408,6 @@ export async function meleeHostileBurst(
           cachedStep = evaluateLocalCombatStep(bot, bot.entity.position, {
             allThreats: hostilesToTacticalThreats(nearbyHostiles),
             allyPositions: players,
-            coverPosition: exposedCompanionPosition(bot, options.protectedPartner, nearbyHostiles, entityId),
             melee,
             avoidImpactPoints: findUnblockableHazardPoints(bot, incoming),
             mode: footMode,
