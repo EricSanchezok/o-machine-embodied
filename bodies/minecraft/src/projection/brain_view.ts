@@ -10,7 +10,7 @@ import {
   projectThreats,
   type ProjectionContext,
 } from "./perception_frame.js";
-import { enrichPlayersWithGaze, rankNearbyInteractables } from "./salience.js";
+import { describePlayers, enrichPlayersWithGaze, rankNearbyInteractables } from "./salience.js";
 
 /**
  * Deliberate Brain observation view (`body.sense` / `observe` tool).
@@ -104,7 +104,7 @@ export function projectBrainView(
           : {}),
         ...(s.companionUnderAttack ? { companion_under_attack: s.companionUnderAttack } : {}),
         drops: s.drops.slice(0, 6),
-        players: enrichPlayersWithGaze(s.players.slice(0, 8), s.position, s.timePhase),
+        players: describePlayers(enrichPlayersWithGaze(s.players.slice(0, 8), s.position, s.timePhase)),
         online_players: s.onlinePlayers,
         held_item: s.heldItem,
         offhand_item: s.offhandItem,

@@ -18,6 +18,8 @@ export type ReadProgress = () => Pick<AtomicActionOutcome, "summary" | "data"> |
 export interface AtomicActionContext {
   selection?: ActionTarget;
   allowAttacks?: boolean;
+  /** Equipment is ready. A different choice can now release these inputs immediately. */
+  onSteeringStarted?: () => void;
   /** Only fresh repetitions of the current sustained choice extend this hold. */
   lastSelectedAtMs?: () => number;
   worldRecord: WorldRecord;

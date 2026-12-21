@@ -55,7 +55,7 @@ import { CombatMotion, COMBAT_MAX_DROP } from "./motion.js";
 import { repositionTactically } from "./tactical_reposition.js";
 
 export type CombatEffectCallbacks = Pick<
-  AtomicActionContext, "onSubmitted" | "markProgress" | "onCombatSwing" | "onArrowShot"
+  AtomicActionContext, "onSteeringStarted" | "onSubmitted" | "markProgress" | "onCombatSwing" | "onArrowShot"
 >;
 
 function isPhantomDivingClose(
@@ -176,6 +176,7 @@ export async function meleeHostileBurst(
     return result();
   }
   weapon = hand.name;
+  callbacks?.onSteeringStarted?.();
   const readyToStrike = () => {
     if (isCancelled() || !bot.entity) return false;
     if (!hand.ready()) {

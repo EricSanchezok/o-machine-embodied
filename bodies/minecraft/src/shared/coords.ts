@@ -11,6 +11,12 @@ export interface DestinationReading {
 }
 
 export const TRAVEL_RADIUS = 1.05;
+export const APPROACH_DISTANCE = 2.4;
+
+/** Local walking has separate horizontal and vertical tolerances. */
+export function inWalkingRange(horizontal: number, height: number, radius: number) {
+  return horizontal <= radius && Math.abs(height) <= 1.6;
+}
 
 export function destinationRadius(params: Record<string, unknown>) {
   const requested = (params.until as { distance?: number } | undefined)?.distance;

@@ -87,6 +87,7 @@ export async function shieldCompanion(
 
   const combat = store?.combat;
   const started = Date.now();
+  context.onSteeringStarted?.();
   const selectedAt = context.lastSelectedAtMs ?? (() => started);
   const priorInjury = combat?.recentInjury(recipientName, started);
   let aligned = false;

@@ -52,9 +52,7 @@ export interface NearbyPlayerFact {
   distance_m: number;
   relative_dir: string;
   compass: string;
-  pos: { x: number; y: number; z: number };
-  /** Unrounded entity position for deriving player gaze geometry. */
-  rawPosition: Vec3;
+  pos: Vec3;
   gazeSamples: Array<{ distance: number; name: string | null }>;
   height_diff: number;
   yaw: number;
@@ -545,12 +543,7 @@ export function findNearbyPlayers(
         playerPosition.x - origin.x,
         playerPosition.z - origin.z,
       ),
-      pos: {
-        x: Math.round(playerPosition.x),
-        y: Math.round(playerPosition.y),
-        z: Math.round(playerPosition.z),
-      },
-      rawPosition: playerPosition.clone(),
+      pos: playerPosition.clone(),
       gazeSamples: [3, 6, 9, 13].map((sampleDist) => {
         const horizontal = sampleDist * Math.cos(playerPitch);
         const point = playerPosition.offset(

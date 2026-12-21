@@ -5,13 +5,14 @@
  */
 
 import { ATTACK_START_RANGE } from "../../shared/actions.js";
+import { APPROACH_DISTANCE, inWalkingRange } from "../../shared/coords.js";
 import { assistsPartner, FOLLOW_DISTANCE } from "../../shared/activity.js";
 import type { HostileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
 import { selectMeleeEquipment } from "../../observation/read/inventory.js";
 import type { ItemRichInfo } from "../../observation/decode/items.js";
-import { coordinate, point, type MenuBuilderContext, type Target } from "./context.js";
+import { coordinate, type MenuBuilderContext, type Target } from "./context.js";
 
 function isValuableOrNeededDrop(
   itemName: string | null,
@@ -53,7 +54,7 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
 
   for (const player of view.players) {
     const name = player.username;
-    const target: Target = { player: name, ref: player.ref, pos: point(player.pos) };
+    const target: Target = { player: name, ref: player.ref, pos: player.pos };
     gaze.set("at_" + name, target);
     gaze.set("with_" + name, target);
     gazeChoices["at_" + name] =
@@ -71,7 +72,7 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
       );
     }
     const horizDist = Math.hypot(player.pos.x - view.position.x, player.pos.z - view.position.z);
-    if (horizDist > 2.6 || Math.abs(player.height_diff) > 1.7) {
+    if (!inWalkingRange(horizDist, player.pos.y - view.position.y, APPROACH_DISTANCE)) {
       // This walk ends near the player. It neither intercepts attacks nor finds shelter.
       move(
         "approach",
@@ -84,7 +85,7 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
         exposure ? "aid" : undefined,
       );
     }
-    if (player.distance_m < 10.5) {
+    if (view.position.distanceTo(player.pos) < 10.5) {
       move("away", "away:" + name, "Give " + name + " more space", target);
     }
     if (
@@ -308,12 +309,12 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       (Math.abs(threat.height_diff) <= 3 || threat.access === "open_path")
     ) {
       const attack = { action: "melee" as const, entity_id: threat.id, target: threat.name };
-      const separation = partner && assistsPartner(ctx.params) && threat.melee?.opening !== "clear"
-        ? threat.pos.distanceTo(point(partner.pos))
-        : undefined;
-      const pursuit = partner && separation !== undefined && separation > FOLLOW_DISTANCE
-        ? `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${partner.distance_m.toFixed(1)}m away`
-        : "";
+      const separation = partner && assistsPartner(ctx.params) ? threat.pos.distanceTo(partner.pos) : undefined;
+      const pursuit =
+        partner && separation !== undefined &&
+        Math.max(separation, view.position.distanceTo(partner.pos)) > FOLLOW_DISTANCE
+          ? `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${partner.distance_m.toFixed(1)}m away`
+          : "";
       const offer = (equipment: string, item?: string) =>
         act(
           "melee:" + threat.id + (item ? ":" + item : ""),
@@ -345,7 +346,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   // Approach is its own choice. Neither emergency action pursues a moving target.
   if (partner && assistsPartner(ctx.params) && view.immediateAid) {
     const name = partner.username;
-    const target = { player: name, ref: partner.ref, pos: point(partner.pos) };
+    const target = { player: name, ref: partner.ref, pos: partner.pos };
     const { food, splash } = view.immediateAid;
     if (food) {
       act(

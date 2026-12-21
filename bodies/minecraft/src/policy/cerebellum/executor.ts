@@ -18,7 +18,8 @@ import { nextFootstep } from "../../observation/read/footsteps.js";
 import type { ObservationStore } from "../../observation/record/store.js";
 import type { WorldRecord } from "../../observation/record/world_record.js";
 import type { ActionChoice, GazeTarget, Target } from "../../projection/cerebellum_menu.js";
-import { sustainsInput, type ActionOutcomeDisposition } from "../../shared/actions.js";
+import { writesResources } from "../../action/resources.js";
+import type { ActionOutcomeDisposition } from "../../shared/actions.js";
 import { getPathfinderEx } from "../../shared/mineflayer_ext.js";
 import { collectSelectedDrop } from "../../action/skills/mobility/collect.js";
 import { changesMeleeHand } from "./preflight.js";
@@ -73,7 +74,7 @@ export class CerebellumExecutor {
   private allowAmbientDrift = false;
   private hasDanger = false;
   private gazeSince = 0;
-  private active?: { choice: ActionChoice; revision: number; selectedAtMs: number };
+  private active?: { choice: ActionChoice; revision: number; selectedAtMs: number; steering: boolean };
   private changes: Array<{
     since: number;
     action: string;
@@ -211,7 +212,7 @@ export class CerebellumExecutor {
       !same &&
       execution &&
       current?.operation.kind === "act" &&
-      !sustainsInput(current.operation.params.action) &&
+      !previous?.steering &&
       !choice.urgent &&
       !execution.stalled &&
       (current.continuation?.length || execution.elapsed_ms < 2200)
@@ -271,7 +272,7 @@ export class CerebellumExecutor {
       }
     }
     this.history.admit(id);
-    const selection = { choice, revision: directiveRevision, selectedAtMs: now };
+    const selection = { choice, revision: directiveRevision, selectedAtMs: now, steering: false };
     this.active = selection;
     let retryScope: RetryScope | undefined = operation.kind === "act" &&
       (operation.params.action === "shoot" || operation.params.action === "melee")
@@ -457,7 +458,11 @@ export class CerebellumExecutor {
                       ...runtime,
                       attemptId: attempt.id,
                       autonomous: true,
-                      lastSelectedAtMs: sustainsInput(params.action) ? () => selection.selectedAtMs : undefined,
+                      onSteeringStarted: () => {
+                        // A nested movement cannot make a transfer or a sequence preemptible.
+                        if (steps.length === 1 && !writesResources(params)) selection.steering = true;
+                      },
+                      lastSelectedAtMs: () => selection.selectedAtMs,
                       arrivalRange: step.target?.arrivalRange,
                       markProgress,
                       isCancelled: interrupted,

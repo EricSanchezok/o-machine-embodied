@@ -343,6 +343,7 @@ async function dispatchAttack(
     isCancelled,
     callbacks: {
       markProgress,
+      onSteeringStarted: context.onSteeringStarted,
       onSubmitted: (_, readProgress) =>
         context.onSubmitted?.({ ...params, entity_id: identity.entity_id }, readProgress),
       onCombatSwing: context.onCombatSwing,

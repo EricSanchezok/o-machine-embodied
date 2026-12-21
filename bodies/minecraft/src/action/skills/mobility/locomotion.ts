@@ -25,7 +25,7 @@ import {
   type ResolvedStandableTarget,
 } from "../../../observation/read/terrain_graph.js";
 import { floorSeparates } from "../../../observation/read/destination.js";
-import { distanceBetween } from "../../../shared/coords.js";
+import { APPROACH_DISTANCE, distanceBetween, inWalkingRange } from "../../../shared/coords.js";
 import { delay } from "../../../shared/timing.js";
 import type { PartnerSpatialState } from "../../eqs.js";
 import { CompanionMotion } from "./companion_motion.js";
@@ -322,7 +322,7 @@ export async function moveContinuously(
         mode === "exit"
           ? 0.15
           : mode === "approach"
-            ? 2.4
+            ? APPROACH_DISTANCE
             : mode === "collect"
               ? 0.45
               : mode === "follow"
@@ -336,7 +336,7 @@ export async function moveContinuously(
       const outsideRange = rejoining
         ? delta.norm() > stop
         : explicitRange === undefined
-          ? distance > stop || Math.abs(delta.y) > 1.6
+          ? !inWalkingRange(distance, delta.y, stop)
           : distanceBetween(here, effectiveDestinationPos) > explicitRange ||
             !hasTravelSupport(bot) ||
             !isStandableCell(bot, effectiveDestinationPos.floored()) ||

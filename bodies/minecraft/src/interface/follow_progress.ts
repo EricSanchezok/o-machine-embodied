@@ -26,7 +26,7 @@ export class FollowProgress {
       return;
     }
     const body = view.position;
-    const partner = player.rawPosition;
+    const partner = player.pos;
     const sample = () => ({ body: body.clone(), partner: partner.clone() });
     if (player.ref !== this.ref || now - this.lastSeen > SETTLED_MS) {
       this.origin = sample();

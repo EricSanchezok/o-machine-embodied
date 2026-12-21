@@ -101,7 +101,11 @@ The policy paced successful changes of cover only. A completed step with a firin
 
 During an escort without attacks, the server registered blocked damage. The client observed two distinct times with shield contact. The agent could review only the latest one. Switching choices also closed the outgoing attempt before its next 50 ms sample, erasing observations already available at that boundary. The packet record now retains bounded, self-bound signals without counting collisions. The outgoing action can report partial evidence synchronously before releasing input. A resource change still needs independent verification.
 
+A player 2.35 blocks away appeared roughly 3 blocks away after rounding. The menu offered another approach six times as the locomotor kept reporting arrival. Elsewhere the policy chose to step aside twelve times during three consecutive pursuits. The executor deferred those changes using the ordinary work window even after the equipment change had finished. Display precision belongs at the public boundary. The skill performing a reversible input knows when its preparation ends.
+
 ## Guardrails
+
+- [Steering tests](../../bodies/minecraft/tests/companion_steering.test.ts) rotate and reflect a player near the stopping distance, cross a vertical boundary and retain display coordinates. During equipment preparation and pursuit request the same nonurgent changes. Check who owns motion and ensure there is no later strike.
 
 - [Interruption tests](../../bodies/minecraft/tests/companion_defense.test.ts) stop a hold with and without contact between samples. Change the owner and check that a later packet cannot update the first receipt. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) compare direct damage before, during and after a swing. [Assignment tests](../../bodies/minecraft/tests/assignment_evidence.test.ts) check that posture cannot settle a resource write.
 

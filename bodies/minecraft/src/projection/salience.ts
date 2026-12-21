@@ -97,23 +97,16 @@ function keywordMatchesIdentifier(identifier: string, keyword: string): boolean 
   return keyword.length >= 4 && identifier.includes(keyword);
 }
 
-export interface NearbyPlayerInfo {
-  ref: string | null;
-  username: string;
-  distance_m: number;
-  relative_dir: string;
-  compass: string;
-  pos: { x: number; y: number; z: number };
-  height_diff: number;
-  yaw: number;
-  pitch: number;
-  velocity?: NearbyPlayerFact["velocity"];
-  is_sprinting?: boolean;
-  is_sneaking: boolean;
+export type NearbyPlayerInfo = Omit<NearbyPlayerFact, "gazeSamples" | "rawYaw" | "rawPitch"> & {
   looking_at: string;
-  held_item: string | null;
-  nearby_threats: string[];
-  tossBlocked?: boolean;
+};
+
+/** Round only for display. Menu geometry and movement both use the measured feet position. */
+export function describePlayers(players: readonly NearbyPlayerInfo[]) {
+  return players.map(player => {
+    const { x, y, z } = player.pos;
+    return { ...player, pos: { x: Math.round(x), y: Math.round(y), z: Math.round(z) } };
+  });
 }
 
 export function deriveSkyMood(
@@ -237,7 +230,7 @@ export function enrichPlayersWithGaze(
     is_sneaking: player.is_sneaking,
     looking_at: describePlayerGaze(
       player.gazeSamples,
-      player.rawPosition,
+      player.pos,
       player.rawYaw,
       player.rawPitch,
       botPosition,

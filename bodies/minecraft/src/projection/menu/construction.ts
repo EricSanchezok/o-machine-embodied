@@ -63,7 +63,7 @@ export function offerConstruction(ctx: MenuBuilderContext): void {
     if (
       !actual ||
       !mutable(pos) ||
-      view.players.some((p) => point(p.pos).distanceTo(center) < 1.15)
+      view.players.some((p) => p.pos.distanceTo(center) < 1.15)
     ) {
       continue;
     }

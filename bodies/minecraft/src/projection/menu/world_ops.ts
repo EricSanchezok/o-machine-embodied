@@ -586,7 +586,7 @@ export function offerInventoryActions(ctx: MenuBuilderContext): void {
         !mutable(pos) ||
         building?.footprint?.has(coordinate(pos)) ||
         (!site && center.distanceTo(view.position) > 2.2) ||
-        view.players.some((p) => point(p.pos).distanceTo(center) < 1.15)
+        view.players.some((p) => p.pos.distanceTo(center) < 1.15)
       ) {
         continue;
       }
