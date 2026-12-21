@@ -118,7 +118,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
       surface: "cli_only",
       effect: { type: "read_only" },
       description:
-        "Inspect activity_progress, pending changes, terrain repairs and allowances, location, vitals, threats, recent_player_damage, recent_combat, recent_defense, gear, inventory, players, transport, blueprint, landmarks and connection state.",
+        "Inspect activity_progress, pending changes, terrain repairs and allowances, location, vitals, threats, recent_player_damage, recent_combat, recent_defense, recent_spacing, gear, inventory, players, transport, blueprint, landmarks and connection state.",
       params_schema: {
         type: "object",
         properties: {

@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { observeFootstep } from "../src/observation/ingest/footsteps.js";
 import { attachWorldEventIngest } from "../src/observation/ingest/world_events.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
 import { expect, it, vi } from "vitest";
@@ -357,10 +358,11 @@ it("retains bounded personal damage and shield evidence for review after the liv
     const query = () => executeWorldQuery({ kind: "entities" }, { bot, store }).data;
     const status = (entityId: number) =>
       handleCooldownAndStatusPacket(bot, store, "entity_status", { entityId, entityStatus: 29 }, {});
-    const read = () => projectBrainView({
+    const project = () => projectBrainView({
       snapshot: sense({}), controlRevision: 1, blueprintProgress: null, activeExecution: null,
       redactor: new SecretRedactor(),
-    }, null).state;
+    }, null);
+    const read = () => project().state;
     status(3);
     expect(query().recent_defense).toBeUndefined();
     injury(bot.entity.id, 4);
@@ -372,9 +374,16 @@ it("retains bounded personal damage and shield evidence for review after the liv
     const review = {
       window_ms: 30_000, damage_event_limit: 12, damage_events: 2, first_damage_at_ms: first,
       last_damage_at_ms: first + 500, last_shield_block_at_ms: first + 1_000,
+      damage: [
+        { source_ref: store.entityRef(4, bot.entities[4]!.uuid), source: "zombie", via: "unknown", at_ms: first },
+        { source_ref: null, source: null, via: "unknown", at_ms: first + 500 },
+      ],
     };
     expect(read().recent_damage_taken).toBeUndefined();
     expect(read().recent_defense).toEqual(review);
+    expect(project().summary_text).toContain("last shield block 8s ago");
+    expect(project().summary_text).toContain("2 damage events recorded for you");
+    expect(project().summary_text).toContain("source unknown");
     expect(query().recent_defense).toEqual(review);
     expect(executeWorldQuery({ kind: "self" }, { bot, store }).data.recent_defense).toEqual(review);
     expect(store.combat.recentDefense(first - 1)).toBeUndefined();
@@ -391,6 +400,64 @@ it("retains bounded personal damage and shield evidence for review after the liv
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("reviews peak separation even after returning and expires it without carrying it to another player", () => {
+  vi.useFakeTimers();
+  try {
+    const { bot, store, sense } = encounter();
+    const first = Date.now();
+    const params = { activity: "follow", partner: "Morgan" };
+    const sample = (distance: number, elapsed: number) => {
+      vi.advanceTimersByTime(elapsed);
+      bot.entity.position.x = 9 - distance;
+      observeFootstep(bot, store, "Morgan");
+    };
+    const read = (kind: string) => executeWorldQuery({ kind }, { bot, store }).data.recent_spacing;
+    sample(13, 0);
+    sample(9, 600);
+    sample(2, 600);
+    const peak = { player: "Morgan", window_ms: 30_000, peak_m: 13, peak_at_ms: first };
+    for (const kind of ["entities", "players", "self"]) expect(read(kind)).toEqual(peak);
+    const snapshot = sense(params);
+    expect(snapshot.recentSpacing).toEqual(peak);
+    expect(store.mobility.companion.recentSpacing(first + 60_000)).toBeUndefined();
+    expect(read("self")).toEqual(peak);
+    expect(projectBrainView({
+      snapshot, controlRevision: 1, blueprintProgress: null, activeExecution: null,
+      redactor: new SecretRedactor(),
+    }, null).summary_text).toContain("widest observed gap to Morgan 13m");
+    for (let i = 0; i < 48; i++) sample(2, 600);
+    sample(2, 1);
+    expect(read("players")).toMatchObject({ peak_m: 9 });
+    bot.players.Morgan!.entity = bot.entities[3] = { ...bot.entities[3]!, uuid: "new" };
+    expect(read("players")).toBeUndefined();
+    sample(1.4, 50);
+    expect(read("players")).toMatchObject({ peak_m: 1.4 });
+    vi.advanceTimersByTime(30_001);
+    expect(read("players")).toBeUndefined();
+    sample(2.5, 0);
+    expect(read("players")).toMatchObject({ peak_m: 2.5 });
+    observeFootstep(bot, store);
+    expect(read("players")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("makes the cost of pursuing a distant opponent visible without forbidding pursuit", () => {
+  const { bot, menu, injury } = encounter();
+  bot.entity.position = new Vec3(18, 64, 0);
+  bot.entities[4]!.position = new Vec3(24, 64, 0);
+  const task = { activity: "follow", partner: "Morgan" };
+  injury(1, 4);
+  const current = menu(task);
+  const label = (id: string) => current.options.find(option => option.id === id)?.label;
+  expect(label("melee:4")).toContain("15.0m from Morgan");
+  expect(label("melee:4")).toContain("you are 9.0m away");
+  expect(label("approach:Morgan")).toBeDefined();
+  expect(current.topics.danger?.summary).toContain("recent_defense");
+  expect(current.topics.danger?.summary).toContain("from zombie");
 });
 
 it("keeps delayed indirect hits visible without attributing them to a new swing", () => {
@@ -1040,6 +1107,7 @@ it("reports only shared sustained pauses after travel and never treats one as co
   for (let n = 0; n < 30; n++) expect(step(30)).toBeUndefined();
   expect(task.activeParams?.partner).toBe("Morgan");
   for (let x = 31; x <= 46; x++) expect(step(x)).toBeUndefined();
+  expect(task.state?.result).toBeUndefined();
   expect(step(46, 0, 3000)?.terminal).toBe(false);
 });
 

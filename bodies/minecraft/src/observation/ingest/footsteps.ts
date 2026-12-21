@@ -6,12 +6,13 @@ import { stepObstacle } from "../read/clearance.js";
 /** Physics-tick sample. Untracked movement, airborne poses and occlusion cannot prove a path. */
 export function observeFootstep(bot: Bot, store: ObservationStore, partner?: string, now = Date.now()) {
   const trail = store.mobility.companion;
-  const entity = partner ? bot.players?.[partner]?.entity : undefined;
+  if (!partner) return trail.reset();
+  const entity = bot.players?.[partner]?.entity;
   if (!entity?.position || entity.isValid === false || !bot.entity?.position) return trail.reset();
   const owner = store.entityRef(entity.id, entity.uuid);
   if (!owner) return trail.reset();
   const pos = entity.position;
-  trail.track(owner, pos, now);
+  trail.track(partner, owner, pos, bot.entity.position, now);
   trail.advance(bot.entity.position);
   if (
     entity.onGround === false ||

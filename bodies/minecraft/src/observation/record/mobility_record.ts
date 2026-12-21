@@ -20,9 +20,13 @@ export interface Footstep {
   cells: Array<{ pos: Vec3; ref: string }>;
 }
 
+const SPACING_WINDOW_MS = 30_000;
+
 /** Track only the current companion. A gap in vision cannot become an observed edge. */
 export class CompanionTrail {
   owner?: string;
+  player?: string;
+  private readonly peaks: Array<{ at: number; distance: number }> = [];
   readonly steps: Footstep[] = [];
   private segment = 0;
   private lastObserved?: Vec3;
@@ -31,23 +35,47 @@ export class CompanionTrail {
   reset() {
     this.steps.length = 0;
     this.owner = undefined;
+    this.player = undefined;
+    this.peaks.length = 0;
     this.lastObserved = undefined;
     this.segment = 0;
     this.lastAtMs = 0;
   }
 
-  track(owner: string, pos: Vec3, now: number) {
+  track(player: string, owner: string, pos: Vec3, body: Vec3, now: number) {
     if (
-      owner !== this.owner ||
+      player !== this.player || owner !== this.owner || now < this.lastAtMs ||
       (this.lastObserved &&
         this.lastObserved.distanceTo(pos) > Math.max(3, (now - this.lastAtMs) * 0.012))
     ) {
       this.reset();
     }
     this.owner = owner;
+    this.player = player;
+    // A newer, wider gap outlasts every smaller one. Keep only candidates for
+    // the rolling maximum, independently of which footsteps are walkable.
+    const distance = body.distanceTo(pos);
+    this.expireSpacing(now);
+    while (this.peaks.length && this.peaks.at(-1)!.distance <= distance) this.peaks.pop();
+    if (this.peaks.at(-1)?.at !== now) this.peaks.push({ at: now, distance });
     this.lastObserved = pos.clone();
     this.lastAtMs = now;
     while (this.steps[0] && this.steps[0].atMs < now - 12_000) this.steps.shift();
+  }
+
+  private expireSpacing(now: number) {
+    while (this.peaks.length && now - this.peaks[0]!.at > SPACING_WINDOW_MS) this.peaks.shift();
+  }
+
+  recentSpacing(now: number) {
+    const peak = this.peaks.find(sample => now - sample.at <= SPACING_WINDOW_MS);
+    if (!this.player || !peak || now < this.lastAtMs) return;
+    return {
+      player: this.player,
+      window_ms: SPACING_WINDOW_MS,
+      peak_m: Number(peak.distance.toFixed(2)),
+      peak_at_ms: peak.at,
+    };
   }
 
   /** Discard a traversed prefix, including any old points now behind the body. */

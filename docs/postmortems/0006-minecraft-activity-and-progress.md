@@ -95,7 +95,11 @@ The reflex, bow draw and melee loop also waited for three different impact deadl
 
 An escort trial with a moving recipient exposed three separate mistakes. The aid menu checked for an injury long before a toss could land. The throw then walked toward old coordinates. Reaching the line with a shield but seeing no contact could count toward a stall. Finally a review after regeneration lost damage that was still within the time available for reviewing outgoing hits. The same bounded combat record now serves both the immediate exchange and a longer review.
 
+A later field review estimated less than half the separation in the independent movement trace. By the time the Brain looked, the pair had regrouped and health had recovered. Its operating guide described outgoing hits but omitted incoming ones. Keep the time and source of recent injuries, the peak observed spacing for the current companion, and actual shield contact available through the same review. Describe reachable shield positions independently of confirmed blocks.
+
 ## Guardrails
+
+- [Follow tests](../../bodies/minecraft/tests/companion.test.ts) switch companions and stop between samples. [Review tests](../../bodies/minecraft/tests/companion_safety.test.ts) check a return to formation, replacement and expiry. [Defence tests](../../bodies/minecraft/tests/companion_defense.test.ts) distinguish exposure, a reachable line and alignment.
 
 - [Immediate aid](../../bodies/minecraft/tests/companion_aid.test.ts) checks an unavailable landing, movement before and during execution, a newly occupied splash area and changes in reserves. Recheck an independent recipient's inventory in the field. Confirm that a held shield without a block provides partial evidence and that regeneration cannot erase the recent exchange. See [the decision](../decisions/0048-minecraft-immediate-assistance.md).
 

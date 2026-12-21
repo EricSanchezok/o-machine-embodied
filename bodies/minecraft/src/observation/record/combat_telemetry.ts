@@ -109,6 +109,17 @@ const HIT_SCOPE = `last ${MAX_ATTRIBUTED_HITS} hits attributed to you across tar
 const EXCHANGE_WINDOW_MS = 5_000;
 const SLOT_CLEAR_BURST_MS = 250;
 
+function describeDamage({ sourceRef, causeName, causeEntityId, directEntityId, atMs }: SelfDamageRecord) {
+  return {
+    source_ref: sourceRef ?? null,
+    source: causeName,
+    via: causeEntityId === null || directEntityId === null
+      ? "unknown"
+      : causeEntityId === directEntityId ? "direct" : "indirect",
+    at_ms: atMs,
+  };
+}
+
 export class CombatTelemetryRecord {
   private alive?: LoadoutSnapshot;
   private clearing?: { before: LoadoutSnapshot; atMs: number };
@@ -225,6 +236,7 @@ export class CombatTelemetryRecord {
       damage_event_limit: MAX_PLAYER_INJURIES,
       damage_events: hits.length,
       ...(hits.length && {
+        damage: hits.map(describeDamage),
         first_damage_at_ms: hits[0]!.atMs,
         last_damage_at_ms: hits[hits.length - 1]!.atMs,
       }),
@@ -236,14 +248,7 @@ export class CombatTelemetryRecord {
     return this.recentSelfDamages
       .slice(-4)
       .filter((hit) => hit.atMs <= nowMs && nowMs - hit.atMs < EXCHANGE_WINDOW_MS)
-      .map(({ sourceRef, causeName, causeEntityId, directEntityId, atMs }) => ({
-        source_ref: sourceRef ?? null,
-        source: causeName,
-        via: causeEntityId === null || directEntityId === null
-          ? "unknown"
-          : causeEntityId === directEntityId ? "direct" : "indirect",
-        at_ms: atMs,
-      }));
+      .map(describeDamage);
   }
 
   private readonly companionAttacks = new Map<string, CompanionAttackRecord[]>();

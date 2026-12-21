@@ -47,6 +47,7 @@ import {
   type DecodedStatusEffect,
   type SelfMobilityState,
 } from "./self.js";
+import { readCompanionDamage, readCompanionSpacing, type CompanionDamage } from "./companion.js";
 import { clearSplash, readAidSupplies } from "./aid.js";
 import { DELIVERY_APPROACH_M, readDeliveryToss } from "./delivery_geometry.js";
 import type { NearbyPortalInfo } from "./chunk_scanner.js";
@@ -79,7 +80,6 @@ import { assessCurrentFooting, type TacticalFootingAssessment } from "./tactical
 import { readGroundDestination } from "./destination.js";
 import { detectForwardWaterCrossing } from "./terrain_graph.js";
 import {
-  currentAttacker,
   findIncomingProjectiles,
   findNearbyPlayers,
   findNearestHostiles,
@@ -114,7 +114,7 @@ export interface WorldSnapshotInput {
   includeTacticalFooting?: boolean;
 }
 
-export interface ConnectedWorldSnapshot extends DestinationReading {
+export interface ConnectedWorldSnapshot extends DestinationReading, CompanionDamage {
   connected: true;
   sequence: number;
   nowMs: number;
@@ -171,6 +171,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   recentDamageDealt: ReturnType<ObservationStore["combat"]["recentDamageDealt"]>;
   recentDamageTaken: ReturnType<ObservationStore["combat"]["recentDamageTaken"]>;
   recentDefense?: ReturnType<ObservationStore["combat"]["recentDefense"]>;
+  recentSpacing?: ReturnType<typeof readCompanionSpacing>;
   breathing: ReturnType<typeof readBreathing>;
   velocity: Vec3 | null;
   placeable: string[];
@@ -214,7 +215,6 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   remedies?: Array<{ slot: number; potion: string }>;
   hasShieldInInventory: boolean;
   immediateAid?: ReturnType<typeof readAidSupplies>;
-  recentPartnerDamage?: ReturnType<ObservationStore["combat"]["recentInjuries"]>;
   hasTotemInInventory: boolean;
   hasWaterBucket: boolean;
   mountedVehicle: string | null;
@@ -223,15 +223,6 @@ export interface ConnectedWorldSnapshot extends DestinationReading {
   portalLinks: PortalLinkRecord[];
   hostiles: HostileInfo[];
   incomingProjectiles: IncomingProjectileInfo[];
-  companionUnderAttack: {
-    observedHits?: number;
-    aidSubmitted?: boolean;
-    ageMs?: number;
-    sourcePos?: Vec3 | null;
-    player: string;
-    attackerId: number | null;
-    attackerName: string | null;
-  } | null;
   lastDeath:
     | (LastDeathRecord & {
         distance_m: number | null;
@@ -467,22 +458,9 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     }
   }
   const incomingProjectiles = findIncomingProjectiles(bot, input.store, 32);
-  const recent = typeof companion === "string" && input.store.combat.recentInjury(companion, nowMs);
-  const recentPartnerDamage = recent && recipient &&
-    (!recent.victimRef || recent.victimRef === input.store.entityRef(recipient.id, recipient.uuid))
-      ? input.store.combat.recentInjuries(recent.playerUsername, nowMs)
-      : undefined;
-  const companionUnderAttack = recent && recentPartnerDamage
-      ? {
-          player: recent.playerUsername,
-          observedHits: recentPartnerDamage.length,
-          ...(recent.aidSubmitted && { aidSubmitted: true }),
-          attackerId: currentAttacker(bot, input.store, recent),
-          attackerName: recent.attackerName,
-          ageMs: nowMs - recent.atMs,
-          sourcePos: recent.sourcePos,
-        }
-      : null;
+  const { companionUnderAttack, recentPartnerDamage } = readCompanionDamage(
+    bot, input.store, typeof companion === "string" ? companion : undefined, nowMs,
+  );
   const players = findNearbyPlayers(bot, input.store, hostiles, 64);
   const partner = players.find((p) => p.username === input.assignmentParams?.partner);
   const allowed = input.assignmentParams?.allowed;
@@ -764,6 +742,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     recentDamageTaken: input.store.combat.recentDamageTaken(nowMs),
     lastSwingAt: input.store.combat.lastSwingAt,
     recentDefense: input.store.combat.recentDefense(nowMs),
+    recentSpacing: readCompanionSpacing(bot, input.store, nowMs),
     breathing,
     velocity: bot.entity.velocity?.clone() ?? null,
     placeable: Object.keys(inventoryCounts).filter((name) => isPlaceableItem(bot, name)),

@@ -318,7 +318,8 @@ export class Assignment {
       this.reportedLimit = this.limit;
       return this.transition(this.phase, this.limit);
     }
-    if (pause) return this.transition(this.phase, pause);
+    // A pause invites a review. It cannot describe the remainder of a continuing trip.
+    if (pause) return { evidence: pause, terminal: false };
     if (
       this.phase === "guarding" &&
       this.farthestFromPost > 0 &&

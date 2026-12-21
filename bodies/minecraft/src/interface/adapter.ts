@@ -358,6 +358,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   async onProjectionContext(context: BodyProjectionContext): Promise<void> {
     const previousActivity = this.assignment?.params.activity;
     if (!this.task.accept(context, this.project.terrain?.grants)) return;
+    const trail = this.observationStore.mobility.companion;
+    if (trail.player !== this.assignment?.params.partner) trail.reset();
     if (
       !previousActivity &&
       this.assignment?.params.activity &&
@@ -478,6 +480,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
 
   private revokeActivity(revision?: number): void {
     this.task.cancel(revision);
+    this.observationStore.mobility.companion.reset();
     this.menus.clear();
     this.optionHistory.beginAssignment();
   }

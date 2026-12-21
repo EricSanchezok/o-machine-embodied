@@ -1,4 +1,5 @@
 import type { BodyPerceptionFrame } from "@omachine/body-sdk";
+import { summarizeRecentContact } from "./contact_review.js";
 import { publicEvidence } from "../observation/decode/evidence.js";
 import type { ObservationStore } from "../observation/record/store.js";
 import {
@@ -86,6 +87,7 @@ export function projectBrainView(
         ...(s.recentDamageDealt?.length && { recent_damage_dealt: s.recentDamageDealt }),
         ...(s.recentDamageTaken?.length && { recent_damage_taken: s.recentDamageTaken }),
         ...(s.recentDefense && { recent_defense: s.recentDefense }),
+        ...(s.recentSpacing && { recent_spacing: s.recentSpacing }),
         ...(s.tacticalFooting
           ? { tactical_footing: projectTacticalFooting(s.tacticalFooting, s.food) }
           : {}),
@@ -189,7 +191,9 @@ export function projectBrainView(
     sequence: s.sequence,
     timestamp_ms: s.nowMs,
     control_revision: context.controlRevision,
-    summary_text: summary,
+    summary_text: s.connected
+      ? context.redactor.scrub([summary, summarizeRecentContact(s)].filter(Boolean).join(" "))
+      : summary,
     state: publicEvidence(state, context.redactor) as Record<string, unknown>,
     options: [],
     cues: [],

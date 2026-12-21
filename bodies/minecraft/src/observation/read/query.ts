@@ -8,6 +8,7 @@ import { publicEvidence } from "../decode/evidence.js";
 import type { ObservationStore } from "../record/store.js";
 import { readMapSlice, renderAsciiSlices, renderTerrainHeightmap } from "../view/slice.js";
 import { scanRegion } from "./blocks.js";
+import { readCompanionSpacing } from "./companion.js";
 import { readChanges } from "./changes.js";
 import { readEntities, readPlayers } from "./entities.js";
 import { readInventory } from "./inventory.js";
@@ -113,10 +114,15 @@ export function executeWorldQuery(
     );
   }
 
+  const spacing = () => {
+    const recent = readCompanionSpacing(bot, store, now);
+    return recent ? { recent_spacing: recent } : {};
+  };
+
   switch (kind) {
     case "self": {
       const defense = store.combat.recentDefense(now);
-      return fields({ ...readSelf(bot, store), ...(defense && { recent_defense: defense }) }, "self");
+      return fields({ ...readSelf(bot, store), ...spacing(), ...(defense && { recent_defense: defense }) }, "self");
     }
     case "terrain": {
       const center = (
@@ -273,6 +279,7 @@ export function executeWorldQuery(
         "players",
         players.filter((player) => matches([player.username, player.display_name, player.team])),
         {
+          ...spacing(),
           ...(injuries.length && { recent_player_damage: injuries }),
           ...(recentHandoffs?.length && { recent_handoffs: recentHandoffs }),
           listed: players.filter((player) => player.listed).length,
@@ -316,6 +323,7 @@ export function executeWorldQuery(
         entities,
         {
           scope: "tracked entities",
+          ...spacing(),
           origin: params.center ?? bot.entity.position,
           ...(combat.length && { recent_combat: combat }),
           ...(interrupted && { recent_melee_interruption: interrupted }),

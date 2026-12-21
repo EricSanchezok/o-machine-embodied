@@ -683,6 +683,9 @@ export function projectThreats(
     const isExposed = hostile.access === "direct_los" || hostile.access === "open_path";
     const exposures = hostile.playerExposures;
     const lines = exposures?.filter((entry) => entry.rangedLine);
+    const shieldSteps = lines?.flatMap(({ player, shieldStep }) =>
+      shieldStep === undefined ? [] : [{ player, step_m: shieldStep }],
+    );
     return {
       ref: hostile.ref,
       id: hostile.id,
@@ -715,6 +718,7 @@ export function projectThreats(
       near_player: hostile.near_player,
       ...(exposures?.length && { exposed_players: exposures.map((entry) => entry.player) }),
       ...(lines?.length && { ranged_lines_to: lines.map((entry) => entry.player) }),
+      ...(shieldSteps?.length && { shield_steps: shieldSteps }),
       ...(hostile.targeting_player ? { targeting_player: hostile.targeting_player } : {}),
     };
   });

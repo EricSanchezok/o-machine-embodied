@@ -20,6 +20,8 @@ Let the local policy judge an open line to a companion independently of its own 
 - Separate approach from an immediate autonomous handoff. Show whether food has a reachable landing or the recipient has an isolated splash area. Recheck the original recipient, usable supply and delivery geometry before spending it. An explicit request can include an approach. Optional item and carried slot constraints on aid bind the offered supply. An unsubmitted, newly invalid choice can yield without spending supplies.
 - Show competing threats to a partner in terms of exposure, observed hits, imminent contact and available ways to intervene. Distinguish movement of the avatar from protection of the partner. Leave the tradeoff to the decision maker.
 
+- Use the recorded source and time for each personal damage event within the same bounded review. Preserve unknown sources. Show the largest recently sampled separation for the tracked companion and when it was seen. A missing, replaced or untracked companion cannot inherit a distance history. A pause in a continuing walk is a notification. It cannot describe the next leg as stationary. Compare pursuit with the positions and exposure of both players. When equipped and ready, report the measured step to a reachable shield line, including current alignment. No geometry is proof of contact or authority to act. Evidence about earlier events confers no new authority.
+
 ## Plan
 
 Use one measurement for each hostile and player pair. Derive the public exposure summary and the local options from that measurement. Keep repeated damage, target identity and equipment evidence in the existing combat record. Reuse the inventory decoder for durability.

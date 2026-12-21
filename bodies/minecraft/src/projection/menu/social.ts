@@ -5,7 +5,7 @@
  */
 
 import { ATTACK_START_RANGE } from "../../shared/actions.js";
-import { assistsPartner } from "../../shared/activity.js";
+import { assistsPartner, FOLLOW_DISTANCE } from "../../shared/activity.js";
 import type { HostileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
@@ -302,10 +302,16 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       (Math.abs(threat.height_diff) <= 3 || threat.access === "open_path")
     ) {
       const attack = { action: "melee" as const, entity_id: threat.id, target: threat.name };
+      const separation = partner && assistsPartner(ctx.params) && threat.melee?.opening !== "clear"
+        ? threat.pos.distanceTo(point(partner.pos))
+        : undefined;
+      const pursuit = partner && separation !== undefined && separation > FOLLOW_DISTANCE
+        ? `. Target ${separation.toFixed(1)}m from ${partner.username}, you are ${partner.distance_m.toFixed(1)}m away`
+        : "";
       const offer = (equipment: string, item?: string) =>
         act(
           "melee:" + threat.id + (item ? ":" + item : ""),
-          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${equipment})${detail}`,
+          `${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${equipment})${detail}${pursuit}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,

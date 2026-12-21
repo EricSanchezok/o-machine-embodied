@@ -223,6 +223,7 @@ function buildServerStatusResult(
     ...(snapshot.connected && { mobility: snapshot.mobility }),
     ...(combat.length && { recent_combat: combat }),
     ...(snapshot.connected && snapshot.recentDefense && { recent_defense: snapshot.recentDefense }),
+    ...(snapshot.connected && snapshot.recentSpacing && { recent_spacing: snapshot.recentSpacing }),
     ...(injuries.length && { recent_player_damage: injuries }),
     ...(snapshot.connected && snapshot.recentMeleeInterruption && {
       recent_melee_interruption: snapshot.recentMeleeInterruption,

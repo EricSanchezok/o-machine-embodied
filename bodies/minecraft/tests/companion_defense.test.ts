@@ -8,6 +8,7 @@ import { selectActionTarget } from "../src/action/target.js";
 import { beginItemUse, hasItemUse } from "../src/action/skills/primitives/item_use.js";
 import { captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
 import { evaluateTacticalPositions } from "../src/observation/read/tactical_terrain.js";
+import { projectThreats } from "../src/projection/perception_frame.js";
 import { FOLLOW_DISTANCE } from "../src/shared/activity.js";
 import { assignment } from "./fixtures/activity.js";
 import { encounter } from "./fixtures/encounter.js";
@@ -53,6 +54,20 @@ it("compares concurrent exposure without assigning every injury to the latest at
   expect(label("melee:4")).not.toContain("hit Morgan");
   bot.__setBlock(7, 65, 0, "stone");
   expect(label("melee:5")).not.toContain("other open line");
+});
+
+it("reports attainable shield geometry separately from sight and successful contact", () => {
+  const { bot, sense } = escortLane();
+  const threat = () => projectThreats(sense(peaceful).hostiles)[0]!;
+  expect(threat()).toMatchObject({
+    ranged_lines_to: expect.arrayContaining(["Morgan", "Sam"]),
+    shield_steps: [{ player: "Morgan", step_m: 1 }],
+  });
+  bot.entity.position.z = 0.5;
+  expect(threat()).toMatchObject({ shield_steps: [{ player: "Morgan", step_m: 0 }] });
+  bot.inventory.slots[45] = null;
+  expect(threat().ranged_lines_to).toContain("Morgan");
+  expect(threat().shield_steps).toBeUndefined();
 });
 
 it("keeps protection available without permission to attack, including under an explicit job", () => {

@@ -21,6 +21,7 @@ import {
   type ProjectedWorldView,
   type Target,
 } from "./menu/context.js";
+import { summarizeRecentContact } from "./contact_review.js";
 import { offerRoutesAndViews } from "./menu/mobility.js";
 import { offerCompanionship, offerResponsesToEntities } from "./menu/social.js";
 import { offerFood, offerSurvivalAndWindow } from "./menu/survival.js";
@@ -184,8 +185,11 @@ export function buildDecisionMenu(
         : []),
     ];
     topics.danger = makeTopic(
-      `Exposed threats/hazards near ${coordinate(view.position.floored())}: ${parts.join(", ")}. ` +
-        "Entities show current threats, recent_player_damage for injuries and recent_combat for your hits.",
+      [
+        `Near ${coordinate(view.position.floored())}, ${parts.join(", ")}.`,
+        summarizeRecentContact(view),
+        "Review recent_defense, recent_combat, recent_player_damage and recent_spacing in the entities query.",
+      ].filter(Boolean).join(" "),
       "high",
       false,
     );

@@ -1,9 +1,61 @@
-import { withinExposure, type HostileInfo, type PlayerExposure } from "./threats.js";
-import type { ConnectedWorldSnapshot } from "./snapshot.js";
+import type { Bot } from "mineflayer";
+import type { ObservationStore } from "../record/store.js";
+import type { Vec3 } from "vec3";
+import { currentAttacker, withinExposure, type HostileInfo, type PlayerExposure } from "./threats.js";
+
+export interface CompanionDamage {
+  companionUnderAttack: {
+    observedHits?: number;
+    aidSubmitted?: boolean;
+    ageMs?: number;
+    sourcePos?: Vec3 | null;
+    player: string;
+    attackerId: number | null;
+    attackerName: string | null;
+  } | null;
+  recentPartnerDamage?: ReturnType<ObservationStore["combat"]["recentInjuries"]>;
+}
+
+function currentPlayer(bot: Bot, player?: string) {
+  const entity = player && bot.players[player]?.entity;
+  if (entity && entity.isValid !== false && bot.entities[entity.id] === entity) return entity;
+}
+
+export function readCompanionDamage(
+  bot: Bot,
+  store: ObservationStore,
+  player: string | undefined,
+  now: number,
+): CompanionDamage {
+  const recipient = currentPlayer(bot, player);
+  const recent = player && store.combat.recentInjury(player, now);
+  if (!recipient || !recent || (recent.victimRef && recent.victimRef !== store.entityRef(recipient.id, recipient.uuid)))
+    return { companionUnderAttack: null };
+  const recentPartnerDamage = store.combat.recentInjuries(recent.playerUsername, now);
+  return {
+    recentPartnerDamage,
+    companionUnderAttack: {
+      player: recent.playerUsername,
+      observedHits: recentPartnerDamage.length,
+      ...(recent.aidSubmitted && { aidSubmitted: true }),
+      attackerId: currentAttacker(bot, store, recent),
+      attackerName: recent.attackerName,
+      ageMs: now - recent.atMs,
+      sourcePos: recent.sourcePos,
+    },
+  };
+}
+
+export function readCompanionSpacing(bot: Bot, store: ObservationStore, now: number) {
+  const trail = store.mobility.companion;
+  const entity = currentPlayer(bot, trail.player);
+  if (!entity || store.entityRef(entity.id, entity.uuid) !== trail.owner) return;
+  return trail.recentSpacing(now);
+}
 
 /** Compare actual harm separately from potential exposure on the same side of a barrier. */
 export function companionExposure(
-  view: Pick<ConnectedWorldSnapshot, "companionUnderAttack" | "hostiles">,
+  view: Pick<CompanionDamage, "companionUnderAttack"> & { hostiles: HostileInfo[] },
   partner?: string,
 ) {
   if (!partner) return;

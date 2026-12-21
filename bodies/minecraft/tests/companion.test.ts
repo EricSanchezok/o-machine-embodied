@@ -106,6 +106,24 @@ async function issued() {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("forgets the last companion immediately on reassignment or stop between physics ticks", async () => {
+  const { adapter, bot, activity } = await issued();
+  const trail = adapter.getObservationStore().mobility.companion;
+  const follow = (partner: string, revision: number) => adapter.onProjectionContext({
+    ...activity, directive_revision: revision, params: { activity: "follow", partner },
+  });
+  const now = Date.now();
+  await follow("Morgan", 2);
+  trail.track("Morgan", "first", location, bot.entity.position, now);
+  await follow("Morgan", 3);
+  expect(trail.recentSpacing(now)?.player).toBe("Morgan");
+  await follow("Alex", 4);
+  expect(trail.recentSpacing(now)).toBeUndefined();
+  trail.track("Alex", "next", location, bot.entity.position, now);
+  await adapter.onControl({ mode: "emergency_hold", reason: "stop following", directive_revision: 4 });
+  expect(trail.recentSpacing(now)).toBeUndefined();
+});
+
 it("keeps ordinary corrections but drops the activity and old permission after relocation", async () => {
   const {adapter,bot,sense,emitPerception}=await issued();
   const client=Object.assign(new EventEmitter(),{write:vi.fn()});
