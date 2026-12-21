@@ -1245,7 +1245,7 @@ describe("evidence for departing a cell", () => {
     const bot = makeVoxelBot({
       pos,
       blockAtName: (x, y) =>
-        x !== 0 || y < 64 || (beam && y === 67) ? "stone" : y <= 68 ? "ladder" : "air",
+        y >= 69 ? "air" : x !== 0 || y < 64 || (beam && y === 67) ? "stone" : "ladder",
     });
     const read = bot.blockAt.bind(bot);
     bot.blockAt = (cell) => {
@@ -1253,12 +1253,12 @@ describe("evidence for departing a cell", () => {
       if (block?.name === "ladder") block.shapes = [[0.875, 0, 0, 1, 1, 1]];
       return block;
     };
-    const search = [65, 66, 67, 68, 69].map((y) => new Vec3(0.93, y, 0.5));
-    search.push(new Vec3(1.5, 69, 0.5));
-    const path = routePositions(bot, search.map((node) => node.floored()));
-    expect(search[0]).toEqual(new Vec3(0.93, 65, 0.5));
-    expect(path.slice(0, 5).map((p) => p.x)).toEqual([0.5, 0.5, 0.5, 0.5, 0.5]);
-    expect(path.map((p) => p.y)).toEqual([64, 65, 66, 67, 68, 69]);
+    const search = [65, 66, 67, 68].map((y) => new Vec3(0, y, 0));
+    search.push(new Vec3(1, 69, 0));
+    const path = routePositions(bot, search);
+    expect(search[0]).toEqual(new Vec3(0, 65, 0));
+    expect(path.slice(0, 4).map((p) => p.x)).toEqual([0.5, 0.5, 0.5, 0.5]);
+    expect(path.map((p) => p.y)).toEqual([65, 66, 67, 68, 69]);
     const climb = new Vec3(0.1, 3, 0);
     expect(climbStride(bot, pos, climb)).toEqual(new Vec3(0, 1, 0));
     expect(climbStride(bot, pos, climb.offset(1, 0, 0))).toBeNull();

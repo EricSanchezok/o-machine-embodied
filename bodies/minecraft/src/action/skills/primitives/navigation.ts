@@ -271,23 +271,12 @@ function alignRoute<T extends PathNodeLike>(
   pathNodes: T[],
   makeTurn: (point: Vec3, next: T) => T,
 ): void {
-  for (const [index, node] of pathNodes.entries()) {
+  for (const node of pathNodes) {
     const floorX = Math.floor(node.x);
     const floorY = Math.floor(node.y);
     const floorZ = Math.floor(node.z);
 
     const blockBelow = bot.blockAt(new Vec3(floorX, floorY - 1, floorZ));
-    // A pathfinder waypoint on the upper rim of a thin climbable intersects
-    // its backing wall. Walk into the shaft, climb from each foothold, then exit.
-    if (blockBelow && CLIMBABLE_BLOCK_NAMES.has(blockBelow.name)) {
-      const next = pathNodes[index + 1];
-      const previous = pathNodes[index - 1] ?? bot.entity.position;
-      if (previous.y < floorY && next && next.y >= floorY && getBlockShapes(blockBelow)?.length)
-        node.y = floorY - 1;
-      node.x = floorX + 0.5;
-      node.z = floorZ + 0.5;
-      continue;
-    }
     if (blockBelow && isDoorLikeBlock(blockBelow.name)) {
       const [offsetX, offsetZ] = clearWaypointCenter(getBlockShapes(blockBelow));
       node.x = floorX + offsetX;
