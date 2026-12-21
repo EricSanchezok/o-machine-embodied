@@ -87,6 +87,7 @@ export class BodyArbiter {
   constructor(
     readonly control = new BodyControl(),
     private readonly retireDriver: (bot: Bot) => void = (bot) => bot.quit?.("stalled action"),
+    private readonly onExecutionStarted?: () => void,
   ) {}
 
   isReflexActive(): boolean {
@@ -157,6 +158,7 @@ export class BodyArbiter {
       lastProgressAtMs: now,
       lastPosition: bot.entity?.position.clone() ?? null,
     };
+    this.onExecutionStarted?.();
     return this.current;
   }
 

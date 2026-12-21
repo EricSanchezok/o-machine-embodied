@@ -127,18 +127,15 @@ export class OptionHistory {
   private lastReposition?: { at: number; health: number; exposure: Set<string> };
 
   reset(): void {
+    this.beginAssignment();
+    this.recentOutcomes.length = 0;
+    this.lastProgressDigest = "";
+    this.lastSocialEmoteAtMs = 0;
+  }
+
+  interruptDestinationHold(): void {
     this.waiting = undefined;
     this.heldDestination = undefined;
-    this.recentOutcomes.length = 0;
-    this.optionFailures.clear();
-    this.okProgressLog.length = 0;
-    this.lastProgressDigest = "";
-    this.stallNotice = null;
-    this.reportedDigest = undefined;
-    this.lastReportAtMs = -Infinity;
-    this.lastSocialEmoteAtMs = 0;
-    this.lastReposition = undefined;
-    this.completed.clear();
   }
 
   /** Starting a walk does not prove a step. Preserve the position sample
@@ -215,7 +212,7 @@ export class OptionHistory {
     // A crossed threshold changes the decision. Another second alone does not.
     const pause = `Still within ${DESTINATION_HOLD_RADIUS} blocks of the same spot after ${DESTINATION_HOLD_MS / 1000}s, ${distance.toFixed(2)} blocks from (${goal.x}, ${goal.y}, ${goal.z}). ${missing}.`;
     this.heldDestination = {
-      summary: pause + " Inspect the approach or choose an intermediate waypoint.",
+      summary: pause + " Check the current position and who has control before changing the route.",
       directiveRevision: revision,
       expiresAtMs: nowMs + 5_000,
     };
@@ -454,8 +451,7 @@ export class OptionHistory {
 
   beginAssignment(): void {
     this.lastReposition = undefined;
-    this.waiting = undefined;
-    this.heldDestination = undefined;
+    this.interruptDestinationHold();
     this.reportedDigest = undefined;
     this.lastReportAtMs = -Infinity;
     this.completed.clear();

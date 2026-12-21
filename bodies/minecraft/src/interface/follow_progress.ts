@@ -35,6 +35,10 @@ export class FollowProgress {
 
   constructor(readonly partner: string) {}
 
+  interruptPause(): void {
+    if (this.leg) this.leg.stop = undefined;
+  }
+
   observe(view: ConnectedWorldSnapshot, combat: ContactReview, canPause: boolean) {
     const player = view.players.find((p) => p.username === this.partner);
     if (!player?.ref) {
@@ -62,7 +66,7 @@ export class FollowProgress {
       view.mobility?.mounted ||
       view.mobility?.landing?.supported === false
     ) {
-      leg.stop = undefined;
+      this.interruptPause();
       return;
     }
     if (

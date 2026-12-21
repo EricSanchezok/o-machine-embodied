@@ -90,7 +90,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   private readonly bodyId: string;
   private readonly redactor = new SecretRedactor();
   private readonly observationStore: ObservationStore;
-  private readonly arbiter = new BodyArbiter(this.control, (bot) => this.session.retireStalledDriver(bot));
+  private readonly arbiter = new BodyArbiter(
+    this.control,
+    (bot) => this.session.retireStalledDriver(bot),
+    () => {
+      // A whole action can fit between two observations. Break only the
+      // pending pause, keeping the journey and any unresolved failures.
+      if (this.canAdvanceActivity) return;
+      this.task.interruptPause();
+      this.optionHistory.interruptDestinationHold();
+    },
+  );
   private readonly attention = new AttentionController();
   private readonly ambient = new AmbientPresenceController();
   private readonly task: Assignment;
@@ -451,21 +461,15 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           } else {
             const stallSummary = this.optionHistory.getActiveStallNotice(revision);
             if (this.optionHistory.takeStallAlert(revision)) {
-              this.reporter.reportStall(stallSummary);
+              this.reporter.reportStall(revision, stallSummary);
             }
           }
           void this.emitPerceptionIfReady();
         },
         onCue: (text) => this.pushCue(text),
-        onGiftTossed: () => {
-          this.lastGiftTossAtMs = unixNowMs();
-        },
-        onCombatSwing: (targetPos) => {
-          this.camera.viewer?.notifyCombatSwing(targetPos);
-        },
-        onArrowShot: (from, to) => {
-          this.camera.viewer?.notifyArrowShot(from, to);
-        },
+        onGiftTossed: () => this.notifyGiftTossed(),
+        onCombatSwing: (targetPos) => this.camera.viewer?.notifyCombatSwing(targetPos),
+        onArrowShot: (from, to) => this.camera.viewer?.notifyArrowShot(from, to),
       },
       gaze,
     );
@@ -494,6 +498,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.cerebellum.stop(this.session.getBot());
     this.thoughtBubble.onAmbientUpdate(null, null);
     this.log(`Body control (${command.mode}): ${command.reason}`);
+  }
+
+  private evaluateBlueprint(bot: Bot | null) {
+    if (!bot?.entity) return null;
+    return evaluateActiveBlueprintProgress({
+      bot,
+      store: this.observationStore,
+      blueprints: this.blueprints,
+      project: this.project,
+      assignment: this.assignment,
+    });
   }
 
   async onSense(request: BodySenseRequest): Promise<SenseResponse> {
@@ -525,15 +540,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         pendingEffects: this.project.pendingEffects(),
         recentOutcomes: this.optionHistory.getRecentOutcomes(),
         recentHandoffs: this.project.recentHandoffs(),
-        blueprintProgress: freshBot?.entity
-          ? evaluateActiveBlueprintProgress({
-              bot: freshBot,
-              store,
-              blueprints: this.blueprints,
-              project: this.project,
-              assignment: this.assignment,
-            })
-          : null,
+        blueprintProgress: this.evaluateBlueprint(freshBot),
         lastGiftTossAtMs: this.lastGiftTossAtMs,
         redactor: this.redactor,
       },
@@ -552,9 +559,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     session: BodySessionHandle,
     cancelToken: ToolCancelToken,
   ): Promise<ToolResponse> {
-    const locksHead = command.tool_name === "act";
-    let releaseHeadLock: (() => void) | null = null;
-    if (locksHead) {
+    let releaseHeadLock: (() => void) | undefined;
+    if (command.tool_name === "act") {
       this.idleGlance.stop();
       this.ambient.clearActive();
       this.attention.clearAmbientTarget();
@@ -714,19 +720,17 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.projectedWorld = this.observationStore.world;
   }
 
+  private get canAdvanceActivity(): boolean {
+    return !this.control.held &&
+      !this.arbiter.isBrainActionActive() &&
+      !this.arbiter.isReflexActive() &&
+      this.cerebellum.activeOperation?.kind !== "act";
+  }
+
   private buildCurrentPerceptionFrame(sequence: number, session: BodySessionHandle) {
     const bot = this.session.getBot();
     this.project.reconcilePending();
-    let blueprintProgress =
-      bot && bot.entity
-        ? evaluateActiveBlueprintProgress({
-            bot,
-            store: this.observationStore,
-            blueprints: this.blueprints,
-            project: this.project,
-            assignment: this.assignment,
-          })
-        : null;
+    let blueprintProgress = this.evaluateBlueprint(bot);
     const snapshot = readWorldSnapshot({
       sequence,
       bot,
@@ -748,14 +752,10 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       !!agreement &&
       !this.task.completed &&
       this.task.accepts(agreement, snapshot.nowMs);
-    const canAdvance =
-      !this.control.held &&
-      !this.arbiter.isBrainActionActive() &&
-      !this.arbiter.isReflexActive() &&
-      operation?.kind !== "act";
+    const canAdvance = this.canAdvanceActivity;
     if (tracking) {
       const seatLoss = canAdvance && this.observationStore.mobility.transit.takeSeatLoss();
-      if (seatLoss) this.reporter.reportStall(seatLoss, snapshot.nowMs);
+      if (seatLoss) this.reporter.reportStall(rev, seatLoss, snapshot.nowMs);
       const previousPhase = this.task.currentPhase;
       const milestone = this.task.observe(snapshot, blueprintProgress, { operation, canAdvance, danger });
       if (milestone && this.task.accepts(agreement)) {
@@ -783,7 +783,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         canTrackPause: tracking && canAdvance && !this.task.completed && !hasDanger,
       });
       destinationPause = progress.destinationPause;
-      if (progress.alert) this.reporter.reportStall(progress.alert, snapshot.nowMs);
+      if (progress.alert) this.reporter.reportStall(rev, progress.alert, snapshot.nowMs);
       this.thoughtBubble.onAmbientUpdate(this.arbiter.getActiveOptionId(), blueprintProgress);
     }
     const attachments = snapshot.connected && bot?.entity && this.camera.enabled && this.camera.viewer
@@ -829,7 +829,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
               this.optionHistory,
               this.project,
               this.cerebellum.activeChoice,
-              (reason) => this.reporter.reportStall(reason, nowMs),
+              (reason) => this.reporter.reportStall(agreement?.directive_revision, reason, nowMs),
             )
           : [],
     });
@@ -879,7 +879,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     this.detachAllHooks(false);
     bindRemovalRules(bot, {
       ref: (pos) => this.observationStore.blockRef(pos),
-      notify: (detail) => this.reporter.reportStall(detail),
+      notify: (detail) => this.reporter.reportStall(this.assignment?.directive_revision, detail),
       scope: () => removalScope(this.assignment, this.task.revision, this.observationStore),
     });
     const reflex = new LocalProtectionCoordinator(this.arbiter, this.observationStore);

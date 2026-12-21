@@ -242,6 +242,10 @@ export class Assignment {
     }
   }
 
+  interruptPause(): void {
+    this.follow?.interruptPause();
+  }
+
   private transition(phase: Phase, evidence: string): Milestone {
     this.phase = phase;
     this.lastResult = { evidence, terminal: this.completed };

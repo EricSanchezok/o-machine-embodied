@@ -492,7 +492,7 @@ describe("Typed disposition filtering, social emote immunity, and deduplicated r
       log: () => {},
     });
     expect(history.takeStallAlert(8, 2_000)).toBe(true);
-    reporter.reportStall(activeSummary);
+    reporter.reportStall(8, activeSummary);
     expect(emitted).toHaveLength(1);
     expect(emitted[0]?.code).toBe("activity_stalled");
     expect(emitted[0]?.summary).toContain("approach:Eric");

@@ -116,7 +116,7 @@ describe("world evidence and policy progress", () => {
       vi.setSystemTime(Date.now() + 16_000);
       const observedAt = Date.now();
       availableChoices([], new Map(), observedAt, bot, task, history, work, null,
-        reason => reporter.reportStall(reason, observedAt));
+        reason => reporter.reportStall(task.revision, reason, observedAt));
       expect(events).toHaveLength(1);
 
       // The Brain finishes a review before the old warning can be read.
@@ -205,7 +205,7 @@ describe("world evidence and policy progress", () => {
         filterOptions: (options, at, actions) => {
           if (options.some((o) => o.id.startsWith("mine_vein:iron_ore:"))) blocked++;
           return availableChoices(options, actions, at, bot, task, history, work, null, (message) =>
-            reporter.reportStall(message, at),
+            reporter.reportStall(task.revision, message, at),
           );
         },
         onMenu: (menu) => {

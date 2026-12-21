@@ -170,8 +170,9 @@ export class BodyReporter {
     }, delayMs);
   }
 
-  reportStall(detail?: string, observedAtMs = unixNowMs()): void {
+  reportStall(revision: number | undefined, detail?: string, observedAtMs = unixNowMs()): void {
     // A queued alert can arrive after recovery or even a new assignment.
+    const activity = revision ? `Activity revision ${revision}. ` : "";
     const evidence = detail?.trim() ||
       "An assigned action repeatedly failed or made no measurable progress. Review recent outcomes and current conditions.";
     this.emitEventSafely({
@@ -180,7 +181,7 @@ export class BodyReporter {
       cooldown_secs: 0,
       urgency: "normal",
       halt_cerebellum: false,
-      summary: `Observed at ${observedAtMs} ms. ${evidence}`,
+      summary: this.redactor.scrub(`${activity}Observed at ${observedAtMs} ms. ${evidence}`),
     });
   }
 
