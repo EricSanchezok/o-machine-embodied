@@ -20,10 +20,16 @@ import {
 import type { Bot } from "mineflayer";
 
 import type { SystemMessageKind } from "../observation/decode/commands.js";
+import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
+import { describeActivityObservation } from "../projection/activity_observation.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
+import { SecretRedactor } from "../shared/redaction.js";
+import type { Milestone } from "./assignment.js";
 
 const MAX_PENDING_PLAYER_LINES = 64;
 const MAX_PENDING_SYSTEM_NOTICES = 32;
+// Reserve space in the 1 KiB alert for telemetry tags, labels and the 240-byte preview.
+const MILESTONE_DETAIL_BUDGET_BYTES = 640;
 
 export interface BodyReporterHost {
   getBot(): Bot | null;
@@ -45,7 +51,10 @@ export class BodyReporter {
   private turnNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAuthBlockedAlertMs = 0;
 
-  constructor(private readonly host: BodyReporterHost) {}
+  constructor(
+    private readonly host: BodyReporterHost,
+    private readonly redactor = new SecretRedactor(),
+  ) {}
 
   private emitEventSafely(payload: BodyEvent): void {
     const session = this.host.getActiveSession();
@@ -175,16 +184,26 @@ export class BodyReporter {
     });
   }
 
-  reportMilestone(evidence: string, terminal = true): void {
+  reportMilestone(revision: number, result: Milestone, observation?: ConnectedWorldSnapshot): void {
+    const at = new Date(observation?.nowMs ?? unixNowMs()).toISOString();
+    const outcome = result.terminal
+      ? `Reached the agreed stopping point. ${result.evidence}. The task is complete.`
+      : `${result.evidence}. The task is still active.`;
+    let summary = this.redactor.scrub(`Activity revision ${revision} at ${at}. ${outcome}`);
+    if (observation) {
+      for (const detail of describeActivityObservation(observation)) {
+        const expanded = summary + " " + this.redactor.scrub(detail);
+        if (Buffer.byteLength(expanded) > MILESTONE_DETAIL_BUDGET_BYTES) break;
+        summary = expanded;
+      }
+    }
     this.emitEventSafely({
       event_kind: "alert",
       code: "activity_threshold",
       cooldown_secs: 0,
       urgency: "normal",
       halt_cerebellum: false,
-      summary: terminal
-        ? `Reached the agreed stopping point. ${evidence}. The task is complete.`
-        : `${evidence}. The task is still active.`,
+      summary,
     });
   }
 

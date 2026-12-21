@@ -145,7 +145,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       getActiveSession: () => this.activeSession,
       getActiveOptionId: () => this.arbiter.getActiveOptionId(),
       log: (message) => this.log(message),
-    });
+    }, this.redactor);
     this.thoughtBubble = new ThoughtBubbleController({
       getBot: () => this.session.getBot(),
       getStore: () => this.observationStore,
@@ -447,7 +447,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           const milestone = ok && this.task.confirmed(choice, detail);
           if (milestone) {
             this.menus.clear();
-            this.reporter.reportMilestone(milestone.evidence);
+            this.reporter.reportMilestone(assignment.directive_revision, milestone);
           } else {
             const stallSummary = this.optionHistory.getActiveStallNotice(revision);
             if (this.optionHistory.takeStallAlert(revision)) {
@@ -767,7 +767,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         // A report within the same phase cannot invalidate a decision still in flight.
         if (this.task.currentPhase !== previousPhase) this.menus.clear();
         if (milestone.terminal) this.cerebellum.stop(bot);
-        this.reporter.reportMilestone(milestone.evidence, milestone.terminal);
+        this.reporter.reportMilestone(agreement.directive_revision, milestone, snapshot);
       }
     }
     const execution = this.arbiter.getActiveExecution();
