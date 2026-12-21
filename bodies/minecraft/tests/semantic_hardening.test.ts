@@ -1,3 +1,5 @@
+import { actionContext } from "./fixtures/activity.js";
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { pickupEvents } from "./fixtures/pickups.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -160,18 +162,12 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
       }
       return { name: "air", boundingBox: "empty", getProperties: () => ({}) };
     };
-    (bot as unknown as { pathfinder: unknown }).pathfinder = {
-      setMovements: vi.fn(),
-      setGoal: vi.fn(),
-      goto: vi.fn(async () => {
-        throw new Error("noPath");
-      }),
-    };
+    Object.assign(bot, simulatedNavigation(async () => { throw new Error("noPath"); }));
 
     const outcome = await executeAtomicAction(
       bot,
       { action: "move_to", pos: { x: 2.6, y: 64, z: 0.5 }, mode: "no_blocks" },
-      { isCancelled: () => false },
+      actionContext(),
     );
     expect(outcome.ok).toBe(false);
     expect(outcome.data?.arrived).toBe(false);
@@ -204,23 +200,19 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
         return { name: "air", boundingBox: "empty" };
       };
 
-      const gotoGoals: Array<{ x?: number; y?: number; z?: number; rangeSq?: number }> = [];
-      (bot as unknown as { pathfinder: unknown }).pathfinder = {
-        setMovements: vi.fn(),
-        setGoal: vi.fn(),
-        goto: vi.fn(async (goal: { x?: number; y?: number; z?: number; rangeSq?: number }) => {
-          gotoGoals.push(goal);
-          if (goal.rangeSq !== undefined) {
-            // Simulate GoalNear(drop, 0.35) failing because ceiling blocks entering the pit cell.
-            throw new Error("noPath");
-          }
-          // Rim cell GoalBlock(2, 64, 0) succeeds and brings drop into pickup box!
-          bot.entity.position = new Vec3((goal.x ?? 2) + 0.5, goal.y ?? 64, (goal.z ?? 0) + 0.5);
-          take(dropEnt, 1, self ? bot.entity.id : 89);
-          dropEnt.isValid = false;
-          delete (bot.entities as Record<number, unknown>)[99];
-        }),
-      };
+      const destinations: Array<{ x?: number; y?: number; z?: number; rangeSq?: number }> = [];
+      Object.assign(bot, simulatedNavigation(async (goal) => {
+        destinations.push(goal);
+        if (goal.rangeSq !== undefined) {
+          // Simulate GoalNear(drop, 0.35) failing because ceiling blocks entering the pit cell.
+          throw new Error("noPath");
+        }
+        // Rim cell GoalBlock(2, 64, 0) succeeds and brings drop into pickup box!
+        bot.entity.position = new Vec3((goal.x ?? 2) + 0.5, goal.y ?? 64, (goal.z ?? 0) + 0.5);
+        take(dropEnt, 1, self ? bot.entity.id : 89);
+        dropEnt.isValid = false;
+        delete (bot.entities as Record<number, unknown>)[99];
+      }, bot));
 
       const collected = await collectNearbyDrops(bot, new Vec3(3.5, 64, 0.5), {
         maxRadius: 6,
@@ -228,7 +220,7 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
       });
       expect(collected).toBe(self ? 1 : 0);
       expect(
-        gotoGoals.some((g) => g.rangeSq === undefined && g.x === 2 && g.y === 64 && g.z === 0),
+        destinations.some((g) => g.rangeSq === undefined && g.x === 2 && g.y === 64 && g.z === 0),
       ).toBe(true);
     },
   );
@@ -260,7 +252,7 @@ describe("ADR 0022 semantic interruption, compass bearings, honest arrival, and 
       bot.food = 18;
     });
 
-    const outcome = await executeAtomicAction(bot, { action: "consume", target: "apple" }, { isCancelled: () => false });
+    const outcome = await executeAtomicAction(bot, { action: "consume", target: "apple" }, actionContext());
     expect(outcome.ok).toBe(true);
     expect(callOrder[0]).toBe("equip");
     expect(callOrder.some((c) => c.startsWith("look:"))).toBe(true);
@@ -283,7 +275,7 @@ describe("ground arrivals during a jump", () => {
       const move = executeAtomicAction(
         bot,
         { action: "move_to", pos: { x: 0.5, y: 64, z: 0.5 } },
-        { isCancelled: () => cancelled },
+        actionContext({ isCancelled: () => cancelled }),
       ).then(result => ({ result, elapsed: Date.now() - start }));
       await vi.advanceTimersByTimeAsync(65);
       if (outcome === "cancel") cancelled = true;

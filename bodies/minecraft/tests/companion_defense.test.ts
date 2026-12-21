@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
 import { UnreachableBlocks } from "../src/action/reachability.js";
@@ -11,17 +12,17 @@ import { evaluateTacticalPositions } from "../src/observation/read/tactical_terr
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView, projectThreats } from "../src/projection/perception_frame.js";
 import { FOLLOW_DISTANCE } from "../src/shared/activity.js";
-import { assignment } from "./fixtures/activity.js";
-import { alignedEscort, escortLane } from "./fixtures/encounter.js";
+import { actionContext, assignment } from "./fixtures/activity.js";
+import { alignedEscort, equipment, escortLane, replacementEntity } from "./fixtures/encounter.js";
 
 const peaceful = { activity: "follow", partner: "Morgan", allow_attacks: false };
 
 it("compares concurrent exposure without assigning every injury to the latest attacker", () => {
   const { bot, menu, injury, store } = escortLane();
-  bot.entities[5] = {
-    ...bot.entities[4], name: "zombie", id: 5, uuid: "uuid-5",
+  bot.entities[5] = replacementEntity(bot.entities[4]!, {
+    name: "zombie", id: 5, uuid: "uuid-5",
     position: new Vec3(4.5, 64, 0.5), equipment: [],
-  };
+  });
   store.combat.updateEntityCombatMeta(4, { handActive: true });
   const task = { ...peaceful, allow_attacks: true };
   const label = (id: string) => menu(task).options.find(option => option.id === id)?.label;
@@ -38,7 +39,7 @@ it("compares concurrent exposure without assigning every injury to the latest at
   const summary = menu(task).topics.danger?.summary;
   expect(summary).toContain("hit Morgan");
   expect(summary).toContain("drawing");
-  bot.entities[4] = { ...bot.entities[4], uuid: "replacement" };
+  bot.entities[4] = replacementEntity(bot.entities[4]!, { uuid: "replacement" });
   expect(label("melee:4")).not.toContain("hit Morgan");
   bot.__setBlock(7, 65, 0, "stone");
   expect(label("melee:5")).not.toContain("other open line");
@@ -94,9 +95,9 @@ it.each(["unarmed", "absent", "unknown", "magic", "distant"] as const)(
   reason => {
     const { menu, bot } = escortLane();
     if (reason === "unarmed") bot.inventory.slots[45] = null;
-    if (reason === "absent") delete bot.players.Morgan.entity;
-    if (reason === "unknown") bot.entities[4].equipment = [];
-    if (reason === "magic") Object.assign(bot.entities[4], { name: "witch", equipment: [{ name: "potion" }] });
+    if (reason === "absent") Reflect.deleteProperty(bot.players.Morgan!, "entity");
+    if (reason === "unknown") bot.entities[4]!.equipment = [];
+    if (reason === "magic") Object.assign(bot.entities[4]!, { name: "witch", equipment: [{ name: "potion" }] });
     if (reason === "distant") bot.entity.position.z += 8;
     expect(menu(peaceful).actions.has("shield:4")).toBe(false);
   },
@@ -113,10 +114,10 @@ it.each([
 ] as const)("vetoes direct $action before taking any controls while attacks are disabled", async operation => {
   const { bot } = escortLane();
   const wake = vi.fn(() => Promise.reject(new Error("unexpected wake")));
-  const weapon = { name: "crossbow", count: 1, slot: 36 };
+  const weapon = equipment("crossbow", 36);
   bot.inventory.slots[36] = weapon;
   Object.assign(bot, { isSleeping: true, wake, heldItem: weapon });
-  const result = await executeAtomicAction(bot, operation, { isCancelled: () => false, allowAttacks: false });
+  const result = await executeAtomicAction(bot, operation, actionContext({ allowAttacks: false }));
   expect(wake).not.toHaveBeenCalled();
   expect(result).toMatchObject({ ok: false, effect: "not_submitted", summary: expect.stringMatching(/attack/i) });
 });
@@ -126,10 +127,10 @@ it.each([{ held_item: "crossbow" }, { slot: 36 }])(
     const { bot } = escortLane();
     const equip = vi.fn();
     Object.assign(bot, { heldItem: null, equip });
-    bot.inventory.slots[36] = { name: "crossbow", count: 1, slot: 36 };
+    bot.inventory.slots[36] = equipment("crossbow", 36);
     bot.inventory.items().push(bot.inventory.slots[36]);
     const request = { action: "interact", mode: "raycast_right", pos: { x: 7, y: 65, z: 2 }, ...hand } as const;
-    const result = await executeAtomicAction(bot, request, { isCancelled: () => false, allowAttacks: false });
+    const result = await executeAtomicAction(bot, request, actionContext({ allowAttacks: false }));
     expect(equip).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false, effect: "not_submitted", summary: expect.stringMatching(/attack/i) });
   },
@@ -142,7 +143,7 @@ it("recognizes a shield contact bound to this avatar across packet formats", () 
   const sound = { data: { soundName: "minecraft:item.shield.block" } };
   const heard = (entityId: number, event = sound) =>
     captureSalientPacketStimulus(bot, store, "entity_sound_effect", { entityId, sound: event });
-  heard(bot.players.Morgan.entity.id);
+  heard(bot.players.Morgan!.entity.id);
   heard(bot.entity.id, { data: { soundName: "mod:item.shield.block" } });
   heard(bot.entity.id, { data: { soundName: "minecraft:item.shield.break" } });
   captureSalientPacketStimulus(bot, store, "sound_effect", { x: 28, y: 512, z: 12, sound });
@@ -154,10 +155,10 @@ it("recognizes a shield contact bound to this avatar across packet formats", () 
 it.each(["source", "recipient", "avatar"] as const)("drops a queued shield if the %s changed", async changed => {
   const { bot, store } = alignedEscort();
   const selection = selectActionTarget(bot, shield, store);
-  if (changed === "source") bot.entities[4] = { ...bot.entities[4] };
-  if (changed === "recipient") bot.players.Morgan.entity = { ...bot.entities[3] };
-  if (changed === "avatar") bot.entity = { ...bot.entity };
-  const result = await executeAtomicAction(bot, shield, { selection, store, isCancelled: () => false });
+  if (changed === "source") bot.entities[4] = replacementEntity(bot.entities[4]!);
+  if (changed === "recipient") bot.players.Morgan!.entity = replacementEntity(bot.entities[3]!);
+  if (changed === "avatar") bot.entity = replacementEntity(bot.entity);
+  const result = await executeAtomicAction(bot, shield, actionContext({ store, selection }));
   expect(result.effect).toBe("not_submitted");
   expect(bot.activateItem).not.toHaveBeenCalled();
   expect(bot.setControlState).not.toHaveBeenCalled();
@@ -168,7 +169,7 @@ it.each(["block", "hit", "neither"] as const)("reports alignment, blocks and com
   try {
     const { bot, store, injury } = alignedEscort();
     store.combat.recordShieldSignal("sound");
-    const outcome = executeAtomicAction(bot, shield, { store, isCancelled: () => false, allowAttacks: false });
+    const outcome = executeAtomicAction(bot, shield, actionContext({ store, allowAttacks: false }));
     await vi.advanceTimersByTimeAsync(250);
     expect(bot.activateItem).toHaveBeenCalledWith(true);
     if (event === "block")
@@ -212,7 +213,7 @@ it("offers short repositioning near the companion separately from a long persona
   for (let x = -23; x < 27; x++) for (let z = -23; z < 27; z++) bot.__setBlock(x, 63, z, "stone");
   const partner = new Vec3(7.5, 64, 2.5);
   const origin = bot.entity.position;
-  const shots = [{ pos: bot.entities[4].position, is_ranged: true }];
+  const shots = [{ pos: bot.entities[4]!.position, is_ranged: true }];
   const distances = (goalMode: "reposition" | "retreat") =>
     evaluateTacticalPositions(bot, origin, shots, { companionPos: partner, goalMode })
       .map(c => c.pos.offset(0.5, 0, 0.5).distanceTo(partner));
@@ -234,7 +235,7 @@ it("aborts a projectile draw started through generic use without firing on stop"
 
 it("checks for fresh player coordinates after relocation before offering a step", () => {
   const { bot, store, menu } = escortLane();
-  const recipient = bot.players.Morgan.entity;
+  const recipient = bot.players.Morgan!.entity;
   store.mobility.transit.invalidate({ [recipient.id]: recipient }, bot.entity.id);
   expect(menu(peaceful).actions.has("shield:4")).toBe(false);
   store.mobility.transit.refresh(recipient.id);
@@ -304,7 +305,7 @@ it("yields a stale local line before submitting, but reports an actual failed ap
     const { bot, store } = escortLane();
     const selection = selectActionTarget(bot, shield, store);
     const onSubmitted = vi.fn();
-    const context = { selection, store, isCancelled: () => false, autonomous: true, onSubmitted };
+    const context = actionContext({ store, selection, autonomous: true, onSubmitted });
     bot.entity.onGround = false;
     expect(await executeAtomicAction(bot, shield, context)).toMatchObject({
       ok: false, effect: "not_submitted", disposition: "benign",
@@ -330,7 +331,7 @@ it("shows who is being hit on the available cover even without attacking", () =>
   expect(label()).toContain("hit Morgan ×2");
   expect(label()).toContain("aligned");
   expect(menu(peaceful).options.find(o => o.id === "reposition")?.label).toContain("open line to Morgan");
-  bot.entities[4] = { ...bot.entities[4], uuid: "changed" };
+  bot.entities[4] = replacementEntity(bot.entities[4]!, { uuid: "changed" });
   expect(label()).not.toContain("hit Morgan");
 });
 
@@ -352,13 +353,9 @@ it("keeps other protection and imminent evasion available during a step cooldown
 it("paces a settled step even with a shot still open and preserves the unsuccessful outcome", async () => {
   const { bot, controller, choose, runtime, sense } = escortController();
   const origin = bot.entity.position;
-  Object.assign(bot, {
-    on: vi.fn(), off: vi.fn(),
-    pathfinder: {
-      setMovements: vi.fn(), setGoal: vi.fn(),
-      goto: async () => { bot.entity.position = origin.offset(0, 0, 2); },
-    },
-  });
+  Object.assign(bot, simulatedNavigation(async () => {
+    bot.entity.position = origin.offset(0, 0, 2);
+  }));
   expect(choose("reposition")).toBe("executed");
   await vi.waitFor(() => expect(runtime.onActionFinished).toHaveBeenCalled());
   expect(runtime.onActionFinished).toHaveBeenCalledWith(
@@ -388,7 +385,7 @@ it.each(["expire", "switch", "stop", "lost"] as const)(
       } else if (reason === "stop") {
         controller.stop(bot);
       } else if (reason === "lost") {
-        bot.players.Morgan.entity = { ...bot.players.Morgan.entity };
+        bot.players.Morgan!.entity = replacementEntity(bot.players.Morgan!.entity);
       } else {
         await vi.advanceTimersByTimeAsync(2000);
         expect(bot.deactivateItem).not.toHaveBeenCalled();
@@ -413,7 +410,7 @@ it("starts a new input when the exposed player changes under the same shooter", 
   try {
     expect(choose("shield:4", "Morgan")).toBe("executed");
     await vi.advanceTimersByTimeAsync(350);
-    bot.players.Sam.entity.position = new Vec3(1.8, 64, 0.5);
+    bot.players.Sam!.entity.position = new Vec3(1.8, 64, 0.5);
     expect(choose("shield:4", "Sam")).toBe("executed");
     await vi.advanceTimersByTimeAsync(180);
     expect(controller.activeChoice?.target?.recipient?.name).toBe("Sam");

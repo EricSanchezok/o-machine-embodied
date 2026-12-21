@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 /**
  * Unit & Regression Tests for ADR 0034:
  * 1. General multi-crop farming physics (sub-full-height soil overlap, dynamic soil top-Y,
@@ -170,59 +171,35 @@ function createInteractiveFarmBot(options: {
       once: () => {},
       off: () => {},
     },
-    pathfinder: {
-      setMovements: () => {},
-      goto: async (goal: { x?: number; y?: number; z?: number; rangeSq?: number } | null) => {
-        if (!goal || typeof goal.x !== "number" || typeof goal.y !== "number" || typeof goal.z !== "number") {
-          return;
-        }
-        // `GoalBlock` moves to block center `(x+0.5, y, z+0.5)`; `GoalNear` moves inside `range`.
-        const isGoalBlock = goal.rangeSq === undefined;
-        bot.entity.position.set(
-          isGoalBlock ? goal.x + 0.5 : goal.x,
-          goal.y,
-          isGoalBlock ? goal.z + 0.5 : goal.z,
-        );
-        for (const ent of Object.values(entities)) {
-          if (ent?.name === "item" && ent.isValid !== false && ent.position instanceof Vec3) {
-            if (ent.position.distanceTo(bot.entity.position) <= 1.5) {
-              ent.isValid = false;
-            }
+    ...simulatedNavigation(async (goal) => {
+      if (typeof goal.x !== "number" || typeof goal.y !== "number" || typeof goal.z !== "number") {
+        return;
+      }
+      // `GoalBlock` moves to block center `(x+0.5, y, z+0.5)`; `GoalNear` moves inside `range`.
+      const isGoalBlock = goal.rangeSq === undefined;
+      bot.entity.position.set(
+        isGoalBlock ? goal.x + 0.5 : goal.x,
+        goal.y,
+        isGoalBlock ? goal.z + 0.5 : goal.z,
+      );
+      for (const ent of Object.values(entities)) {
+        if (ent?.name === "item" && ent.isValid !== false && ent.position instanceof Vec3) {
+          if (ent.position.distanceTo(bot.entity.position) <= 1.5) {
+            ent.isValid = false;
           }
         }
-      },
-      setGoal: (goal: { x?: number; y?: number; z?: number; rangeSq?: number } | null) => {
-        if (!goal || typeof goal.x !== "number" || typeof goal.y !== "number" || typeof goal.z !== "number") {
-          return;
-        }
-        const isGoalBlock = goal.rangeSq === undefined;
-        bot.entity.position.set(
-          isGoalBlock ? goal.x + 0.5 : goal.x,
-          goal.y,
-          isGoalBlock ? goal.z + 0.5 : goal.z,
-        );
-        for (const ent of Object.values(entities)) {
-          if (ent?.name === "item" && ent.isValid !== false && ent.position instanceof Vec3) {
-            if (ent.position.distanceTo(bot.entity.position) <= 1.5) {
-              ent.isValid = false;
-            }
-          }
-        }
-      },
-      stop: () => {},
-    },
+      }
+    }),
     findBlocks: () => [],
     once: (ev: string, cb: () => void) => {
       if (ev === "physicsTick") queueMicrotask(cb);
     },
-    on: () => {},
-    off: () => {},
     setControlState: () => {},
     look: async () => {},
     lookAt: async () => {},
     equip: async (item: { name: string }) => {
       heldName = item.name;
-      bot.heldItem = item;
+      Object.assign(bot, { heldItem: item });
     },
     dig: async (blk: MockBlock) => {
       setBlock(blk.position.x, blk.position.y, blk.position.z, { name: "air" });
@@ -525,7 +502,7 @@ describe("ADR 0034 Pillar 2: Zero-Cursor Native Mode-4 Drops & Non-Locking Give/
     const dir = mkdtempSync(path.join(tmpdir(), "om-project-test-"));
     try {
       const { bot } = createInteractiveFarmBot({});
-      const project = new WorldProject(dir);
+      const project = new WorldProject(dir, "minecraft");
       const receipt = project.submit(bot, { action: "give", player: "Eric", target: "wheat_seeds", count: 64 });
       receipt(false, "Tossed 64x wheat_seeds toward Eric (still on ground / uncollected so far).");
 
@@ -752,8 +729,11 @@ describe("ADR 0034 Pillar 3: Objective Multi-Sign, Custom Name & Spatial nearby_
     } as unknown as ProjectedWorldView;
 
     const casualFollowMenu = buildDecisionMenu(view, {
-      directive: "Follow Eric and explore the town",
-      params: { partner: "Eric" },
+      directive_revision: 1,
+      created_at_ms: 0,
+      intent: "Follow Eric and explore the town",
+      rules: [],
+      params: { activity: "follow", partner: "Eric" },
     });
     const ids = [...casualFollowMenu.actions.keys()];
     expect(ids).not.toContain("warehouse:deposit_sorted");

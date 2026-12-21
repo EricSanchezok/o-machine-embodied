@@ -1,3 +1,5 @@
+import { actionContext } from "./fixtures/activity.js";
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { describe, expect, it, vi } from "vitest";
@@ -209,10 +211,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
     // Verify S1 moveContinuously on farmland y=63.9375 walks forward without sprint-jumping or instant false block
     const jumpSeen: boolean[] = [];
     const origSetControl = bot.setControlState.bind(bot);
-    (bot as unknown as { setControlState: (s: string, v: boolean) => void }).setControlState = (
-      s: string,
-      v: boolean,
-    ) => {
+    bot.setControlState = (s, v) => {
       if (s === "jump" && v) jumpSeen.push(true);
       origSetControl(s, v);
     };
@@ -252,27 +251,19 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
     expect(jumpSeen.length).toBe(0);
   });
 
-  it("3. travelToTarget exits quickly after 2 consecutive zero-progress hops instead of spinning 8 hops", async () => {
+  it("stops travel when a completed leg made no progress", async () => {
     const bot = createTestWorldBot({
       startPos: new Vec3(0.5, 64, 0.5),
     });
-    let gotoCalls = 0;
-    (bot as unknown as { pathfinder: unknown }).pathfinder = {
-      setMovements: vi.fn(),
-      setGoal: vi.fn(),
-      stop: vi.fn(),
-      isMoving: () => false,
-      goto: async () => {
-        gotoCalls += 1;
-      },
-    };
+    const walk = vi.fn(async () => {});
+    Object.assign(bot, simulatedNavigation(walk));
     const res = await travelToTarget(bot, new Vec3(45, 64, 0), {
       arrivalRange: 2,
       timeoutMs: 8_000,
       isCancelled: () => false,
     });
     expect(res.ok).toBe(false);
-    expect(gotoCalls).toBeLessThanOrEqual(4);
+    expect(walk).toHaveBeenCalledOnce();
   });
 
   it("does not load the packet catalog for actions without manual packet requirements", () => {
@@ -306,11 +297,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
         action: "move_to",
         pos: { x: 10, y: 68, z: 0 }, // 4 blocks above solid stone floor at y=63 (standing y=64)
       },
-      {
-        store,
-        isCancelled: () => false,
-        markProgress: () => {},
-      },
+      actionContext({ store }),
     );
     const elapsedMs = Date.now() - t0;
 
@@ -347,6 +334,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       rules: [],
       params: {},
       directive_revision: 1,
+      created_at_ms: 0,
     });
     expect(menuFilled.options.some((o) => o.id === "use:filled_map")).toBe(false);
 
@@ -368,6 +356,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       rules: [],
       params: {},
       directive_revision: 1,
+      created_at_ms: 0,
     });
     expect(menuEmpty.options.some((o) => o.id === "use:map")).toBe(true);
   });
@@ -390,6 +379,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       rules: [],
       params: { allowed: ["hold"] },
       directive_revision: 1,
+      created_at_ms: 0,
     });
     expect(menuAwake.options.map((o) => o.id)).toEqual(["hold_position"]);
     expect(menuAwake.axes.some((a) => a.name === "gait")).toBe(false);
@@ -412,6 +402,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       rules: [],
       params: {},
       directive_revision: 1,
+      created_at_ms: 0,
     });
     expect(menuSleep.options.map((o) => o.id)).toEqual(["hold_position"]);
     expect(menuSleep.axes).toEqual([]);
@@ -449,9 +440,10 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       blueprintProgress: null,
       activeExecution: null,
       controlRevision: 0,
-      redactor: new SecretRedactor([]),
+      redactor: new SecretRedactor(),
       assignment: {
         directive_revision: 1,
+        created_at_ms: 0,
         intent: "Wait indoors",
         rules: [],
         params: {},
@@ -465,9 +457,10 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
       blueprintProgress: null,
       activeExecution: null,
       controlRevision: 0,
-      redactor: new SecretRedactor([]),
+      redactor: new SecretRedactor(),
       assignment: {
         directive_revision: 1,
+        created_at_ms: 0,
         intent: "Wait indoors",
         rules: [],
         params: {},
@@ -479,7 +472,7 @@ describe("Pathfinding fixes and Cerebellum efficiency (ADR 0033)", () => {
     const threats1 = (frame1.state as { threats?: Array<{ name: string; distance_m: number }> }).threats ?? [];
     expect(threats1.some((t) => t.name === "skeleton" && Number.isInteger(t.distance_m))).toBe(true);
 
-    const corpseOpt = frame1.options.find((o) => o.id === "recover_corpse");
+    const corpseOpt = frame1.options?.find((o) => o.id === "recover_corpse");
     expect(corpseOpt).toBeDefined();
     expect(corpseOpt!.label).toMatch(/despawn ~\d+s/);
     const etaMatch = corpseOpt!.label.match(/despawn ~(\d+)s/);

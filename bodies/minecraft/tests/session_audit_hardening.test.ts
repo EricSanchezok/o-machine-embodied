@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 /**
  * Regression suite for the 5 production bugs uncovered during the 50-minute live Emily audit:
  *  1. Java 1.21.4 DataComponent-safe container transfers (Shift-Click + empty-slot partial + rollback detection)
@@ -112,7 +113,7 @@ describe("1. Java 1.21.4 DataComponent-safe container transfers", () => {
         return { name: "air", position: pos, boundingBox: "empty", getProperties: () => ({}) };
       },
       openContainer: vi.fn(async () => {
-        bot.currentWindow = openWindow;
+        Object.assign(bot, { currentWindow: openWindow });
         return openWindow;
       }),
       clickWindow: vi.fn(async (slot: number, mouseButton: number, mode: number) => {
@@ -345,14 +346,7 @@ describe("3. Walkable standing foot blocks in move_to", () => {
           }
           return { name: "air", boundingBox: "empty", position: new Vec3(x, y, z) };
         },
-        pathfinder: {
-          setMovements: vi.fn(),
-          setGoal: vi.fn(),
-          stop: vi.fn(),
-          goto: vi.fn(async () => {
-            throw new Error("NoPath");
-          }),
-        },
+        ...simulatedNavigation(async () => { throw new Error("NoPath"); }),
         setControlState: vi.fn(),
         clearControlStates: vi.fn(),
       }) as unknown as Bot;
@@ -412,9 +406,9 @@ describe("4. Workstation window protocol & anvil hardening", () => {
       version: "1.21.4",
       _client: client,
       controlState: { sneak: true },
-      setControlState: (k: string, v: boolean) => {
+      setControlState: (k: keyof Bot["controlState"], v: boolean) => {
         controlCalls.push([k, v]);
-        (bot.controlState as Record<string, boolean>)[k] = v;
+        bot.controlState[k] = v;
       },
       currentWindow: null,
     } as unknown as Bot;

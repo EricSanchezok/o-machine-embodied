@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { Vec3 } from "vec3";
 import { expect, it, vi } from "vitest";
 import { BlueprintBuilder } from "../src/action/skills/building/building.js";
@@ -7,12 +8,12 @@ import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { projectBrainView } from "../src/projection/brain_view.js";
 import { projectPerceptionFrame } from "../src/projection/perception_frame.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
-import { encounter } from "./fixtures/encounter.js";
+import { encounter, equipment } from "./fixtures/encounter.js";
 
 it.each([0, 1, 2, 3])("matches the unrounded approach boundary at rotation %i", turn => {
   const { bot, sense, menu } = encounter();
   const task = { activity: "follow", partner: "Morgan" };
-  const partner = bot.players.Morgan.entity;
+  const partner = bot.players.Morgan!.entity;
   const rotate = (x: number, y: number, z: number) => {
     for (let step = 0; step < turn; step++) [x, z] = [-z, x];
     return new Vec3(x, y, z);
@@ -30,7 +31,7 @@ it.each([0, 1, 2, 3])("matches the unrounded approach boundary at rotation %i", 
     x: Math.round(partner.position.x), y: 64, z: Math.round(partner.position.z),
   } };
   for (const frame of [projectBrainView(input, null), projectPerceptionFrame(input)])
-    expect(frame.state.players).toContainEqual(expect.objectContaining(displayed));
+    expect(frame.state).toMatchObject({ players: expect.arrayContaining([expect.objectContaining(displayed)]) });
   for (const sign of [1, -1]) {
     for (const [range, height, offered] of [
       [2.38, 0, false], [2.42, 0, true], [1, 1.59, false], [1, 1.61, true],
@@ -49,7 +50,7 @@ it("keeps the cost of separation visible when the next swing is already clear", 
   const { bot, menu, injury } = encounter();
   bot.entity.position = new Vec3(18.25, 64, 0);
   bot.entities[4]!.position = new Vec3(20.25, 64, 0);
-  bot.players.Morgan.entity.position.x = 9.5;
+  bot.players.Morgan!.entity.position.x = 9.5;
   injury(1, 4);
   const label = menu({ activity: "follow", partner: "Morgan" }).options.find(o => o.id === "melee:4")?.label;
   expect(label).toContain("in reach");
@@ -66,7 +67,7 @@ it.each(["hold_position", "reposition", "follow:Morgan"])(
       const opponent = bot.entities[4]!;
       opponent.position = new Vec3(5.5, 64, 0.5);
       bot.entity.position = new Vec3(0.5, 64, 0.5);
-      const sword = { name: "iron_sword", count: 1, slot: 12, metadata: 0 };
+      const sword = equipment("iron_sword", 12);
       bot.inventory.items().push(sword);
       bot.inventory.slots[12] = sword;
       let equipped!: () => void;
@@ -112,7 +113,7 @@ it("rechecks the current positions before admitting a walk from an earlier obser
   const plan = new BlueprintBuilder();
   const actions = menu(task).actions;
   const check = (id: string) => verifyActionPreflight(bot, actions.get(id)!, store, plan).ok;
-  const partner = bot.players.Morgan.entity;
+  const partner = bot.players.Morgan!.entity;
   expect(check("approach:Morgan")).toBe(true);
   partner.position = bot.entity.position.offset(-2.3, 0, 0);
   expect(check("approach:Morgan")).toBe(false);
@@ -146,12 +147,10 @@ it.each(["reposition", "retreat"])("can release an active %s route before it fin
   vi.useFakeTimers();
   const { bot, store, menu, injury } = encounter();
   const executor = new CerebellumExecutor();
-  const goto = vi.fn(() => new Promise<void>(() => {}));
-  const setGoal = vi.fn();
-  Object.assign(bot, {
-    on: vi.fn(), off: vi.fn(), look: vi.fn(), setControlState: vi.fn(),
-    pathfinder: { goto, setGoal, setMovements: vi.fn() },
-  });
+  const walk = vi.fn(() => new Promise<void>(() => {}));
+  const navigation = simulatedNavigation(walk);
+  const { setGoal } = navigation.pathfinder;
+  Object.assign(bot, navigation, { look: vi.fn(), setControlState: vi.fn() });
   try {
     bot.entities[4]!.position = new Vec3(4.5, 64, 0.5);
     injury(1, 4);
@@ -164,7 +163,7 @@ it.each(["reposition", "retreat"])("can release an active %s route before it fin
     expect(choose(first)).toBe("executed");
     await vi.advanceTimersByTimeAsync(200);
     expect(choose(first)).toBe("executed");
-    expect(goto).toHaveBeenCalledOnce();
+    expect(walk).toHaveBeenCalledOnce();
     expect(options().get("hold_position")?.urgent).toBe(false);
     expect(choose("hold_position")).toBe("executed");
     expect(setGoal).toHaveBeenCalledWith(null);

@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -7,6 +8,7 @@ import { executeAtomicAction } from "../src/action/space.js";
 import { digStaircaseEscape, escapeSuffocation } from "../src/action/skills/mobility/entrapment.js";
 import { elytraTravelToTarget } from "../src/action/skills/mobility/flight.js";
 import { dismountVehicle, driveBoatToTarget } from "../src/action/skills/mobility/vehicles.js";
+import { SecretRedactor } from "../src/shared/redaction.js";
 import { createFakeBot } from "./fixtures/world.js";
 import { readPassage, isSafeTemporaryPlacementCell } from "../src/observation/read/passage.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
@@ -190,12 +192,7 @@ function createGridBot(options: {
       overrides.set(`${blk.position.x},${blk.position.y},${blk.position.z}`, "air");
     },
     stopDigging: vi.fn(),
-    pathfinder: {
-      setMovements: vi.fn(),
-      setGoal: vi.fn(),
-      stop: vi.fn(),
-      goto: vi.fn(async () => {}),
-    },
+    ...simulatedNavigation(undefined, emitter),
     __setBlock: (x: number, y: number, z: number, name: string) => {
       overrides.set(`${x},${y},${z}`, name);
     },
@@ -204,6 +201,7 @@ function createGridBot(options: {
   });
 
   return bot as unknown as Bot & {
+    vehicle: Bot["entity"] | null;
     __setBlock: (x: number, y: number, z: number, name: string) => void;
     __packets: Array<{ name: string; params: Record<string, unknown> }>;
     __dugBlocks: Vec3[];
@@ -401,9 +399,7 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
   it("preserves cross-dimension portal links across respawn and exposes Substrate B verbs on Brain handshake & Cerebellum menu", async () => {
     const bot = createGridBot({ pos: new Vec3(-800, 70, 160), dimension: "minecraft:overworld" });
     const store = new ObservationStore();
-    attachPacketIngest(bot, store, {
-      onRespawn: () => {},
-    });
+    attachPacketIngest(bot, store, new SecretRedactor());
 
     // Simulate Mineflayer 4.39.0 Java 1.21.4 dismount packet: server sends `set_passengers` with empty passengers!
     (bot as unknown as { vehicle: unknown }).vehicle = { id: 46742, name: "horse", passengers: [bot.entity] };
@@ -421,7 +417,7 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
       pos: new Vec3(-800, 70, 160),
       atMs: Date.now(),
     };
-    bot.game.dimension = "minecraft:the_nether";
+    Object.assign(bot.game, { dimension: "minecraft:the_nether" });
     bot._client.emit(
       "packet",
       { worldState: { name: "minecraft:the_nether" } },
@@ -436,8 +432,8 @@ describe("Substrate B macro terrain routing, 4-layer entrapment escape, 1.21.4 v
     expect(links[0]!.netherPos).toMatchObject({ x: -100, y: 68, z: 20 });
 
     // Handshake declares all Substrate B actions
-    const handshake = buildHandshake({ bodyId: "minecraft", enableVision: false });
-    const actTool = handshake.domain_tools.find((t) => t.name === "act");
+    const handshake = buildHandshake("minecraft", false);
+    const actTool = handshake.domain_tools?.find((t) => t.name === "act");
     const actEnum = (actTool?.params_schema as { properties: { action: { enum: string[] } } })
       .properties.action.enum;
     expect(actEnum).toEqual(expect.arrayContaining(["mount", "dismount", "pearl", "glide", "portal"]));

@@ -1,4 +1,6 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { EventEmitter } from "node:events";
+import type { ActionChoice } from "../src/projection/cerebellum_menu.js";
 import { assignment, completion } from "./fixtures/activity.js";
 import { WorldProject } from "../src/interface/project.js";
 /** Regression probes for the numbered decision situations in the companion design.
@@ -162,13 +164,13 @@ it("keeps ordinary corrections but drops the activity and old permission after r
   const activity = {intent:"Wait here",params:{activity:"guard"},rules:[],directive_revision:2,created_at_ms:Date.now()};
   await adapter.onProjectionContext(activity);
   position(0.25);
-  expect((await sense()).state.activity_progress).toMatchObject({active:true,revision:2});
+  expect((await sense()).state).toMatchObject({ activity_progress: { active: true, revision: 2 } });
   position(96);
   await adapter.onProjectionContext(activity);
-  expect((await sense()).state.activity_progress).toBeUndefined();
+  expect((await sense()).state).not.toHaveProperty("activity_progress");
   expect(emitEvent).toHaveBeenCalledWith(expect.objectContaining({code:"avatar_relocated",halt_cerebellum:true}));
   await adapter.onProjectionContext({...activity,directive_revision:3});
-  expect((await sense()).state.activity_progress).toMatchObject({active:true,revision:3});
+  expect((await sense()).state).toMatchObject({ activity_progress: { active: true, revision: 3 } });
   await adapter.onDisconnected("test");
 });
 
@@ -255,6 +257,7 @@ describe("Resource instances and production", () => {
     const menu = buildDecisionMenu(view, {
       directive_revision: 1,
       intent: "one",
+      created_at_ms: 0,
       rules: [],
       params: { strict_count: true, material: "birch_planks", count: 1 },
     });
@@ -557,12 +560,18 @@ describe("Company, ownership and coordination", () => {
   });
   it("39 a single completed inspection still allows rest and safety", () => {
     const task = assignment({ once: true });
-    const inspect = { id: "inspect:2,64,0", primary: true };
+    const inspection = (x: number): ActionChoice => ({
+      id: `inspect:${x},64,0`,
+      primary: true,
+      urgent: false,
+      operation: { kind: "act", params: { action: "chest", mode: "inspect", pos: { x, y: 64, z: 0 } } },
+    });
+    const inspect = inspection(2);
     task.confirmed(inspect, "Observed inventory");
-    expect(task.permits({ id: "inspect:3,64,0" })).toBe(false);
-    expect(task.permits({ id: "hold_position" })).toBe(true);
-    expect(task.permits({ id: "surface" })).toBe(true);
-    task.accept({ directive_revision: 2, params: {}, intent: "New work", rules: [] });
+    expect(task.permits(inspection(3))).toBe(false);
+    expect(task.permits({ id: "hold_position", operation: { kind: "hold" }, urgent: false })).toBe(true);
+    expect(task.permits({ id: "surface", operation: { kind: "surface" }, urgent: true })).toBe(true);
+    task.accept({ directive_revision: 2, created_at_ms: 1, params: {}, intent: "New work", rules: [] });
     expect(task.permits(inspect)).toBe(true);
   });
   it("40 pending gifts prevent a second toss", () => {
@@ -576,7 +585,7 @@ describe("Company, ownership and coordination", () => {
     const w = villagers();
     w.bot.__setBlock(7, 64, 0, "oak_log");
     const m = w.menu({ quiet: true, allowed: ["hold"], protected: [new Vec3(7, 64, 0)] });
-    expect(m.gaze.get("see:7,64,0")?.block).toBe("oak_log");
+    expect(m.gaze.get("see:7,64,0")).toMatchObject({ block: "oak_log" });
     // Pure self-preservation actions (hold/reposition/retreat/eat) remain available under `allowed: ["hold"]`,
     // while offensive (`shoot`/`melee`), non-survival (`follow`, `mine`, `explore`), and `share` stay suppressed.
     expect(m.actions.has("hold_position")).toBe(true);
@@ -930,11 +939,15 @@ it("pauses once on simultaneous observations, then accepts a revised agreement",
   expect(completion(params, { ...s, inventoryCounts: { birch_planks: 3 } }, null)).toBeUndefined();
   const task = assignment(params);
   expect(task.observe(s, null)?.evidence).toContain("birch_planks");
-  expect(task.permits({ id: "collect:1" })).toBe(false);
-  expect(task.permits({ id: "surface" })).toBe(true);
+  const pickup: ActionChoice = {
+    id: "collect:1", urgent: false,
+    operation: { kind: "move", mode: "collect", target: { entity: 1, ref: null, pos: s.position } },
+  };
+  expect(task.permits(pickup)).toBe(false);
+  expect(task.permits({ id: "surface", operation: { kind: "surface" }, urgent: true })).toBe(true);
   expect(task.observe(s, null)).toBeUndefined();
-  task.accept({ directive_revision: 2, intent: "Continue", rules: [], params: {} });
-  expect(task.permits({ id: "collect:1" })).toBe(true);
+  task.accept({ directive_revision: 2, created_at_ms: 1, intent: "Continue", rules: [], params: {} });
+  expect(task.permits(pickup)).toBe(true);
   expect(completion({ until: { built: true }, build_revision: 4 }, s, null)).toBeUndefined();
   const plan = {
     complete: true,
@@ -966,7 +979,7 @@ it("does not pursue a drop implicitly after a successful dig", async () => {
   bot.__setBlock(2, 64, 0, "dirt");
   const move = vi.fn();
   Object.assign(bot, {
-    pathfinder: { goto: move },
+    ...simulatedNavigation(move),
     dig: async () => bot.__setBlock(2, 64, 0, "air"),
   });
   const r = await mineTargetBlock(bot, {

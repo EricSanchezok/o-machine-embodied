@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { Vec3 } from "vec3";
 import { expect, it, vi } from "vitest";
 import { actionEffect } from "../src/action/evidence.js";
@@ -18,19 +19,19 @@ function setup() {
     getDroppedItem: () => ({ name: "raw_copper", count: 6 }),
   };
   bot.entities[54] = drop as never;
-  const goto = vi.fn(async () => {
+  const approach = vi.fn(async () => {
     bot.entity.position = pos.clone();
   });
-  Object.assign(bot, { pathfinder: { goto, setGoal: vi.fn(), setMovements: vi.fn() } });
+  Object.assign(bot, simulatedNavigation(approach, bot));
   const recover = () => excavateAndCollectDrops(bot, pos, { isCancelled: () => false });
-  return { bot, drop, take, goto, recover };
+  return { bot, drop, take, approach, recover };
 }
 
 it("does not dig toward a stale drop coordinate", async () => {
-  const { bot, goto, recover } = setup();
+  const { bot, approach, recover } = setup();
   delete bot.entities[54];
   const result = await recover();
-  expect(goto).not.toHaveBeenCalled();
+  expect(approach).not.toHaveBeenCalled();
   expect(result.ok).toBe(false);
   expect(result.data?.items_gained).toBe(0);
 });
@@ -43,8 +44,8 @@ it.each([
 ] as const)(
   "requires the actual drop even when inventory changed (%s)",
   async (scenario, verified, effect) => {
-    const { bot, drop, goto, take, recover } = setup();
-    goto.mockImplementation(async () => {
+    const { bot, drop, approach, take, recover } = setup();
+    approach.mockImplementation(async () => {
       bot.entity.position = pos.clone();
       // An unrelated stack arrives during the walk. The original item can be lost, shared or recycled.
       take({ id: 38 }, 23);
@@ -56,7 +57,7 @@ it.each([
       take({ ...drop }, 6);
     });
     const result = await recover();
-    expect(goto).toHaveBeenCalledOnce();
+    expect(approach).toHaveBeenCalledOnce();
     expect(result.data?.items_gained).toBe(verified);
     expect(result.ok).toBe(verified === 6);
     expect(actionEffect(request, result, false)).toBe(effect);
@@ -64,10 +65,10 @@ it.each([
 );
 
 it("separates inventory growth without a pickup event from the selected stack", async () => {
-  const { bot, goto, recover } = setup();
+  const { bot, approach, recover } = setup();
   const copper = { name: "raw_copper", count: 61, slot: 11 };
   Object.assign(bot.inventory, { items: () => [copper] });
-  goto.mockImplementation(async () => {
+  approach.mockImplementation(async () => {
     bot.entity.position = pos.clone();
     copper.count = 64;
     delete bot.entities[54];

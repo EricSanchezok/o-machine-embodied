@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import type { Bot } from "mineflayer";
 import { vi } from "vitest";
 import { Vec3 } from "vec3";
 import { applyDamageEventPacket } from "../../src/observation/ingest/packet_combat.js";
@@ -7,6 +9,21 @@ import { buildDecisionMenu } from "../../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView } from "../../src/projection/perception_frame.js";
 import { assignment } from "./activity.js";
 import { createFakeBot } from "./world.js";
+
+const load = createRequire(import.meta.url);
+const registry = load("prismarine-registry")("1.21.4");
+const Entity: new (id: number) => Bot["entity"] = load("prismarine-entity")(registry);
+const Item: new (id: number, count: number) => NonNullable<Bot["heldItem"]> = load("prismarine-item")(registry);
+
+export function replacementEntity(source: Bot["entity"], changes: Partial<Bot["entity"]> = {}) {
+  return Object.assign(new Entity(source.id), source, changes);
+}
+
+export function equipment(name: string, slot: number) {
+  const item = new Item(registry.itemsByName[name].id, 1);
+  item.slot = slot;
+  return item;
+}
 
 export function encounter() {
   const entity = (id: number, x: number, name: string, username?: string) => ({
@@ -65,12 +82,12 @@ export function escortLane() {
   const trial = encounter();
   const { bot } = trial;
   bot.entity.position = new Vec3(3.5, 64, 1.5);
-  bot.players.Morgan.entity.position = new Vec3(2.5, 64, 0.5);
-  Object.assign(bot.entities[4], {
+  bot.players.Morgan!.entity.position = new Vec3(2.5, 64, 0.5);
+  Object.assign(bot.entities[4]!, {
     name: "skeleton", height: 1.99, position: new Vec3(11.5, 64, 0.5), equipment: [{ name: "bow" }],
   });
   for (let x = 0; x <= 12; x++) for (let z = -3; z <= 4; z++) bot.__setBlock(x, 63, z, "stone");
-  bot.inventory.slots[45] = { name: "shield", count: 1, slot: 45 };
+  bot.inventory.slots[45] = equipment("shield", 45);
   return trial;
 }
 

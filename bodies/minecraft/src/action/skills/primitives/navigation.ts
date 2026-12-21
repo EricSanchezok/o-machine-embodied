@@ -12,7 +12,7 @@ import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import type { Bot } from "mineflayer";
 import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
-import { landingSurface, routeDeparture } from "../../../observation/read/clearance.js";
+import { hasTravelSupport, landingSurface, routeDeparture } from "../../../observation/read/clearance.js";
 import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -34,6 +34,7 @@ import {
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate } from "../../kinematics.js";
+import { attachNativeRoutes } from "./native_routes.js";
 
 const { Movements, goals } = pathfinderPkg;
 
@@ -313,38 +314,38 @@ function alignRoute<T extends PathNodeLike>(
   if (departure && departure !== feet) pathNodes.unshift(makeTurn(departure, first));
 }
 
-/** Only finalized grid cells become steering targets. Resolve the actual
- * tread before checking the departure, without writing to the search nodes.
- * Source: mineflayer-pathfinder 2.4.5, getPositionOnTopOf (bias toward the
- * center of the highest faces). https://unpkg.com/mineflayer-pathfinder@2.4.5/index.js */
+/** Source: mineflayer-pathfinder 2.4.5 getPositionOnTopOf, bias the tread
+ * toward the highest faces. https://unpkg.com/mineflayer-pathfinder@2.4.5/index.js */
+function routePosition(bot: Bot, node: PathNodeLike): Vec3 {
+  const cell = new Vec3(node.x, node.y, node.z);
+  const surface = landingSurface(bot, cell) ?? landingSurface(bot, cell.offset(0, -1, 0));
+  const shapes = surface && getBlockShapes(surface);
+  if (!surface || !shapes?.length) return nodeCenter(node);
+  const top = Math.max(...shapes.map((box) => box[4]!));
+  const treads = shapes.filter((box) => box[4] === top);
+  const center = (axis: number) =>
+    treads.reduce((sum, box) => sum + (box[axis]! + box[axis + 3]!) / 2, 0) / treads.length;
+  return new Vec3(
+    cell.x + (0.5 + center(0)) / 2,
+    surface.position.y + top,
+    cell.z + (0.5 + center(2)) / 2,
+  );
+}
+
+/** The steering controller only needs the selected route. */
 export function routePositions(bot: Bot, nodes: readonly PathNodeLike[]): Vec3[] {
-  const positions = nodes.map((node) => {
-    const cell = new Vec3(node.x, node.y, node.z);
-    const surface = landingSurface(bot, cell) ?? landingSurface(bot, cell.offset(0, -1, 0));
-    const shapes = surface && getBlockShapes(surface);
-    if (!surface || !shapes?.length) return nodeCenter(node);
-    const top = Math.max(...shapes.map((box) => box[4]!));
-    const treads = shapes.filter((box) => box[4] === top);
-    const center = (axis: number) =>
-      treads.reduce((sum, box) => sum + (box[axis]! + box[axis + 3]!) / 2, 0) / treads.length;
-    return new Vec3(
-      cell.x + (0.5 + center(0)) / 2,
-      surface.position.y + top,
-      cell.z + (0.5 + center(2)) / 2,
-    );
-  });
+  const positions = nodes.map((node) => routePosition(bot, node));
   alignRoute(bot, positions, (point) => point);
   return positions;
 }
 
-/** The native executor consumes the same array it publishes on path_update.
- * A turn inside the current cell is a walk, with no block work of its own. */
-function centeringMove(point: Vec3, next: Move): Move {
+/** Check or align the current cell without adding block work. */
+function stationaryStep(point: Vec3, next?: Move): Move {
   const { x, y, z } = point.floored();
   return Object.assign(point, {
     hash: `${x},${y},${z}`,
     cost: 0,
-    remainingBlocks: next.remainingBlocks,
+    remainingBlocks: next?.remainingBlocks ?? 0,
     toBreak: [],
     toPlace: [],
     parkour: false,
@@ -492,11 +493,10 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
   const openedFenceGates = new Map<string, OpenedFenceGateRecord>();
   const doorState = { openingInFlight: false, lastPruneMs: 0 };
 
-  const onPathUpdate = (results: { path?: Move[] } | undefined) => {
-    if (!results?.path || !Array.isArray(results.path)) return;
-    alignRoute(bot, results.path, centeringMove);
-    latestPath = results.path;
-  };
+  const detachRoutes = attachNativeRoutes(bot, (cell) => routePosition(bot, cell), (steps) => {
+    alignRoute(bot, steps, stationaryStep);
+    latestPath = steps;
+  });
 
   const onPathReset = () => {
     latestPath = [];
@@ -519,15 +519,15 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
     });
   };
 
-  bot.on("path_update", onPathUpdate as (...args: unknown[]) => void);
-  bot.on("path_reset", onPathReset as (...args: unknown[]) => void);
-  bot.on("path_stop", onPathReset as (...args: unknown[]) => void);
+  bot.on("path_reset", onPathReset);
+  bot.on("path_stop", onPathReset);
   bot.on("physicsTick", onPhysicsTick);
 
   const detach = () => {
-    bot.off("path_update", onPathUpdate as (...args: unknown[]) => void);
-    bot.off("path_reset", onPathReset as (...args: unknown[]) => void);
-    bot.off("path_stop", onPathReset as (...args: unknown[]) => void);
+    bot.off("end", detach);
+    detachRoutes();
+    bot.off("path_reset", onPathReset);
+    bot.off("path_stop", onPathReset);
     bot.off("physicsTick", onPhysicsTick);
     latestPath = [];
     lastClickedDoorMsByKey.clear();
@@ -536,13 +536,11 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
   return detach;
 }
 
-/**
- * Navigates cleanly to a pathfinder goal using `DoorAwareMovements` (`canDig = false`) with
- * immediate cancellation stop, fast empty-`noPath` exit, and bounded timeout.
- */
+/** A route update is evidence about the search. Only the active goal can
+ * finish motion. In particular, a detour can have an empty partial route. */
 export async function navigateToGoal(
   bot: Bot,
-  goal: unknown,
+  goal: pathfinderPkg.goals.Goal,
   options: MovementBuildOptions & {
     pace?: string;
     onFrontier?: (end: Vec3) => void;
@@ -550,75 +548,72 @@ export async function navigateToGoal(
     isCancelled?: () => boolean;
   } = {},
 ): Promise<boolean> {
-  const pathfinder = getPathfinderEx(bot);
-  if (!pathfinder?.setMovements || !pathfinder.setGoal || !pathfinder.goto || options.isCancelled?.()) {
-    return false;
-  }
-
-  pathfinder.setMovements(buildDoorAwareMovements(bot, options.pace ?? "normal", options, goal));
-
+  const pathfinder = bot.pathfinder;
   const timeoutMs = options.timeoutMs ?? 8_000;
+  if (!pathfinder?.setMovements || !pathfinder.setGoal || !bot.entity) return false;
+  if (timeoutMs <= 0 || options.isCancelled?.()) return false;
+
   const origin = bot.entity.position.clone();
-  let departure: Vec3 | undefined;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        clearTimeout(timeoutHandle);
-        clearInterval(cancelPoll);
-        bot.off("path_update", onPathUpdate as (...args: unknown[]) => void);
-      };
-      const fail = (err: Error) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (options.isCancelled?.()) return reject(err);
-        if (bot.entity && departure && origin.distanceTo(bot.entity.position) < 0.5)
-          options.obstacles?.record(origin, departure);
-        try {
-          pathfinder.setGoal?.(null);
-        } catch {
-          // Ignore pathfinder stop errors after disconnect.
+  const movements = buildDoorAwareMovements(bot, options.pace ?? "normal", options, goal);
+  pathfinder.setMovements(movements);
+  const reached = await new Promise<boolean>((resolve) => {
+    let departure: Vec3 | undefined;
+    const finish = (arrived: boolean) => {
+      clearTimeout(deadline);
+      clearInterval(poll);
+      bot.off("path_update", routeChanged);
+      bot.off("goal_updated", goalChanged);
+      bot.off("goal_reached", goalReached);
+      bot.off("path_stop", stopped);
+      bot.off("end", stopped);
+      resolve(arrived);
+    };
+    const stopped = () => finish(false);
+    const goalChanged = (next: unknown) => {
+      if (next !== goal) stopped();
+    };
+    const goalReached = (current: unknown) => {
+      if (current === goal) finish(true);
+    };
+    const blocked = () => {
+      if (!options.isCancelled?.() && bot.entity && departure && origin.distanceTo(bot.entity.position) < 0.5)
+        options.obstacles?.record(origin, departure);
+      stopped();
+    };
+    const routeChanged = ({ status, path }: pathfinderPkg.PartiallyComputedPath) => {
+      const first = path[0];
+      if (first) departure = new Vec3(first.x, first.y, first.z);
+      if (status === "partial") return;
+      if (status === "success") {
+        if (!first) {
+          const feet = bot.entity?.position.floored();
+          finish(Boolean(feet && hasTravelSupport(bot) && goal.isEnd(stationaryStep(feet))));
         }
-        reject(err);
-      };
-      const succeed = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve();
-      };
-      const onPathUpdate = (result: { status?: string; path?: unknown[] } | undefined) => {
-        const first = result?.path?.[0] as PathNodeLike | undefined;
-        if (first) departure = new Vec3(first.x, first.y, first.z);
-        if (result?.status === "noPath") {
-          const end = result.path?.at(-1) as PathNodeLike | undefined;
-          if (end) options.onFrontier?.(new Vec3(end.x, end.y, end.z));
-          fail(new Error("no path to goal"));
-        }
-      };
-
-      const timeoutHandle = setTimeout(() => fail(new Error("navigation timeout")), timeoutMs);
-      const cancelPoll = setInterval(() => {
-        if (options.isCancelled?.() || !bot.entity) {
-          fail(new Error("navigation cancelled"));
-        }
-      }, 50);
-
-      bot.on("path_update", onPathUpdate as (...args: unknown[]) => void);
-      pathfinder.goto!(goal).then(succeed, (error) =>
-        fail(error instanceof Error ? error : new Error(String(error))),
-      );
-    });
-    return !options.isCancelled?.();
-  } catch {
+        return;
+      }
+      const end = path.at(-1);
+      if (end && status === "noPath") options.onFrontier?.(new Vec3(end.x, end.y, end.z));
+      blocked();
+    };
+    const deadline = setTimeout(blocked, timeoutMs);
+    const poll = setInterval(() => {
+      if (options.isCancelled?.() || !bot.entity) stopped();
+    }, 50);
+    bot.on("path_update", routeChanged);
+    bot.on("goal_updated", goalChanged);
+    bot.on("goal_reached", goalReached);
+    bot.on("path_stop", stopped);
+    bot.on("end", stopped);
     try {
-      if (!options.isCancelled?.()) pathfinder.setGoal(null);
+      pathfinder.setGoal(goal);
     } catch {
-      // Ignore pathfinder stop errors after disconnect.
+      stopped();
     }
-    return false;
-  }
+  });
+  // The tick that publishes a failed route can still install it. Release
+  // after that tick and never clear a newer owner's destination.
+  if (pathfinder.goal === goal) pathfinder.setGoal(null);
+  return reached && !options.isCancelled?.();
 }
 
 /**

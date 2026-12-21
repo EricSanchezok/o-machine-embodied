@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { pickupEvents } from "./fixtures/pickups.js";
 import { describe, expect, it, vi } from "vitest";
 import minecraftData from "minecraft-data";
@@ -32,6 +33,7 @@ function makeFlatMockBot(pos = new Vec3(0.5, 64, 0.5)) {
   };
   const blocks = new Map<string, { name: string; boundingBox: string }>();
   const key = (x: number, y: number, z: number) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
+  const navigation = simulatedNavigation();
   const bot = {
     username: "TestBot",
     version: "1.21.4",
@@ -61,16 +63,12 @@ function makeFlatMockBot(pos = new Vec3(0.5, 64, 0.5)) {
       }
       return { position: p.floored(), name: "air", boundingBox: "empty" };
     }),
-    pathfinder: {
-      setGoal: vi.fn(),
-      setMovements: vi.fn(),
-      goto: vi.fn(async () => {}),
+    ...navigation,
+    pathfinder: Object.assign(navigation.pathfinder, {
       *getPathFromTo() {
         yield { result: { status: "noPath", path: [] } };
       },
-    },
-    on: vi.fn(),
-    off: vi.fn(),
+    }),
     __setBlock: (x: number, y: number, z: number, name: string, boundingBox = name === "air" ? "empty" : "block") => {
       blocks.set(key(x, y, z), { name, boundingBox });
     },
@@ -371,8 +369,8 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
       hasWaterBucket: false,
       waterNearby: false,
       landmarks: [
-        { name: "here_base", kind: "waypoint", pos: new Vec3(10, 64, 10) },
-        { name: "far_mine", kind: "waypoint", pos: new Vec3(30, 64, 10) },
+        { name: "here_base", kind: "waypoint", updatedAtMs: 0, pos: new Vec3(10, 64, 10) },
+        { name: "far_mine", kind: "waypoint", updatedAtMs: 0, pos: new Vec3(30, 64, 10) },
       ],
       players: [
         {
@@ -614,7 +612,7 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
       const view = makeMinimalView({
         inventoryCounts: { [material]: 1 },
         placeable: [material],
-        airSpaces: [{ pos: cell, ref: "spot" }],
+        airSpaces: [{ pos: cell, ref: "spot", ground: "stone" }],
       });
       const offered = (params: Record<string, unknown>) => [...buildDecisionMenu(view, {
         directive_revision: 1, intent: "Work nearby", rules: [], params, created_at_ms: 9000,
@@ -636,6 +634,9 @@ describe("Pure physical menu denoising, OptionHistory, and Handshake", () => {
         {
           item: "wooden_pickaxe",
           result_count: 1,
+          have_count: 0,
+          missing: {},
+          source: "vanilla",
           craftable_now: true,
           unresolved: false,
           needs_table: true,

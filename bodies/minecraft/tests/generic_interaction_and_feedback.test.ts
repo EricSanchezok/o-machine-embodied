@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { EventEmitter } from "node:events";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -187,8 +188,7 @@ function makeMockBot(options: {
       bot.currentWindow = null;
     },
     pathfinder: {
-      setGoal: vi.fn(),
-      setMovements: vi.fn(),
+      ...simulatedNavigation(async () => { throw new Error("Stationary fixture"); }, emitter).pathfinder,
       isMoving: () => false,
     },
   });
@@ -241,8 +241,12 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
       const frame2 = projectPerceptionFrame({ controlRevision: 1, snapshot: snap2, blueprintProgress: null, activeExecution: null, redactor });
 
       expect(frame1.summary_text).toBe(frame2.summary_text);
-      expect(frame1.state["hud"]).toEqual(frame2.state["hud"]);
-      expect((frame1.state["hud"] as Record<string, unknown>)["action_bar"]).toBeUndefined();
+      const hud = (state: unknown) => {
+        if (!state || typeof state !== "object" || !("hud" in state)) throw new Error("Missing HUD");
+        return state.hud;
+      };
+      expect(hud(frame1.state)).toEqual(hud(frame2.state));
+      expect(hud(frame1.state)).not.toHaveProperty("action_bar");
 
       store.recordSystemMessage("generic_system", "Season changed to Summer in world.");
       const snap3 = readWorldSnapshot({ sequence: 3, bot: ctx.bot, serverLabel: "smp", store });
@@ -250,10 +254,12 @@ describe("Generic Minecraft interaction, feedback, entity display & HUD steady-s
         { controlRevision: 1, snapshot: snap3, blueprintProgress: null, activeExecution: null, redactor },
         null,
       );
-      expect((brainView.state["hud"] as { action_bar: string }).action_bar).toBe("20/20 ♥  20/20 ✎ Mana");
-      expect(
-        (brainView.state["recent_system_messages"] as Array<{ text: string }>).map((m) => m.text),
-      ).toContain("Season changed to Summer in world.");
+      expect(brainView.state).toMatchObject({
+        hud: { action_bar: "20/20 ♥  20/20 ✎ Mana" },
+        recent_system_messages: expect.arrayContaining([expect.objectContaining({
+          text: "Season changed to Summer in world.",
+        })]),
+      });
 
       const hudQuery = executeWorldQuery({ kind: "hud" }, { bot: ctx.bot, store });
       expect(hudQuery.data["action_bar"]).toBe("20/20 ♥  20/20 ✎ Mana");

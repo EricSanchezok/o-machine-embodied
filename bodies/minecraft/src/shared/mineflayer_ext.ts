@@ -64,7 +64,6 @@ export interface PathfinderGeneratorOptions {
 export interface MineflayerPathfinderEx {
   setGoal?: (goal: unknown, dynamic?: boolean) => void;
   setMovements?: (movements: unknown) => void;
-  goto?: (goal: unknown) => Promise<void>;
   getPathFromTo?: (
     movements: unknown,
     startPos: Vec3,

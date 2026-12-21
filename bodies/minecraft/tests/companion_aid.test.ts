@@ -1,9 +1,11 @@
+import { actionContext } from "./fixtures/activity.js";
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { Vec3 } from "vec3";
 import { expect, it, vi } from "vitest";
 import { selectActionTarget } from "../src/action/target.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
-import { encounter } from "./fixtures/encounter.js";
+import { encounter, replacementEntity } from "./fixtures/encounter.js";
 
 function assistance() {
   const { bot, store, menu, injury } = encounter();
@@ -16,12 +18,11 @@ function assistance() {
   const walk = vi.fn(() => { throw Error("unexpected pursuit"); });
   Object.assign(bot, {
     equip, activateItem: activate, clickWindow: click,
-    pathfinder: { goto: walk, setGoal: walk },
+    ...simulatedNavigation(walk),
     look: async (yaw: number, pitch: number) => {
       bot.entity.yaw = yaw;
       bot.entity.pitch = pitch;
     },
-    on: vi.fn(), off: vi.fn(),
   });
   injury(3, 4);
   const choices = (reserve = {}) =>
@@ -128,12 +129,10 @@ it.each(["give", "aid_heal"] as const)("binds a queued %s to the original recipi
   const { bot, store, partner, submit, click, equip } = assistance();
   const params = { action, player: "Morgan", target: "cooked_beef", count: 1 };
   const selection = selectActionTarget(bot, params, store);
-  const other = { ...partner, uuid: "replacement" };
+  const other = replacementEntity(partner, { uuid: "replacement" });
   bot.entities[3] = other;
   bot.players.Morgan!.entity = other;
-  const result = await executeAtomicAction(bot, params, {
-    store, selection, isCancelled: () => false, onSubmitted: submit,
-  });
+  const result = await executeAtomicAction(bot, params, actionContext({ store, selection, onSubmitted: submit }));
   expect(result).toMatchObject({ ok: false, effect: "not_submitted", disposition: "benign" });
   expect(submit).not.toHaveBeenCalled();
   expect(click).not.toHaveBeenCalled();

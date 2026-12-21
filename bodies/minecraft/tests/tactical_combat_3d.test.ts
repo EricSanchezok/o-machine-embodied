@@ -1,3 +1,4 @@
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import type { Bot } from "mineflayer";
 import pathfinderPkg, { type Movements } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
@@ -181,14 +182,11 @@ describe("withdrawal under contact", () => {
     };
     const progress = vi.fn();
     Object.assign(bot, {
-      entities: { 7: enemy }, on: vi.fn(), off: vi.fn(),
-      pathfinder: {
-        setMovements: vi.fn(), setGoal: vi.fn(),
-        goto: async () => {
-          bot.entity.position = origin.offset(4, 0, 0);
-          if (blocked) for (const y of [100, 101, 102]) wall.set("12," + y + ",10", "stone");
-        },
-      },
+      entities: { 7: enemy },
+      ...simulatedNavigation(async () => {
+        bot.entity.position = origin.offset(4, 0, 0);
+        if (blocked) for (const y of [100, 101, 102]) wall.set("12," + y + ",10", "stone");
+      }),
     });
     const result = await repositionTactically(bot, {
       goalMode: "reposition", markProgress: progress, isCancelled: () => false,
@@ -215,37 +213,34 @@ describe("withdrawal under contact", () => {
       const progress = vi.fn();
       const entities = { 7: enemy };
       let costs = new Map<number, number>();
-      const pathfinder = {
-        setMovements(moves: { getNeighbors(node: Vec3): Array<Vec3 & { cost: number }> }) {
-          const cell = Object.assign(origin.floored(), { remainingBlocks: 0 });
-          const steps = moves.getNeighbors(cell).filter((step) => step.z === cell.z);
-          costs = new Map(steps.map((step) => [step.x - cell.x, step.cost]));
-        },
-        setGoal: vi.fn(),
-        goto: async () => {
-          bot.entity.position = origin.offset(8, 0, 0);
-          if (state === "pursuing") enemy.position = enemy.position.offset(8, 0, 0);
-          if (state === "replaced") entities[7] = { ...enemy };
-          if (state === "isolated") {
-            for (const [x, z] of [
-              [5, 8],
-              [7, 8],
-              [6, 7],
-              [6, 9],
-            ]) {
-              for (const y of [100, 101]) changes.set(`${x},${y},${z}`, "stone");
-            }
+      const navigation = simulatedNavigation(async () => {
+        bot.entity.position = origin.offset(8, 0, 0);
+        if (state === "pursuing") enemy.position = enemy.position.offset(8, 0, 0);
+        if (state === "replaced") entities[7] = { ...enemy };
+        if (state === "isolated") {
+          for (const [x, z] of [
+            [5, 8],
+            [7, 8],
+            [6, 7],
+            [6, 9],
+          ]) {
+            for (const y of [100, 101]) changes.set(`${x},${y},${z}`, "stone");
           }
-          store.combat.recordSelfDamage({
-            atMs: Date.now(),
-            causeEntityId: 7,
-            causeName: "zombie",
-            directEntityId: 7,
-            sourcePos: null,
-          });
-        },
-      };
-      Object.assign(bot, { entities, pathfinder, on: vi.fn(), off: vi.fn() });
+        }
+        store.combat.recordSelfDamage({
+          atMs: Date.now(),
+          causeEntityId: 7,
+          causeName: "zombie",
+          directEntityId: 7,
+          sourcePos: null,
+        });
+      });
+      navigation.pathfinder.setMovements.mockImplementation((moves: { getNeighbors(node: Vec3): Array<Vec3 & { cost: number }> }) => {
+        const cell = Object.assign(origin.floored(), { remainingBlocks: 0 });
+        const steps = moves.getNeighbors(cell).filter((step) => step.z === cell.z);
+        costs = new Map(steps.map((step) => [step.x - cell.x, step.cost]));
+      });
+      Object.assign(bot, navigation, { entities });
       const outcome = await repositionTactically(bot, {
         goalMode: "retreat",
         store,
@@ -349,9 +344,7 @@ describe("a high perch", () => {
     Object.assign(bot, {
       attack,
       setControlState: controls,
-      on: vi.fn(),
-      off: vi.fn(),
-      pathfinder: { goto: route, setGoal: vi.fn(), setMovements: vi.fn() },
+      ...simulatedNavigation(route),
     });
     return { bot, target, route, controls, attack };
   }
@@ -715,6 +708,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
       },
     });
 
+    if (!frame.options) throw new Error("Expected exposed combat options");
     const ids = frame.options.map((o) => o.id);
     // Zero mid-combat wave/nod or redundant equip:bow noise!
     expect(ids).not.toContain("wave");
@@ -866,6 +860,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
     });
     expect(closedFrame.summary_text).toContain("behind_barrier:");
     expect(closedFrame.summary_text).toContain("no exposed hostiles");
+    if (!closedFrame.options) throw new Error("Expected a shelter menu");
     expect(closedFrame.options.some((o) => o.id === "melee:88")).toBe(false);
     expect(closedFrame.options.some((o) => o.id === "shoot:88")).toBe(false);
     expect(closedFrame.options.some((o) => o.id === "reposition")).toBe(false);
@@ -879,6 +874,7 @@ describe("3D Tactical Combat, Terrain EQS, Shield-Weave & Menu Hardening (ADR 00
         assignment: {
           directive_revision: 1,
           intent: "Stay indoors and sort chests",
+          created_at_ms: closedSnap.nowMs,
           rules: [],
           params: {},
           expires_at_ms: closedSnap.nowMs + 42_000,
