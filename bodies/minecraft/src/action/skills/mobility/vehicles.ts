@@ -37,7 +37,6 @@ import {
   getEntityPhysicsFlags,
   getMountedVehicle,
   getRawClient,
-  writeRawPacket,
 } from "../../../shared/mineflayer_ext.js";
 import { delay } from "../../../shared/timing.js";
 import { aimImmediate, normalizeAngle, waitOnePhysicsTick } from "../../kinematics.js";

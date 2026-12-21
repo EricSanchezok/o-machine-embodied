@@ -79,23 +79,19 @@ export class AttentionController {
   readonly kinematics = new HeadKinematics();
   private actionLockCount = 0;
   private explicitGaze: ExplicitGazeTarget = { kind: "natural" };
-  private explicitSinceMs = 0;
   private transientGlance: TransientGlance | null = null;
   private ambientTarget: AmbientLookTarget | null = null;
   private readonly refractoryUntilMs = new Map<string, number>();
   private lastSpeechAtMs = 0;
-  private lastSpeechSpeaker: string | null = null;
   private nextCompanionCheckInMs = 0;
 
   reset(): void {
     this.actionLockCount = 0;
     this.explicitGaze = { kind: "natural" };
-    this.explicitSinceMs = 0;
     this.transientGlance = null;
     this.ambientTarget = null;
     this.refractoryUntilMs.clear();
     this.lastSpeechAtMs = 0;
-    this.lastSpeechSpeaker = null;
     this.nextCompanionCheckInMs = 0;
     this.kinematics.reset();
   }
@@ -121,9 +117,9 @@ export class AttentionController {
     return this.actionLockCount > 0;
   }
 
-  setExplicitGaze(target: ExplicitGazeTarget, nowMs = Date.now()): void {
+  // Gaze duration belongs to the chosen axis. Keep accepting the old timestamp from callers.
+  setExplicitGaze(target: ExplicitGazeTarget, _nowMs?: number): void {
     this.explicitGaze = target;
-    this.explicitSinceMs = nowMs;
     if (target.kind !== "natural") {
       this.transientGlance = null;
       this.ambientTarget = null;
@@ -175,7 +171,6 @@ export class AttentionController {
 
     if (stimulus.kind === "player_speech" && (distance === null || distance <= 16)) {
       this.lastSpeechAtMs = nowMs;
-      this.lastSpeechSpeaker = stimulus.speaker ?? null;
     }
 
     if (this.isActionLocked() || this.explicitGaze.kind !== "natural") {

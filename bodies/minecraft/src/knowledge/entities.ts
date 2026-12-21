@@ -83,9 +83,6 @@ export function isShieldBlockableProjectile(projectileName: string | null | unde
   return Boolean(projectileName && SHIELD_BLOCKABLE_PROJECTILE_NAMES.has(projectileName));
 }
 
-/** Non-mob hazardous transient entities (primed TNT, evoker fangs, lingering clouds). */
-const HAZARD_ENTITY_NAMES = new Set(["tnt", "evoker_fangs", "area_effect_cloud"]);
-
 /** Hostile mobs with ranged, beam, trident, or sonic attacks requiring shield/cover tactics. */
 export const RANGED_HOSTILE_NAMES = new Set([
   "skeleton",

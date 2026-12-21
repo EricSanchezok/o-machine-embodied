@@ -432,7 +432,7 @@ export function selectPlacementFace(
   // 5. Axis-oriented blocks (logs/pillars/chains) and half-oriented blocks (stairs/slabs) + generic.
   const requiredAxis = typeof properties.axis === "string" ? properties.axis : undefined;
   for (const candidate of ALL_PLACEMENT_FACES) {
-    const [fx, fy, fz] = candidate.face;
+    const [fx, fy] = candidate.face;
     if (requiredAxis) {
       const faceAxis = fx !== 0 ? "x" : fy !== 0 ? "y" : "z";
       if (faceAxis !== requiredAxis) continue;

@@ -23,7 +23,6 @@ import { Vec3 } from "vec3";
 
 import {
   HAZARD_BLOCK_NAMES,
-  isAirBlock,
   isDoorLikeBlock,
   isHandOpenableDoorLike,
   isHandOpenableTrapdoor,

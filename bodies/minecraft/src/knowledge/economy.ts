@@ -17,8 +17,6 @@ import type { MinecraftRegistry } from "./registry.js";
 
 export { VILLAGER_BIOME_TYPE_NAMES, VILLAGER_CAREER_LEVEL_NAMES, VILLAGER_PROFESSION_NAMES };
 
-export type VillagerProfessionName = (typeof VILLAGER_PROFESSION_NAMES)[number];
-
 /** All 13 tradeable Java 1.21.4 villager professions mapped to their exact job-site block. */
 export const PROFESSION_TO_WORKSTATION: Readonly<Record<string, string>> = {
   armorer: "blast_furnace",
@@ -41,11 +39,6 @@ export const WORKSTATION_TO_PROFESSION: Readonly<Record<string, string>> = Objec
 );
 
 export const NON_TRADEABLE_VILLAGER_PROFESSIONS = new Set<string>(["none", "nitwit"]);
-
-export function isTradeableVillagerProfession(profession: string | undefined): boolean {
-  if (!profession) return false;
-  return Object.hasOwn(PROFESSION_TO_WORKSTATION, profession);
-}
 
 /**
  * Computes the true Java 1.21.4 villager net emerald/input1 price factoring `specialPrice`
@@ -83,12 +76,6 @@ export function areEnchantmentsCompatible(
   if (defA?.exclude?.includes(b)) return false;
   if (defB?.exclude?.includes(a)) return false;
   return true;
-}
-
-export function getEnchantmentMaxLevel(enchantName: string, registry: MinecraftRegistry): number {
-  const clean = enchantName.replace(/^minecraft:/, "").toLowerCase();
-  const def = registry.enchantmentsByName?.[clean] as { maxLevel?: number } | undefined;
-  return def?.maxLevel ?? 1;
 }
 
 /** Lists all enchantment incompatibilities when combining `leftEnchants` with `rightEnchants`. */

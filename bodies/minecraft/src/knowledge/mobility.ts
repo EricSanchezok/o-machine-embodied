@@ -201,13 +201,6 @@ export const CLIMBABLE_BLOCK_NAMES = new Set([
 
 export const ICE_SLIPPERY_BLOCK_NAMES = new Set(["ice", "packed_ice", "blue_ice", "frosted_ice"]);
 
-const RAIL_BLOCK_NAMES = new Set([
-  "rail",
-  "powered_rail",
-  "detector_rail",
-  "activator_rail",
-]);
-
 export const PORTAL_BLOCK_NAMES = new Set(["nether_portal", "end_portal", "end_gateway"]);
 
 /**

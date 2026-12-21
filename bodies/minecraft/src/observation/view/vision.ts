@@ -28,13 +28,13 @@ import {
   type VirtualCameraPose,
 } from "./viewer.js";
 
-export type MinecraftVisionStreamId = "pov_first_person" | "pov_overview" | "pov_surround";
-
-export const VALID_VISION_STREAMS: readonly MinecraftVisionStreamId[] = [
+export const VALID_VISION_STREAMS = Object.freeze([
   "pov_first_person",
   "pov_overview",
   "pov_surround",
-];
+] as const);
+
+export type MinecraftVisionStreamId = (typeof VALID_VISION_STREAMS)[number];
 
 export interface ViewOptions {
   /** Supplied by the observation store. Never merge different world observations. */
@@ -97,12 +97,8 @@ export function resolveRequestedStreams(
   }
   const out: MinecraftVisionStreamId[] = [];
   for (const raw of requested) {
-    if (
-      (raw === "pov_first_person" || raw === "pov_overview" || raw === "pov_surround") &&
-      !out.includes(raw)
-    ) {
-      out.push(raw);
-    }
+    const stream = VALID_VISION_STREAMS.find((id) => id === raw);
+    if (stream && !out.includes(stream)) out.push(stream);
   }
   return out;
 }

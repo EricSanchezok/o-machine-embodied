@@ -98,11 +98,6 @@ export function findSafeFarmCellVantages(bot: Bot, targetPos: Vec3): Vec3[] {
   return candidates.map((c) => c.pos);
 }
 
-/** Finds the best safe solid standing spot 1..3 blocks from `targetPos` with clear ray. */
-export function findSafeFarmCellVantage(bot: Bot, targetPos: Vec3): Vec3 | null {
-  return findSafeFarmCellVantages(bot, targetPos)[0] ?? null;
-}
-
 /**
  * Safely harvests a regenerating contraption cell (e.g. cobblestone/stone/basalt generator) at
  * exact `pos`, up to `count` harvests (default 16, max 64), without damaging walls or lava sources.

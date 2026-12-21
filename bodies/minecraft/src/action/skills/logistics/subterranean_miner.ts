@@ -19,9 +19,8 @@ import { hasMiningSupply, mayExcavate, passageMaterial, withTerrainRole } from "
 import { isAirBlock } from "../../../knowledge/blocks.js";
 import { FALLING_GRAVITY_BLOCKS, SOLID_BRIDGE_MATERIALS } from "../../../knowledge/mobility.js";
 import { canTraverseEdge } from "../../../observation/read/clearance.js";
-import { countInventoryItem, readInventory } from "../../../observation/read/inventory.js";
+import { readInventory } from "../../../observation/read/inventory.js";
 import { readBreathing } from "../../../observation/read/self.js";
-import { readSight } from "../../../observation/read/sight.js";
 import {
   planSubterraneanPath,
   type SubterraneanGoal,
@@ -656,12 +655,4 @@ export async function excavateToSurface(
       ...(tun.abortedReason ? { aborted_reason: tun.abortedReason } : {}),
     },
   };
-}
-
-/**
- * Checks whether a target block has an unobstructed straight line of sight from current eye position.
- */
-export function hasUnobstructedMiningLineOfSight(bot: Bot, targetPos: Vec3): boolean {
-  if (!bot.entity) return false;
-  return readSight(bot, targetPos.offset(0.5, 0.5, 0.5), true).collision_blocked !== true;
 }

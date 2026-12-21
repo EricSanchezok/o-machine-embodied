@@ -14,7 +14,7 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
-import { HAZARD_BLOCK_NAMES, isAirBlock } from "../../../knowledge/blocks.js";
+import { HAZARD_BLOCK_NAMES } from "../../../knowledge/blocks.js";
 import {
   computeElytraGuidance,
   ELYTRA_ABORT_DURABILITY,

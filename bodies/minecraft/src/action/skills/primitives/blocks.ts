@@ -46,11 +46,9 @@ import {
 } from "../../kinematics.js";
 import type { UnreachableBlocks } from "../../reachability.js";
 import {
-  findNearbyPlacement,
   isReplaceableForPlacement,
   placeEntityItemAtPosition,
   resolveBedDirection,
-  type PlacedEntityInfo,
   type PlacementFailureCode,
   type PlacementOutcome,
 } from "./entity_placement.js";
@@ -74,9 +72,7 @@ import {
 
 import {
   analyzeDigSafety,
-  isDigSafe,
   type DigSafetyOptions,
-  type DigSafetyReport,
 } from "./dig_safety.js";
 
 export {

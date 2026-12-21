@@ -363,10 +363,6 @@ export function getCropSpec(blockName: string): CropSpec | null {
   return CROP_SPECS[blockName] ?? null;
 }
 
-export function isSingleReplantCrop(blockName: string): boolean {
-  return CROP_SPECS[blockName]?.family === "single_replant";
-}
-
 /** Evaluates static maturity for age- or boolean-driven crops (`single_replant` & `interact_harvest`). */
 export function isCropStateMature(
   blockName: string,

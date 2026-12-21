@@ -43,7 +43,6 @@ import {
   findTargetMerchantEntity,
   openStationWindow,
   placeItemsIntoStationSlot,
-  quickMoveStationSlot,
   safeCloseStationWindow,
   STATION_WINDOW_TYPE_IDS,
   takeSingleOutputToInventory,

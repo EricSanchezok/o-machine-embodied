@@ -23,7 +23,7 @@ import {
   TILLABLE_SOIL_BLOCKS,
   type CropSpec,
 } from "../../../knowledge/agriculture.js";
-import { isAirBlock, isFluidBlock } from "../../../knowledge/blocks.js";
+import { isAirBlock } from "../../../knowledge/blocks.js";
 import { getMinecraftRegistry } from "../../../knowledge/registry.js";
 import { extractItemEnchantments } from "../../../observation/decode/items.js";
 import { countInventoryItem } from "../../../observation/read/inventory.js";
@@ -897,10 +897,4 @@ export async function tillFarmland(
           : "No suitable soil blocks found nearby to till.",
     data: { tilled, skipped_dry: skippedDry },
   };
-}
-
-/** Ensures a clean air check for callers inspecting `isFluidBlock`. */
-export function isBlockOpenForPlanting(bot: Bot, pos: Vec3): boolean {
-  const b = bot.blockAt(pos);
-  return Boolean(b && isAirBlock(b.name) && !isFluidBlock(b.name));
 }

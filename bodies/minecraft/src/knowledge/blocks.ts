@@ -9,7 +9,7 @@
 import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 
-import { getMinecraftRegistry, type MinecraftRegistry } from "./registry.js";
+import { getMinecraftRegistry } from "./registry.js";
 
 const require = createRequire(import.meta.url);
 const PATHFINDER_INTERACTABLE_LIST: string[] = require(
@@ -97,10 +97,6 @@ export const HAZARD_BLOCK_NAMES = new Set([
   "powder_snow",
   "wither_rose",
 ]);
-
-function isHazardBlock(blockName: string | null | undefined): boolean {
-  return Boolean(blockName && HAZARD_BLOCK_NAMES.has(blockName));
-}
 
 export const FLOWER_BLOCK_NAMES = new Set([
   "dandelion",

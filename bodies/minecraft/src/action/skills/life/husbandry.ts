@@ -38,10 +38,6 @@ const { goals } = pathfinderPkg;
 const BREED_COOLDOWN_MS = 300_000;
 const recentBreedTimestampByEntityId = new Map<number, number>();
 
-export function clearHusbandryCooldownsForTest(): void {
-  recentBreedTimestampByEntityId.clear();
-}
-
 function isOnBreedCooldown(entityId: number, nowMs: number): boolean {
   const last = recentBreedTimestampByEntityId.get(entityId);
   return last !== undefined && nowMs - last < BREED_COOLDOWN_MS;

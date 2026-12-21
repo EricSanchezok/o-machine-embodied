@@ -461,7 +461,6 @@ export async function pourFluidAtPosition(
   if (isCancelled()) return { ok: false, summary: "Fluid pour cancelled." };
 
   const needsSneak = classifyInteractableBlock(refBlock.name) !== null;
-  const bucketsBefore = countInventoryItem(bot, bucketName);
 
   if (needsSneak) bot.setControlState("sneak", true);
   try {
@@ -497,7 +496,6 @@ export async function pourFluidAtPosition(
   }
 
   const after = bot.blockAt(floored);
-  const bucketsAfter = countInventoryItem(bot, bucketName);
   const placedOk = Boolean(after && after.name === fluidName && isFluidSourceBlock(after));
 
   if (!placedOk) {

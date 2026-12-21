@@ -52,7 +52,7 @@ import {
   expDampAlpha,
   updateFollowCameraState,
 } from "../src/observation/view/viewer.js";
-import { resolveRequestedStreams } from "../src/observation/view/vision.js";
+import { resolveRequestedStreams, VALID_VISION_STREAMS } from "../src/observation/view/vision.js";
 import { dispatchMinecraftTool } from "../src/policy/brain/tools.js";
 import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
@@ -375,14 +375,20 @@ describe("@omachine/body-minecraft v0.5", () => {
     expect(brainCancelledFlag).toBe(true);
   });
 
-  it("protects vision token budgets in resolveRequestedStreams and maps Minecraft sky atmosphere accurately", () => {
+  it("selects only advertised views, once each, in request order", () => {
+    const advertised = buildHandshake().media_streams.map((stream) => stream.stream_id);
+    expect(VALID_VISION_STREAMS).toEqual(advertised);
+    const requested = [...advertised].reverse();
+    expect(resolveRequestedStreams([...requested, "unknown", ...advertised])).toEqual(requested);
     expect(resolveRequestedStreams([])).toEqual(["pov_first_person"]);
     expect(resolveRequestedStreams(["pov_rgb"])).toEqual([]);
     expect(resolveRequestedStreams(["pov_overview", "pov_surround", "invalid_cam"])).toEqual([
       "pov_overview",
       "pov_surround",
     ]);
+  });
 
+  it("maps the Minecraft sky to time and weather", () => {
     const day = computeAtmosphereState(6_000, "clear");
     const sunset = computeAtmosphereState(12_400, "clear");
     const night = computeAtmosphereState(18_000, "clear");

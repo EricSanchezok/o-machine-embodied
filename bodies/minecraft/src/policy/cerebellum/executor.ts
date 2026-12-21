@@ -244,7 +244,7 @@ export class CerebellumExecutor {
       const { gait = "walk", spacing = "loose", gaze: requestedGaze = "natural" } = axes;
       const previousGaze = this.axisChoices.gaze;
       if (previousGaze !== requestedGaze) this.gazeSince = now;
-      this.attention.setExplicitGaze(this.toExplicitGaze(requestedGaze, gaze, runtime), now);
+      this.attention.setExplicitGaze(this.toExplicitGaze(requestedGaze, gaze, runtime));
       const last = this.changes.at(-1);
       if (
         !same ||
