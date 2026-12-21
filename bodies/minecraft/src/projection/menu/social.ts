@@ -7,7 +7,8 @@
 import { ATTACK_START_RANGE } from "../../shared/actions.js";
 import { inApproachRange } from "../../shared/coords.js";
 import { assistsPartner, FOLLOW_DISTANCE } from "../../shared/activity.js";
-import type { HostileInfo } from "../../observation/read/threats.js";
+import { DIRECT_IMPACT_PROJECTILES } from "../../knowledge/entities.js";
+import type { HostileInfo, IncomingProjectileInfo } from "../../observation/read/threats.js";
 import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
 import { selectMeleeEquipment } from "../../observation/read/inventory.js";
@@ -106,16 +107,26 @@ export function offerCompanionship(ctx: MenuBuilderContext): void {
   }
 }
 
+export function describeIncoming(shot: IncomingProjectileInfo) {
+  const recipient = shot.target === "self" ? "you" : shot.target;
+  return `incoming ${shot.name} toward ${recipient} (~${Math.round(shot.eta_ms)}ms)`;
+}
+
 function describeMelee(threat: HostileInfo) {
   const name = threat.display_name ?? threat.name;
   const melee = threat.melee;
   switch (melee?.opening) {
     case "clear":
       return `Strike ${name} in reach`;
-    case "out_of_reach":
-      return melee.minimum_approach_m > 0
-        ? `Close at least ${melee.minimum_approach_m.toFixed(1)}m and strike ${name}`
-        : `Close the last gap and strike ${name}`;
+    case "out_of_reach": {
+      const gap = melee.minimum_approach_m > 0
+        ? `at least ${melee.minimum_approach_m.toFixed(1)}m`
+        : "the last gap";
+      const step = melee.strike_step_m === undefined
+        ? ""
+        : ` (one step ~${melee.strike_step_m.toFixed(1)}m has a clear angle)`;
+      return `Close ${gap}${step} and strike ${name}`;
+    }
     case "player_in_way":
       return `Find an angle past a player to strike ${name}`;
     case "angle_needed":
@@ -135,25 +146,27 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
   ) {
     const swellingCount = danger.immediateThreats.filter((h) => h.is_swelling).length;
     const footing = view.tacticalFooting;
-    const urgentReposition = swellingCount > 0 || view.incomingProjectiles.length > 0;
+    const incoming = view.incomingProjectiles.find(shot =>
+      shot.target === "self" || !DIRECT_IMPACT_PROJECTILES.has(shot.name),
+    );
+    const urgentReposition = swellingCount > 0 || incoming !== undefined;
     if (urgentReposition || !view.repositionCoolingDown) {
       const conditions = [
         swellingCount && `${swellingCount} swelling`,
-        view.incomingProjectiles.length && `incoming ${view.incomingProjectiles[0]!.name}`,
+        incoming && describeIncoming(incoming),
         footing?.isPitOrPocket && "pit/pocket",
         footing?.overhead === "low_overhang" && "low ceiling",
         footing?.rangedLosThreatCount && `${footing.rangedLosThreatCount} open firing line(s)`,
       ].filter(Boolean);
       const nearby = assistsPartner(ctx.params) ? partner?.username : undefined;
-      const step = nearby
-        ? `Reposition yourself near ${nearby}, no strike. ` +
-          (ctx.companionRisk?.hasRangedLine
-            ? `An open line to ${nearby} can remain`
-            : "They may still be exposed")
-        : "Reposition yourself (3–8m, no strike)";
+      const step = nearby ? `Reposition yourself near ${nearby}` : "Reposition yourself 3–8m";
+      const cost = "No strike, may put enemies farther out of reach";
+      const exposure = nearby && (ctx.companionRisk?.hasRangedLine
+        ? `An open line to ${nearby} can remain`
+        : `${nearby} may still be exposed`);
       act(
         "reposition",
-        [step, ...conditions].join(", "),
+        [step, cost, exposure, conditions.join(", ")].filter(Boolean).join(". "),
         { action: "reposition", player: nearby },
         undefined,
         urgentReposition,

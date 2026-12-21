@@ -10,6 +10,7 @@ import { evaluateLocalCombatStep } from "../src/observation/read/combat_footwork
 import { findNearestHostiles, readMeleeOpening } from "../src/observation/read/threats.js";
 import { ObservationStore } from "../src/observation/record/store.js";
 import { invalidActionInput } from "../src/shared/actions.js";
+import { replacementEntity } from "./fixtures/encounter.js";
 import { createFakeBot } from "./fixtures/world.js";
 
 afterEach(() => vi.useRealTimers());
@@ -223,7 +224,7 @@ describe("contact around terrain", () => {
     await vi.advanceTimersByTimeAsync(150);
     const route = setGoal.mock.calls[0]?.[0];
     expect(route.isValid()).toBe(true);
-    bot.entities[target.id] = { ...bot.entities[target.id]!, uuid: "replacement" };
+    bot.entities[target.id] = replacementEntity(bot.entities[target.id]!, { uuid: "replacement" });
     expect(route.isValid()).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
     expect(await pending).toMatchObject({ effect: "not_submitted" });
@@ -479,7 +480,7 @@ describe("stationary clicks", () => {
         if (cause === "player") player.position = between;
         if (cause === "moved") target.position = target.position.offset(0, 0, 1.25);
         if (cause === "replaced")
-          bot.entities[target.id] = { ...bot.entities[target.id]!, uuid: "replacement" };
+          bot.entities[target.id] = replacementEntity(bot.entities[target.id]!, { uuid: "replacement" });
         if (cause === "wall") bot.__setBlock(1, 65, 0, "stone");
       });
       const result = executeAtomicAction(

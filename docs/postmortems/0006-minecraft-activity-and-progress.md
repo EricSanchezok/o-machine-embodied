@@ -49,6 +49,8 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - On December 21 a companion covered twenty blocks while the avatar finished eating and the Brain inspected the result. Two consecutive local decisions were 26.995 seconds apart. During the next encounter a fresh threat could still resume the assignment.
 
+- On December 21 all four companion hits in a twenty-encounter escort run followed an initial evasive step. In twenty paired stationary replays that choice increased the distance to the attacker every time and left the companion on the firing line. Median time to first damage went from 161 ms with melee to 1176 ms with a separate move first.
+
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request. Even after startup, applying a pose did not guarantee that the compositor displayed its pixels when the separate screenshot arrived.
@@ -127,7 +129,11 @@ On the reverse trip both clients could arrive even when the leader spent seconds
 
 The reservation after a physical tool could end early for imminent danger. The local projection lacked evidence that an assigned partner had just moved beyond walking range. A current distance or the maximum gap alone cannot distinguish that event from an intentional walk by the avatar. Keep the last pair within range alongside the existing trail, with the same identity and continuity checks.
 
+An out-of-reach target showed a distance without indicating whether one supported stride could open a strike. Evasive movement could be offered as urgent even for a direct shot across another player. Both hid the cost and recipient of the available response. The observations do not establish that a different choice would always have prevented injury.
+
 ## Guardrails
+
+- [Opening tests](../../bodies/minecraft/tests/combat_opening.test.ts) cover the step and swing together, with missing ground, a player on either segment, a lost target and competing projectiles. Keep self evasion and nonviolent protection available.
 
 - [Positioned collision tests](../../bodies/minecraft/tests/positioned_collision.test.ts) compare physical reads and planned shapes with Paper at different coordinates and keep the registry unchanged. [Navigation tests](../../bodies/minecraft/tests/pure_3d_pathfinding_and_loop_guard.test.ts) vary expansions per slice on the same doorway and carpet. They also run the native physics loop with a detour whose first frontier is empty, an exact goal on a slice boundary and six different ways to relinquish a route. They interrupt a leg in flight, then exercise landing, dialogue, cancellation, missing support and an expiring travel budget.
 

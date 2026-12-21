@@ -23,7 +23,7 @@ import {
 } from "./menu/context.js";
 import { summarizeRecentContact } from "./contact_review.js";
 import { offerRoutesAndViews } from "./menu/mobility.js";
-import { offerCompanionship, offerResponsesToEntities } from "./menu/social.js";
+import { describeIncoming, offerCompanionship, offerResponsesToEntities } from "./menu/social.js";
 import { offerFood, offerSurvivalAndWindow } from "./menu/survival.js";
 import { offerHarvest, offerInteractions, offerInventoryActions } from "./menu/world_ops.js";
 
@@ -178,11 +178,7 @@ export function buildDecisionMenu(
         : []),
       ...danger.activeHazards,
       ...threatSummaries,
-      ...(view.incomingProjectiles.length > 0
-        ? [
-            `incoming ${view.incomingProjectiles[0]!.name} (${view.incomingProjectiles[0]!.eta_ms}ms)`,
-          ]
-        : []),
+      ...view.incomingProjectiles.slice(0, 4).map(describeIncoming),
     ];
     topics.danger = makeTopic(
       [

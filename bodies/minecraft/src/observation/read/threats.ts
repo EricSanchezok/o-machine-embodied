@@ -37,6 +37,7 @@ import {
   meleeEye,
   meleeLine,
 } from "./combat_geometry.js";
+import { readStrikeStep } from "./combat_footwork.js";
 import { readSight } from "./sight.js";
 import {
   hasLineOfSightBetween,
@@ -102,7 +103,7 @@ export interface HostileInfo {
 }
 
 type MeleeOpening =
-  | { opening: "out_of_reach"; minimum_approach_m: number }
+  | { opening: "out_of_reach"; minimum_approach_m: number; strike_step_m?: number }
   | { opening: "clear" | "player_in_way" | "angle_needed" };
 
 /** Preview the same geometry checked at the swing. A gap is a straight-line
@@ -111,13 +112,19 @@ export function readMeleeOpening(bot: Bot, hostile: HostileInfo): MeleeOpening |
   if (hostile.is_neutral || hostile.access === "unknown" || hostile.access === "blocked_by_barrier")
     return;
   const target = bot.entities[hostile.id];
-  if (!target) return;
+  if (!target || target.isValid === false) return;
   const profile = getMobCombatProfile(hostile.name, hostile.has_axe);
   const melee = meleeApproach(bot, target, profile.aimHeightRatio);
   const eye = meleeEye(bot);
   const gap = eyeToHitboxDistance(eye, target) - melee.reach;
-  if (gap > 0)
-    return { opening: "out_of_reach", minimum_approach_m: Math.floor(gap * 10) / 10 };
+  if (gap > 0) {
+    const step = hostile.has_los && !profile.isAerial ? readStrikeStep(bot, melee, gap) : undefined;
+    return {
+      opening: "out_of_reach",
+      minimum_approach_m: Math.floor(gap * 10) / 10,
+      ...(step === undefined ? {} : { strike_step_m: step }),
+    };
+  }
   const { aim, blocked } = meleeLine(bot, eye, melee);
   if (blocked === "unknown") return;
   if (blocked === "player") return { opening: "player_in_way" };

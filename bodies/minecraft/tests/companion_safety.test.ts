@@ -178,7 +178,7 @@ it("separates a clear strike from an approach and a player screening the target"
   const read = () => sense(task).hostiles.find((h) => h.id === 4)?.melee;
   const label = (id: string) => menu(task).options.find((o) => o.id === id)?.label;
   mob.position.x = 4.25;
-  expect(read()).toEqual({ opening: "out_of_reach", minimum_approach_m: 1 });
+  expect(read()).toMatchObject({ opening: "out_of_reach", minimum_approach_m: 1 });
   expect(label("melee:4")).toMatch(/close.*1\.0m/i);
   expect(label("reposition")).toMatch(/yourself/i);
   expect(label("reposition")).toMatch(/no strike/i);

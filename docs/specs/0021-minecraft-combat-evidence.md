@@ -19,6 +19,8 @@ Let the local policy judge an open line to a companion independently of its own 
 - A short protective hold that reached its line can end without a shot. Keep the alignment and the missing confirmation visible without reporting a stall. Failed access and repeated ineffective movement must still be detectable.
 - Separate approach from an immediate autonomous handoff. Show whether food has a reachable landing or the recipient has an isolated splash area. Recheck the original recipient, usable supply and delivery geometry before spending it. An explicit request can include an approach. Optional item and carried slot constraints on aid bind the offered supply. An unsubmitted, newly invalid choice can yield without spending supplies.
 - Show competing threats to a partner in terms of exposure, observed hits, imminent contact and available ways to intervene. Distinguish movement of the avatar from protection of the partner. Leave the tradeoff to the decision maker.
+- Show an immediate strike, a measured clear angle one supported step away and an unverified approach separately. Keep the optimistic lower bound on the approach distance. A missing step says nothing about other routes. The same melee action includes closing and checking contact again before a swing.
+- Identify whose path a projectile may cross and give its expected time. A direct projectile crossing only someone else leaves the usual pacing on self movement. Keep urgent evasion available for threats to the avatar and possible area effects. Neither a change of position nor an attack guarantees protection.
 
 - Use the recorded source and time for each personal damage event within the same bounded review. Preserve unknown sources. Show the largest recently sampled separation for the tracked companion and when it was seen. A missing, replaced or untracked companion cannot inherit a distance history. A pause in a continuing walk is a notification. It cannot describe the next leg as stationary. Compare pursuit with the positions and exposure of both players. When equipped and ready, report the measured step to a reachable shield line, including current alignment. No geometry is proof of contact or authority to act. Evidence about earlier events confers no new authority.
 
@@ -36,6 +38,8 @@ Use one measurement for each hostile and player pair. Derive the public exposure
 Rotate the protected pair relative to cover. Test clear sight, an accessible detour, an unknown or blocked ray, neutral entities, disabled assistance and no legal attack. Repeat the two delayed field poses under changed positions. Replay overlapping exchanges, more than twelve hits, disappearance, respawn, changed hands and a near-broken item. Interrupt a hold between ticks and replace the owner. Compare raw signals, actual damage and the interrupted receipt. Repeat after a quiet hold, before first submission, across body replacement and with competing damage. Check telemetry and combat decision cost with and without a crowd.
 
 ## Evidence
+
+[Strike openings](../../bodies/minecraft/tests/combat_opening.test.ts) checks rotated approaches, missing support, bystanders, stale observations, shot recipients and competing defensive options.
 
 [Immediate aid](../../bodies/minecraft/tests/companion_aid.test.ts) checks movement, isolated recipients, supply binding and reservations. [Defence](../../bodies/minecraft/tests/companion_defense.test.ts) checks multiple opposing lines, actual shield contact and concurrent injuries. See [ADR 0048](../decisions/0048-minecraft-immediate-assistance.md).
 

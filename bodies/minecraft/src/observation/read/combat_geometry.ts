@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { getEntityInteractionRange } from "../../shared/mineflayer_ext.js";
+import { stepObstacle } from "./clearance.js";
 import { eyeHeight } from "./self.js";
 import { firstObstruction } from "./sight.js";
 import { segmentEntry } from "./spatial.js";
@@ -152,6 +153,21 @@ export function meleeLine(
     }
   }
   return { aim: null, blocked };
+}
+
+/** A short, level move. Check continuous clearance and intermediate support.
+ * Path finding and building are separate choices. */
+export function canStepAcross(bot: Bot, to: Vec3, players: readonly Vec3[]) {
+  const from = bot.entity.position;
+  const delta = to.minus(from);
+  const steps = Math.ceil(delta.norm() / 0.45);
+  let here = from;
+  for (let i = 1; i <= steps; i++) {
+    const next = from.plus(delta.scaled(i / steps));
+    if (stepObstacle(bot, here, next)) return false;
+    here = next;
+  }
+  return !players.some(p => crowdsEntity(from, to, p));
 }
 
 /** A step can approach another body without crossing its occupied space.

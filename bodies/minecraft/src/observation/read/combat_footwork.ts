@@ -2,12 +2,15 @@
  * The action controller owns actual movement and revalidates the contact. */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
+import { getMountedVehicle } from "../../shared/mineflayer_ext.js";
 import { stepObstacle } from "./clearance.js";
 import {
   CONTACT_MARGIN,
+  canStepAcross,
   crowdsEntity,
   knockbackRisk,
   eyeToHitboxDistance,
+  meleeBystanders,
   meleeCenter,
   meleeEye,
   meleeLine,
@@ -31,6 +34,27 @@ export interface LocalCombatStepDecision {
   stayInPlace: boolean;
   score: number;
   walkableExits: number;
+}
+
+/** Probe just the adjacent cell facing the target. The action can still
+ * choose a different stride or find a route when this one is unavailable. */
+export function readStrikeStep(bot: Bot, melee: MeleeApproach, gap: number) {
+  const origin = bot.entity.position;
+  // From the far corner of this cell to the centre of a diagonal neighbour.
+  if (gap > 1.5 * Math.SQRT2 || !bot.entity.onGround || getMountedVehicle(bot)) return;
+  const delta = melee.target.position.minus(origin);
+  const horizontal = Math.hypot(delta.x, delta.z);
+  if (!horizontal) return;
+  const cell = origin.floored().offset(
+    Math.round(delta.x / horizontal), 0, Math.round(delta.z / horizontal),
+  );
+  if (cell.y !== origin.y || !isSafeStandingCell(bot, cell)) return;
+  const feet = cell.offset(0.5, 0, 0.5);
+  const distance = origin.distanceTo(feet);
+  if (distance < gap || crowdsEntity(origin, feet, melee.target.position)) return;
+  const players = meleeBystanders(bot, melee);
+  if (!canStepAcross(bot, feet, players)) return;
+  if (meleeLine(bot, meleeEye(bot, feet), melee, players).aim) return Number(distance.toFixed(1));
 }
 
 /** Find first steps that open a stable line of contact. Search only the next

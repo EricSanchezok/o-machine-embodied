@@ -5,7 +5,7 @@ import { FOLLOW_DISTANCE } from "../../shared/activity.js";
 import { getMountedVehicle } from "../../shared/mineflayer_ext.js";
 import type { ObservationStore } from "../record/store.js";
 import { stepObstacle } from "./clearance.js";
-import { crowdsEntity, nearbyPlayerPositions } from "./combat_geometry.js";
+import { canStepAcross, nearbyPlayerPositions } from "./combat_geometry.js";
 import { hasLineOfSightBetween } from "./tactical_terrain.js";
 
 export function shieldReady(bot: Bot, store?: ObservationStore, nowMs = Date.now()) {
@@ -18,21 +18,6 @@ export interface ShieldLine {
   position: Vec3;
   distance: number;
   aligned: boolean;
-}
-
-/** A short, level move. Check continuous clearance and intermediate support.
- * Path finding and building are separate choices. */
-function canStepAcross(bot: Bot, to: Vec3) {
-  const from = bot.entity.position;
-  const delta = to.minus(from);
-  const steps = Math.ceil(delta.norm() / 0.45);
-  let here = from;
-  for (let i = 1; i <= steps; i++) {
-    const next = from.plus(delta.scaled(i / steps));
-    if (stepObstacle(bot, here, next)) return false;
-    here = next;
-  }
-  return !nearbyPlayerPositions(bot, from, FOLLOW_DISTANCE + 1).some(p => crowdsEntity(from, to, p));
 }
 
 /** Project onto the line from a visible projectile weapon to the companion.
@@ -65,6 +50,10 @@ export function readShieldLine(
   const distance = here.distanceTo(position);
   if (height < 0.25 || height > 1.75 || distance > FOLLOW_DISTANCE) return;
   const aligned = distance <= 0.25;
-  if (aligned ? stepObstacle(bot, here, here) : !canStepAcross(bot, position)) return;
+  if (aligned) {
+    if (stepObstacle(bot, here, here)) return;
+  } else if (!canStepAcross(bot, position, nearbyPlayerPositions(bot, here, FOLLOW_DISTANCE + 1))) {
+    return;
+  }
   return { face, position, distance, aligned };
 }

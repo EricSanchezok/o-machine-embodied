@@ -48,20 +48,15 @@ export function isPassivelyNeutralMob(entityName: string): boolean {
   return PROVOKABLE_NEUTRAL_MOBS.has(entityName) && !NOCTURNAL_SPIDER_MOBS.has(entityName);
 }
 
-/** Airborne hostile / combat projectile entity names tracked in 360° observation. */
-export const PROJECTILE_ENTITY_NAMES = new Set([
+/** A predicted pass through another player alone does not endanger the
+ * avatar by splash or knockback from an area effect. */
+export const DIRECT_IMPACT_PROJECTILES = new Set([
   "arrow",
   "spectral_arrow",
   "trident",
-  "fireball",
   "small_fireball",
-  "dragon_fireball",
-  "wither_skull",
   "shulker_bullet",
-  "breeze_wind_charge",
-  "wind_charge",
   "llama_spit",
-  "potion",
 ]);
 
 /**
@@ -70,15 +65,18 @@ export const PROJECTILE_ENTITY_NAMES = new Set([
  * `dragon_fireball`, and `wither_skull` — those must be dodged laterally rather than shield-braced.
  */
 export const SHIELD_BLOCKABLE_PROJECTILE_NAMES = new Set([
-  "arrow",
-  "spectral_arrow",
-  "trident",
+  ...DIRECT_IMPACT_PROJECTILES,
   "fireball",
-  "small_fireball",
-  "shulker_bullet",
   "breeze_wind_charge",
   "wind_charge",
-  "llama_spit",
+]);
+
+/** Airborne combat projectiles tracked in observation. */
+export const PROJECTILE_ENTITY_NAMES = new Set([
+  ...SHIELD_BLOCKABLE_PROJECTILE_NAMES,
+  "dragon_fireball",
+  "wither_skull",
+  "potion",
 ]);
 
 export function isShieldBlockableProjectile(projectileName: string | null | undefined): boolean {
