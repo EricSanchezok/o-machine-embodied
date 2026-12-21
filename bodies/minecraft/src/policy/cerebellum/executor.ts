@@ -125,12 +125,22 @@ export class CerebellumExecutor {
     };
   }
 
-  stop(bot: Bot | null): void {
+  private reset(): void {
     this.active = undefined;
     this.axisChoices = {};
     this.changes = [];
     this.ambient.reset();
     this.attention.reset();
+  }
+
+  releaseHold(bot: Bot | null): void {
+    if (this.activeOperation?.kind !== "hold") return;
+    this.reset();
+    this.arbiter.releaseCerebellum(bot);
+  }
+
+  stop(bot: Bot | null): void {
+    this.reset();
     this.arbiter.stopAll(bot, { closeWindow: true });
   }
 

@@ -160,6 +160,11 @@ export class BodyArbiter {
     return this.current;
   }
 
+  /** A policy handoff leaves any waiting Brain actions in their original order. */
+  releaseCerebellum(bot: Bot | null): void {
+    if (this.current?.owner === "cerebellum") this.clearCurrent(bot, false);
+  }
+
   stopAll(bot: Bot | null, options: { closeWindow?: boolean } = {}): void {
     // A stop also invalidates pending callers, including those that never
     // acquired the lock. Normal ownership handoffs preserve the FIFO.

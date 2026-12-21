@@ -73,7 +73,7 @@ export interface ProjectedOutcomeRecord {
 export interface ProjectionContext {
   activityProgress?: Record<string, unknown>;
   assignment?: import("@omachine/body-sdk").BodyProjectionContext;
-  onMenu?: (menu: DecisionMenu) => void;
+  onMenu?: (menu: DecisionMenu, standby: boolean) => void;
   movement?: unknown;
   pendingEffects?: readonly {
     optionId: string;
@@ -508,6 +508,21 @@ function formatWorldSnapshotToFrame(
   };
 }
 
+/** Holding is a decision while working, facing danger or interrupting a tactic.
+ * Once settled, an empty discrete menu keeps sensing without another inference. */
+function isStandby(context: ProjectionContext, menu: DecisionMenu) {
+  const { assignment, activityProgress, activeExecution } = context;
+  if (
+    !assignment ||
+    activityProgress?.revision !== assignment.directive_revision ||
+    activityProgress.phase !== "complete" ||
+    menu.hasDanger
+  ) return false;
+  const isHold = (id: string) => menu.actions.get(id)?.operation.kind === "hold";
+  return (!activeExecution?.interruptible || isHold(activeExecution.action_id)) &&
+    menu.options.every(option => isHold(option.id));
+}
+
 /** Only the final, permission- and effect-filtered menu can justify a fresh decision. */
 function shouldResume(context: ProjectionContext, view: ConnectedWorldSnapshot, menu: DecisionMenu) {
   const { assignment } = context;
@@ -569,9 +584,14 @@ export function projectPerceptionFrame(context: ProjectionContext): BodyPercepti
   const menu = buildDecisionMenu(projectedView, context.assignment);
   if (context.filterOptions)
     menu.options = context.filterOptions(menu.options, projectedView.nowMs, menu.actions);
+  const standby = isStandby(context, menu);
+  if (standby) {
+    menu.options = [];
+    menu.axes = [];
+  }
   const permitted = new Set(menu.options.map((o) => o.id));
   for (const id of menu.actions.keys()) if (!permitted.has(id)) menu.actions.delete(id);
-  context.onMenu?.(menu);
+  context.onMenu?.(menu, standby);
   const frame = formatWorldSnapshotToFrame(projectedView, menu.options, context);
   if (!context.assignment?.params?.quiet) {
     const failure = context.recentOutcomes?.at(-1);

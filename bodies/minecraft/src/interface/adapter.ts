@@ -795,7 +795,12 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       activityProgress: this.getActivityProgress(),
       movement: this.cerebellum.getMovement(),
       pendingEffects: this.project.pendingEffects(),
-      onMenu: (menu) => {
+      onMenu: (menu, standby) => {
+        if (standby) {
+          this.menus.clear();
+          this.cerebellum.releaseHold(bot);
+          return;
+        }
         this.menus.set(sequence, menu);
         if (this.menus.size > 24) this.menus.delete(this.menus.keys().next().value!);
       },
