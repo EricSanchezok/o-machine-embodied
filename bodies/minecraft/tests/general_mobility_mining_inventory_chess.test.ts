@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { collectSameSideCells, evaluateCompanionEqs } from "../src/action/eqs.js";
 import { transferContainerItems } from "../src/action/skills/logistics/containers.js";
-import { giveItemToPlayer } from "../src/action/skills/logistics/inventory_ops.js";
+import { giveItemToPlayer } from "../src/action/skills/logistics/give.js";
 import { advancePathCarrot } from "../src/action/skills/mobility/path_planner.js";
 import {
   buildDoorAwareMovements,

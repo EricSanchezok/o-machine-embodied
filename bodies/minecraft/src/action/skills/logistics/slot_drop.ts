@@ -10,7 +10,12 @@ import { extractItemRichInfo } from "../../../observation/decode/items.js";
 import { countInventoryItem } from "../../../observation/read/inventory.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
+import { selectDeliveryStack } from "./delivery.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
+
+export function checkInventoryOpActive(isCancelled: () => boolean): void {
+  if (isCancelled()) throw new Error("Action interrupted. Check the inventory before retrying.");
+}
 
 export function countDroppableItem(bot: Bot, itemName: string): number {
   const slots = (bot.inventory as { slots?: Array<{ name?: string; count: number } | null> })?.slots;
@@ -25,13 +30,44 @@ export function countDroppableItem(bot: Bot, itemName: string): number {
   return total;
 }
 
-export function resolveExplicitDropSlot(
+/** Resolve identity and spending limit once, before any movement or inventory click. */
+export function resolveDrop(
+  bot: Bot,
+  operation: "give" | "drop",
+  options: { target?: string; slot?: number; count?: number; store?: ObservationStore },
+) {
+  const { slot, store } = options;
+  const target = options.target?.trim();
+  const supply = slot === undefined
+    ? { ok: true as const, itemName: target, displayName: undefined }
+    : resolveExplicitDropSlot(bot, store, slot, target);
+  if (!supply.ok) return supply;
+  const { itemName, displayName } = supply;
+  if (!itemName) {
+    return { ok: false as const, summary: `${operation} requires 'target' (item name) or 'slot' (9..45).` };
+  }
+  const selection = selectDeliveryStack(bot, itemName, slot);
+  if (!selection.ok) return selection;
+  const single = operation === "give" && slot === undefined &&
+    getMinecraftRegistry(bot).itemsByName[itemName]?.stackSize === 1;
+  const requestedCount = options.count ?? (single ? 1 : selection.count);
+  if (!Number.isSafeInteger(requestedCount) || requestedCount < 1 || requestedCount > selection.count) {
+    const where = slot === undefined ? "in inventory" : `in slot ${slot}`;
+    return {
+      ok: false as const,
+      summary: `Choose a positive whole count within the ${selection.count}x ${itemName} available ${where}. Nothing tossed.`,
+    };
+  }
+  return { ok: true as const, slot, itemName, displayName, requestedCount, matches: selection.matches };
+}
+
+function resolveExplicitDropSlot(
   bot: Bot,
   store: ObservationStore | undefined,
   slot: number,
   expectedTarget?: string,
 ):
-  | { ok: true; slot: number; itemName: string; displayName?: string; count: number }
+  | { ok: true; itemName: string; displayName?: string }
   | { ok: false; summary: string } {
   if (!Number.isInteger(slot) || slot < 9 || slot > 45) {
     return {
@@ -64,10 +100,8 @@ export function resolveExplicitDropSlot(
   }
   return {
     ok: true,
-    slot,
     itemName: slotItem.name,
     displayName,
-    count: slotItem.count,
   };
 }
 
@@ -92,16 +126,14 @@ function reconcileStoreInventoryAfterDrop(bot: Bot, store?: ObservationStore): v
  * `drop`. Avoids Mineflayer's legacy cursor-based `bot.toss()` race where `selectedItem` leftovers
  * desync Paper 1.21.4 `stateId` and distort reported drop counts.
  */
-export async function tossItemStacksSafe(
+export async function tossSelectedStacks(
   bot: Bot,
-  itemName: string,
-  requestedCount: number,
-  isCancelled: () => boolean,
-  store?: ObservationStore,
-  onlySlot?: number,
-  sameStack?: (item: unknown) => boolean,
-  beforeThrow?: () => void,
+  selection: Extract<ReturnType<typeof resolveDrop>, { ok: true }>,
+  options: { isCancelled: () => boolean; store?: ObservationStore; beforeThrow: () => void },
 ): Promise<{ dropped: number; remaining: number }> {
+  const { itemName, slot: restrictedSlot, requestedCount, matches } = selection;
+  const { isCancelled, store, beforeThrow } = options;
+  checkInventoryOpActive(isCancelled);
   if (bot.currentWindow) {
     try {
       bot.closeWindow(bot.currentWindow);
@@ -109,6 +141,7 @@ export async function tossItemStacksSafe(
       // ignore stale open-window close error
     }
     await delay(80);
+    checkInventoryOpActive(isCancelled);
   }
 
   // `ClickType.THROW` (mode=4) requires an empty cursor; park any dirty `selectedItem` cleanly first.
@@ -131,62 +164,42 @@ export async function tossItemStacksSafe(
   }
 
   if (inv.selectedItem) throw new Error("Clear the inventory cursor before throwing.");
-  const slots = inv?.slots as Array<{ name?: string; count: number } | null> | undefined;
-  const restrictedSlot =
-    typeof onlySlot === "number" && Number.isInteger(onlySlot) && onlySlot >= 9 && onlySlot <= 45
-      ? onlySlot
-      : undefined;
-  const countInDropSlots = (): number => {
-    if (restrictedSlot !== undefined && Array.isArray(slots)) {
-      const it = slots[restrictedSlot];
-      return it?.name === itemName && it.count > 0 ? it.count : 0;
+  const slots = inv.slots;
+  const countInDropSlots = () => {
+    if (restrictedSlot === undefined) return countDroppableItem(bot, itemName);
+    const item = slots[restrictedSlot];
+    return item?.name === itemName ? item.count : 0;
+  };
+
+  let remainingToDrop = requestedCount;
+  const collectMatchingSlots = () => {
+    const carried: Array<{ slot: number; count: number }> = [];
+    let total = 0;
+    for (let slot = restrictedSlot ?? 9; slot <= (restrictedSlot ?? 45); slot++) {
+      // Prefer the carried inventory over spending the offhand.
+      if (slot === 45 && total >= remainingToDrop) break;
+      const item = slots[slot];
+      if (item?.name !== itemName || item.count <= 0 || !matches(item)) continue;
+      carried.push({ slot, count: item.count });
+      total += item.count;
     }
-    return countDroppableItem(bot, itemName);
+    return { carried, total };
   };
 
   const beforeTotal = countInDropSlots();
-  let remainingToDrop = Math.min(requestedCount, beforeTotal);
-  if (remainingToDrop <= 0 || isCancelled()) {
-    return { dropped: 0, remaining: beforeTotal };
-  }
-
-  const collectMatchingSlots = (): Array<{ slot: number; count: number }> => {
-    if (!Array.isArray(slots)) return [];
-    if (restrictedSlot !== undefined) {
-      const it = slots[restrictedSlot];
-      return it?.name === itemName && it.count > 0
-        ? [{ slot: restrictedSlot, count: it.count }]
-        : [];
-    }
-    const carried: Array<{ slot: number; count: number }> = [];
-    for (let i = 9; i < 45; i++) {
-      const it = slots[i];
-      if (it?.name === itemName && it.count > 0) {
-        carried.push({ slot: i, count: it.count });
-      }
-    }
-    const carriedSum = carried.reduce((s, e) => s + e.count, 0);
-    if (carriedSum < remainingToDrop) {
-      const offhand = slots[45];
-      if (offhand?.name === itemName && offhand.count > 0) {
-        carried.push({ slot: 45, count: offhand.count });
-      }
-    }
-    return carried;
-  };
-
   let singleClicksSincePause = 0;
   for (let guard = 0; guard < 128 && remainingToDrop > 0 && !isCancelled(); guard++) {
-    const matches = collectMatchingSlots();
-    if (matches.length === 0) break;
+    // A walk, look or cursor sync can change the eligible stacks. Recheck
+    // the entire remaining amount before spending any part.
+    const { carried, total } = collectMatchingSlots();
+    if (total < remainingToDrop) break;
 
-    const fitting = matches
+    const fitting = carried
       .filter((m) => m.count <= remainingToDrop)
       .sort((a, b) => b.count - a.count);
     if (fitting.length > 0) {
       const pick = fitting[0]!;
-      if (sameStack && !sameStack(slots?.[pick.slot])) break;
-      beforeThrow?.();
+      beforeThrow();
       const sync = waitForWindowSlotSync(bot, 0, 50);
       await bot.clickWindow(pick.slot, 1, 4);
       await sync;
@@ -195,14 +208,13 @@ export async function tossItemStacksSafe(
       continue;
     }
 
-    const smallest = matches.slice().sort((a, b) => a.count - b.count)[0]!;
-    if (sameStack && !sameStack(slots?.[smallest.slot])) break;
+    const smallest = carried.slice().sort((a, b) => a.count - b.count)[0]!;
     const clicks = Math.min(remainingToDrop, smallest.count);
     for (let k = 0; k < clicks && !isCancelled(); k++) {
       const live = slots?.[smallest.slot];
       if (!live || live.name !== itemName || live.count <= 0) break;
-      if (sameStack && !sameStack(live)) break;
-      beforeThrow?.();
+      if (!matches(live)) break;
+      beforeThrow();
       await bot.clickWindow(smallest.slot, 0, 4);
       remainingToDrop--;
       singleClicksSincePause++;
@@ -213,6 +225,7 @@ export async function tossItemStacksSafe(
     }
   }
 
+  if (remainingToDrop === requestedCount) return { dropped: 0, remaining: beforeTotal };
   const settleDeadline = Date.now() + 350;
   while (Date.now() < settleDeadline && !isCancelled()) {
     const nowRemaining = countInDropSlots();

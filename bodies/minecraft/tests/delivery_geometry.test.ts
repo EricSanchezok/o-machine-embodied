@@ -4,8 +4,8 @@ import { Vec3 } from "vec3";
 import { expect, it, vi } from "vitest";
 import { sameStackAs } from "../src/observation/read/carried_item.js";
 import { observeDelivery } from "../src/action/skills/logistics/delivery.js";
-import { giveItemToPlayer } from "../src/action/skills/logistics/inventory_ops.js";
-import { deliveryStands, readDeliveryToss, DELIVERY_APPROACH_M } from "../src/observation/read/delivery_geometry.js";
+import { giveItemToPlayer } from "../src/action/skills/logistics/give.js";
+import { readDeliveryStands, readDeliveryToss, DELIVERY_APPROACH_M } from "../src/observation/read/delivery_geometry.js";
 import { simulatedNavigation } from "./fixtures/navigation.js";
 import { createFakeBot } from "./fixtures/world.js";
 
@@ -160,7 +160,12 @@ it.each([[0.1, 0.08], [0, -1.09], [4.3, 0], [-1, 4]])(
     expect((await give(false)).ok).toBe(false);
     expect(walk).not.toHaveBeenCalled();
     expect(click).not.toHaveBeenCalled();
-    expect((await give()).deliveryStatus).toBe("confirmed_received");
+    const start = bot.entity.position.clone();
+    const outcome = await give();
+    expect(outcome.deliveryStatus).toBe("confirmed_received");
+    expect(outcome.data?.moved_m).toBeCloseTo(start.distanceTo(bot.entity.position), 2);
+    expect(outcome.data?.recipient_distance_m).toBeCloseTo(recipient.position.distanceTo(bot.entity.position), 2);
+    expect(outcome.summary).toMatch(/moved .*m.*from Alex/i);
     expect(walk).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledTimes(1);
@@ -172,7 +177,7 @@ it.each([[0.09, 0.21], [-0.48, -0.63], [-1.7, 3.24]])(
   (dx, dz) => {
     const { bot } = delivery(dx, dz);
     const recipient = bot.players.Alex!.entity!;
-    const stands = deliveryStands(bot, recipient);
+    const stands = readDeliveryStands(bot, recipient);
     expect(stands.length).toBeGreaterThan(0);
     for (const cell of stands) {
       for (const x of [0.3, 0.5, 0.7]) {
@@ -185,6 +190,55 @@ it.each([[0.09, 0.21], [-0.48, -0.63], [-1.7, 3.24]])(
     }
   },
 );
+
+it.each([undefined, 9])("declines an unavailable quantity before approaching from slot %s", async slot => {
+  const { bot, click, events } = delivery(5, 0);
+  const walk = vi.fn(async () => {});
+  Object.assign(bot, simulatedNavigation(walk, events));
+  const result = await giveItemToPlayer(bot, {
+    player: "Alex", target: "bread", count: 3, slot, isCancelled: () => false,
+  });
+  expect(walk).not.toHaveBeenCalled();
+  expect(result.ok).toBe(false);
+  expect(result.summary).toMatch(/2x? bread/);
+  expect(click).not.toHaveBeenCalled();
+});
+
+it("keeps the starting quantity when the same item is picked up during the approach", async () => {
+  const { bot, events, recipient, click } = delivery(5, 0);
+  const walk = vi.fn(async () => {
+    bot.entity.position = recipient.position.offset(-2, 0, 0);
+    bot.inventory.slots[9]!.count += 1;
+  });
+  Object.assign(bot, simulatedNavigation(walk, events));
+  const result = await giveItemToPlayer(bot, {
+    player: "Alex", target: "bread", isCancelled: () => false,
+  });
+  expect(result.data).toMatchObject({ tossed: 2, remaining: 1 });
+  expect(click).toHaveBeenCalledTimes(2);
+});
+
+it.each(["loss", "replacement"])("rechecks the whole supply after %s before throwing anything", async change => {
+  const { bot, events, recipient, click } = delivery(5, 0);
+  const walk = vi.fn(async () => {
+    bot.entity.position = recipient.position.offset(-2, 0, 0);
+    const original = bot.inventory.slots[9]!;
+    original.count = 1;
+    if (change === "replacement") {
+      // Still two by name, but only one matches the original stack.
+      bot.inventory.slots[10] = Object.assign(Object.create(Object.getPrototypeOf(original)), original, {
+        slot: 10, customName: "Reserve",
+      });
+    }
+  });
+  Object.assign(bot, simulatedNavigation(walk, events));
+  const result = await giveItemToPlayer(bot, {
+    player: "Alex", target: "bread", isCancelled: () => false,
+  });
+  expect(walk).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({ ok: false, effect: "not_submitted" });
+  expect(click).not.toHaveBeenCalled();
+});
 
 it("uses no inventory when the receiver changes during a handoff approach", async () => {
   const { bot, recipient, give, submit, click, events } = delivery(0.8, 0);

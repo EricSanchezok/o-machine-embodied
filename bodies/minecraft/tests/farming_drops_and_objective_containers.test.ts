@@ -6,7 +6,7 @@ import { simulatedNavigation } from "./fixtures/navigation.js";
  *    decorative torchflower protection).
  * 2. Physics-true drop air-cell resolution (`farmland`, `soul_sand`, open-air terraces never
  *    misclassified as `behind_solid_wall`, while genuinely sealed cave pockets still are).
- * 3. Zero-cursor native `ClickType.THROW` (`mode=4`) drops in `tossItemStacksSafe` / `drop` /
+ * 3. Zero-cursor native `ClickType.THROW` (`mode=4`) drops in `drop` /
  *    receipts for `give` and `drop`.
  * 4. Pure objective container perception (multi-sign preservation without overwriting overhead
  *    signs, anvil `custom_name` extraction, single-pass `nearby_signs` for 3-high stacked chest
@@ -28,10 +28,7 @@ import {
   isEntityOverlappingPlantCell,
   plantFarmArea,
 } from "../src/action/skills/life/farming.js";
-import {
-  dropInventoryItem,
-  tossItemStacksSafe,
-} from "../src/action/skills/logistics/inventory_ops.js";
+import { dropInventoryItem } from "../src/action/skills/logistics/inventory_ops.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { WorldProject } from "../src/interface/project.js";
 import { executeWorldQuery } from "../src/observation/read/query.js";
@@ -476,11 +473,24 @@ describe("ADR 0034 Pillar 2: Zero-Cursor Native Mode-4 Drops & Non-Locking Give/
 
     // Now drop a partial remainder (5) -> 5 single-item mode=4 button=0 clicks from smallest slot (9).
     clicks.length = 0;
-    const res5 = await tossItemStacksSafe(bot, "wheat_seeds", 5, () => false);
-    expect(res5).toEqual({ dropped: 5, remaining: 108 });
+    const res5 = await dropInventoryItem(bot, { target: "wheat_seeds", count: 5, isCancelled: () => false });
+    expect(res5).toMatchObject({ ok: true, data: { dropped: 5, remaining: 108 } });
     expect(clicks).toHaveLength(5);
     expect(clicks.every((c) => c.slot === 9 && c.mouseButton === 0 && c.mode === 4)).toBe(true);
     expect(bot.inventory.selectedItem).toBeNull();
+  });
+
+  it("stops before parking the cursor if cancellation arrives while closing the window", async () => {
+    const { bot, clicks } = createInteractiveFarmBot({
+      slots: { 9: { name: "dirt", count: 5 } },
+      selectedItem: { name: "wheat_seeds", count: 12 },
+    });
+    let cancelled = false;
+    Object.assign(bot, { currentWindow: {}, closeWindow() { cancelled = true; } });
+    await expect(dropInventoryItem(bot, {
+      target: "dirt", count: 5, isCancelled: () => cancelled,
+    })).rejects.toThrow(/interrupted/);
+    expect(clicks).toEqual([]);
   });
 
   it("parks a dirty selectedItem cursor before issuing mode=4 drops so clicks never no-op", async () => {
@@ -491,8 +501,8 @@ describe("ADR 0034 Pillar 2: Zero-Cursor Native Mode-4 Drops & Non-Locking Give/
       selectedItem: { name: "wheat_seeds", count: 12 },
     });
 
-    const res = await tossItemStacksSafe(bot, "dirt", 5, () => false);
-    expect(res).toEqual({ dropped: 5, remaining: 0 });
+    const res = await dropInventoryItem(bot, { target: "dirt", count: 5, isCancelled: () => false });
+    expect(res).toMatchObject({ ok: true, data: { dropped: 5, remaining: 0 } });
     expect(clicks[0]).toEqual({ slot: 10, mouseButton: 0, mode: 0 }); // parked cursor into empty slot 10
     expect(clicks[1]).toEqual({ slot: 9, mouseButton: 1, mode: 4 }); // Ctrl+Q dropped dirt×5
     expect(bot.inventory.selectedItem).toBeNull();

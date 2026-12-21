@@ -15,10 +15,8 @@ import {
   interactWithWorldTarget,
 } from "../src/action/skills/logistics/interaction.js";
 import { intersectRayBlockFace } from "../src/action/skills/primitives/block_face.js";
-import {
-  dropInventoryItem,
-  giveItemToPlayer,
-} from "../src/action/skills/logistics/inventory_ops.js";
+import { giveItemToPlayer } from "../src/action/skills/logistics/give.js";
+import { dropInventoryItem } from "../src/action/skills/logistics/inventory_ops.js";
 import { placeBlockAtPositionDetailed } from "../src/action/skills/primitives/blocks.js";
 import { BodyReporter } from "../src/interface/reporting.js";
 import { selectPlacementFace } from "../src/knowledge/placement.js";

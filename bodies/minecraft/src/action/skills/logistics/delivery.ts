@@ -45,7 +45,8 @@ export function selectDeliveryStack(bot: Bot, name: string, slot?: number) {
         : `No matching ${name} in the selected inventory. Inspect inventory before transferring.`,
     };
   }
-  return { ok: true as const, matches };
+  const count = indices.reduce((sum, index) => sum + slots[index]!.count, 0);
+  return { ok: true as const, matches, count };
 }
 
 /** Subscribe before the first throw. A bare pickup can belong to any drop nearby. */

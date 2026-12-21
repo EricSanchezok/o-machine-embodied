@@ -361,17 +361,16 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       }
       // After confirmed contact the next commitment competes with the
       // other exposed line. Leave both subjects selectable by identity.
-      const followUp = competing && dealt?.some(hit => hit.via === "direct");
+      const followUp = competing && exposed?.has(competing.other.id) && dealt?.some(hit => hit.via === "direct");
       const closing = competing && partner
         ? describeDirectClose(view.position, threat, competing.other, partner)
         : "";
-      const engagement = followUp ? "Follow up your hit. " : "";
       const hands = meleeHands(view.meleeEquipment, threat);
       for (const hand of hands) {
         const item = hand.heldItem;
         act(
           "melee:" + threat.id + (followUp ? ":follow_up" : "") + (item ? ":" + item : ""),
-          `${focus}${closing}${engagement}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
+          `${focus}${closing}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,

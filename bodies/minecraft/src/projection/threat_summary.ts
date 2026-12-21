@@ -1,4 +1,5 @@
 import type { Vec3 } from "vec3";
+import { threatensSelf } from "../observation/read/companion.js";
 import { exposedToAvatar, type HostileInfo, type PlayerExposure } from "../observation/read/threats.js";
 
 /** Rank measured exposure once per menu. A clear path says nothing about a mob's intent. */
@@ -12,17 +13,31 @@ export function compareExposures(
   });
   contacts.sort((a, b) => a.exposure.distance - b.exposure.distance);
   const lines = contacts.filter(contact => contact.exposure.rangedLine).length;
+  // A personal threat can still compete for a strike once it has left the
+  // companion's exposure range. Never use it to infer a hit on the companion.
+  const personal = hostiles
+    .filter(h => !exposures.has(h.id) && threatensSelf(h))
+    .sort((a, b) => a.distance - b.distance);
 
   return (target: number) => {
-    const other = contacts.find(contact => contact.hostile.id !== target);
-    if (!other) return;
     const current = exposures.get(target);
+    const other = contacts.find(contact => contact.hostile.id !== target);
+    if (!other) {
+      const rival = personal[0];
+      if (!current || !rival) return;
+      return {
+        focus: `Intercept #${target} near ${current.player}. `,
+        intercept: true,
+        other: rival,
+        tradeoff: `. #${rival.id} is ${rival.distance.toFixed(1)}m from you`,
+      };
+    }
     const { hostile, exposure: { player, distance } } = other;
     const otherLines = lines - (current?.rangedLine ? 1 : 0);
     // Compare the same precision the player sees. Tied readings carry no preference.
     const separation = distance.toFixed(1);
     const difference = current ? Number(current.distance.toFixed(1)) - Number(separation) : 0;
-    let focus = `Target #${target}. `;
+    let focus = personal.some(h => h.id === target) ? `Engage #${target} near you. ` : `Target #${target}. `;
     if (difference < 0) focus = `Intercept #${target}, closest to ${player}. `;
     if (difference > 0) focus = `Press #${target} farther from ${player}. `;
     const relation = difference > 0 ? `closer to ${player} (${separation}m)` : `${separation}m from ${player}`;
@@ -70,6 +85,14 @@ function describeThreat(hostile: HostileInfo, partner?: string) {
     facts.push(entry.rangedLine ? `open line to ${entry.player} (${distance})` : `${distance} from ${entry.player}`);
   }
   if (players.length > 2) facts.push(`+${players.length - 2} other players exposed`);
+  const separation = hostile.separationSinceHit;
+  if (separation && separation.player === partner) {
+    const change = Number(separation.change.toFixed(1));
+    if (change) {
+      const direction = change > 0 ? "farther from" : "closer to";
+      facts.push(`moved ${Math.abs(change).toFixed(1)}m ${direction} ${partner}'s current position since your hit`);
+    }
+  }
   facts.push(hostile.access);
   const dy = hostile.height_diff;
   if (dy >= 2) facts.push(`+${dy}m upstairs`);

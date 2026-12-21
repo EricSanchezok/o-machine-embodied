@@ -72,6 +72,7 @@ export interface LoadoutSnapshot {
 
 interface DamageDealt {
   targetId: number;
+  targetPosition?: Vec3;
   deathAtMs?: number;
   targetRef: string;
   target: string;
@@ -275,10 +276,15 @@ export class CombatTelemetryRecord {
     }
   }
 
+  recentDirectHitPosition(targetRef: string | null | undefined, nowMs: number) {
+    const hit = this.lastDirectHit(targetRef, nowMs - EXCHANGE_WINDOW_MS);
+    if (hit && hit.atMs <= nowMs && nowMs - hit.atMs < EXCHANGE_WINDOW_MS) return hit.targetPosition;
+  }
+
   recentDamageDealt(nowMs: number) {
     return this.damageDealt
       .slice(-4)
-      .filter((event) => nowMs - event.atMs < EXCHANGE_WINDOW_MS)
+      .filter((event) => event.atMs <= nowMs && nowMs - event.atMs < EXCHANGE_WINDOW_MS)
       .map(({ targetRef, target, via, atMs }) => ({ target_ref: targetRef, target, via, at_ms: atMs }));
   }
 

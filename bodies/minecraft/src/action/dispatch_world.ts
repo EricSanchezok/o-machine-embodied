@@ -32,10 +32,10 @@ import { excavateAndCollectDrops } from "./skills/logistics/drop_recovery.js";
 import { excavateToPosition, excavateToSurface } from "./skills/logistics/subterranean_miner.js";
 import { huntForResource } from "./skills/logistics/hunting.js";
 import { interactWithWorldTarget } from "./skills/logistics/interaction.js";
+import { giveItemToPlayer } from "./skills/logistics/give.js";
 import {
   dropInventoryItem,
   equipSpecificItem,
-  giveItemToPlayer,
   useCarriedItem,
 } from "./skills/logistics/inventory_ops.js";
 import { auditWarehouseContainers, restockGoalsFromWarehouse } from "./skills/logistics/warehouse.js";

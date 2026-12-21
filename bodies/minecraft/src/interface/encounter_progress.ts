@@ -29,6 +29,12 @@ function describeTargets({ targets, deaths, reports }: Receipts) {
   return `${targets} target${targets === 1 ? "" : "s"} hit by you, ${deaths} observed dead. ${recent.join(", ")}`;
 }
 
+function describeInjurySource(name: string | null, entityId: number | null, atMs: number) {
+  const source = name ?? "unknown source";
+  const identity = name && entityId != null ? " #" + entityId : "";
+  return `${source}${identity} at ${atMs}`;
+}
+
 function describeOutcome(
   view: ConnectedWorldSnapshot,
   encounter: Exposure,
@@ -43,9 +49,9 @@ function describeOutcome(
   ];
   if (targets) facts.push(describeTargets(receipts));
   if (lastShield) facts.push(`last shield signal at ${lastShield.atMs}, target unknown`);
-  const source = lastInjury?.causeName;
+  const latest = lastInjury && describeInjurySource(lastInjury.causeName, lastInjury.causeEntityId, lastInjury.atMs);
   facts.push(`${injuries} ${injuries === 1 ? "injury" : "injuries"} recorded for you` +
-    (source ? `, latest from ${source}` : ""));
+    (latest ? `, latest from ${latest}` : ""));
   const { samples, initialFood } = encounter;
   if (Number.isFinite(samples.lowestHealth)) facts.push("lowest " + formatHealthValue(samples.lowestHealth) + " HP");
   if (view.health !== null) facts.push("now " + formatHealthValue(view.health) + " HP");
@@ -56,10 +62,8 @@ function describeOutcome(
   }
   if (partner) {
     const last = partnerDamage.at(-1);
-    const attacker = last?.attackerName ?? "unknown source";
-    const identity = last?.attackerName && last.attackerEntityId != null ? " #" + last.attackerEntityId : "";
     const injury = last
-      ? `${partnerDamage.length} ${partnerDamage.length === 1 ? "injury" : "injuries"} observed, last from ${attacker}${identity} at ${last.atMs}`
+      ? `${partnerDamage.length} ${partnerDamage.length === 1 ? "injury" : "injuries"} observed, last from ${describeInjurySource(last.attackerName, last.attackerEntityId, last.atMs)}`
       : limited || encounter.missingPartner ? "injury history uncertain" : "no injury observed";
     const position = samples.describeGap("away") ?? "out of sight";
     facts.push([`${partner} ${position}`, injury, ...samples.describeSpacing()].join(", "));

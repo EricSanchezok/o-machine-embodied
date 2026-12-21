@@ -104,6 +104,7 @@ export interface HostileInfo {
   playerExposures?: PlayerExposure[];
   threat_score: number;
   melee?: MeleeOpening;
+  separationSinceHit?: { player: string; change: number };
 }
 
 type MeleeOpening =

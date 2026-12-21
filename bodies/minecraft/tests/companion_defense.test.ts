@@ -7,7 +7,7 @@ import { BodyArbiter } from "../src/action/arbiter.js";
 import { executeAtomicAction } from "../src/action/space.js";
 import { selectActionTarget } from "../src/action/target.js";
 import { beginItemUse, hasItemUse } from "../src/action/skills/primitives/item_use.js";
-import { captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
+import { applyDamageEventPacket, captureSalientPacketStimulus, handleCooldownAndStatusPacket } from "../src/observation/ingest/packet_combat.js";
 import { evaluateTacticalPositions } from "../src/observation/read/tactical_terrain.js";
 import { buildDecisionMenu } from "../src/projection/cerebellum_menu.js";
 import { buildProjectedWorldView, projectThreats } from "../src/projection/perception_frame.js";
@@ -102,6 +102,60 @@ it.each([[1, 0], [0, 1], [-1, 0], [0, -1]])(
   },
 );
 
+it.each([[1, 0], [0, 1], [-1, 0], [0, -1]])(
+  "keeps an interception available when only the avatar remains exposed to the previous target along %s,%s",
+  (x, z) => {
+    const { bot, menu } = escortLane();
+    const task = { ...peaceful, allow_attacks: true };
+    const origin = bot.entities[3]!.position;
+    const along = (distance: number) => origin.offset(distance * x, 0, distance * z);
+    bot.entity.position = along(4);
+    const first = bot.entities[4]!;
+    Object.assign(first, { name: "zombie", equipment: [], position: along(7.3) });
+    bot.entities[5] = replacementEntity(first, { id: 5, uuid: "uuid-5", position: along(-4.5) });
+    const options = () => menu(task).options;
+    const intercept = () => options().find(o => o.id === "melee:5");
+    expect(intercept()?.preempt_hysteresis).toBe(true);
+    first.position = along(8);
+    expect(intercept()?.preempt_hysteresis).toBe(true);
+    expect(intercept()?.label).toMatch(/Intercept #5.*Morgan.*#4.*from you/);
+    expect(options().find(o => o.id === "melee:4")?.label).toMatch(/#4.*you.*#5.*Morgan/);
+    expect(menu({ ...task, protection: "self" }).actions.has("melee:5")).toBe(false);
+    expect(menu(peaceful).actions.has("melee:5")).toBe(false);
+    first.isValid = false;
+    expect(intercept()?.preempt_hysteresis).toBe(false);
+    expect(intercept()?.label).not.toContain("#4");
+  },
+);
+
+it("compares target motion against one partner position after an observed direct hit", () => {
+  const { bot, menu, store } = escortLane();
+  const task = { ...peaceful, allow_attacks: true };
+  const partner = bot.entities[3]!;
+  const first = bot.entities[4]!;
+  Object.assign(first, { name: "zombie", equipment: [], position: partner.position.offset(3, 0, 0) });
+  bot.entities[5] = replacementEntity(first, {
+    id: 5, uuid: "uuid-5", position: partner.position.offset(-2, 0, 0),
+  });
+  const summary = () => menu(task).topics.danger?.summary;
+  const hit = (direct: number) => applyDamageEventPacket(bot, store, {
+    entityId: 4, sourceCauseId: bot.entity.id + 1, sourceDirectId: direct + 1,
+  }, {}, {});
+  hit(12);
+  first.position.x += 1;
+  expect(summary()).not.toContain("since your hit");
+  hit(bot.entity.id);
+  partner.position.x += 1;
+  expect(summary()).not.toContain("since your hit");
+  first.position.x += 2;
+  expect(summary()).toContain("moved 2.0m farther from Morgan's current position since your hit");
+  expect(summary()?.match(/since your hit/g)).toHaveLength(1);
+  first.position.x -= 3;
+  expect(summary()).toContain("moved 1.0m closer");
+  bot.entities[4] = replacementEntity(first, { uuid: "fresh" });
+  expect(summary()).not.toContain("since your hit");
+});
+
 it("offers a fresh follow-up only for a real hit with competing exposure", () => {
   const { bot, store, menu } = escortLane();
   const task = { ...peaceful, allow_attacks: true };
@@ -119,7 +173,8 @@ it("offers a fresh follow-up only for a real hit with competing exposure", () =>
   const next = menu(task);
   expect(next.actions.has("melee:4")).toBe(false);
   expect(next.actions.get(followUp)?.operation).toMatchObject({ params: { action: "melee", entity_id: 4 } });
-  expect(next.options.find(o => o.id === followUp)?.label).toContain("Follow up");
+  expect(next.options.find(o => o.id === followUp)?.label).toContain("you hit it");
+  expect(next.options.find(o => o.id === followUp)?.label).not.toContain("Follow up your hit");
   expect(next.actions.has("melee:5")).toBe(true);
   expect(menu(peaceful).actions.has(followUp)).toBe(false);
   expect(menu({ ...task, protection: "self" }).actions.has(followUp)).toBe(false);

@@ -469,6 +469,14 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
   const allowed = input.assignmentParams?.allowed;
   let immediateAid: ConnectedWorldSnapshot["immediateAid"];
   if (partner && recipient) {
+    // Use one point for both measurements. A companion moving on their own
+    // cannot establish that the struck target moved, or why.
+    for (const hostile of hostiles) {
+      const before = input.store.combat.recentDirectHitPosition(hostile.ref, nowMs);
+      if (!before) continue;
+      const change = hostile.pos.distanceTo(partner.pos) - before.distanceTo(partner.pos);
+      hostile.separationSinceHit = { player: partner.username, change };
+    }
     const needsAid = companionUnderAttack && !companionUnderAttack.aidSubmitted;
     const nearby = recipient.position.distanceTo(bot.entity.position) <= DELIVERY_APPROACH_M;
     if (nearby && (needsAid || (Array.isArray(allowed) && allowed.includes("give"))))

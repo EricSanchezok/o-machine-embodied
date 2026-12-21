@@ -149,7 +149,13 @@ An explicit delivery once took 66 seconds of manual repositioning. Reaching a ra
 
 The first hit hid a second exposure. On another trial the agent pursued one target over eight blocks from its partner. A selected interception outside immediate striking range could still wait for a burst against the previous target. The menu also identified the competing mob more clearly than the selected one.
 
+When a hit pushed one opponent beyond the companion's exposure range, another opponent still threatened the companion. The remaining interception lost its urgency in 35 of 570 comparable observations reconstructed on open ground. The first opponent could still occupy the avatar. The comparison had counted only opponents close to the companion. Describe both exposures, including measured separation since a confirmed hit, without choosing the next target.
+
+A successful handoff hid a 2.19 block shift. The agent described a stationary throw. Allowing approach also made the quantity check at the end too late. The body could walk for an unavailable amount, or include new pickups while in transit. Bind identity and quantity before moving. Record displacement independently of pickup. A stop during window closure still allowed a cursor click. Check ownership again after closure and before parking the cursor.
+
 ## Guardrails
+
+- [Defence](../../bodies/minecraft/tests/companion_defense.test.ts) covers a second interception after one opponent leaves the partner's exposure range. [Contact review](../../bodies/minecraft/tests/encounter_progress.test.ts) distinguishes injuries and hit identities. [Handoffs](../../bodies/minecraft/tests/delivery_geometry.test.ts) check the actual stance, loss, replacement and incidental pickups before the first throw. [Drop tests](../../bodies/minecraft/tests/farming_drops_and_objective_containers.test.ts) cancel a pending window close with an item on the cursor and require zero further clicks.
 
 - [Handoff geometry](../../bodies/minecraft/tests/delivery_geometry.test.ts) varies initial range, direction, barriers and recipient identity. It checks movement authority and the actual release point.
 - [Competing threats](../../bodies/minecraft/tests/companion_defense.test.ts) rotates the encounter, ties the distances and exercises a selected change through the executor. It checks for continued control before submission.

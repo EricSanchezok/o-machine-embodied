@@ -287,6 +287,7 @@ function ingestDamageEventAttribution(
     if (ref)
       store.combat.recordDamageDealt({
         targetId: victim.id,
+        targetPosition: victim.position?.clone(),
         targetRef: ref,
         target: victim.username ?? victim.name ?? "unknown",
         atMs: nowMs,

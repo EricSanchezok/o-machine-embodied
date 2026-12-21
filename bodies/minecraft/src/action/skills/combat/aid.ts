@@ -7,7 +7,7 @@ import { readInventory } from "../../../observation/read/inventory.js";
 import { findNearestHostiles } from "../../../observation/read/threats.js";
 import { aimImmediate } from "../../kinematics.js";
 import type { AtomicActionContext, AtomicActionOutcome } from "../../space_types.js";
-import { giveItemToPlayer } from "../logistics/inventory_ops.js";
+import { giveItemToPlayer } from "../logistics/give.js";
 import { navigateToGoal } from "../primitives/navigation.js";
 
 /** One selection, one recipient, one submission. Only a direct request may include a walk. */

@@ -62,6 +62,16 @@ it("returns evidence once after exposure and late contact settle, even without a
   expect(task.progress()).toBeUndefined();
 });
 
+it("identifies the last incoming source independently from the partner's injuries", () => {
+  const { combat, sample } = trial();
+  sample(1000, { exposed: true });
+  combat.recordSelfDamage({ atMs: 1120, causeEntityId: 7, causeName: "skeleton", directEntityId: 12, sourcePos: null });
+  sample(2000);
+  const notice = sample(5000);
+  expect(notice?.evidence).toContain("latest from skeleton #7 at 1120");
+  expect(notice?.evidence).not.toContain("#12");
+});
+
 it("separates contact distance, food change and actual hit type across two encounters on one leg", () => {
   const { sample, hit, combat } = trial();
   sample(1000, { exposed: true });

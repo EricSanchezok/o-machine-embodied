@@ -214,7 +214,7 @@ function canDeliverFromCell(bot: Bot, recipient: Player, center: Vec3) {
 
 /** Stop at a supported position with a projected handoff. When already
  * nearby, only offer a clear local adjustment, never a route around a wall. */
-export function deliveryStands(bot: Bot, recipient: Player): Vec3[] {
+export function readDeliveryStands(bot: Bot, recipient: Player): Vec3[] {
   const here = bot.entity.position;
   const occupied = here.floored();
   const local = here.distanceTo(recipient.position) <= DELIVERY_APPROACH_M;
