@@ -126,7 +126,7 @@ export function routeNodePosition(bot: Bot, node: PathNodeLike) {
   const feet = bot.entity.position;
   const here = feet.floored();
   const atFeet = node.y === here.y || (bot.entity.onGround && node.y === Math.ceil(feet.y));
-  return here.x === node.x && here.z === node.z && atFeet ? feet : nodeCenter(node);
+  return here.x === node.x && here.z === node.z && atFeet ? feet : routePosition(bot, node);
 }
 
 export type DoorAwareMovementInstance = InstanceType<typeof Movements> & {
@@ -177,7 +177,7 @@ export function buildDoorAwareMovements(
     }
     if (block.name === "farmland") return 2.5;
     if (block.position) {
-      const below = bot.blockAt(block.position.offset(0, -1, 0));
+      const below = bot.blockAt(block.position.offset(0, -1, 0), false);
       if (below?.name === "farmland") return 2.5;
     }
     return 0;
@@ -221,7 +221,7 @@ export function buildDoorAwareMovements(
     const from = routeNodePosition(bot, node);
     const steps = neighbors(node).filter((next) => {
       if (next.toBreak?.length || next.toPlace?.length) return false;
-      const to = nodeCenter(next);
+      const to = routePosition(bot, next);
       if (
         !routeDeparture(bot, from, to, {
           mayOpen: allowOpenClosedDoors,
@@ -280,7 +280,7 @@ function alignRoute<T extends PathNodeLike>(
     const floorY = Math.floor(node.y);
     const floorZ = Math.floor(node.z);
 
-    const blockBelow = bot.blockAt(new Vec3(floorX, floorY - 1, floorZ));
+    const blockBelow = bot.blockAt(new Vec3(floorX, floorY - 1, floorZ), false);
     if (blockBelow && isDoorLikeBlock(blockBelow.name)) {
       const [offsetX, offsetZ] = clearWaypointCenter(getBlockShapes(blockBelow));
       node.x = floorX + offsetX;
@@ -289,7 +289,7 @@ function alignRoute<T extends PathNodeLike>(
       continue;
     }
 
-    const blockAtNode = bot.blockAt(new Vec3(floorX, floorY, floorZ));
+    const blockAtNode = bot.blockAt(new Vec3(floorX, floorY, floorZ), false);
     if (blockAtNode && isDoorLikeBlock(blockAtNode.name)) {
       const [offsetX, offsetZ] = clearWaypointCenter(getBlockShapes(blockAtNode));
       node.x = floorX + offsetX;
@@ -311,10 +311,17 @@ function alignRoute<T extends PathNodeLike>(
  * toward the highest faces. https://unpkg.com/mineflayer-pathfinder@2.4.5/index.js */
 function routePosition(bot: Bot, node: PathNodeLike): Vec3 {
   const cell = new Vec3(node.x, node.y, node.z);
-  const surface = landingSurface(bot, cell) ?? landingSurface(bot, cell.offset(0, -1, 0));
-  const shapes = surface && getBlockShapes(surface);
-  if (!surface || !shapes?.length) return nodeCenter(node);
-  const top = Math.max(...shapes.map((box) => box[4]!));
+  // Inside the cell, only a walkable floor may replace the feet. Below it,
+  // use the height of the actual support, even when its name is unfamiliar.
+  const floorInCell = landingSurface(bot, cell);
+  const surface = floorInCell ?? bot.blockAt(cell.offset(0, -1, 0), false);
+  const shapes = getBlockShapes(surface);
+  if (surface?.boundingBox !== "block" || !shapes?.length) return nodeCenter(node);
+  // A single face at the node height needs no correction. Moving sideways
+  // toward it could steer into a vertical panel along the edge of the cell.
+  if (!floorInCell && shapes.length === 1 && shapes[0]![4] === 1) return nodeCenter(node);
+  const top = shapes.reduce((height, box) => Math.max(height, box[4]!), 0);
+  if (top <= 0 || top > 1 || isDoorLikeBlock(surface.name)) return nodeCenter(node);
   const treads = shapes.filter((box) => box[4] === top);
   const center = (axis: number) =>
     treads.reduce((sum, box) => sum + (box[axis]! + box[axis + 3]!) / 2, 0) / treads.length;

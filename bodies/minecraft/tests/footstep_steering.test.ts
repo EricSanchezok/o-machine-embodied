@@ -8,7 +8,11 @@ import {
   advancePathCarrot,
   Incremental3DPathPlanner,
 } from "../src/action/skills/mobility/path_planner.js";
-import { buildDoorAwareMovements, routePositions } from "../src/action/skills/primitives/navigation.js";
+import {
+  buildDoorAwareMovements,
+  routeNodePosition,
+  routePositions,
+} from "../src/action/skills/primitives/navigation.js";
 import { observeFootstep } from "../src/observation/ingest/footsteps.js";
 import {
   canWalkDirectly,
@@ -46,6 +50,53 @@ it("uses the same live landing for a late walk and for its final step", () => {
   bot.entity.onGround = true;
   loaded = false;
   expect(reachedLanding(bot, target, 1.25)).toBe(false);
+});
+
+it.each([
+  ["stonecutter", 9 / 16, 1, 0],
+  ["cake", 1 / 2, 0, 1],
+  ["lantern", 9 / 16, -1, 0],
+  ["flower_pot", 6 / 16, 0, -1],
+] as const)("leaves the %s tread without steering back", async (name, height, x, z) => {
+  const support = (await import("prismarine-block")).default("1.21.4")
+    .fromProperties(name, name === "lantern" ? { hanging: "false" } : {}, 0);
+  const cell = new Vec3(0, 64, 0);
+  const landing = cell.offset(0.5, height, 0.5);
+  const exit = cell.offset(x + 0.5, 0, z + 0.5);
+  const here = landing.offset(z * 0.12, 0, -x * 0.12);
+  const bot = makeVoxelBot({ pos: here, blockAtName: (_x, y) => (y < 64 ? "stone" : "air") });
+  const read = bot.blockAt.bind(bot);
+  support.position = cell;
+  bot.blockAt = (p) => (p.floored().equals(cell) ? support : read(p));
+
+  const node = cell.offset(0, 1, 0);
+  const path = routePositions(bot, [node, exit.floored()]);
+  expect(path).toEqual([landing, exit]);
+  expect(advancePathCarrot(bot, here, path, 0)).toEqual({ pathIndex: 1, carrot: exit });
+
+  bot.entity.position = exit;
+  expect(routeNodePosition(bot, node)).toEqual(landing);
+});
+
+it.each(["1.21.4", "26.1"])("checks the same turn at departure and later in %s", async (version) => {
+  const cell = new Vec3(0, 64, 0);
+  const support = (await import("prismarine-block")).default(version)
+    .fromProperties("flower_pot", {}, 0);
+  support.position = cell;
+  const bot = makeVoxelBot({
+    pos: cell.offset(-1.5, 0, 0.5),
+    blockAtName: (x, y, z) => y < 64 || (x === 1 && y === 64 && z === 0) ? "stone" : "air",
+  });
+  const read = bot.blockAt.bind(bot);
+  bot.blockAt = (p) => (p.floored().equals(cell) ? support : read(p));
+  const moves = buildDoorAwareMovements(bot, "cautious");
+  const source = gridStep(cell.offset(0, 1, 0));
+  for (const position of [bot.entity.position, cell.offset(0.5, 6 / 16, 0.5)]) {
+    bot.entity.position = position;
+    const steps = moves.getNeighbors(source);
+    expect(steps.some((step) => step.x === 1 && step.z === 1)).toBe(false);
+    expect(steps.some((step) => step.x === 0 && step.z === 1)).toBe(true);
+  }
 });
 
 it("keeps a nearby final waypoint until the feet enter its cell from every direction", () => {

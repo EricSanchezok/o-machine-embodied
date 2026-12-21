@@ -81,6 +81,8 @@ The controller can yield before a handoff finishes. Its recent actions omit canc
 
 Search rounded the feet up to a voxel node that cleared the turn. The departing body was lower. The steering check also assumed that only full-width shapes could provide a small step, even when the feet already overlapped the lower face of a compound shape.
 
+Using the observed feet at departure left the same defect at later turns. Replaying a mine at a different origin changed the placement of narrow collision shapes. The player stood on a face 9/16 of a block high, but steering kept aiming 7/16 higher. The route recovered after a stall, so counting arrivals alone missed it. [Footstep tests](../../bodies/minecraft/tests/footstep_steering.test.ts) now exercise four different supports and compare the same corner at departure and later in the search.
+
 A walk to the partner was labelled as cover and given immediate priority on potential exposure. A short change of position rewarded distance even on an open firing line. An independent ray check initially normalized its input in place before reading the length, so it saw only the first block. Rerunning with the original length and checking segment intersections against wall coordinates isolated false progress in the open. The incoming damage record also outlived the cue but was absent from the next decision.
 
 A landing checked the single block below the centre of the feet. Walking trusted the ground flag. Both observations could be correct while the assignment failed to recognize the supporting face of the neighbouring block. The previous trip's arrival remained visible during the next approach.

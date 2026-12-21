@@ -58,7 +58,7 @@ export function hasClearance(bot: Bot, from: Point, to: Point, mayOpen = false):
       for (let z = Math.floor(Math.min(from.z, to.z) - radius); z <= maxZ; z++) {
         for (let y = Math.floor(base) - 1; y < top; y++) {
           const cell = new Vec3(x, y, z);
-          const block = bot.blockAt(cell);
+          const block = bot.blockAt(cell, false);
           if (!block) return false;
           const shapes = collisionBoxes(block);
           if (!shapes?.length) continue;
@@ -120,9 +120,9 @@ export interface StepLimits {
 function landingObstacle(bot: Bot, at: Vec3, limits: StepLimits): StepObstacle | null {
   const cell = at.floored();
   const below = cell.offset(0, -1, 0);
-  const floor = bot.blockAt(below);
-  const feet = bot.blockAt(cell);
-  const head = bot.blockAt(cell.offset(0, 1, 0));
+  const floor = bot.blockAt(below, false);
+  const feet = bot.blockAt(cell, false);
+  const head = bot.blockAt(cell.offset(0, 1, 0), false);
   if (!floor || !feet || !head) return "unknown";
   if (
     HAZARD_BLOCK_NAMES.has(feet.name) ||
@@ -164,7 +164,7 @@ function overlapsSupport(
  * A player can stand across an edge or on a tall shape they cannot walk up.
  * A missing neighbour leaves support unknown unless another face proves it. */
 export function readFootContact(bot: Bot, at = bot.entity?.position): boolean | undefined {
-  if (!at || !bot.blockAt(at)) return;
+  if (!at || !bot.blockAt(at, false)) return;
   const radius = footprintRadius(bot);
   const tolerance = 0.001;
   const feet = Math.floor(at.y + tolerance);
@@ -175,7 +175,7 @@ export function readFootContact(bot: Bot, at = bot.entity?.position): boolean | 
     for (let z = Math.floor(at.z - radius); z <= maxZ; z++) {
       for (let y = feet - 1; y <= feet; y++) {
         const cell = new Vec3(x, y, z);
-        const block = bot.blockAt(cell);
+        const block = bot.blockAt(cell, false);
         if (!block) loaded = false;
         else if (overlapsSupport(bot, at, cell, block, tolerance, Infinity)) return true;
       }
@@ -187,7 +187,7 @@ export function readFootContact(bot: Bot, at = bot.entity?.position): boolean | 
 /** A walkable floor shape may occupy the requested cell itself. A* uses
  * the space above the shape, while physics reports the actual tread height. */
 export function landingSurface(bot: Bot, cell: Vec3) {
-  const block = bot.blockAt(cell);
+  const block = bot.blockAt(cell, false);
   if (block?.boundingBox === "block" && isWalkableStandingFootBlock(block.name)) return block;
 }
 
@@ -204,7 +204,7 @@ export function occupiesLanding(bot: Bot, cell: Vec3): boolean {
  * stop without a floor. An unloaded cell never confirms either case. */
 export function hasTravelSupport(bot: Bot): boolean {
   if (!bot.entity) return false;
-  const feet = bot.blockAt(bot.entity.position.floored());
+  const feet = bot.blockAt(bot.entity.position.floored(), false);
   if (!feet) return false;
   if (feet.name === "water" || CLIMBABLE_BLOCK_NAMES.has(feet.name)) return true;
   return bot.entity.onGround !== false && readFootContact(bot) === true;
@@ -217,7 +217,7 @@ export function isAirborne(bot: Bot): boolean {
 /** Only the floor below the cell will remain after removing the current support. */
 export function hasFloorAt(bot: Bot, feet: Vec3) {
   const below = feet.floored().offset(0, -1, 0);
-  const floor = bot.blockAt(below);
+  const floor = bot.blockAt(below, false);
   return (
     !!floor &&
     floor.boundingBox === "block" &&
@@ -276,7 +276,7 @@ export function climbStride(bot: Bot, from: Vec3, delta: Vec3): Vec3 | null {
   if (
     feet.x !== goal.x ||
     feet.z !== goal.z ||
-    !CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(feet)?.name ?? "")
+    !CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(feet, false)?.name ?? "")
   )
     return null;
   const up = new Vec3(0, Math.min(1, delta.y), 0);
@@ -289,7 +289,7 @@ export function climbStride(bot: Bot, from: Vec3, delta: Vec3): Vec3 | null {
 export function shouldDescendInPlace(bot: Bot, from: Vec3, target: Point): boolean {
   if (bot.entity.onGround || target.y >= from.y) return false;
   const cell = from.floored();
-  if (!CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(cell)?.name ?? "")) return false;
+  if (!CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(cell, false)?.name ?? "")) return false;
   const sameColumn = cell.x === Math.floor(target.x) && cell.z === Math.floor(target.z);
   if (!sameColumn && hasClearance(bot, from, target)) return false;
   const below = from.offset(0, Math.max(target.y - from.y, -1), 0);
@@ -397,7 +397,7 @@ function departureTread(bot: Bot, here: Vec3, next: Vec3, limits: StepLimits) {
   const lowest = up ? cell.y : Math.ceil(here.y - (limits.maxDrop ?? 2)) - 1;
   for (let y = cell.y; y >= lowest; y--) {
     const base = new Vec3(cell.x, y, cell.z);
-    const block = bot.blockAt(base);
+    const block = bot.blockAt(base, false);
     if (!block || HAZARD_BLOCK_NAMES.has(block.name)) break;
     for (const shape of collisionBoxes(block)) {
       const [x0, , z0, x1, h, z1] = shape as [number, number, number, number, number, number];
