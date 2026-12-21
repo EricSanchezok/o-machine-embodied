@@ -481,6 +481,51 @@ it("makes the cost of pursuing a distant opponent visible without forbidding pur
   expect(current.topics.danger?.summary).toContain("shared stop");
 });
 
+it("joins distances to the same threat without merging two mobs of one kind", () => {
+  const { bot, sense, menu } = encounter();
+  bot.entity.position = new Vec3(6, 64, 0);
+  bot.entities[5] = replacementEntity(bot.entities[4]!, {
+    id: 5, uuid: "uuid-5", position: new Vec3(8, 64, 0),
+  });
+  const params = { activity: "follow", partner: "Morgan" };
+  const snapshot = sense(params);
+  const frame = projectPerceptionFrame({
+    snapshot, blueprintProgress: null, controlRevision: 0, activeExecution: null,
+    assignment: assignment(params).current, redactor: new SecretRedactor(),
+  });
+  for (const summary of [frame.summary_text, menu(params).topics.danger?.summary]) {
+    expect(summary?.match(/zombie/g)).toHaveLength(2);
+    expect(summary).toMatch(/zombie #4 [^;]*4\.0m from you, 1\.0m from Morgan/);
+    expect(summary).toMatch(/zombie #5 [^;]*2\.0m from you, 1\.0m from Morgan/);
+  }
+  const nearby = snapshot.players.find(p => p.username === "Morgan")!.nearby_threats;
+  expect(nearby).toHaveLength(2);
+  expect(new Set(nearby).size).toBe(2);
+});
+
+it("retains a companion exposure past the display limit and separates it from the avatar's blocked route", () => {
+  const { sense } = encounter();
+  const params = { activity: "guard", partner: "Morgan" };
+  const view = sense(params);
+  const target = view.hostiles[0]!;
+  const bystanders = [5, 6, 7, 8].map(id => ({ ...target, id, ref: "other-" + id, playerExposures: [] }));
+  const shared = {
+    ...target, name: "skeleton", display_name: undefined, access: "blocked_by_barrier" as const,
+    playerExposures: ["Lee", "Alex", "Morgan"].map(player => ({ player, distance: 7, rangedLine: true })),
+  };
+  const snapshot = { ...view, hostiles: [...bystanders, shared] };
+  const task = assignment(params).current;
+  const frame = projectPerceptionFrame({
+    snapshot, blueprintProgress: null, controlRevision: 0, activeExecution: null,
+    assignment: task, redactor: new SecretRedactor(),
+  });
+  const topic = buildDecisionMenu(buildProjectedWorldView(snapshot, null), task).topics.danger;
+  for (const summary of [frame.summary_text, topic?.summary]) {
+    expect(summary).toMatch(/skeleton #4 .*open line to Morgan \(7\.0m\).*blocked_by_barrier/);
+    expect(summary?.match(/#4 /g)).toHaveLength(1);
+  }
+});
+
 it("keeps delayed indirect hits visible without attributing them to a new swing", () => {
   const { bot, store, sense } = encounter();
   const ref = store.entityRef(4, bot.entities[4]!.uuid);

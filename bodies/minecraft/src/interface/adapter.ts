@@ -757,6 +757,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
     if (tracking) {
       const seatLoss = canAdvance && this.observationStore.mobility.transit.takeSeatLoss();
       if (seatLoss) this.reporter.reportStall(seatLoss);
+      const previousPhase = this.task.currentPhase;
       const milestone = this.task.observe(snapshot, blueprintProgress, { operation, canAdvance, danger });
       if (milestone && this.task.accepts(agreement)) {
         if (milestone.terminal && agreement.params.until?.built && blueprintProgress?.complete) {
@@ -764,7 +765,8 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
           this.project.saveDesign(this.blueprints);
           blueprintProgress = null;
         }
-        this.menus.clear();
+        // A report within the same phase cannot invalidate a decision still in flight.
+        if (this.task.currentPhase !== previousPhase) this.menus.clear();
         if (milestone.terminal) this.cerebellum.stop(bot);
         this.reporter.reportMilestone(milestone.evidence, milestone.terminal);
       }

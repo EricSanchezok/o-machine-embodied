@@ -99,13 +99,14 @@ async function issued() {
   const emitPerception = vi.fn(
     async (_frame: import("@omachine/body-sdk").BodyPerceptionFrame) => {},
   );
-  Object.assign(adapter, { activeSession: { emitPerception } });
+  const emitEvent = vi.fn(async (_event: { code: string }) => {});
+  Object.assign(adapter, { activeSession: { emitPerception, emitEvent } });
   const sense = async () => {
     await adapter.emitPerceptionIfReady(true);
     return emitPerception.mock.calls.at(-1)![0];
   };
   const frame = await sense();
-  return { bot, adapter, activity, frame, sense, emitPerception };
+  return { bot, adapter, activity, frame, sense, emitPerception, emitEvent };
 }
 afterEach(() => vi.restoreAllMocks());
 
@@ -169,14 +170,12 @@ it.each(["action", "reflex", "brain"] as const)(
 it("notifies once about witnessed contact without halting the local controller", async () => {
   let now = 100_000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
-  const { adapter, activity, bot, sense, emitPerception } = await issued();
+  const { adapter, activity, bot, sense, emitEvent } = await issued();
   const peer = {
     id: 51, uuid: "peer", name: "player", username: "Kai",
     position: bot.entity.position.offset(2, 0, 0), isValid: true, yaw: 0, pitch: 0,
   };
   Object.assign(bot, { entities: { 51: peer }, players: { Kai: { username: "Kai", entity: peer } } });
-  const emitEvent = vi.fn(async (_event: { code: string }) => {});
-  Object.assign(adapter, { activeSession: { emitPerception, emitEvent } });
   await adapter.onProjectionContext({
     ...activity, directive_revision: 2, params: { activity: "follow", partner: "Kai" },
   });
@@ -186,16 +185,46 @@ it("notifies once about witnessed contact without halting the local controller",
     playerUsername: "Kai", victimRef: store.entityRef(peer.id, peer.uuid), playerPos: peer.position,
     attackerEntityId: null, attackerName: null, atMs: now + 500,
   });
-  for (let tick = 0; tick < 8; tick++) {
+  Object.assign(bot, { setControlState: vi.fn() });
+  const frames = [];
+  for (let tick = 0; tick < 6; tick++) {
     now += 1000;
-    await sense();
+    frames.push(await sense());
   }
+  const pending = command(frames[4]!.sequence, "follow:Kai", 2);
   const notices = emitEvent.mock.calls.map(([event]) => event).filter(event => event.code === "activity_threshold");
   expect(notices).toEqual([expect.objectContaining({
     urgency: "normal", cooldown_secs: 0, halt_cerebellum: false,
     summary: expect.stringMatching(/Kai.*1 injury observed.*task is still active/),
   })]);
   expect(adapter.getActivityProgress()).toMatchObject({ active: true, revision: 2 });
+  try {
+    const ack = await adapter.onExecute(pending);
+    expect(ack, ack.reason).toMatchObject({ status: "accepted" });
+    expect((await adapter.onExecute({ ...pending, sequence: 2 })).status).toBe("stale_dropped");
+  } finally {
+    adapter.getArbiter().stopAll(bot);
+  }
+});
+
+it.each(["arrived", "complete"])("retires an offered route when the task becomes %s", async (phase) => {
+  const { adapter, bot, activity, sense } = await issued();
+  const destination = { x: 9, y: 64, z: 0 };
+  bot.entity.position = new Vec3(0, 64, 0);
+  bot.entity.onGround = true;
+  Object.assign(bot, { setControlState: vi.fn() });
+  await adapter.onProjectionContext({
+    ...activity, directive_revision: 2,
+    params: phase === "complete" ? { activity: "travel", destination } :
+      { destination, until: { inventory: { birch_planks: 100 } } },
+  });
+  const proposal = await sense();
+  expect(proposal.options?.some(option => option.id === "visit:9,64,0")).toBe(true);
+  bot.entity.position = new Vec3(9, 64, 0);
+  await sense();
+  expect(adapter.getActivityProgress()).toMatchObject({ phase });
+  const ack = await adapter.onExecute(command(proposal.sequence, "visit:9,64,0", 2));
+  expect(ack.status).toBe("stale_dropped");
 });
 
 it("retires a stale approach even if the same player leaves reach again", async () => {

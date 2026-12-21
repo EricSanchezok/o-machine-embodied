@@ -3,7 +3,7 @@
     "control_revision": 0,
     "sequence": 12,
     "timestamp_ms": 1797076800000,
-    "summary_text": "MC dusk(t=12400) surface pos=(0,64,0) hp=17/20 food=15/20 (food regen needs 18) light=null armor=none | players: Eric@4m(right, NEARBY:zombie@2.0m) | HOSTILES(exposed): zombie(Lv4)@6.0m(direct_los) | interactables=3 | inv: oak_planks=24, arrow=12, acacia_log=11, torch=8, cooked_beef=6, stone_pickaxe=1, iron_sword=1, white_bed=1",
+    "summary_text": "MC dusk(t=12400) surface pos=(0,64,0) hp=17/20 food=15/20 (food regen needs 18) light=null armor=none | players: Eric@4m(right) | HOSTILES(exposed): zombie(Lv4) #3 (6.0m from you, 2.0m from Eric, direct_los) | interactables=3 | inv: oak_planks=24, arrow=12, acacia_log=11, torch=8, cooked_beef=6, stone_pickaxe=1, iron_sword=1, white_bed=1",
     "state": {
       "connected": true,
       "revision": 0,
@@ -202,7 +202,7 @@
           "looking_at": "looking at you (4.0m)",
           "held_item": "iron_sword",
           "nearby_threats": [
-            "zombie@2.0m"
+            "zombie@2.0m (#3)"
           ]
         }
       ],

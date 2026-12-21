@@ -546,7 +546,7 @@ export function findNearbyPlayers(
     for (const hostile of hostiles) {
       const exposure = hostile.playerExposures?.find((entry) => entry.player === username);
       if (!exposure) continue;
-      nearbyThreats.push(`${hostile.name}@${exposure.distance.toFixed(1)}m`);
+      nearbyThreats.push(`${hostile.name}@${exposure.distance.toFixed(1)}m (#${hostile.id})`);
       if (nearbyThreats.length === 3) break;
     }
 

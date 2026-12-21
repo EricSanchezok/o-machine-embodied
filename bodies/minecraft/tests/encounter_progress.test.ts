@@ -10,11 +10,11 @@ function trial(params: Record<string, unknown> = { activity: "follow", partner: 
   const initial = sense(params);
   const player = initial.players.find(p => p.username === "Morgan")!;
   const sample = (nowMs: number, {
-    exposed = false, ref = player.ref, x = 0, health = 20, world = 1, busy = false,
-  }: { exposed?: boolean; ref?: string | null; x?: number; health?: number; world?: number; busy?: boolean } = {}) =>
+    exposed = false, ref = player.ref, x = 0, gap = 2, health = 20, food = 16, world = 1, busy = false,
+  }: { exposed?: boolean; ref?: string | null; x?: number; gap?: number; health?: number; food?: number; world?: number; busy?: boolean } = {}) =>
     task.observe({
-      ...initial, nowMs, world, health, food: 16,
-      position: new Vec3(x, 64, 0), players: ref ? [{ ...player, pos: new Vec3(x + 2, 64, 0), ref }] : [],
+      ...initial, nowMs, world, health, food,
+      position: new Vec3(x, 64, 0), players: ref ? [{ ...player, pos: new Vec3(x + gap, 64, 0), ref }] : [],
       hostiles: exposed ? initial.hostiles : [],
     }, null, { canAdvance: !busy });
   const hit = (atMs: number, targetRef = "original") => store.combat.recordDamageDealt({
@@ -60,6 +60,42 @@ it("returns evidence once after exposure and late contact settle, even without a
   expect(sample(11000)).toBeUndefined();
   task.cancel();
   expect(task.progress()).toBeUndefined();
+});
+
+it("separates contact distance, food change and actual hit type across two encounters on one leg", () => {
+  const { sample, hit, combat } = trial();
+  sample(1000, { exposed: true });
+  hit(1100);
+  combat.recordDamageDealt({ target: "zombie", targetId: 4, targetRef: "original", atMs: 1200, via: "indirect" });
+  sample(2000, { exposed: true, gap: 9, busy: true });
+  sample(3000, { gap: 7, busy: true });
+  sample(4000);
+  const first = sample(6000)?.evidence;
+  expect(first).toContain("1 direct");
+  expect(first).toContain("1 indirect");
+  expect(first).toContain("peak gap 9.0m");
+  expect(first).toContain("2.0s outside follow range");
+  expect(first).toContain("food 16 at start and end");
+  sample(7000, { exposed: true, gap: 3 });
+  hit(7100, "next");
+  sample(8000, { food: 15 });
+  const second = sample(11000, { food: 15 })?.evidence;
+  expect(second).toContain("peak gap 3.0m");
+  expect(second).not.toMatch(/9\.0m|outside follow range|indirect/);
+  expect(second).toContain("food 16 → 15");
+});
+
+it("does not count an absence as time outside follow range", () => {
+  const { sample, hit } = trial();
+  sample(1000, { exposed: true, gap: 8 });
+  hit(1100);
+  sample(1500, { exposed: true, gap: 6 });
+  sample(2100, { ref: null });
+  sample(4300, { gap: 3 });
+  const report = sample(5100)?.evidence;
+  expect(report).toContain("peak gap 8.0m");
+  expect(report).toContain("0.5s outside follow range");
+  expect(report).toContain("coverage incomplete");
 });
 
 it("merges a coincident shared stop with the outcome and keeps the journey active", () => {

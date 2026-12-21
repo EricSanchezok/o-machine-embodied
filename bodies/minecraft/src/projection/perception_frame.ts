@@ -20,6 +20,7 @@ import type {
 import { remainingMeleeCooldownMs } from "../knowledge/combat.js";
 import type { Vec3 } from "vec3";
 
+import { exposedToAvatar } from "../observation/read/threats.js";
 import { publicEvidence } from "../observation/decode/evidence.js";
 import {
   type ConnectedWorldSnapshot,
@@ -45,6 +46,7 @@ import {
   type DecisionMenu,
   type ProjectedWorldView,
 } from "./cerebellum_menu.js";
+import { summarizeHostiles } from "./threat_summary.js";
 import {
   deriveSkyMood,
   deriveVantage,
@@ -212,49 +214,13 @@ function formatWorldSnapshotToFrame(
       })),
   ];
 
-  const playerBrief =
-    view.players.length > 0
-      ? `players: ${view.players
-          .map(
-            (player) =>
-              `${player.username}@${player.distance_m}m(${player.relative_dir}${player.nearby_threats.length > 0 ? `, NEARBY:${player.nearby_threats[0]}` : ""})`,
-          )
-          .join(", ")}`
-      : "no players nearby";
-
-  const formatHostileElevation = (dy: number): string =>
-    dy >= 2 ? `, +${dy}m upstairs` : dy <= -2 ? `, ${dy}m below` : "";
-  const exposedHostiles = view.hostiles.filter((h) => h.access === "open_path" || h.access === "direct_los");
-  // Exclude far vertically-separated underground mobs (`|dy| >= 6 && dist > 12`) with unknown access
-  // from churning `summary_text` every 0.5s (they remain available in `state.threats`).
-  const uncertain = view.hostiles.filter(
-    (h) => h.access === "unknown" && !(Math.abs(h.height_diff) >= 6 && h.distance > 12),
-  );
-  const barrierHostiles = view.hostiles.filter((h) => h.access === "blocked_by_barrier");
-  const confirmedBrief =
-    exposedHostiles.length > 0
-      ? `HOSTILES(exposed): ${exposedHostiles
-          .slice(0, 3)
-          .map(
-            (hostile) =>
-              `${hostile.display_name ?? hostile.name}@${hostile.distance.toFixed(1)}m(${hostile.access}${formatHostileElevation(hostile.height_diff)})`,
-          )
-          .join(", ")}${barrierHostiles.length > 0 ? ` (+${barrierHostiles.length} behind_barrier)` : ""}`
-      : barrierHostiles.length > 0
-        ? `behind_barrier: ${barrierHostiles
-            .slice(0, 3)
-            .map(
-              (hostile) =>
-                `${hostile.display_name ?? hostile.name}@${Math.round(hostile.distance)}m${formatHostileElevation(hostile.height_diff)}`,
-            )
-            .join(", ")} (no exposed hostiles)`
-        : "no hostiles";
-
-  const hostileBrief = uncertain.length
-    ? [confirmedBrief === "no hostiles" ? "" : confirmedBrief,
-        "access unknown: " + uncertain.slice(0, 3).map(h => h.name + "@" + Math.round(h.distance) + "m" + formatHostileElevation(h.height_diff)).join(", ")]
-        .filter(Boolean).join(" · ")
-    : confirmedBrief;
+  const playerBrief = view.players.length
+    ? "players: " + view.players.map(player =>
+        `${player.username}@${player.distance_m}m(${player.relative_dir})`,
+      ).join(", ")
+    : "no players nearby";
+  const partner = metadata.assignment?.params.partner;
+  const hostileBrief = summarizeHostiles(view.hostiles, typeof partner === "string" ? partner : undefined);
   const topInventory = Object.entries(view.inventoryCounts)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8)
@@ -721,7 +687,7 @@ export function projectThreats(
   limit = 6,
 ) {
   return hostiles.slice(0, limit).map((hostile) => {
-    const isExposed = hostile.access === "direct_los" || hostile.access === "open_path";
+    const isExposed = exposedToAvatar(hostile);
     const exposures = hostile.playerExposures;
     const lines = exposures?.filter((entry) => entry.rangedLine);
     const shieldSteps = lines?.flatMap(({ player, shieldStep }) =>

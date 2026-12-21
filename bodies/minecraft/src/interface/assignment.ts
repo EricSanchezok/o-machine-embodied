@@ -8,7 +8,8 @@ import {
 import type { ActionChoice, Operation } from "../projection/cerebellum_menu.js";
 import { isSurvivalOptionId, type BlueprintProgress } from "../shared/actions.js";
 import { companionExposure } from "../observation/read/companion.js";
-import { type ContactReview, EncounterProgress } from "./encounter_progress.js";
+import type { ContactReview } from "../observation/record/combat_telemetry.js";
+import { EncounterProgress } from "./encounter_progress.js";
 import { FollowProgress } from "./follow_progress.js";
 import {
   assistsPartner,
@@ -22,7 +23,7 @@ import {
 import type { AtomicActionParams } from "../shared/actions.js";
 import { formatBlockKey, measureDestination } from "../shared/coords.js";
 
-type Stage = "working" | "arrived" | "guarding" | "returning" | "assisting" | "complete";
+type Phase = "working" | "arrived" | "guarding" | "returning" | "assisting" | "complete";
 type Agreement = BodyProjectionContext & { params: ActivityParams };
 
 export interface Milestone {
@@ -33,7 +34,7 @@ export interface Milestone {
 /** One current task. A cancellation is a revision barrier, never a suspended task stack. */
 export class Assignment {
   private agreement?: Agreement;
-  private phase: Stage = "working";
+  private phase: Phase = "working";
   private lastResult?: Milestone;
   private follow?: FollowProgress;
   private encounters = new EncounterProgress();
@@ -113,6 +114,10 @@ export class Assignment {
   get revision() {
     return this.agreement?.directive_revision ?? this.cancelledThrough;
   }
+  get currentPhase() {
+    return this.phase;
+  }
+
   get completed() {
     return this.phase === "complete";
   }
@@ -232,7 +237,7 @@ export class Assignment {
     }
   }
 
-  private transition(phase: Stage, evidence: string): Milestone {
+  private transition(phase: Phase, evidence: string): Milestone {
     this.phase = phase;
     this.lastResult = { evidence, terminal: this.completed };
     return this.lastResult;

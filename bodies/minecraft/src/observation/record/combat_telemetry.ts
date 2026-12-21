@@ -79,6 +79,8 @@ interface DamageDealt {
   atMs: number;
 }
 
+export type ContactReview = Pick<CombatTelemetryRecord, "contactsDuring" | "lastContactAt">;
+
 interface CombatReport {
   entity_id: number;
   target_ref: string;

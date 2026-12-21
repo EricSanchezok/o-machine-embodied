@@ -1,27 +1,32 @@
 import type { ConnectedWorldSnapshot } from "../observation/read/snapshot.js";
-import type { CombatTelemetryRecord } from "../observation/record/combat_telemetry.js";
+import type { ContactReview } from "../observation/record/combat_telemetry.js";
 import { ACTIVITY_SETTLE_MS } from "../shared/activity.js";
 import { formatHealthValue } from "../shared/mineflayer_ext.js";
+import { ActivitySamples } from "./activity_samples.js";
 
-export type ContactReview = Pick<CombatTelemetryRecord, "contactsDuring" | "lastContactAt">;
 type Receipts = ReturnType<ContactReview["contactsDuring"]>;
 type Sample = Pick<ConnectedWorldSnapshot, "connection" | "world" | "nowMs">;
 type Exposure = {
   startMs: number;
   clearSince?: number;
   initialFood: number | null;
-  lowestHealth: number;
+  samples: ActivitySamples;
   partnerRef?: string;
   missingPartner: boolean;
 };
 
 function describeTargets({ targets, deaths, reports }: Receipts) {
-  const recent = reports.slice(-4).map(hit =>
-    `${hit.target} #${hit.entity_id} ×${hit.hits_by_you}` +
-    (hit.death_observed_at_ms === undefined ? "" : " (death seen)"),
-  );
+  const recent = reports.slice(-4).map(hit => {
+    const facts = [
+      hit.direct_hits && hit.direct_hits + " direct",
+      hit.indirect_hits && hit.indirect_hits + " indirect",
+      hit.unknown_hits && hit.unknown_hits + " method unknown",
+      hit.death_observed_at_ms !== undefined && "death seen",
+    ];
+    return `${hit.target} #${hit.entity_id} (${facts.filter(Boolean).join(", ")})`;
+  });
   if (targets > recent.length) recent.unshift("…");
-  return `${targets} target${targets === 1 ? "" : "s"} hit by you, ${deaths} observed dead (${recent.join(", ")})`;
+  return `${targets} target${targets === 1 ? "" : "s"} hit by you, ${deaths} observed dead. ${recent.join(", ")}`;
 }
 
 function describeOutcome(
@@ -29,7 +34,6 @@ function describeOutcome(
   encounter: Exposure,
   receipts: Receipts,
   partner?: string,
-  gap?: number,
 ) {
   const { targets, injuries, lastInjury, lastShield, partnerDamage, limited } = receipts;
   if (!targets && !injuries && !lastShield && !partnerDamage.length) return;
@@ -42,16 +46,21 @@ function describeOutcome(
   const source = lastInjury?.causeName;
   facts.push(`${injuries} ${injuries === 1 ? "injury" : "injuries"} recorded for you` +
     (source ? `, latest from ${source}` : ""));
-  if (Number.isFinite(encounter.lowestHealth)) facts.push("lowest " + formatHealthValue(encounter.lowestHealth) + " HP");
+  const { samples, initialFood } = encounter;
+  if (Number.isFinite(samples.lowestHealth)) facts.push("lowest " + formatHealthValue(samples.lowestHealth) + " HP");
   if (view.health !== null) facts.push("now " + formatHealthValue(view.health) + " HP");
-  if (view.food !== null) facts.push(`food ${encounter.initialFood ?? "?"} → ${view.food}`);
+  if (view.food !== null) {
+    if (initialFood === null) facts.push("food now " + view.food);
+    else if (initialFood === view.food) facts.push(`food ${view.food} at start and end`);
+    else facts.push(`food ${initialFood} → ${view.food}`);
+  }
   if (partner) {
     const last = partnerDamage.at(-1);
     const injury = last
       ? `${partnerDamage.length} ${partnerDamage.length === 1 ? "injury" : "injuries"} observed, last from ${last.attackerName ?? "unknown source"} at ${last.atMs}`
       : limited || encounter.missingPartner ? "injury history uncertain" : "no injury observed";
-    const position = gap === undefined ? "out of sight" : gap.toFixed(1) + "m away";
-    facts.push(`${partner} ${position}, ${injury}`);
+    const position = samples.gap === undefined ? "out of sight" : samples.gap.toFixed(1) + "m away";
+    facts.push([`${partner} ${position}`, injury, ...samples.describeSpacing()].join(", "));
   }
   if (limited || encounter.missingPartner) facts.push("coverage incomplete");
   return facts.join(". ");
@@ -70,7 +79,7 @@ export class EncounterProgress {
     exposed: boolean,
     canAdvance: boolean,
   ) {
-    const { nowMs, connection, world, health } = view;
+    const { nowMs, connection, world } = view;
     const previous = this.previous;
     const continuous = previous && previous.connection === connection && previous.world === world &&
       previous.nowMs <= nowMs && nowMs - previous.nowMs <= ACTIVITY_SETTLE_MS;
@@ -85,12 +94,13 @@ export class EncounterProgress {
     const active = this.exposure ??= {
       startMs: continuous ? previous.nowMs : nowMs - 1,
       initialFood: view.food,
-      lowestHealth: Infinity,
+      samples: new ActivitySamples(),
       partnerRef: ref,
       missingPartner: false,
     };
-    if (health !== null && Number.isFinite(health)) active.lowestHealth = Math.min(active.lowestHealth, health);
-    if (partner && (!ref || ref !== active.partnerRef)) active.missingPartner = true;
+    const observedPartner = peer && ref && ref === active.partnerRef ? peer.pos : undefined;
+    active.samples.observe(view, observedPartner);
+    if (partner && !observedPartner) active.missingPartner = true;
     if (exposed) {
       active.clearSince = undefined;
       return;
@@ -101,9 +111,8 @@ export class EncounterProgress {
     if (!canAdvance || nowMs - active.clearSince < ACTIVITY_SETTLE_MS) return;
     this.exposure = undefined;
     const observed = partner && active.partnerRef ? { name: partner, ref: active.partnerRef } : undefined;
-    const gap = peer && ref && ref === active.partnerRef ? view.position.distanceTo(peer.pos) : undefined;
     const receipts = combat.contactsDuring(active.startMs, nowMs, observed);
-    const evidence = describeOutcome(view, active, receipts, partner, gap);
+    const evidence = describeOutcome(view, active, receipts, partner);
     if (!evidence) return;
     this.latest = { ended_at_ms: nowMs, evidence };
     return evidence;
