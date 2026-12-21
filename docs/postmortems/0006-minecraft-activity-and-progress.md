@@ -137,7 +137,7 @@ Melee timing treated a nearly complete draw as the start of shield preparation. 
 
 ## Guardrails
 
-- [Leg evidence](../../bodies/minecraft/tests/follow_progress.test.ts) breaks shared travel on missing observations, a change of player or world, and time reversal. A field report missed an early contact and treated recovered health as uninterrupted health. The next shared pause now reports the lowest sampled value and a single review of retained contacts. An incomplete history is marked.
+- [Leg evidence](../../bodies/minecraft/tests/follow_progress.test.ts) breaks shared travel on missing observations, a change of player or world, and time reversal. A field report missed an early contact and treated recovered health as uninterrupted health. The next shared pause now reports the lowest sampled value and a single review of retained contacts. An incomplete history is marked. A second trial exposed a gap at the adapter. Its ownership check suppressed observations for the whole action. Once that outlasted the pause interval the next frame discarded the leg, including a sampled health drop. The [adapter regression](../../bodies/minecraft/tests/companion.test.ts) keeps observations through exclusive actions and requires a fresh, uninterrupted stop after release.
 
 - [Draw timing](../../bodies/minecraft/tests/shield_timing.test.ts) exercises preparation, flight, interrupted ownership, clock changes and held items. [Strike checks](../../bodies/minecraft/tests/combat_contact.test.ts) cover movement restrictions, late bystanders and stationary clicks. [Food evidence](../../bodies/minecraft/tests/food_recovery.test.ts) remains available across danger transitions. See [ADR 0051](../decisions/0051-minecraft-strike-and-brace.md).
 

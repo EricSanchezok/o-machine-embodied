@@ -40,7 +40,7 @@ export class FollowProgress {
 
   constructor(readonly partner: string) {}
 
-  observe(view: ConnectedWorldSnapshot, combat: ContactReview) {
+  observe(view: ConnectedWorldSnapshot, combat: ContactReview, canPause: boolean) {
     const player = view.players.find((p) => p.username === this.partner);
     if (!player?.ref) {
       this.leg = undefined;
@@ -67,6 +67,7 @@ export class FollowProgress {
       leg.outsideSince = undefined;
     }
     if (
+      !canPause ||
       !together ||
       body.distanceTo(leg.origin.body) <= FOLLOW_DISTANCE ||
       partner.distanceTo(leg.origin.partner) <= FOLLOW_DISTANCE ||

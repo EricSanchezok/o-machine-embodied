@@ -23,6 +23,7 @@ import {
   buildProjectedWorldView,
   projectPerceptionFrame,
 } from "../src/projection/perception_frame.js";
+import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { OptionHistory } from "../src/policy/cerebellum/option_history.js";
 import { SecretRedactor } from "../src/shared/redaction.js";
 import { createFakeBot } from "./fixtures/world.js";
@@ -107,6 +108,63 @@ async function issued() {
   return { bot, adapter, activity, frame, sense, emitPerception };
 }
 afterEach(() => vi.restoreAllMocks());
+
+it.each(["action", "reflex", "brain"] as const)(
+  "observes the entire leg during a long %s but needs a fresh pause afterwards",
+  async (owner) => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { adapter, activity, bot, sense, emitPerception } = await issued();
+    const peer = {
+      id: 51, uuid: "peer", name: "player", username: "Kai",
+      position: new Vec3(2, 64, 0), isValid: true, yaw: 0, pitch: 0,
+    };
+    Object.assign(bot, { entities: { 51: peer }, players: { Kai: { username: "Kai", entity: peer } } });
+    bot.entity.position = new Vec3(0, 64, 0);
+    bot.entity.onGround = true;
+    const alerts: string[] = [];
+    const emitEvent = async (event: { code: string; summary: string }) => {
+      if (event.code === "activity_threshold") alerts.push(event.summary);
+    };
+    Object.assign(adapter, { activeSession: { emitPerception, emitEvent } });
+    let busy = false;
+    vi.spyOn(CerebellumExecutor.prototype, "activeOperation", "get").mockImplementation(() =>
+      busy && owner === "action" ? { kind: "act", params: { action: "eat" } } : undefined,
+    );
+    vi.spyOn(adapter.getArbiter(), "isReflexActive").mockImplementation(() => busy && owner === "reflex");
+    vi.spyOn(adapter.getArbiter(), "isBrainActionActive").mockImplementation(() => busy && owner === "brain");
+    await adapter.onProjectionContext({
+      ...activity, directive_revision: 2, params: { activity: "follow", partner: "Kai" },
+    });
+    await sense();
+    bot.entity.position = new Vec3(8, 64, 0);
+    peer.position = new Vec3(10, 64, 0);
+    now += 1000;
+    await sense();
+    busy = true;
+    bot.health = 17;
+    adapter.getObservationStore().combat.recordSelfDamage({
+      causeEntityId: null, causeName: null, sourcePos: null, directEntityId: null, atMs: now + 100,
+    });
+    for (let i = 0; i < 5; i++) {
+      now += 1000;
+      await sense();
+    }
+    busy = false;
+    bot.health = 20;
+    for (let i = 0; i < 3; i++) {
+      now += 1000;
+      await sense();
+    }
+    expect(alerts).toEqual([]);
+    now += 1000;
+    await sense();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain("lowest sampled health 17 HP");
+    expect(alerts[0]).toContain("1 damage event");
+    expect(alerts[0]).toContain("task is still active");
+  },
+);
 
 it("retires a stale approach even if the same player leaves reach again", async () => {
   const { adapter, bot, sense } = await issued();

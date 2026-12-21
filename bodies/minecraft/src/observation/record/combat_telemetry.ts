@@ -192,8 +192,6 @@ export class CombatTelemetryRecord {
     return ref;
   }
 
-  /** Review the most recent target instances without letting one long fight
-   * evict every other target. Death and source attribution are separate facts. */
   /** Use the existing receipts, including after the short tactical window.
    * A leg excludes the baseline and includes its final sample. */
   contactsDuring(startMs: number, endMs: number) {
@@ -216,6 +214,8 @@ export class CombatTelemetryRecord {
     };
   }
 
+  /** Review the most recent target instances without letting one long fight
+   * evict every other target. Death and source attribution are separate facts. */
   recentCombat(nowMs: number) {
     const reports = new Map<string, CombatReport>();
     for (let i = this.damageDealt.length - 1; i >= 0; i--) {

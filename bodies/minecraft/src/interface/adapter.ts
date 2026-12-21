@@ -747,16 +747,16 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       snapshot.connected &&
       agreement &&
       !this.task.completed &&
-      agreement.directive_revision === rev &&
-      (agreement.expires_at_ms ?? Infinity) > snapshot.nowMs &&
+      this.task.accepts(agreement, snapshot.nowMs);
+    const canAdvance =
       !this.control.held &&
       !this.arbiter.isBrainActionActive() &&
       !this.arbiter.isReflexActive() &&
       operation?.kind !== "act";
     if (tracking) {
-      const seatLoss = this.observationStore.mobility.transit.takeSeatLoss();
+      const seatLoss = canAdvance && this.observationStore.mobility.transit.takeSeatLoss();
       if (seatLoss) this.reporter.reportStall(seatLoss);
-      const milestone = this.task.observe(snapshot, blueprintProgress, operation);
+      const milestone = this.task.observe(snapshot, blueprintProgress, operation, canAdvance);
       if (milestone && this.task.accepts(agreement)) {
         if (milestone.terminal && agreement.params.until?.built && blueprintProgress?.complete) {
           this.blueprints.markCompleted();
@@ -776,6 +776,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       );
       const waiting =
         tracking &&
+        canAdvance &&
         !this.task.completed &&
         !hasDanger &&
         (!execution || execution.action_id === "hold_position");

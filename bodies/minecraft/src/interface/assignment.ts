@@ -249,9 +249,14 @@ export class Assignment {
     snapshot: ConnectedWorldSnapshot,
     plan: BlueprintProgress | null,
     operation?: Operation,
+    canAdvance = true,
   ): Milestone | undefined {
     const params = this.agreement?.params;
     if (!params || this.completed) return;
+    // A busy actuator suspends milestones, not the observations that inform them.
+    this.trackEscort(params, operation);
+    const pause = this.follow?.observe(snapshot, this.combat, canAdvance);
+    if (!canAdvance) return;
     const { activity, until } = params;
     if (
       activity === "guard" &&
@@ -314,8 +319,6 @@ export class Assignment {
       return this.transition("complete", facts.join(", "));
     if (arrival && activity !== "guard" && this.phase !== "arrived")
       return this.transition("arrived", "Reached the work area, " + arrival);
-    this.trackEscort(params, operation);
-    const pause = this.follow?.observe(snapshot, this.combat);
     if (this.limit && !params.quiet && this.reportedLimit !== this.limit) {
       this.reportedLimit = this.limit;
       return this.transition(this.phase, this.limit);
