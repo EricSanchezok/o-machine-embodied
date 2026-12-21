@@ -1,3 +1,4 @@
+import type { Vec3 } from "vec3";
 import { exposedToAvatar, type HostileInfo, type PlayerExposure } from "../observation/read/threats.js";
 
 /** Rank measured exposure once per menu. A clear path says nothing about a mob's intent. */
@@ -21,9 +22,9 @@ export function compareExposures(
     // Compare the same precision the player sees. Tied readings carry no preference.
     const separation = distance.toFixed(1);
     const difference = current ? Number(current.distance.toFixed(1)) - Number(separation) : 0;
-    let focus = "";
-    if (difference < 0) focus = `Intercept the closest threat to ${player}. `;
-    if (difference > 0) focus = `Press the target farther from ${player}. `;
+    let focus = `Target #${target}. `;
+    if (difference < 0) focus = `Intercept #${target}, closest to ${player}. `;
+    if (difference > 0) focus = `Press #${target} farther from ${player}. `;
     const relation = difference > 0 ? `closer to ${player} (${separation}m)` : `${separation}m from ${player}`;
     const facts = [`#${hostile.id} ${relation}`];
     const melee = hostile.melee;
@@ -31,8 +32,30 @@ export function compareExposures(
     if (melee?.opening === "out_of_reach" && melee.minimum_approach_m > 0)
       facts.push(`approach at least ${melee.minimum_approach_m.toFixed(1)}m to strike it`);
     if (otherLines) facts.push(`${otherLines} other open line${otherLines > 1 ? "s" : ""} to ${player}`);
-    return { focus, tradeoff: ". Elsewhere, " + facts.join(", ") };
+    return {
+      focus,
+      intercept: difference < 0,
+      other: hostile,
+      tradeoff: ". Elsewhere, " + facts.join(", "),
+    };
   };
+}
+
+/** Compare the shortest straight approach with the other opening. The
+ * target, partner and other contact may all move before a strike. */
+export function describeDirectClose(
+  from: Vec3,
+  target: HostileInfo,
+  other: HostileInfo,
+  partner: { username: string; pos: Vec3 },
+) {
+  const melee = target.melee;
+  if (melee?.opening !== "out_of_reach" || melee.minimum_approach_m <= 0) return "";
+  const direction = target.pos.minus(from);
+  if (direction.norm() <= 0) return "";
+  const projection = from.plus(direction.unit().scaled(melee.minimum_approach_m));
+  const gap = (point: Vec3) => projection.distanceTo(point).toFixed(1) + "m";
+  return `Closing straight in could leave you ~${gap(partner.pos)} from ${partner.username}, ~${gap(other.pos)} from #${other.id} if they stay. `;
 }
 
 /** Identify one observed mob before giving ranges from different viewpoints. */

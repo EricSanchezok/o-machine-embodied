@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { HAZARD_BLOCK_NAMES } from "../../knowledge/blocks.js";
 import { ICE_SLIPPERY_BLOCK_NAMES } from "../../knowledge/mobility.js";
+import { canWalkBetween, stepObstacle } from "./clearance.js";
 import { eyeHeight } from "./self.js";
 import { firstObstruction } from "./sight.js";
 
@@ -143,11 +144,15 @@ function canRestAt(bot: Bot, point: Vec3) {
 
 /** Find a landing inside the recipient's pickup box and beyond the sender's.
  * At submission, validate the actual facing instead of planning a different throw. */
-export function readDeliveryToss(bot: Bot, recipient: Player, facing?: Aim): Aim | undefined {
+export function readDeliveryToss(
+  bot: Bot,
+  recipient: Player,
+  { origin = bot.entity.position, facing }: { origin?: Vec3; facing?: Aim } = {},
+): Aim | undefined {
   const sender = bot.entity;
-  const delta = recipient.position.minus(sender.position);
+  const delta = recipient.position.minus(origin);
   const reach = Math.max(Math.abs(delta.x), Math.abs(delta.z));
-  const eye = sender.position.offset(0, eyeHeight(bot), 0);
+  const eye = origin.offset(0, eyeHeight(bot), 0);
   const height = eye.y - 0.3 - recipient.position.y;
   const distance = delta.norm();
   if (
@@ -173,8 +178,8 @@ export function readDeliveryToss(bot: Bot, recipient: Player, facing?: Aim): Aim
   const { shortMargin, longMargin, near, far, drift } = margins(pitch);
   if (!(shortMargin > 0 && longMargin > 0)) return;
 
-  const base = sender.position.offset(0, delta.y, 0);
-  const floor = Math.min(sender.position.y, base.y);
+  const base = origin.offset(0, delta.y, 0);
+  const floor = Math.min(origin.y, base.y);
   const range = projectToss(pitch, height, 0.1, (distance, y) =>
     canPass(bot, base.plus(direction.scaled(distance)).offset(0, y, 0), floor),
   );
@@ -192,4 +197,41 @@ export function readDeliveryToss(bot: Bot, recipient: Player, facing?: Aim): Aim
     }
   }
   return { yaw, pitch };
+}
+
+// Pathfinder can stop anywhere the player's width still fits in the cell
+// (mineflayer-pathfinder, fullStop). Sample its centre, edges and corners.
+// The actual position and facing still decide whether an item may leave.
+function canDeliverFromCell(bot: Bot, recipient: Player, center: Vec3) {
+  const inset = Math.max(0, 0.5 - halfWidth(bot.entity));
+  const offsets = [-inset, 0, inset];
+  return offsets.every(x => offsets.every(z => {
+    const origin = center.offset(x, 0, z);
+    return origin.distanceTo(recipient.position) <= DELIVERY_APPROACH_M &&
+      readDeliveryToss(bot, recipient, { origin }) !== undefined;
+  }));
+}
+
+/** Stop at a supported position with a projected handoff. When already
+ * nearby, only offer a clear local adjustment, never a route around a wall. */
+export function deliveryStands(bot: Bot, recipient: Player): Vec3[] {
+  const here = bot.entity.position;
+  const occupied = here.floored();
+  const local = here.distanceTo(recipient.position) <= DELIVERY_APPROACH_M;
+  const center = recipient.position.floored();
+  const radius = Math.ceil(DELIVERY_APPROACH_M);
+  const stands: Vec3[] = [];
+  for (let x = -radius; x <= radius; x++) {
+    for (let z = -radius; z <= radius; z++) {
+      for (let y = -1; y <= 1; y++) {
+        const cell = center.offset(x, y, z);
+        if (cell.equals(occupied)) continue;
+        const origin = cell.offset(0.5, 0, 0.5);
+        if (origin.distanceTo(recipient.position) > DELIVERY_APPROACH_M) continue;
+        if (stepObstacle(bot, origin, origin) || (local && !canWalkBetween(bot, here, origin))) continue;
+        if (canDeliverFromCell(bot, recipient, origin)) stands.push(cell);
+      }
+    }
+  }
+  return stands;
 }

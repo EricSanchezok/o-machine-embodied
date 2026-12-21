@@ -13,7 +13,7 @@ import { threatensSelf } from "../../observation/read/companion.js";
 import { getMobCombatProfile, isSword, remainingMeleeCooldownMs } from "../../knowledge/combat.js";
 import { mayBreakOnStrike, selectMeleeEquipment } from "../../observation/read/inventory.js";
 import type { ItemRichInfo } from "../../observation/decode/items.js";
-import { compareExposures } from "../threat_summary.js";
+import { compareExposures, describeDirectClose } from "../threat_summary.js";
 import { coordinate, type MenuBuilderContext, type Target } from "./context.js";
 
 function isValuableOrNeededDrop(
@@ -317,6 +317,7 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
     const detail = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
     const protect = exposed?.has(threat.id);
     const imminent =
+      competing?.intercept === true ||
       threat.is_swelling ||
       contactDistance(threat) <= 3.6 ||
       exposure?.rangedLine === true ||
@@ -361,13 +362,16 @@ export function offerResponsesToEntities(ctx: MenuBuilderContext): void {
       // After confirmed contact the next commitment competes with the
       // other exposed line. Leave both subjects selectable by identity.
       const followUp = competing && dealt?.some(hit => hit.via === "direct");
+      const closing = competing && partner
+        ? describeDirectClose(view.position, threat, competing.other, partner)
+        : "";
       const engagement = followUp ? "Follow up your hit. " : "";
       const hands = meleeHands(view.meleeEquipment, threat);
       for (const hand of hands) {
         const item = hand.heldItem;
         act(
           "melee:" + threat.id + (followUp ? ":follow_up" : "") + (item ? ":" + item : ""),
-          `${engagement}${focus}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
+          `${focus}${closing}${engagement}${describeMelee(threat)} (${threat.distance.toFixed(1)}m ${threat.relative_dir}${elevNote}, ${readiness(hand)})${detail}${pursuit}${tradeoff}`,
           item ? { ...attack, held_item: item } : attack,
           target,
           imminent,

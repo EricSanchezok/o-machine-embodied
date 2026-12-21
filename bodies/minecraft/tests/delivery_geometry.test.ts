@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import { sameStackAs } from "../src/observation/read/carried_item.js";
 import { observeDelivery } from "../src/action/skills/logistics/delivery.js";
 import { giveItemToPlayer } from "../src/action/skills/logistics/inventory_ops.js";
+import { deliveryStands, readDeliveryToss, DELIVERY_APPROACH_M } from "../src/observation/read/delivery_geometry.js";
+import { simulatedNavigation } from "./fixtures/navigation.js";
 import { createFakeBot } from "./fixtures/world.js";
 
 function delivery(dx: number, dz: number, recover = false) {
@@ -20,7 +22,7 @@ function delivery(dx: number, dz: number, recover = false) {
   const click = vi.fn(async (slot: number) => {
     const stack = bot.inventory.slots[slot]!;
     stack.count--;
-    const drop = { id: 33, position: origin, getDroppedItem: () => ({ ...stack, count: 1 }) };
+    const drop = { id: 33, position: bot.entity.position.clone(), getDroppedItem: () => ({ ...stack, count: 1 }) };
     events.emit("itemDrop", drop);
     events.emit("playerCollect", recover ? bot.entity : recipient, drop);
     if (recover) setTimeout(() => stack.count++, 50);
@@ -31,15 +33,16 @@ function delivery(dx: number, dz: number, recover = false) {
     clickWindow: click,
     look: async (yaw: number, pitch: number) => Object.assign(bot.entity, { yaw, pitch }),
   });
-  const give = () =>
+  const give = (approach = true) =>
     giveItemToPlayer(bot, {
       player: recipient.username,
+      approach,
       target: "bread",
       count: 1,
       isCancelled: () => false,
       onSubmitted: submit,
     });
-  return { bot, recipient, give, click, submit };
+  return { bot, recipient, give, click, submit, events };
 }
 
 // Replay Java item motion independently of the aim calculation. A server collect
@@ -133,6 +136,81 @@ it.each([[0, 1.3], [1.2, 0], [-1.4, 1.4], [2.1, -0.7]])(
     expect(click).toHaveBeenCalledTimes(1);
   },
 );
+
+it.each([[0.1, 0.08], [0, -1.09], [4.3, 0], [-1, 4]])(
+  "routes an explicit gift to a usable stand from %f, %f without moving for immediate aid",
+  async (dx, dz) => {
+    const { bot, recipient, give, click, submit, events } = delivery(dx, dz);
+    const walk = vi.fn<NonNullable<Parameters<typeof simulatedNavigation>[0]>>(async goal => {
+      expect(submit).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      expect(goal.isEnd(bot.entity.position.floored())).toBe(false);
+      expect(goal.isEnd(recipient.position.floored())).toBe(false);
+      for (let x = -3; x <= 3; x++) {
+        for (let z = -3; z <= 3; z++) {
+          const cell = recipient.position.floored().offset(x, 0, z);
+          if (!goal.isEnd(cell)) continue;
+          bot.entity.position = cell.offset(0.5, 0, 0.5);
+          return;
+        }
+      }
+      throw new Error("Missing stand");
+    });
+    Object.assign(bot, simulatedNavigation(walk, events));
+    expect((await give(false)).ok).toBe(false);
+    expect(walk).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+    expect((await give()).deliveryStatus).toBe("confirmed_received");
+    expect(walk).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([[0.09, 0.21], [-0.48, -0.63], [-1.7, 3.24]])(
+  "keeps the flight viable across the arrival footprint for %f, %f",
+  (dx, dz) => {
+    const { bot } = delivery(dx, dz);
+    const recipient = bot.players.Alex!.entity!;
+    const stands = deliveryStands(bot, recipient);
+    expect(stands.length).toBeGreaterThan(0);
+    for (const cell of stands) {
+      for (const x of [0.3, 0.5, 0.7]) {
+        for (const z of [0.3, 0.5, 0.7]) {
+          bot.entity.position = cell.offset(x, 0, z);
+          expect(bot.entity.position.distanceTo(recipient.position)).toBeLessThanOrEqual(DELIVERY_APPROACH_M);
+          expect(readDeliveryToss(bot, recipient)).toBeDefined();
+        }
+      }
+    }
+  },
+);
+
+it("uses no inventory when the receiver changes during a handoff approach", async () => {
+  const { bot, recipient, give, submit, click, events } = delivery(0.8, 0);
+  const walk = vi.fn(async () => {
+    bot.entity.position = recipient.position.offset(-2, 0, 0);
+    Object.assign(bot.players.Alex!, { entity: { ...recipient, id: 99 } });
+  });
+  Object.assign(bot, simulatedNavigation(walk, events));
+  expect((await give()).ok).toBe(false);
+  expect(walk).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(click).not.toHaveBeenCalled();
+});
+
+it("does not route an already nearby handoff through a barrier", async () => {
+  const { bot, give, click, submit, events } = delivery(2, 0);
+  for (let y = 64; y <= 66; y++) {
+    for (let z = -5; z <= 3; z++) bot.__setBlock(-4, y, z, "stone");
+  }
+  const walk = vi.fn(async () => {});
+  Object.assign(bot, simulatedNavigation(walk, events));
+  expect((await give()).ok).toBe(false);
+  expect(walk).not.toHaveBeenCalled();
+  expect(click).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
 
 it("uses the top surface of a slab and rejects a ceiling at launch", async () => {
   const { bot, recipient, give, click } = delivery(0, -1.8);

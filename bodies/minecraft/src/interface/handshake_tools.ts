@@ -257,7 +257,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           },
           player: {
             type: "string",
-            description: "Player to help, follow or approach. Required for give, aid_heal and shield. On reposition, seek footing near this player.",
+            description: "Player to help, follow or approach. Required for give, aid_heal and shield. Give can walk into throwing position. Reposition seeks footing near this player.",
           },
           pos: {
             type: "object",

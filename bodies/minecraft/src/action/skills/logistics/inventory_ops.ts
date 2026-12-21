@@ -28,7 +28,7 @@ import {
   collectRecentServerFeedback,
   summarizeOpenWindow,
 } from "../../../observation/read/scans.js";
-import { DELIVERY_APPROACH_M, readDeliveryToss } from "../../../observation/read/delivery_geometry.js";
+import { DELIVERY_APPROACH_M, deliveryStands, readDeliveryToss } from "../../../observation/read/delivery_geometry.js";
 import type { ObservationStore } from "../../../observation/record/store.js";
 import { delay } from "../../../shared/timing.js";
 import { syncInventoryWithServer, waitForWindowSlotSync } from "../../inventory_resync.js";
@@ -111,25 +111,24 @@ export async function giveItemToPlayer(
     disposition: options.approach === false ? "benign" : "blocked",
     summary: `The recipient, supply or landing changed. Nothing tossed to ${username}.`,
   });
-  if (bot.entity.position.distanceTo(recipient.position) > DELIVERY_APPROACH_M) {
-    if (options.approach === false) return changed();
-    await navigateToGoal(
-      bot,
-      new goals.GoalNear(
-        recipient.position.x,
-        recipient.position.y,
-        recipient.position.z,
-        2.0,
-      ),
-      { timeoutMs: 8_000, isCancelled: options.isCancelled },
-    );
-  }
-  if (options.isCancelled() || !bot.entity) return { ok: false, summary: "give cancelled." };
-
-  if (stale()) return changed();
-  const aim = readDeliveryToss(bot, recipient);
+  const aimFromHere = () => sender.position.distanceTo(recipient.position) <= DELIVERY_APPROACH_M
+    ? readDeliveryToss(bot, recipient)
+    : undefined;
+  let aim = aimFromHere();
   if (!aim) {
     if (options.approach === false) return changed();
+    const stands = deliveryStands(bot, recipient);
+    if (stands.length) {
+      const destinations = stands.map(({ x, y, z }) => new goals.GoalBlock(x, y, z));
+      await navigateToGoal(bot, new goals.GoalCompositeAny(destinations), {
+        timeoutMs: 8_000,
+        isCancelled: () => options.isCancelled() || stale(),
+      });
+      if (options.isCancelled() || stale()) return changed();
+      aim = aimFromHere();
+    }
+  }
+  if (!aim) {
     return {
       ok: false,
       summary: `No clear landing within reach of ${username}. Leave about two blocks of space on firm, open ground. Nothing tossed.`,
@@ -187,7 +186,7 @@ export async function giveItemToPlayer(
       explicitSlot,
       selection.matches,
       () => {
-        if (stale() || !readDeliveryToss(bot, recipient, sender) || options.canSubmit?.() === false)
+        if (stale() || !readDeliveryToss(bot, recipient, { facing: sender }) || options.canSubmit?.() === false)
           throw deliveryChanged;
         options.onSubmitted?.();
         submitted = true;

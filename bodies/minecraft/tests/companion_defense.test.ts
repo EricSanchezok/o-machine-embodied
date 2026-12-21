@@ -73,6 +73,35 @@ it("compares same-kind contacts again after a knockback without choosing whom to
   expect(label(4)).not.toContain("#5");
 });
 
+it.each([[1, 0], [0, 1], [-1, 0], [0, -1]])(
+  "compares a direct close against a prompt interception along %s,%s", (x, z) => {
+    const { bot, menu } = escortLane();
+    const task = { ...peaceful, allow_attacks: true };
+    const origin = new Vec3(2.5, 64, 0.5);
+    bot.entity.position = origin.offset(2 * x, 0, 2 * z);
+    const first = bot.entities[4]!;
+    Object.assign(first, { name: "zombie", equipment: [], position: origin.offset(7 * x, 0, 7 * z) });
+    bot.entities[5] = replacementEntity(first, {
+      id: 5, uuid: "uuid-5", position: origin.offset(-4 * x, 0, -4 * z),
+    });
+    const option = (id: string) => menu(task).options.find(o => o.id === id);
+    const press = option("melee:4")!;
+    const intercept = option("melee:5")!;
+    expect(intercept.preempt_hysteresis).toBe(true);
+    expect(press.label).toMatch(/^Press #4 .*Morgan/);
+    expect(press.label).toMatch(/closing straight in.*~3\.7m from Morgan, ~7\.7m from #5/i);
+    expect(press.preempt_hysteresis).toBe(false);
+    expect(intercept.label).toMatch(/^Intercept #5.*Morgan/);
+    expect(option("shoot:4")?.label).not.toMatch(/closing straight in/i);
+    expect(option("shoot:5")?.preempt_hysteresis).toBe(true);
+    first.position = bot.entity.position.offset(2.5 * x, 0, 2.5 * z);
+    expect(option("melee:4")?.label).not.toMatch(/closing straight in/i);
+    first.position = origin.offset(4 * x, 0, 4 * z);
+    expect(option("melee:5")?.preempt_hysteresis).toBe(false);
+    expect(menu(peaceful).actions.has("melee:5")).toBe(false);
+  },
+);
+
 it("offers a fresh follow-up only for a real hit with competing exposure", () => {
   const { bot, store, menu } = escortLane();
   const task = { ...peaceful, allow_attacks: true };
@@ -339,8 +368,37 @@ function escortController() {
     const choice = menu({ ...peaceful, partner }).actions.get(id)!;
     return controller.executeOption(bot, choice, {}, 5, runtime);
   };
-  return { bot, controller, choose, sense, store, runtime, settle };
+  return { bot, controller, choose, sense, store, runtime, settle, menu };
 }
+
+it("lets a selected interception replace a new engagement without retargeting on its own", async () => {
+  vi.useFakeTimers();
+  const { bot, menu, controller, runtime } = escortController();
+  try {
+    const partner = bot.entities[3]!.position;
+    bot.entity.position = partner.offset(2, 0, 0);
+    const first = bot.entities[4]!;
+    Object.assign(first, { position: partner.offset(7, 0, 0), name: "zombie", equipment: [] });
+    const choose = (target: number) => {
+      const choice = menu({ ...peaceful, allow_attacks: true }).actions.get("melee:" + target)!;
+      return controller.executeOption(bot, choice, {}, 5, { ...runtime, allowAttacks: true });
+    };
+    expect(choose(first.id)).toBe("executed");
+    bot.entities[5] = replacementEntity(first, {
+      id: 5, uuid: "uuid-5", position: partner.offset(-4, 0, 0),
+    });
+    expect(controller.activeChoice?.target?.entity).toBe(first.id);
+    expect(choose(5)).toBe("executed");
+    expect(controller.activeChoice?.target?.entity).toBe(5);
+    controller.stop(bot);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(bot.attack).not.toHaveBeenCalled();
+    expect(runtime.submit).not.toHaveBeenCalled();
+  } finally {
+    controller.stop(bot);
+    vi.useRealTimers();
+  }
+});
 
 it.each(["block", "quiet", "later"] as const)(
   "settles a revoked hold once before the next owner, including between ticks (%s)", async event => {

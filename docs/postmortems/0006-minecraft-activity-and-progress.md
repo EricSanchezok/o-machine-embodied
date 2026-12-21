@@ -145,7 +145,14 @@ Showing the second distance at the end of the action label did not prevent the s
 
 Giving extra weight to the return route reduced the number of steps away from the player in a flat replay. It did not reduce injuries in the live repeat. We removed the weight. A burst could keep pressing beyond confirmed contact while another opponent was closing. Continuing that exchange and covering a different threat need a fresh decision.
 
+An explicit delivery once took 66 seconds of manual repositioning. Reaching a radius around the recipient could leave both players in the same pickup volume. An agent could then repeat the approach and never find a valid landing. In a second trial, stopping 0.19 blocks from the cell centre still invalidated the throw. The destination now uses the same flight test as submission at the centre and edges of the stopping area.
+
+The first hit hid a second exposure. On another trial the agent pursued one target over eight blocks from its partner. A selected interception outside immediate striking range could still wait for a burst against the previous target. The menu also identified the competing mob more clearly than the selected one.
+
 ## Guardrails
+
+- [Handoff geometry](../../bodies/minecraft/tests/delivery_geometry.test.ts) varies initial range, direction, barriers and recipient identity. It checks movement authority and the actual release point.
+- [Competing threats](../../bodies/minecraft/tests/companion_defense.test.ts) rotates the encounter, ties the distances and exercises a selected change through the executor. It checks for continued control before submission.
 
 - [Exposure comparisons](../../bodies/minecraft/tests/companion_defense.test.ts) change the distance between contacts without changing identity. Keep both choices, report the nearest competing exposure and check permission independently. Compare injuries from all sides and time to each intervention on the server. A first hit alone cannot establish that the companion was protected. [Contact tests](../../bodies/minecraft/tests/combat_contact.test.ts) verify the decision boundary after a confirmed strike against the same target, a different target or no competing exposure.
 - [Handoff tests](../../bodies/minecraft/tests/delivery_geometry.test.ts) replay both extremes of the throw, including rounded angles. Verify both inventories and count unresolved attempts independently on the server.
