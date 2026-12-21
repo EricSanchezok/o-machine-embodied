@@ -95,6 +95,11 @@ export class Assignment {
       : undefined;
   }
 
+  get protectedPartner() {
+    const params = this.activeParams;
+    return params && assistsPartner(params) ? params.partner : undefined;
+  }
+
   progress(grants?: TerrainGrants) {
     const state = this.state;
     if (!state) return;

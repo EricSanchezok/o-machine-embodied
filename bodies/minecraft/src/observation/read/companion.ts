@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import type { ObservationStore } from "../record/store.js";
 import type { Vec3 } from "vec3";
-import { currentAttacker, withinExposure, type HostileInfo, type PlayerExposure } from "./threats.js";
+import { currentAttacker, findNearestHostiles, withinExposure, type HostileInfo, type PlayerExposure } from "./threats.js";
 
 export interface CompanionDamage {
   companionUnderAttack: {
@@ -78,6 +78,21 @@ export function companionExposure(
   }
   if (!freshInjury && !exposureByThreat.size) return;
   return { player: partner, hurt: freshInjury ? hurt : undefined, exposureByThreat, hasRangedLine };
+}
+
+/** Only new direct contact with this opponent can settle a contested pursuit. */
+export function needsPursuitReview(
+  bot: Bot,
+  store: ObservationStore,
+  partner: string,
+  targetId: number,
+  targetRef: string | null | undefined,
+  observedHitSequence: number,
+) {
+  if (!store.combat.hasNewDirectHit(targetRef, observedHitSequence)) return false;
+  return findNearestHostiles(bot, undefined, store).some(threat =>
+    threat.id !== targetId && threat.playerExposures?.some(exposure => exposure.player === partner),
+  );
 }
 
 export function threatensSelf(h: HostileInfo) {

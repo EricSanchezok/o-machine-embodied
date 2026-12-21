@@ -170,6 +170,7 @@ export interface ConnectedWorldSnapshot extends DestinationReading, CompanionDam
   shieldCooldownMs: number;
   lastSwingAt: number;
   recentMeleeInterruption?: ReturnType<ObservationStore["combat"]["recentMeleeInterruption"]>;
+  hitSequence: number;
   recentDamageDealt: ReturnType<ObservationStore["combat"]["recentDamageDealt"]>;
   recentDamageTaken: ReturnType<ObservationStore["combat"]["recentDamageTaken"]>;
   recentDefense?: ReturnType<ObservationStore["combat"]["recentDefense"]>;
@@ -750,6 +751,7 @@ export function readWorldSnapshot(input: WorldSnapshotInput): WorldSnapshot {
     hasNegativeEffect,
     shieldCooldownMs,
     recentMeleeInterruption: input.store.combat.recentMeleeInterruption(nowMs),
+    hitSequence: input.store.combat.hitSequence,
     recentDamageDealt: input.store.combat.recentDamageDealt(nowMs),
     recentDamageTaken: input.store.combat.recentDamageTaken(nowMs),
     lastSwingAt: input.store.combat.lastSwingAt,

@@ -182,7 +182,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           reviewed: {
             type: "string",
             description:
-              "Pending attempt_id or key from server_status. Check the outcome and record the evidence before clearing it.",
+              "Use the exact pending attempt_id from server_status after checking the outcome. A resource key can recur across attempts.",
           },
         },
         ...(vision ? {
@@ -257,7 +257,7 @@ export function buildMinecraftDomainTools(vision = true): CapabilitySpec[] {
           },
           player: {
             type: "string",
-            description: "Player to help, follow or approach. Required for give, aid_heal and shield. Give can walk into throwing position. Reposition seeks footing near this player.",
+            description: "Player to help, follow or approach. Required for give, aid_heal and shield. One give can walk into throwing position and toss the item from inventory. No need to equip it first. Reposition seeks footing near this player.",
           },
           pos: {
             type: "object",

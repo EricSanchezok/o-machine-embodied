@@ -381,23 +381,30 @@ it.each(["prior", "between", "after", "other"] as const)(
   },
 );
 
+function contestedScene() {
+  vi.useFakeTimers();
+  const fixture = scene();
+  const { bot, target, player, store, context } = fixture;
+  player.position.z += 4;
+  const other = replacementEntity(bot.entities[target.id]!, {
+    id: 8, uuid: "second", name: "zombie", position: player.position.offset(2.5, 0, 0),
+  });
+  bot.entities[other.id] = other;
+  const hit = (entity: typeof target | typeof other) => store.combat.recordDamageDealt({
+    targetId: entity.id, targetRef: store.entityRef(entity.id, entity.uuid)!,
+    target: "zombie", via: "direct", atMs: Date.now(),
+  });
+  const start = (action: "melee" | "hunt", protectedPartner = player.username) =>
+    executeAtomicAction(bot, { action, entity_id: target.id }, { ...context, protectedPartner });
+  return { ...fixture, other, hit, start };
+}
+
 it.each(["competing", "other partner", "other hit", "no exposure"] as const)(
   "returns a contested strike for another decision on the right evidence (%s)", async condition => {
-    vi.useFakeTimers();
-    const { bot, target, player, attack, context, store } = scene();
-    player.position.z += 4;
-    const other = replacementEntity(bot.entities[target.id]!, {
-      id: 8, uuid: "second", name: "zombie", position: player.position.offset(2.5, 0, 0),
-    });
-    if (condition !== "no exposure") bot.entities[8] = other;
-    const hit = (entity: typeof target | typeof other) => store.combat.recordDamageDealt({
-      targetId: entity.id, targetRef: store.entityRef(entity.id, entity.uuid)!,
-      target: "zombie", via: "direct", atMs: Date.now(),
-    });
+    const { bot, target, player, attack, other, hit, start } = contestedScene();
+    if (condition === "no exposure") delete bot.entities[other.id];
     hit(target);
-    const pending = executeAtomicAction(bot, { action: "melee", entity_id: target.id }, {
-      ...context, protectedPartner: condition === "other partner" ? "Morgan" : player.username,
-    });
+    const pending = start("melee", condition === "other partner" ? "Morgan" : player.username);
     await vi.advanceTimersByTimeAsync(100);
     expect(attack).toHaveBeenCalledOnce();
     hit(condition === "other hit" ? other : target);
@@ -412,6 +419,33 @@ it.each(["competing", "other partner", "other hit", "no exposure"] as const)(
     }
   },
 );
+
+it("returns a contested pursuit when a prior swing lands during cooldown without claiming the hit", async () => {
+  const { target, store, attack, submitted, hit, start } = contestedScene();
+  store.combat.lastSwingAt = Date.now();
+  const pending = start("melee");
+  await vi.advanceTimersByTimeAsync(100);
+  hit(target);
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(attack).not.toHaveBeenCalled();
+  expect(submitted).not.toHaveBeenCalled();
+  expect(await pending).toMatchObject({
+    effect: "not_submitted", disposition: "benign",
+    data: { damage_observed: false, swings: 0, aid_reason: "competing_exposure" },
+  });
+});
+
+it("returns a contested hunt after one confirmed hit without restarting the next burst", async () => {
+  const { target, attack, hit, start } = contestedScene();
+  const pending = start("hunt");
+  await vi.advanceTimersByTimeAsync(100);
+  hit(target);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(attack).toHaveBeenCalledOnce();
+  expect(await pending).toMatchObject({
+    effect: "partial", data: { damage_observed: true, bursts: 1, interrupted_for_aid: true },
+  });
+});
 
 describe("hunt evidence", () => {
   it("does not put a blocked approach in the pending ledger or start a loot sweep", async () => {

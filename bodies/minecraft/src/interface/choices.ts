@@ -1,5 +1,6 @@
 import type { BodyExecuteAck, BodyExecuteCommand, DiscreteOption } from "@omachine/body-sdk";
 import type { Bot } from "mineflayer";
+import { needsPursuitReview } from "../observation/read/companion.js";
 import { readPassage } from "../observation/read/passage.js";
 import { rejectAction } from "../action/evidence.js";
 import type { BlueprintBuilder } from "../action/skills/building/building.js";
@@ -141,6 +142,17 @@ export function resolveChoice(
     )
   ) {
     return reject("stale_dropped", "The selected action or target is unavailable.");
+  }
+  const { operation, target } = choice;
+  if (operation.kind === "act" && target?.entity !== undefined) {
+    const { action } = operation.params;
+    const partner = task.protectedPartner;
+    if (
+      (action === "melee" || action === "hunt") && partner &&
+      needsPursuitReview(bot, store, partner, target.entity, target.ref, menu.hitSequence)
+    ) {
+      return reject("stale_dropped", `You hit this target after that observation. Reassess the other threat to ${partner}.`);
+    }
   }
   const preflight = verifyActionPreflight(bot, choice, store, plans);
   if (!preflight.ok) return reject("stale_dropped", preflight.reason);

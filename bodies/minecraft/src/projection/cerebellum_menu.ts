@@ -235,5 +235,6 @@ export function buildDecisionMenu(
     world: view.world,
     connection: view.connection,
     issuedAt: view.nowMs,
+    hitSequence: view.hitSequence,
   };
 }

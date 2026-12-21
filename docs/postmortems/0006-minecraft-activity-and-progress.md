@@ -53,6 +53,8 @@ In one replay the same unresolved request recurred across 4,611 observations. A 
 
 - On December 21 a twenty-encounter follow-up had prompt hits but one shooter hit the avatar seven times through repeated attempts to defend. At 17 food the Brain expected slow recovery. Health stayed flat after the threat cleared. In an isolated reproduction a change that shortened pursuit also produced six sword sweep hits on the companion. That candidate did not ship.
 
+- On December 21 a transfer review completed three milliseconds before its queued alert appeared. In the same session the agent could continue a pursuit after contact while another opponent approached its partner. On isolated Paper, withholding a second decision until the first strike landed produced an additional confirmed hit in all sixteen replays, including eight through a protocol bridge with 180 ms added round trip.
+
 ## Root cause
 
 Each layer could advance using its own proxy for success. Time could release a resource with an unresolved submission. A new assignment could inherit an old decision or lose an outstanding obligation. A combat interruption counted as a failed route for the lifetime of the opposing entity. None of those decisions required a corresponding change in world state. A new decision also lacked evidence of what the current agreement would exclude or what the previous one had just achieved. For the camera, a missed request deadline could discard startup progress before the next request. Even after startup, applying a pose did not guarantee that the compositor displayed its pixels when the separate screenshot arrived.
@@ -153,7 +155,13 @@ When a hit pushed one opponent beyond the companion's exposure range, another op
 
 A successful handoff hid a 2.19 block shift. The agent described a stationary throw. Allowing approach also made the quantity check at the end too late. The body could walk for an unavailable amount, or include new pickups while in transit. Bind identity and quantity before moving. Record displacement independently of pickup. A stop during window closure still allowed a cursor click. Check ownership again after closure and before parking the cursor.
 
+The local executor yielded after a contested hit, but an earlier observation could still authorize pursuit. The target remained valid while the reason to choose again had changed. A late hit during preparation and an outer hunting loop could also bypass the handoff. Assess the selected opponent against the ordered contact history both at admission and before swinging. Keep the evidence of this particular swing separate.
+
+A review warning described a past observation in the present tense. Queue order can differ from the order of physical effects and reviews. A repeated operation can involve the same resource. Retain the observation time and the attempt identity.
+
 ## Guardrails
+
+- [Defence](../../bodies/minecraft/tests/companion_defense.test.ts) orders a menu and two contacts within the same millisecond. Reject a stale renewal while allowing a different target, a fresh follow-up and an uncontested exchange. [Contact](../../bodies/minecraft/tests/combat_contact.test.ts) checks cooldown, an outer hunt and a different player's exposure. [Evidence](../../bodies/minecraft/tests/assignment_evidence.test.ts) delays a review alert across a second transfer of the same item. The earlier review cannot clear the new attempt.
 
 - [Defence](../../bodies/minecraft/tests/companion_defense.test.ts) covers a second interception after one opponent leaves the partner's exposure range. [Contact review](../../bodies/minecraft/tests/encounter_progress.test.ts) distinguishes injuries and hit identities. [Handoffs](../../bodies/minecraft/tests/delivery_geometry.test.ts) check the actual stance, loss, replacement and incidental pickups before the first throw. [Drop tests](../../bodies/minecraft/tests/farming_drops_and_objective_containers.test.ts) cancel a pending window close with an item on the cursor and require zero further clicks.
 

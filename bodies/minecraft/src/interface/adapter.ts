@@ -73,7 +73,7 @@ import { getMountedVehicle } from "../shared/mineflayer_ext.js";
 import { observeFootstep } from "../observation/ingest/footsteps.js";
 import { Assignment } from "./assignment.js";
 import { availableChoices, matchesTarget, resolveChoice } from "./choices.js";
-import { assistsPartner, stationaryActivity } from "../shared/activity.js";
+import { stationaryActivity } from "../shared/activity.js";
 import { WorldProject } from "./project.js";
 import { BodyReporter } from "./reporting.js";
 import { ThoughtBubbleController } from "./thought_bubble.js";
@@ -284,8 +284,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
   }
 
   getProtectedPartner(): string | undefined {
-    const params = this.task.activeParams;
-    return params && assistsPartner(params) ? params.partner : undefined;
+    return this.task.protectedPartner;
   }
 
   getArbiter(): BodyArbiter {
@@ -756,7 +755,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       operation?.kind !== "act";
     if (tracking) {
       const seatLoss = canAdvance && this.observationStore.mobility.transit.takeSeatLoss();
-      if (seatLoss) this.reporter.reportStall(seatLoss);
+      if (seatLoss) this.reporter.reportStall(seatLoss, snapshot.nowMs);
       const previousPhase = this.task.currentPhase;
       const milestone = this.task.observe(snapshot, blueprintProgress, { operation, canAdvance, danger });
       if (milestone && this.task.accepts(agreement)) {
@@ -785,7 +784,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
         (!execution || execution.action_id === "hold_position");
       this.optionHistory.observeDestinationHold(waiting ? agreement.params : null, snapshot, rev);
       if (waiting && this.optionHistory.takeStallAlert(rev, snapshot.nowMs)) {
-        this.reporter.reportStall(this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs));
+        this.reporter.reportStall(this.optionHistory.getActiveStallNotice(rev, snapshot.nowMs), snapshot.nowMs);
       }
       this.thoughtBubble.onAmbientUpdate(this.arbiter.getActiveOptionId(), blueprintProgress);
     }
@@ -826,7 +825,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
               this.optionHistory,
               this.project,
               this.cerebellum.activeChoice,
-              (reason) => this.reporter.reportStall(reason),
+              (reason) => this.reporter.reportStall(reason, nowMs),
             )
           : [],
     });

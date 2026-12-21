@@ -428,6 +428,7 @@ export class WorldProject {
         player,
         effect: entry.effect ?? "unknown",
         detail: entry.outcome,
+        ...(entry.status === "reviewed" && { reviewed: true as const }),
       });
     }
     return handoffs.sort((a, b) => a.at_ms - b.at_ms).slice(-3);
@@ -453,7 +454,9 @@ export class WorldProject {
     for (const entry of due) entry.reported = true;
     this.scheduleCommit();
     const first = due[0]!;
-    return `${due.length} unresolved. ${first.operation.action} (${first.attempt_id}) ${(first.outcome ?? "awaiting evidence").replace(/[.]+$/, "")}. Check server_status and the affected target before repeating.`;
+    const outcome = first.outcome ?? "Awaiting evidence.";
+    return `${due.length} unresolved at that time. ${first.operation.action} (${first.attempt_id}). ` +
+      `Check this ID in server_status.project.pending. If still listed, verify the affected target before retrying. ${outcome}`;
   }
 
   summary(terrainOffset = 0) {

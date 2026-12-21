@@ -80,6 +80,8 @@ interface DamageDealt {
   atMs: number;
 }
 
+type RecordedHit = DamageDealt & { sequence: number };
+
 export type ContactReview = Pick<CombatTelemetryRecord, "contactsDuring" | "lastContactAt">;
 
 interface CombatReport {
@@ -136,7 +138,8 @@ export class CombatTelemetryRecord {
   pendingDeathCause?: string;
   readonly recentSelfDamages: SelfDamageRecord[] = [];
   private dead = new WeakMap<object, string | null>();
-  private readonly damageDealt: DamageDealt[] = [];
+  private readonly damageDealt: RecordedHit[] = [];
+  private recordedHits = 0;
   private interruptedHand?: MeleeInterruption;
   lastSwingAt = 0;
   private readonly shieldSignals: ShieldSignal[] = [];
@@ -159,8 +162,13 @@ export class CombatTelemetryRecord {
     return event && nowMs - event.at_ms <= COMBAT_HISTORY_MS ? { ...event } : undefined;
   }
 
+  // An observation and the next packet can share a clock tick.
+  get hitSequence() {
+    return this.recordedHits;
+  }
+
   recordDamageDealt(event: DamageDealt) {
-    this.damageDealt.push(event);
+    this.damageDealt.push({ ...event, sequence: ++this.recordedHits });
     if (this.damageDealt.length > MAX_ATTRIBUTED_HITS) this.damageDealt.shift();
   }
 
@@ -269,11 +277,16 @@ export class CombatTelemetryRecord {
     return Array.from(reports.values()).reverse();
   }
 
-  lastDirectHit(targetRef: string | null | undefined, since = 0): Readonly<DamageDealt> | undefined {
+  lastDirectHit(targetRef: string | null | undefined, since = 0): Readonly<RecordedHit> | undefined {
     for (let i = this.damageDealt.length - 1; i >= 0; i--) {
       const hit = this.damageDealt[i]!;
       if (hit.targetRef === targetRef && hit.via === "direct" && hit.atMs >= since) return hit;
     }
+  }
+
+  hasNewDirectHit(targetRef: string | null | undefined, observedHitSequence: number) {
+    return this.hitSequence > observedHitSequence &&
+      (this.lastDirectHit(targetRef)?.sequence ?? 0) > observedHitSequence;
   }
 
   recentDirectHitPosition(targetRef: string | null | undefined, nowMs: number) {

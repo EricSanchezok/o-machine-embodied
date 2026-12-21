@@ -1,6 +1,8 @@
 import { simulatedNavigation } from "./fixtures/navigation.js";
 import { expect, it, vi } from "vitest";
 import { Vec3 } from "vec3";
+import { BlueprintBuilder } from "../src/action/skills/building/building.js";
+import { resolveChoice } from "../src/interface/choices.js";
 import { UnreachableBlocks } from "../src/action/reachability.js";
 import { CerebellumExecutor } from "../src/policy/cerebellum/executor.js";
 import { BodyArbiter } from "../src/action/arbiter.js";
@@ -154,6 +156,47 @@ it("compares target motion against one partner position after an observed direct
   expect(summary()).toContain("moved 1.0m closer");
   bot.entities[4] = replacementEntity(first, { uuid: "fresh" });
   expect(summary()).not.toContain("since your hit");
+});
+
+it("requires a post-contact observation to renew a contested pursuit even in the same millisecond", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { bot, store, menu } = escortLane();
+    const plan = new BlueprintBuilder();
+    const params = { ...peaceful, allow_attacks: true };
+    const task = assignment(params, store.combat);
+    const first = bot.entities[4]!;
+    const other = replacementEntity(first, {
+      id: 5, uuid: "uuid-5", name: "zombie", position: new Vec3(2.5, 64, 2.5), equipment: [],
+    });
+    bot.entities[other.id] = other;
+    const hit = (via: "direct" | "indirect") => store.combat.recordDamageDealt({
+      targetId: first.id, targetRef: store.entityRef(first.id, first.uuid)!, target: first.name!, via, atMs: Date.now(),
+    });
+    const choose = (frame: ReturnType<typeof menu>, id: string) =>
+      resolveChoice({
+        sequence: 1, control_revision: 0, source_perception_sequence: 1, directive_revision: 1,
+        valid_until_ms: Date.now() + 2000,
+        payload: { mode: "discrete", params: {}, option_id: id, axis_choices: {} },
+      }, frame, task, bot, store, plan, Date.now());
+    const before = menu(params);
+    hit("indirect");
+    expect(choose(before, "melee:4")).toMatchObject({ choice: { id: "melee:4" } });
+    hit("direct");
+    expect(choose(before, "melee:4")).toMatchObject({ rejection: { status: "stale_dropped" } });
+    expect(choose(before, "melee:5")).toMatchObject({ choice: { id: "melee:5" } });
+
+    const after = menu(params);
+    const followUp = "melee:4:follow_up";
+    expect(choose(after, followUp)).toMatchObject({ choice: { id: followUp } });
+    hit("direct");
+    expect(choose(after, followUp)).toMatchObject({ rejection: { status: "stale_dropped" } });
+    expect(choose(menu(params), followUp)).toMatchObject({ choice: { id: followUp } });
+    other.position.z += 18;
+    expect(choose(after, followUp)).toMatchObject({ choice: { id: followUp } });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("offers a fresh follow-up only for a real hit with competing exposure", () => {

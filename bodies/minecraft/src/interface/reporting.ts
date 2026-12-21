@@ -161,17 +161,17 @@ export class BodyReporter {
     }, delayMs);
   }
 
-  reportStall(detail?: string): void {
-    const body = detail?.trim()
-      ? `${detail.trim()} The companion is still active.`
-      : "An assigned action repeatedly failed or made no measurable progress. Review recent outcomes and current conditions. The companion is still active.";
+  reportStall(detail?: string, observedAtMs = unixNowMs()): void {
+    // A queued alert can arrive after recovery or even a new assignment.
+    const evidence = detail?.trim() ||
+      "An assigned action repeatedly failed or made no measurable progress. Review recent outcomes and current conditions.";
     this.emitEventSafely({
       event_kind: "alert",
       code: "activity_stalled",
       cooldown_secs: 0,
       urgency: "normal",
       halt_cerebellum: false,
-      summary: body,
+      summary: `Observed at ${observedAtMs} ms. ${evidence}`,
     });
   }
 

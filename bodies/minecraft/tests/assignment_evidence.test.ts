@@ -106,6 +106,44 @@ describe("world evidence and policy progress", () => {
     expect(task.progress(grants)).toBeUndefined();
   });
 
+  it("keeps a queued warning historical after review and a new attempt at the same transfer", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { bot, events, reporter, work, history, task } = setup();
+      const gift = { action: "give" as const, target: "bread", player: "Morgan" };
+      const earlier = work.submit(bot, gift);
+      earlier(false, "Pickup unconfirmed.", "partial");
+      vi.setSystemTime(Date.now() + 16_000);
+      const observedAt = Date.now();
+      availableChoices([], new Map(), observedAt, bot, task, history, work, null,
+        reason => reporter.reportStall(reason, observedAt));
+      expect(events).toHaveLength(1);
+
+      // The Brain finishes a review before the old warning can be read.
+      vi.setSystemTime(observedAt + 500);
+      work.update("Items recovered. No pickup by Morgan.", earlier.attemptId);
+      const later = work.submit(bot, gift);
+      later(false, "No pickup yet.", "unknown");
+      expect(() => work.update("Delayed review.", earlier.attemptId)).toThrow("no longer pending");
+      expect(work.summary().pending.map(item => item.attempt_id)).toEqual([later.attemptId]);
+      const delayed = (events[0] as { summary: string }).summary;
+      expect(delayed).toContain(String(observedAt));
+      expect(delayed).toContain(earlier.attemptId);
+      expect(delayed).toContain("server_status.project.pending");
+      expect(delayed).not.toContain(later.attemptId);
+      expect(delayed).not.toContain("still active");
+      expect(work.recentHandoffs()).toMatchObject([
+        { attempt_id: earlier.attemptId, effect: "partial", reviewed: true },
+        { attempt_id: later.attemptId, effect: "unknown" },
+      ]);
+      expect(work.recentHandoffs().at(-1)).not.toHaveProperty("reviewed");
+      expect(work.takeReviewNotice(new Set(), observedAt + 16_000)).toContain(later.attemptId);
+      expect(work.takeReviewNotice(new Set(), observedAt + 17_000)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cannot use an interrupted posture to clear a world write", () => {
     const { bot, pos, work } = setup();
     const params = { action: "mine", target: "iron_ore", pos } as const;
@@ -167,7 +205,7 @@ describe("world evidence and policy progress", () => {
         filterOptions: (options, at, actions) => {
           if (options.some((o) => o.id.startsWith("mine_vein:iron_ore:"))) blocked++;
           return availableChoices(options, actions, at, bot, task, history, work, null, (message) =>
-            reporter.reportStall(message),
+            reporter.reportStall(message, at),
           );
         },
         onMenu: (menu) => {

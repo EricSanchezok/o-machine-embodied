@@ -103,6 +103,7 @@ export interface DecisionMenu {
   world: number;
   connection: number;
   issuedAt: number;
+  hitSequence: number;
 }
 
 export function point({ x, y, z }: { x: number; y: number; z: number }): Vec3 {

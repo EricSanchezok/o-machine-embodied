@@ -15,6 +15,7 @@ export interface HandoffEvidence {
   player: string;
   effect: ActionEffect;
   detail?: string;
+  reviewed?: true;
 }
 
 /**

@@ -158,6 +158,7 @@ async function engage(
   let damageObserved = false;
   let lowHealth: number | undefined;
   let screened = false;
+  let interruptedForAid = false;
   for (let attempt = 0; attempt < 6 && !context.isCancelled(); attempt++) {
     if (bot.health <= 8) {
       lowHealth = Math.round(bot.health);
@@ -188,16 +189,17 @@ async function engage(
     damageObserved ||= contact.damage_observed;
     if (contact.swings) bursts++;
     screened = contact.screened_by_player;
+    interruptedForAid = contact.interrupted_for_aid;
     if (
       !contact.swings ||
       contact.weapon_changed ||
       contact.flank_exposed ||
       contact.unsafe_drop ||
-      contact.interrupted_for_aid
+      interruptedForAid
     )
       break;
   }
-  return { bursts, swings, shots, damageObserved, lowHealth, screened };
+  return { bursts, swings, shots, damageObserved, lowHealth, screened, interruptedForAid };
 }
 
 export async function huntForResource(
@@ -254,17 +256,12 @@ export async function huntForResource(
   if (tool) return extract(bot, entity, tool, target, guarded);
 
   const mobName = entity.name;
-  const { bursts, swings, shots, damageObserved, lowHealth, screened } = await engage(
-    bot,
-    prey,
-    mobName,
-    guarded,
-    context.isCancelled,
-  );
+  const { bursts, swings, shots, damageObserved, lowHealth, screened, interruptedForAid } =
+    await engage(bot, prey, mobName, guarded, context.isCancelled);
   const submitted = !!harvest;
-  if (submitted && !context.isCancelled()) await delay(280);
+  if (submitted && !interruptedForAid && !context.isCancelled()) await delay(280);
   const killed = !!store?.combat.observedDeath(entity, prey.ref);
-  if (killed) await harvest?.collect(entity, context);
+  if (killed && !interruptedForAid) await harvest?.collect(entity, context);
   const gained = isDropQuery ? (harvest?.gained() ?? 0) : 0;
   const ok = submitted && killed && (!isDropQuery || gained > 0);
   const state = killed
@@ -275,6 +272,7 @@ export async function huntForResource(
   const summary = [
     lowHealth !== undefined && `Low health (${lowHealth}/20)`,
     screened && "A player blocks the swing",
+    interruptedForAid && "Paused hunting to reassess a threat to the companion",
     submitted ? `${swings} swings and ${shots} shots at ${mobName}` : "No attack sent",
     damageObserved && "Damage confirmed",
     state,
@@ -301,6 +299,7 @@ export async function huntForResource(
       shots,
       killed,
       damage_observed: damageObserved,
+      ...(interruptedForAid && { interrupted_for_aid: true }),
       ...(lowHealth !== undefined && { aborted_low_hp: true, hp: lowHealth }),
       ...(isDropQuery && { items_gained: gained }),
       ...(killed && !context.isCancelled() && { receipt_confirmed: true }),

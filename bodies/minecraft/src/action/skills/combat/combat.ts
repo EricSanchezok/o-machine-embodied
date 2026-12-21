@@ -29,6 +29,7 @@ import {
   meleeEye,
   meleeLine,
 } from "../../../observation/read/combat_geometry.js";
+import { needsPursuitReview } from "../../../observation/read/companion.js";
 import { tryMeleeStrike } from "./strike.js";
 import { ShieldHold } from "./shield.js";
 import { type BowBrace, readBowBrace, shieldReady } from "../../../observation/read/shield.js";
@@ -110,14 +111,13 @@ export async function meleeHostileBurst(
   const entityId = targetEntity.id;
   const motion = new CombatMotion(bot, store);
   let swings = 0;
-  let firstSwingAt = Infinity;
+  let hitSequenceBeforeSwing = Infinity;
   const shield = new ShieldHold(bot, store?.combat);
-  let priorHit: ReturnType<ObservationStore["combat"]["lastDirectHit"]>;
   let closedDistance = 0;
   let flank = false;
   let unsafeDrop = false;
   let screened = false;
-  let interruptedForAid = false;
+  let aidReason: "companion_injured" | "competing_exposure" | undefined;
   let weapon: string | null = null;
   let weaponChanged = false;
   let weaponUnavailable: string | undefined;
@@ -125,23 +125,19 @@ export async function meleeHostileBurst(
   const partnerInjury = () => (partner ? store?.combat.recentInjury(partner) : undefined);
   const previousInjury = partnerInjury();
   const started = Date.now();
-  const confirmedHit = () => {
-    if (!swings) return;
-    const hit = store?.combat.lastDirectHit(ref, firstSwingAt);
-    return hit !== priorHit ? hit : undefined;
-  };
-  let assessedHit: ReturnType<typeof confirmedHit>;
+  let assessedHitSequence = store?.combat.hitSequence ?? 0;
   const result = () => {
     return {
       swings,
       ...shield.evidence(),
       closed_m: Number(closedDistance.toFixed(1)),
-      damage_observed: !!confirmedHit(),
+      damage_observed: swings > 0 && !!store?.combat.hasNewDirectHit(ref, hitSequenceBeforeSwing),
       target_present: selected(),
       flank_exposed: flank,
       unsafe_drop: unsafeDrop,
       screened_by_player: screened,
-      interrupted_for_aid: interruptedForAid,
+      interrupted_for_aid: !!aidReason,
+      ...(aidReason && { aid_reason: aidReason }),
       weapon,
       weapon_changed: weaponChanged,
       ...(weaponChanged ? { held_item: bot.heldItem?.name ?? null } : {}),
@@ -183,7 +179,16 @@ export async function meleeHostileBurst(
   weapon = hand.name;
   callbacks?.onSteeringStarted?.();
   const readyToStrike = () => {
-    if (isCancelled() || !bot.entity) return false;
+    if (isCancelled() || !bot.entity || !selected()) return false;
+    // A packet can settle the previous swing during equipment, cooldown or aim.
+    // It changes the next decision even if this burst has yet to submit anything.
+    if (store && options.protectedPartner) {
+      if (needsPursuitReview(bot, store, options.protectedPartner, entityId, ref, assessedHitSequence)) {
+        aidReason = "competing_exposure";
+        return false;
+      }
+      assessedHitSequence = store.combat.hitSequence;
+    }
     if (!hand.ready()) {
       weaponChanged = true;
       store?.combat.recordMeleeInterruption({
@@ -194,7 +199,7 @@ export async function meleeHostileBurst(
       });
       return false;
     }
-    return selected();
+    return true;
   };
 
   const attackCooldownMs = getWeaponAttackCooldownMs(weapon);
@@ -245,19 +250,8 @@ export async function meleeHostileBurst(
         injury.attackerEntityId !== entityId &&
         injury.atMs >= started
       ) {
-        interruptedForAid = true;
+        aidReason = "companion_injured";
         break;
-      }
-      // One confirmed contact settles the current exchange when someone
-      // else can reach the partner. Only a new decision can commit to more.
-      const hit = partner ? confirmedHit() : undefined;
-      if (hit && hit !== assessedHit) {
-        assessedHit = hit;
-        const competing = findNearestHostiles(bot, undefined, store).some(threat =>
-          threat.id !== entityId &&
-          threat.playerExposures?.some(exposure => exposure.player === options.protectedPartner),
-        );
-        if (competing) break;
       }
       const nearbyHostiles = nearbyThreats();
       if (
@@ -363,10 +357,7 @@ export async function meleeHostileBurst(
           isCancelled,
           ready: readyToStrike,
           onSubmit() {
-            if (!swings) {
-              firstSwingAt = Date.now();
-              priorHit = store?.combat.lastDirectHit(ref, firstSwingAt);
-            }
+            if (!swings && store) hitSequenceBeforeSwing = store.combat.hitSequence;
             callbacks?.onSubmitted?.(undefined, progress);
           },
           onSwing(aim) {
@@ -391,7 +382,7 @@ export async function meleeHostileBurst(
       ) {
         // Refresh the next stride independently of the weapon cooldown.
         await aimImmediate(bot, aimTarget);
-        if (isCancelled() || !bot.entity || !selected()) break;
+        if (!readyToStrike()) break;
         if (!cachedStep || nowMs - lastFootworkEvalMs >= 150) {
           lastFootworkEvalMs = nowMs;
           // Close against a lone ranged threat only when its attack is blockable.
@@ -474,7 +465,8 @@ export function describeMelee(
     contact.shield_blocked ? "shield block confirmed" : contact.shield_raised && "raised shield",
     !contact.target_present && "lost target",
     contact.flank_exposed && "new threat in reach",
-    contact.interrupted_for_aid && "companion hurt by another threat",
+    contact.aid_reason === "companion_injured" && "companion hurt by another threat",
+    contact.aid_reason === "competing_exposure" && "another threat can still reach the companion",
     contact.unsafe_drop && "target below a drop",
     contact.screened_by_player && "a player blocks the swing",
   ]
