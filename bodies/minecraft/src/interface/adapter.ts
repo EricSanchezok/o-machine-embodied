@@ -35,7 +35,7 @@ import { AmbientPresenceController } from "../action/ambient.js";
 import { AttentionController } from "../action/attention.js";
 import { UnreachableBlocks } from "../action/reachability.js";
 import { BlueprintBuilder } from "../action/skills/building/building.js";
-import { attachDoorNavigationHelper } from "../action/skills/primitives/navigation.js";
+import { attachNativeRouteControls } from "../action/skills/primitives/navigation.js";
 import { sendCommandAndCapture } from "../action/skills/social/chat.js";
 import { ProfileStore } from "../connection/profiles.js";
 import { MinecraftSession } from "../connection/session.js";
@@ -924,7 +924,7 @@ export class MinecraftBodyAdapter extends BodyAdapter implements MinecraftToolHo
       scheduleReflex: schedule,
     });
     this.detachBotHooks = [
-      attachDoorNavigationHelper(bot),
+      attachNativeRouteControls(bot),
       detachRespawn,
       () => { clearInterval(timer); bot.off("physicsTick", onPhysicsTick); this.checkBreathing = undefined; },
       this.chatIngest.attach(bot),

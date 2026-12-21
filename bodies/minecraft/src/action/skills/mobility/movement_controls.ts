@@ -3,7 +3,7 @@ import { Vec3 } from "vec3";
 import { getWalkingAcceleration } from "../../../shared/mineflayer_ext.js";
 import { CLIMBABLE_BLOCK_NAMES } from "../../../knowledge/mobility.js";
 import { normalizeAngle } from "../../kinematics.js";
-import { canWalkDirectly } from "../../../observation/read/clearance.js";
+import { canWalkDirectly, hasClearance, shouldDescendInPlace } from "../../../observation/read/clearance.js";
 import type { AmbientPresenceController } from "../../ambient.js";
 import type { AttentionController } from "../../attention.js";
 
@@ -63,6 +63,20 @@ function takeoffCorrection(bot: Bot, step: Vec3): number {
   return Math.max(-1, Math.min(1, lateral / acceleration));
 }
 
+/** The actual keys can point into the wall while the head is turning toward
+ * a clear exit. Wait for a clear input so the wall cannot lift us back up. */
+function clearsClimbExit(bot: Bot, yaw: number): boolean {
+  const { position, velocity } = bot.entity;
+  const input = getWalkingAcceleration(bot);
+  if (!input) return true;
+  const next = position.offset(
+    (velocity?.x ?? 0) - Math.sin(yaw) * input,
+    0,
+    (velocity?.z ?? 0) - Math.cos(yaw) * input,
+  );
+  return hasClearance(bot, position, next);
+}
+
 export function applyMovementControls(
   bot: Bot,
   step: Vec3 | null,
@@ -75,8 +89,10 @@ export function applyMovementControls(
   now: number,
   ambientCrouchHold = false,
 ): void {
-  const isMoving = Boolean(step && Math.hypot(step.x, step.z) > 0.05);
-  const heading = isMoving ? Math.atan2(-step!.x, -step!.z) : bot.entity.yaw;
+  const feet = bot.entity.position;
+  const descending = !swim && step !== null && step.y < 0 && shouldDescendInPlace(bot, feet, feet.plus(step));
+  const isMoving = !descending && step !== null && Math.hypot(step.x, step.z) > 0.05;
+  const heading = isMoving ? Math.atan2(-step.x, -step.z) : bot.entity.yaw;
 
   // Step human head kinematics through the unified AttentionController.
   const head = controls.attention.step(bot, { step, isMoving, mode, companion, nowMs: now }, 50);
@@ -87,20 +103,27 @@ export function applyMovementControls(
   // around corners without hard-braking to wait for head yaw.
   const allowTacticalBackstep = mode === "away";
   const canStep = isMoving && (allowTacticalBackstep || Math.abs(turn) < 1.45);
-  const rising = canStep && step!.y > 0.55;
+  const rising = canStep && step.y > 0.55;
   const launching = rising && !swim && bot.entity.onGround;
-  const correction = launching ? takeoffCorrection(bot, step!) : 0;
+  const correction = launching ? takeoffCorrection(bot, step) : 0;
   const relative = turn - Math.asin(correction);
 
-  bot.setControlState("forward", canStep && Math.cos(relative) > 0.25);
-  bot.setControlState("back", allowTacticalBackstep && canStep && Math.cos(relative) < -0.35);
-  // Allow smooth lateral corner arc trim in normal modes; full strafe in tactical retreat.
-  const strafeThreshold = allowTacticalBackstep ? 0.35 : 0.42;
-  bot.setControlState("left", canStep && Math.sin(relative) > strafeThreshold);
-  bot.setControlState("right", canStep && Math.sin(relative) < -strafeThreshold);
-
-  const feetCell = bot.entity.position.floored();
+  const feetCell = feet.floored();
   const feetBlock = bot.blockAt(feetCell);
+  const onClimbable = CLIMBABLE_BLOCK_NAMES.has(feetBlock?.name ?? "");
+  const along = Math.cos(relative);
+  const across = Math.sin(relative);
+  const strafeThreshold = allowTacticalBackstep ? 0.35 : 0.42;
+  const forward = along > 0.25 ? 1 : allowTacticalBackstep && along < -0.35 ? -1 : 0;
+  const left = Math.abs(across) > strafeThreshold ? Math.sign(across) : 0;
+  const canSteer = canStep && (
+    !onClimbable || step.y > 0 || clearsClimbExit(bot, currentYaw + Math.atan2(left, forward))
+  );
+  bot.setControlState("forward", canSteer && forward > 0);
+  bot.setControlState("back", canSteer && forward < 0);
+  bot.setControlState("left", canSteer && left > 0);
+  bot.setControlState("right", canSteer && left < 0);
+
   const belowBlock = bot.blockAt(feetCell.offset(0, -1, 0));
   const aheadCell = step
     ? bot.entity.position.offset(Math.sign(step.x), 0, Math.sign(step.z)).floored()
@@ -112,23 +135,22 @@ export function applyMovementControls(
     isStairOrSlab(feetBlock?.name) || isStairOrSlab(belowBlock?.name) || isStairOrSlab(aheadBlock?.name);
 
   const shouldSprint =
-    canStep &&
+    canSteer &&
     !onOrEnteringStairs &&
     !launching &&
     ((!swim && controls.gait === "run") || (swim && mode !== "surface" && mode !== "exit")) &&
     Math.abs(relative) < 0.55 &&
     (bot.food ?? 20) > 6;
   bot.setControlState("sprint", shouldSprint);
-  bot.setControlState("sneak", (controls.gait === "sneak" || ambientCrouchHold) && !swim);
+  bot.setControlState("sneak", (controls.gait === "sneak" || ambientCrouchHold) && !swim && !descending);
 
   // Disable sprinting on stairs/slabs so the bot never head-bonks 3-block ceilings or launches
   // off unguarded staircases; only suppress `jump` while smoothly stepping up stair treads (still
   // allow jumping onto a full 1.0-block stair side/back face or whenever horizontal speed stalls).
   const horizSpeed = bot.entity.velocity ? Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z) : 0;
   const smoothStairAscent = onOrEnteringStairs && (step?.y ?? 0) <= 0.75 && horizSpeed >= 0.04;
-  const climbing = feetBlock && CLIMBABLE_BLOCK_NAMES.has(feetBlock.name);
   let jump =
-    swim || (climbing && (step?.y ?? 0) > 0) ||
+    swim || (onClimbable && (step?.y ?? 0) > 0) ||
     (rising && !smoothStairAscent && Math.abs(correction) < 1);
   if (
     !jump &&

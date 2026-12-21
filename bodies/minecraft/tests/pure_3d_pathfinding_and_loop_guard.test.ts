@@ -26,7 +26,7 @@ import {
   stepObstacle,
 } from "../src/observation/read/clearance.js";
 import {
-  attachDoorNavigationHelper,
+  attachNativeRouteControls,
   navigateToGoal,
   buildDoorAwareMovements,
   routePositions,
@@ -175,7 +175,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
     (driverBudget, expansions) => {
       const { bot, moves, goal, clock } = slicedCorridor(1);
       bot.pathfinder.tickTimeout = driverBudget;
-      const detach = attachDoorNavigationHelper(bot);
+      const detach = attachNativeRouteControls(bot);
       try {
         const target = new pathfinderPkg.goals.GoalBlock(goal.x, goal.y, goal.z);
         // Each expansion costs 11 ms. The driver yields after the current node.
@@ -193,7 +193,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
   it.each([1, 3, 7, 30])("keeps native navigation on the same grid with %i expansions per slice", (perSlice) => {
     const { bot, moves, goal, clock } = slicedCorridor(perSlice);
     const tickPhysics = installTestPhysics(bot);
-    const detach = attachDoorNavigationHelper(bot);
+    const detach = attachNativeRouteControls(bot);
     const reached = vi.fn();
     const updates: string[] = [];
     bot.on("goal_reached", reached);
@@ -227,7 +227,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
         y < 64 || y > 65 || z < 0 || z > 3 || x < 0 || x > 2 || (x === 1 && z < 3) ? "stone" : "air",
     });
     const tickPhysics = installTestPhysics(bot);
-    const detach = attachDoorNavigationHelper(bot);
+    const detach = attachNativeRouteControls(bot);
     const updated = vi.fn();
     const finished = vi.fn();
     bot.on("path_update", updated);
@@ -269,7 +269,7 @@ describe("Pure-3D incremental pathfinding, unified ground-snap & loop guard (ADR
         attachRealPathfinder: true,
         blockAtName: (_, y) => y < 64 ? "stone" : "air",
       });
-      const detach = attachDoorNavigationHelper(bot);
+      const detach = attachNativeRouteControls(bot);
       const events = ["path_update", "goal_updated", "goal_reached", "path_stop", "end"] as const;
       const counts = () => events.map((event) => bot.listenerCount(event));
       const before = counts();
@@ -1095,7 +1095,7 @@ it.each([1, -1])(
       blockAtName: (x, y, z) => (y < 64 || (z > 0 && x !== 0) ? "stone" : "air"),
     });
     const tickPhysics = installTestPhysics(bot);
-    const detach = attachDoorNavigationHelper(bot);
+    const detach = attachNativeRouteControls(bot);
     const reached = vi.fn();
     bot.on("goal_reached", reached);
     try {

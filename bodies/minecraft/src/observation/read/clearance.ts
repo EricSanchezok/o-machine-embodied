@@ -266,6 +266,19 @@ export function climbStride(bot: Bot, from: Vec3, delta: Vec3): Vec3 | null {
   return stepObstacle(bot, from, from.plus(up)) ? null : up;
 }
 
+/** Side pressure on a climbable surface can turn a descent into a climb.
+ * Leave the controls neutral only while gravity can carry the next step.
+ * A clear exit at the current height still needs horizontal input. */
+export function shouldDescendInPlace(bot: Bot, from: Vec3, target: Point): boolean {
+  if (bot.entity.onGround || target.y >= from.y) return false;
+  const cell = from.floored();
+  if (!CLIMBABLE_BLOCK_NAMES.has(bot.blockAt(cell)?.name ?? "")) return false;
+  const sameColumn = cell.x === Math.floor(target.x) && cell.z === Math.floor(target.z);
+  if (!sameColumn && hasClearance(bot, from, target)) return false;
+  const below = from.offset(0, Math.max(target.y - from.y, -1), 0);
+  return !stepObstacle(bot, from, below);
+}
+
 /** Validate one movement tick along an existing route. At a ceiling boundary,
  * move out from under the beam before jumping or off the high tread before falling. */
 export function resolveStride(

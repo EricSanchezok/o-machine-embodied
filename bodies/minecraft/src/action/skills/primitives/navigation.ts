@@ -12,7 +12,12 @@ import { countPickupsDuring } from "../../../observation/ingest/pickups.js";
 import type { Bot } from "mineflayer";
 import type { RouteObstacles } from "../../../observation/record/mobility_record.js";
 import { readDoor, sameDoor, toggleDoor, type DoorState } from "./doorway.js";
-import { hasTravelSupport, landingSurface, routeDeparture } from "../../../observation/read/clearance.js";
+import {
+  hasTravelSupport,
+  landingSurface,
+  routeDeparture,
+  shouldDescendInPlace,
+} from "../../../observation/read/clearance.js";
 import pathfinderPkg, { type Move } from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 
@@ -472,11 +477,8 @@ export function closePassedFenceGates(
   return false;
 }
 
-/**
- * Attaches live doorway waypoint normalization and intentional-movement door opening to a bot.
- * Prunes stale cooldown entries so memory stays bounded over multi-hour sessions.
- */
-export function attachDoorNavigationHelper(bot: Bot): () => void {
+/** Apply route geometry and door controls to steps still owned by the native driver. */
+export function attachNativeRouteControls(bot: Bot): () => void {
   let latestPath: PathNodeLike[] = [];
   const lastClickedDoorMsByKey = new Map<string, number>();
   const openedFenceGates = new Map<string, OpenedFenceGateRecord>();
@@ -497,9 +499,14 @@ export function attachDoorNavigationHelper(bot: Bot): () => void {
       closePassedFenceGates(bot, openedFenceGates, lastClickedDoorMsByKey, doorState);
       if (doorState.openingInFlight) return;
     }
-    if (latestPath.length === 0) return;
+    const next = latestPath[0];
     const pathfinder = getPathfinderEx(bot);
-    if (!pathfinder?.isMoving?.()) return;
+    if (!next || !pathfinder?.isMoving?.()) return;
+    if (shouldDescendInPlace(bot, bot.entity.position, next)) {
+      bot.setControlState("forward", false);
+      bot.setControlState("sprint", false);
+      bot.setControlState("jump", false);
+    }
     if (!pathfinder.movements?.allowOpenClosedDoors) return;
     const allowFenceGates = pathfinder.movements.allowOpenClosedFenceGates !== false;
     openClosedDoorAlongPath(bot, latestPath, 0, lastClickedDoorMsByKey, doorState, Date.now(), {
