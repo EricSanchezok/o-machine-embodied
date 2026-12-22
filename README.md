@@ -9,7 +9,8 @@
   <a href="#get-started"><strong>Get Started</strong></a> ·
   <a href="#choose-a-world">Worlds</a> ·
   <a href="#bring-your-own-world">SDKs</a> ·
-  <a href="https://github.com/EricSanchezok/o-machine">O-Machine</a>
+  <a href="https://github.com/EricSanchezok/o-machine">O-Machine</a> ·
+  <a href="https://arxiv.org/abs/2612.34304">Paper</a>
 </p>
 
 <picture>
@@ -74,6 +75,8 @@ To enter a world, start [O-Machine](https://github.com/EricSanchezok/o-machine#g
 </picture>
 
 The loop continues as the bowl moves. When the simulator signals success, the Brain can check the camera view before moving on.
+
+The [O-Machine paper](https://arxiv.org/abs/2612.34304) describes the asynchronous agent harness behind these interactions.
 
 [How the control loop works](docs/dual-brain-patterns.md) · [Architecture](docs/architecture.md)
 
